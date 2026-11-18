@@ -142,6 +142,8 @@ export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory): Promi
       bureau: cfg.bureau,
       genesis: cfg.genesis,
       tabs: tabs ?? grpcTabDirectory(cfg),
+      // The gRPC directory reads tabOf: every voucher policy is clamped to settled_total + limit.
+      requireOnChainLimit: tabs === undefined,
       store: new FileStateStore({
         dir: cfg.stateDir,
         restored: cfg.restored,

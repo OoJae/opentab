@@ -2,7 +2,14 @@
  * The reverse proxy to the upstream API.
  *
  * - Hop-by-hop headers, `host`, and every copy of the internal paid-call header the client sent are
- *   dropped; on a tab-paid call the voucher header is dropped too (the upstream never sees it).
+ *   dropped. Payment headers (`PAYMENT-SIGNATURE`, `X-PAYMENT`, `PAYMENT-RESPONSE`) are dropped on
+ *   every call the gate paid for, and in full mode on every call: an `exact` PAYMENT-SIGNATURE is a
+ *   sender-signed transaction awaiting the sponsor's signature, and a voucher is the buyer's
+ *   commitment; neither is the upstream's business. Only an unpaid passthrough call keeps them, for
+ *   the upstream's own x402.
+ * - The upstream's response body is streamed through, never buffered here. A tab-paid call's body
+ *   is read (bounded, hashed chunk by chunk) by the tab middleware, because its receipt goes in a
+ *   header; an exact-paid or passthrough body goes to the client as it arrives.
  * - The upstream is asked for an uncompressed body (`accept-encoding: identity`) because the
  *   receipt hashes the exact bytes the buyer receives; any `content-encoding` the upstream still
  *   sets is removed after fetch decoded the body.
@@ -16,8 +23,8 @@ import type { Context } from 'hono';
 
 /** The header that marks a tab-paid call to a passthrough upstream. */
 export const INTERNAL_PAID_HEADER = 'x-opentab-paid';
-/** The voucher header of a tab call. */
-const PAYMENT_SIGNATURE = 'payment-signature';
+/** x402 payment headers (v2 and v1) a client may send; the upstream only sees them on unpaid passthrough calls. */
+export const PAYMENT_HEADERS: ReadonlySet<string> = new Set(['payment-signature', 'x-payment', 'payment-response']);
 
 const HOP_BY_HOP = new Set([
   'connection',
@@ -39,6 +46,11 @@ export interface ProxyOptions {
   readonly timeoutMs: number;
   /** Passthrough mode: the secret a tab-paid call carries in {@link INTERNAL_PAID_HEADER}; null in full mode. */
   readonly passthroughSecret: string | null;
+  /**
+   * Keep {@link PAYMENT_HEADERS} on calls the gate did not take a tab payment for (passthrough mode:
+   * the upstream runs its own x402). False in full mode, where every payment is handled here.
+   */
+  readonly forwardUnpaidPayment: boolean;
   /** Largest request body forwarded, in bytes. Default 1 MiB (the tab middleware's default). */
   readonly maxRequestBytes?: number;
 }
@@ -100,10 +112,11 @@ export function upstreamUrl(base: URL, pathAndQuery: string): URL {
 export async function forward(c: Context, opts: ProxyOptions, paid: boolean): Promise<Response> {
   const url = new URL(c.req.url);
   const headers = new Headers();
+  const stripPayment = paid || !opts.forwardUnpaidPayment;
   for (const [name, value] of c.req.raw.headers) {
     const n = name.toLowerCase();
     if (HOP_BY_HOP.has(n) || n === INTERNAL_PAID_HEADER) continue;
-    if (paid && n === PAYMENT_SIGNATURE) continue;
+    if (stripPayment && PAYMENT_HEADERS.has(n)) continue;
     headers.append(name, value);
   }
   headers.set('accept-encoding', 'identity');
@@ -137,6 +150,10 @@ export async function forward(c: Context, opts: ProxyOptions, paid: boolean): Pr
     if (HOP_BY_HOP.has(n) || n === 'content-encoding') continue;
     out.append(name, value);
   }
-  const bytes = res.status === 204 || res.status === 304 ? null : new Uint8Array(await res.arrayBuffer());
-  return new Response(bytes, { status: res.status, statusText: res.statusText, headers: out });
+  if (res.status === 204 || res.status === 304) {
+    await res.body?.cancel().catch(() => undefined);
+    return new Response(null, { status: res.status, statusText: res.statusText, headers: out });
+  }
+  // Streamed: whoever consumes it (the tab middleware's bounded, hashing reader, or the client) pulls it.
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out });
 }

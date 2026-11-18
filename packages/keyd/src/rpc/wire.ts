@@ -22,6 +22,7 @@ import {
 } from '@opentab/codec';
 import { z } from 'zod';
 import type { VoucherPolicy } from '../signer.js';
+import type { TabStatusRequestV1 } from '../statusRequest.js';
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -201,3 +202,10 @@ export const policyWire: WireCodec<VoucherPolicy> = {
       ? { tabLimit: p.tabLimit.toString() }
       : { tabLimit: p.tabLimit.toString(), cycleBudget: p.cycleBudget.toString() },
 };
+
+export const statusRequestWire = wireCodec<TabStatusRequestV1>({
+  genesis: 'bytes32',
+  bureau: 'contract',
+  tabId: 'u64',
+  issuedAt: 'u64',
+});

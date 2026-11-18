@@ -44,6 +44,8 @@ const CALLS = 400;
 const LANES = 16;
 
 let loop: Loop;
+/** Per lane, the last seq of the 400 cycle-0 calls. */
+const cycle0Heads = new Map<number, bigint>();
 
 beforeAll(async () => {
   loop = await startLoop();
@@ -199,19 +201,23 @@ describe('the local OpenTab loop', () => {
         total += c.receipt.charged;
         prev = c;
       }
+      if (prev !== null) cycle0Heads.set(prev.voucher.lane, prev.voucher.seq);
     }
     expect(total).toBe(BigInt(CALLS) * PRICE);
     expect(tabA.status()).toMatchObject({ receiptedTotal: BigInt(CALLS) * PRICE, settledTotal: 0n, calls: CALLS });
     expect(loop.gate1.metrics.get('tabgate_paid_calls_total')).toBe(BigInt(CALLS));
   }, 120_000);
 
-  it('settles once: the seller wallet receives exactly the amount due and the bureau keeps nothing', async () => {
-    const { node, bureau, buyerA, seller1, sponsor } = loop;
+  it('settles cycle 0 once, on time inside cycle 1, while the buyer keeps calling: the seller wallet receives exactly the amount due', async () => {
+    const { node, bureau, buyerA, seller1, sponsor, gate1Url } = loop;
     const due = BigInt(CALLS) * PRICE;
     const sellerBefore = node.balanceOf(seller1.wallet.address);
     const walletBefore = node.balanceOf(buyerA.wallet.address);
     const sponsorBefore = node.balanceOf(sponsor.address);
-    loop.clock.advance(1_000);
+    const view = bureau.tabOf(tabA.tabId)!;
+    // Cycle 1, inside its grace period: the buyer calls on every lane before it settles cycle 0.
+    loop.clock.ms = Number(view.openedAt + view.cycleMs + 5_000n);
+    expect((await burst(tabA, gate1Url, LANES, LANES)).every((r) => r.status === 200)).toBe(true);
 
     const settlement = await tabA.settle();
     expect(settlement).not.toBeNull();
@@ -220,6 +226,8 @@ describe('the local OpenTab loop', () => {
     // The close is signed by the line's session key; the ack is the contract's rebuilt ack, signed by the seller key.
     expect(CloseVoucherV1Codec.verify(s.close, s.closeSig, buyerA.publicKey, STRICT)).toBe(true);
     expect(s.close.lanes).toHaveLength(LANES);
+    // Each lane is stated at its last receipt of cycle 0, not at its cycle-1 call.
+    expect(s.close.lanes.map((l) => [l.lane, l.seq])).toEqual([...cycle0Heads.entries()].sort(([a], [b]) => a - b));
     expect(s.ackSig).not.toBeNull();
     expect(CloseAckV1Codec.verify(closeAckFor(s.close), s.ackSig!, seller1.publicKey, STRICT)).toBe(true);
 
@@ -236,9 +244,37 @@ describe('the local OpenTab loop', () => {
     expect(bureau.tabOf(tabA.tabId)).toMatchObject({ settledTotal: due, lastSettledCycle: 0, lastAcked: true, status: 'Active' });
     // The buyer wallet sent two transactions in all: openTab and settleTab.
     expect(node.nonceOf(buyerA.wallet.address)).toBe(3n);
-    expect(tabA.status()).toMatchObject({ settledTotal: due, outstanding: 0n });
-    // Nothing more is due.
+    expect(tabA.status()).toMatchObject({ settledTotal: due, outstanding: BigInt(LANES) * PRICE });
+    // Calls go on in cycle 1 after the settlement: keyd closed cycle 0 only.
+    expect((await burst(tabA, gate1Url, LANES, LANES / 2)).every((r) => r.status === 200)).toBe(true);
+    // Nothing more is due for cycle 0, and cycle 1 is not over.
     expect(await tabA.settle()).toBeNull();
+  });
+
+  it('settles cycle 1 on time inside cycle 2: every cycle is settled once, with no gap in the calls', async () => {
+    const { node, bureau, seller1 } = loop;
+    const view = bureau.tabOf(tabA.tabId)!;
+    const sellerBefore = node.balanceOf(seller1.wallet.address);
+    loop.clock.ms = Number(view.openedAt + 2n * view.cycleMs + 2_000n);
+    const s = (await tabA.settle())!;
+    const due = 2n * BigInt(LANES) * PRICE;
+    expect(s).toMatchObject({ cycle: 1, amount: due, total: BigInt(CALLS) * PRICE + due, acked: true });
+    expect(node.sent.at(-1)?.events).toContainEqual({ type: 'TabSettled', tabId: tabA.tabId, cycle: 1, onTime: true, acked: true });
+    expect(node.balanceOf(seller1.wallet.address) - sellerBefore).toBe(due);
+    expect(bureau.tabOf(tabA.tabId)).toMatchObject({ settledTotal: BigInt(CALLS) * PRICE + due, lastSettledCycle: 1 });
+    expect(tabA.status()).toMatchObject({ outstanding: 0n });
+    expect(await tabA.settle()).toBeNull();
+  });
+
+  it("shows a tab's receipts and amounts to its buyer only (GET /tab/:id signed by the line key through keyd)", async () => {
+    const anonymous = await fetch(`${loop.gate1Url}/tab/${tabA.tabId}`);
+    expect(anonymous.status).toBe(401);
+    expect(await anonymous.json()).not.toHaveProperty('lanes');
+    const before = loop.wire.length;
+    await tabA.resync();
+    const read = loop.wire.slice(before).find((r) => r.method === 'GET' && r.url.endsWith(`/tab/${tabA.tabId}`));
+    expect(read?.status).toBe(200);
+    expect(tabA.status().lanes.every((l) => !l.blocked)).toBe(true);
   });
 
   it('a second buyer opens tabs at both sellers and makes calls it never pays for', async () => {
@@ -247,11 +283,21 @@ describe('the local OpenTab loop', () => {
     tabB1 = (await clientB.openTab({ url: gate1Url, sellerToken: seller1.token, limit: 10n * CCD, cycleMs: CYCLE_MS, maxLanes: 4, maxPricePerCall: PRICE })).tab;
     tabB2 = (await clientB.openTab({ url: gate2Url, sellerToken: seller2.token, limit: 10n * CCD, cycleMs: CYCLE_MS, maxLanes: 4, maxPricePerCall: PRICE })).tab;
     loop.clock.advance(1_000);
+    // The first voucher on the tab is refused before it reaches the books: the gate cannot read the chain.
+    loop.node.sellerReadsDown = true;
+    const refused = await tabB1.fetch(`${gate1Url}/v1/quote?i=0`);
+    loop.node.sellerReadsDown = false;
+    expect(refused.status).toBe(503);
+    expect(((await refused.json()) as { error: string }).error).toBe('chain_unavailable');
+    // The lane is not stuck at seq 1: keyd signs seq 1 again for the next call.
+    expect(tabB1.status().lanes.every((l) => !l.blocked)).toBe(true);
     const b1 = await burst(tabB1, gate1Url, 12, 3);
     expect(b1.every((r) => r.status === 200)).toBe(true);
     const b2 = await tabB2.fetch(`${gate2Url}/v1/quote?i=1`);
     expect(b2.status).toBe(200);
+    // Charged once per served call: the refused seq-1 voucher never reached the seller's books.
     expect(tabB1.status().receiptedTotal).toBe(12n * PRICE);
+    expect((await loop.gate1.engine.laneSnapshot(tabB1.tabId)).reduce((sum, r) => sum + r.receipt.chargedCumulative, 0n)).toBe(12n * PRICE);
   });
 
   it('refuses the defaulter as past due once the grace period ends, before the report window', async () => {

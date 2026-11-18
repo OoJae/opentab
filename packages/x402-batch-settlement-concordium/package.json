@@ -1,14 +1,17 @@
 {
   "name": "@opentab/x402-batch-settlement-concordium",
   "version": "0.0.0",
-  "description": "x402 batch-settlement scheme binding for Concordium (ccd-tab/v1)",
+  "description": "x402 batch-settlement scheme on Concordium (ccd-tab/v1): client, resource server and facilitator schemes for @x402/core",
   "type": "module",
   "license": "Apache-2.0",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./client": "./src/client/index.ts",
+    "./server": "./src/server/index.ts",
+    "./facilitator": "./src/facilitator/index.ts"
   },
   "scripts": {
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
@@ -20,7 +23,13 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@opentab/keyd": "workspace:*",
+    "@opentab/tab-gate": "workspace:*",
     "@types/node": "26.6.6",
+    "@x402/concordium": "2.31.0",
+    "@x402/fetch": "2.31.0",
+    "@x402/hono": "2.31.0",
+    "hono": "4.13.19",
     "typescript": "7.0.2",
     "vitest": "5.1.1"
   }

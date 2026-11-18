@@ -2,7 +2,8 @@
  * The real {@link TabDirectory}: tab_bureau `tabOf` and `sellerOf` read through gRPC
  * `InvokeInstance` (web-sdk 12), decoded strictly by the codec. Read-only; it never sends a
  * transaction. Terms are cached for `ttlMs` (a tab's lanes and cycle never change; the seller's
- * current key can, so a failed receipt check re-reads with `fresh`).
+ * current key can, so a failed receipt check re-reads with `fresh`; `settled_total + limit` only
+ * grows, so a cached bound is never too loose, and keyd re-reads it before refusing over it).
  */
 import {
   BlockHash,
@@ -100,7 +101,7 @@ export class BureauTabDirectory implements TabDirectory {
     ) {
       sellerKeys.push(seller.sessionKey.publicKey);
     }
-    return { tabId, maxLanes: tab.maxLanes, openedAt: tab.openedAt, cycleMs: tab.cycleMs, sellerKeys };
+    return { tabId, maxLanes: tab.maxLanes, openedAt: tab.openedAt, cycleMs: tab.cycleMs, sellerKeys, onChainLimit: tab.settledTotal + tab.limit };
   }
 
   async #view(entrypoint: string, parameter: Uint8Array): Promise<Uint8Array> {

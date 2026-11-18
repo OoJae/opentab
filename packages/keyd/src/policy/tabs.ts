@@ -20,6 +20,13 @@ export interface TabTerms {
    * belongs to the tab's seller owner.
    */
   sellerKeys: readonly Uint8Array[];
+  /**
+   * `settled_total + limit` from tabOf: the most the tab's lanes may total on-chain. When the
+   * directory reads the chain it sets this, and keyd clamps every caller's VoucherPolicy to it
+   * (the caller can tighten the bound, never widen it). Absent from in-process test directories,
+   * where the caller's values apply.
+   */
+  onChainLimit?: bigint;
 }
 
 export interface TabLookupOptions {
@@ -42,7 +49,8 @@ export function assertTabTerms(terms: TabTerms, tabId: bigint): void {
     terms.cycleMs > 0n &&
     terms.openedAt >= 0n &&
     terms.sellerKeys.length > 0 &&
-    terms.sellerKeys.every((k) => k instanceof Uint8Array && k.length === 32);
+    terms.sellerKeys.every((k) => k instanceof Uint8Array && k.length === 32) &&
+    (terms.onChainLimit === undefined || (typeof terms.onChainLimit === 'bigint' && terms.onChainLimit >= 0n));
   if (!ok) throw new KeydError('tab_unknown', `tab ${tabId}: the tab directory returned malformed terms`);
 }
 

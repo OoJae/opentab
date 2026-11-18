@@ -184,6 +184,7 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     fetch: deps.fetch ?? fetch,
     timeoutMs: cfg.upstreamTimeoutMs ?? 30_000,
     passthroughSecret: cfg.mode === 'passthrough' ? (cfg.passthroughSecret ?? null) : null,
+    forwardUnpaidPayment: cfg.mode === 'passthrough',
     ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
   };
 

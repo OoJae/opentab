@@ -18,6 +18,7 @@ import type {
   TabAgreementV1,
   VoucherV1,
 } from '@opentab/codec';
+import type { TabStatusRequestV1 } from './statusRequest.js';
 
 export interface KeyIdentity {
   /** The CIS-8 ExternalKeyId this key is bound under. */
@@ -42,6 +43,11 @@ export interface BuyerSigner extends KeyIdentity {
    */
   signVoucher(voucher: VoucherV1, policy: VoucherPolicy): Promise<Uint8Array>;
   signClose(close: CloseVoucherV1): Promise<Uint8Array>;
+}
+
+/** Signs the buyer's short-lived proof of the line key for a seller's `GET /tab/:id`. */
+export interface StatusRequestSigner {
+  signStatusRequest(request: TabStatusRequestV1): Promise<Uint8Array>;
 }
 
 export interface SellerSigner extends KeyIdentity {

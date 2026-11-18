@@ -143,8 +143,14 @@ async function post(offer: ExactOffer, path: string, body: unknown): Promise<unk
   return JSON.parse(text) as unknown;
 }
 
-/** Replaces the context response without inheriting the upstream response's headers. */
+/**
+ * Replaces the context response without inheriting the upstream response's headers. The upstream
+ * body is streamed, so the withheld one is cancelled (the upstream connection is released and
+ * nothing more is read from it).
+ */
 function replaceResponse(c: Context, res: Response): void {
+  const withheld = c.res.body;
+  if (withheld !== null && !withheld.locked) void withheld.cancel().catch(() => undefined);
   (c as unknown as { res: Response | undefined }).res = undefined;
   c.res = res;
 }

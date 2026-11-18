@@ -24,7 +24,7 @@ import {
 
 - **`src/signer.ts`** holds the interfaces shared by every package: `KeyIdentity`, `VoucherPolicy`, `BuyerSigner`, `SellerSigner`, `AttestorSigner`, and `AccountTxSigner`. `AccountTxSigner` signs web-sdk 12 `Transaction.Signable` objects and returns `AccountTransactionSignature`. Each signature is detached and is attached with `Transaction.addSignature` or `addSponsorSignature`.
 - **`createLocalSigners({ bureau, now?, stateDir?, ciOwners?, ... })`** returns `{ buyer, seller, attestor, ciAttestor, tabs, keyring }` with the full keyd core in-process. Register each tab before signing vouchers on it: `tabs.set({ tabId, maxLanes, openedAt, cycleMs, sellerKeys })`. `buyer.resyncLane(receipt, sig)` resyncs a lane from a corrective 402.
-- **`new KeydClient({ socketPath, maxInflight? })`** gives `.buyer(name)`, `.seller(name)` and `.attestor(name)` signers over the socket, plus `.status()`. The client checks every returned signature against the key's public key and fails closed if it does not verify. It keeps at most `maxInflight` (default 8, the daemon's per-connection limit) requests on its connection and queues the rest, so 16 lanes signing at once never trip `too_many_requests`.
+- **`new KeydClient({ socketPath, maxInflight?, timeoutMs?, recycleAfterMs? })`** gives `.buyer(name)`, `.seller(name)` and `.attestor(name)` signers over the socket, plus `.status()`. The client checks every returned signature against the key's public key and fails closed if it does not verify. It keeps at most `maxInflight` (default 8, the daemon's per-connection limit) requests on its connection and queues the rest, so 16 lanes signing at once never trip `too_many_requests`. A request that times out client-side (`timeoutMs`, default 10 s) keeps its slot until the daemon answers it, because the daemon still counts it; if every slot stays held that way for `recycleAfterMs` (default 4 × `timeoutMs`), the client gives the connection up and opens a new one.
 - **`KeyFileAccountSigner.fromFile(path)`** loads an exported Browser Wallet key file (owner-only; the path is given at runtime and must be outside the repo). It signs as sender, or as sponsor for a Protocol 10 sponsored `AccountTransactionV1`.
 - **`new CcdSignerAccountSigner({ address })`** runs `ccd-signer-mcp` as a long-lived stdio child process and calls its `sign_transaction` tool with `role: sender | sponsor`.
 - **`agentWalletProof(wallet, { tokenId, owner, walletSetNonce, deadline })`** makes the offline raw ed25519 proof over the 162-byte CIS-8004 `setAgentWallet` message. It also returns the full parameter.
@@ -36,21 +36,33 @@ The policy state is kept per (buyer key, bureau, tab, lane). Signing voucher n t
 | Rule | Refusal |
 |---|---|
 | `lane < tab.max_lanes` and `lane < 16` | `lane_out_of_range` |
-| `seq` is exactly the last seq + 1 (1 on a fresh lane) | `seq_not_next` |
-| `acked_cumulative` equals the known receipt total, or lies within `[acked, acked + max_price]` of the pending voucher | `acked_mismatch` |
+| `seq` is exactly the last seq + 1 (1 on a fresh lane), or 1 again while the lane's seq-1 voucher has no receipt (a different voucher, never the same one twice) | `seq_not_next` |
+| `acked_cumulative` equals the known receipt total, or lies within `[acked, acked + max_price]` of the pending voucher (the largest `max_price` of the vouchers signed at that position); 0 for any seq-1 voucher | `acked_mismatch` |
 | `prev_receipt_hash` chains (zero for seq 1) | `prev_receipt_mismatch` |
-| Σ over lanes of the worst-case exposure (`acked + max_price` for a pending voucher) ≤ `policy.tabLimit` | `over_tab_limit` |
-| Σ `max_price` in this cycle ≤ `policy.cycleBudget` (optional) | `over_cycle_budget` |
-| `issued_at` within ±120 s of keyd's clock and ≥ the tab's `opened_at` | `clock_skew` |
+| Σ over lanes of the worst-case exposure (`acked + max_price` for a pending voucher, counting replaced vouchers at that position) ≤ `tabLimit`, clamped to the on-chain bound | `over_tab_limit` |
+| Σ `max_price` in this cycle ≤ `cycleBudget` (optional), clamped to the on-chain bound | `over_cycle_budget` |
+| `issued_at` within ±120 s of keyd's clock, ≥ the tab's `opened_at`, and not in an earlier cycle than the lane's last voucher | `clock_skew` |
 | the voucher's cycle is after any cycle a signed close named | `cycle_closed` |
 | the lane is synced (see restore) | `lane_unsynced` |
 | `max_price` ≤ `KEYD_MAX_PRICE` (operator cap) | `over_price_cap` |
 
-**Closes.** A close names the current or previous cycle, no earlier than the last close. Its lanes are strictly increasing. Each lane states either the pending seq, with a cumulative inside that voucher's bound, or the seq before it, exactly as known. Every lane that changed since the last close must be stated. `total` must equal the sum of the lane high-water marks.
+**Lane liveness.** A seq-1 voucher refused before the lane's first receipt (a `503 chain_unavailable`, a `403`, a proxy error) has no receipt to rewind to, so keyd lets the buyer sign a different seq-1 voucher (acked 0) in its place. keyd remembers every voucher it replaced at a lane's open position (up to 16; also the vouchers `resyncLane` rewinds), and `resyncLane` accepts a seller receipt for any of them within that voucher's own `max_price`, plus a zero-charge receipt for any voucher at the open position (the seller closing a stale call; it adds no debt). This cannot charge twice: the seller serves one voucher per lane position (`seq` = last receipted + 1) and charges each commitmentId once, so only one voucher per position is ever receipted. It cannot inflate default evidence either: `reportDefault` proves `acked_cumulative`, which is 0 for every seq-1 voucher and the same known total for every voucher re-signed at a later position.
 
-`tabLimit` caps the lifetime cumulative. After a settlement the client raises it to `settled_total + limit`.
+**Cycles and closes.** A call belongs to the cycle of its voucher's `issued_at`, the instant `reportDefault` judges evidence by. Per lane, keyd keeps the cycle of its last voucher and the last receipt of the lane's previous cycle segment (learned exactly from the first voucher of the new cycle, which carries its cumulative and hash). A close names the current or the previous cycle, no earlier than the last close; its lanes are strictly increasing; and each stated lane is the lane's last receipt of the named cycle:
 
-The tab's `max_lanes`, `opened_at`, `cycle_ms` and seller keys come from a `TabDirectory`. In production that is `BureauTabDirectory`, which reads tab_bureau `tabOf`/`sellerOf` over gRPC.
+- when every voucher of the lane is from that cycle or before: the head, i.e. the pending seq with a cumulative inside that voucher's bound, or the seq before it, or the known receipt exactly;
+- when the lane went on into a later cycle: exactly the receipt that ended the named cycle;
+- a lane whose vouchers are all from later cycles is not stated.
+
+Every lane whose last receipt of the named cycle differs from what the last close stated must be stated, and `total` must equal the sum over all lanes of the stated (or last closed) cumulatives.
+
+*Decision (cycle-close liveness).* A close of the current cycle refuses vouchers until the next cycle, so a buyer that calls continuously must not close the current cycle. It closes the previous cycle inside the next cycle's grace period, stating each lane's last receipt of that cycle. `settleTab` accepts that close: it names the previous cycle, and each lane is at least its recorded state. The seller acks it, because it matches the seller's receipts of that cycle by voucher time. The settlement is OnTime, because it lands within `grace_ms` of the cycle start. It also covers every voucher of the cycle, so no default can be proven for that cycle. Vouchers of the current cycle are never refused.
+
+**The on-chain bound.** `tabLimit` caps the lifetime cumulative; the client passes `settled_total + limit`. keyd does not trust the caller for it: when the `TabDirectory` reads the chain it returns `onChainLimit = settled_total + limit` from `tabOf`, and keyd clamps the caller's `tabLimit` and `cycleBudget` to it (a caller can tighten the bound, never widen it). A refusal over a cached bound is decided again on a fresh `tabOf` read, because settlements raise `settled_total`. The daemon (`serve`) uses `BureauTabDirectory` and requires the bound: if the tab cannot be read, or its terms carry no bound, it refuses with `unavailable` (fail closed). In-process signers with a `StaticTabDirectory` and no bound keep the caller's values (tests).
+
+The tab's `max_lanes`, `opened_at`, `cycle_ms`, seller keys and on-chain bound come from a `TabDirectory`. In production that is `BureauTabDirectory`, which reads tab_bureau `tabOf`/`sellerOf` over gRPC.
+
+**Status requests.** `signStatusRequest` (buyer keys) signs a `TabStatusRequestV1` (`"CCD-TAB/v1/status" ‖ genesis ‖ bureau ‖ tab_id ‖ issued_at`, 81 bytes, `src/statusRequest.ts`), after checking the network, the bureau and that `issued_at` is within the clock skew. It is the buyer's proof of the line key for a seller's `GET /tab/:id` (`CCD-TAB-AUTH` header); it carries no policy state. It is an addition to spec §2 (see tab-gate's README).
 
 ## Durability and restore
 
@@ -69,7 +81,7 @@ The tab's `max_lanes`, `opened_at`, `cycle_ms` and seller keys come from a `TabD
 ## Daemon protocol
 
 - **Transport.** A Unix socket, mode 0600, inside a 0700 directory. Messages are newline-delimited JSON-RPC 2.0, and every request needs an `id`. Batches and notifications are not accepted.
-- **Methods.** `identity`, `status`, `signHello`, `signAccept`, `signAgreement`, `signVoucher`, `signClose`, `signReceipt`, `signCloseAck`, `signReport`, `signAttestation` and `resyncLane`. Params are `{ key: "<name>", <message>: ... }`.
+- **Methods.** `identity`, `status`, `signHello`, `signAccept`, `signAgreement`, `signVoucher`, `signClose`, `signReceipt`, `signCloseAck`, `signReport`, `signAttestation`, `signStatusRequest` (`{ key, request }`) and `resyncLane`. Params are `{ key: "<name>", <message>: ... }`.
 - **Encodings.** u64 values are decimal strings, bytes are lowercase hex of the exact length, and a ContractAddress is `{ index, subindex }`. Params are parsed strictly with zod into codec types.
 - **Results.** `{ signature: hex }` for the sign methods.
 - **Errors.** `{ code, message, data: { error: "<snake_case>" } }`.
@@ -79,7 +91,7 @@ The tab's `max_lanes`, `opened_at`, `cycle_ms` and seller keys come from a `TabD
   - At most 32 connections.
   - A connection idle for 5 minutes is closed.
 - **Roles.**
-  - `buyer` may call `signHello`, `signAgreement`, `signVoucher`, `signClose` and `resyncLane`.
+  - `buyer` may call `signHello`, `signAgreement`, `signVoucher`, `signClose`, `signStatusRequest` and `resyncLane`.
   - `seller` may call `signAccept`, `signAgreement`, `signReceipt`, `signCloseAck` and `signReport`.
   - `attestor` and `ci-attestor` may call `signAttestation`.
   - The CI attestor signs only for `KEYD_CI_OWNERS`, and the production attestor never signs for them.
@@ -125,7 +137,7 @@ pnpm --dir packages/keyd typecheck
 
 The tests cover:
 
-- every policy edge;
+- every policy edge, including a re-signed seq 1, replaced vouchers whose receipts come late, closes of the previous cycle while the lane goes on, and the on-chain bound (`test/lanes.test.ts`);
 - a crash between persist and return;
 - restore, refuse, resync, and a forged-receipt resync;
 - role checks for every method and role;
@@ -135,7 +147,7 @@ The tests cover:
 
 What is mocked:
 
-- **Chain reads.** A fake gRPC node feeds encoded `tabOf`/`sellerOf` results.
+- **Chain reads.** A fake gRPC node feeds encoded `tabOf`/`sellerOf` results (lane terms, seller keys and `settled_total + limit`).
 - **ccd-signer.** Tested against an in-process fake and a stdio child-process fake (`test/fixtures/fake-ccd-signer.mjs`). That fake parses the unsigned transaction hex with web-sdk and signs the real digest.
 
 Nothing in the tests touches a network or sends a transaction.

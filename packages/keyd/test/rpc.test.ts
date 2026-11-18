@@ -248,6 +248,7 @@ describe('protocol hardening', () => {
         'signHello',
         'signReceipt',
         'signReport',
+        'signStatusRequest',
         'signVoucher',
         'status',
       ].sort(),
@@ -354,6 +355,59 @@ describe('protocol hardening', () => {
     expect(all).toHaveLength(12);
     expect(peak).toBeLessThanOrEqual(2);
     expect(() => new KeydClient({ socketPath, maxInflight: 0 })).toThrow(RangeError);
+  });
+
+  it('keeps a timed-out request in its slot until the daemon answers, so it never trips the daemon limit', async () => {
+    const real = s.keyring.backend();
+    let active = 0;
+    let peak = 0;
+    const slow: KeydBackend = {
+      ...real,
+      status: async () => {
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 100));
+        active--;
+        return real.status();
+      },
+    };
+    await client.close();
+    await server.close();
+    await listen(slow, { maxInflightPerConnection: 2 });
+    const c = new KeydClient({ socketPath, maxInflight: 2, timeoutMs: 40 });
+    cleanups.push(() => c.close());
+    // Both slots time out client-side while the daemon is still working on them.
+    await Promise.all([expectCode(c.status(), 'unavailable'), expectCode(c.status(), 'unavailable')]);
+    // A third request must wait for a slot the daemon has freed, not be refused too_many_requests.
+    const third = c.status();
+    const outcome = await third.then(
+      () => 'answered',
+      (e: unknown) => (e as KeydError).code,
+    );
+    expect(outcome).not.toBe('too_many_requests');
+    expect(peak).toBeLessThanOrEqual(2);
+  });
+
+  it('recycles the connection when every slot is held by a request the daemon never answers', async () => {
+    const real = s.keyring.backend();
+    let calls = 0;
+    const stuckOnce: KeydBackend = {
+      ...real,
+      status: async () => {
+        calls++;
+        if (calls <= 2) return new Promise<never>(() => undefined);
+        return real.status();
+      },
+    };
+    await client.close();
+    await server.close();
+    await listen(stuckOnce, { maxInflightPerConnection: 2 });
+    const c = new KeydClient({ socketPath, maxInflight: 2, timeoutMs: 40 });
+    cleanups.push(() => c.close());
+    await Promise.all([expectCode(c.status(), 'unavailable'), expectCode(c.status(), 'unavailable')]);
+    // The daemon will never answer those two: the client must not wait forever for their slots.
+    const status = await c.status();
+    expect(status.version).toBe('opentab-keyd/1');
   });
 
   it('fails queued requests when the client closes', async () => {

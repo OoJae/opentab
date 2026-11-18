@@ -14,6 +14,11 @@ export interface LaneHead {
   readonly receiptHash: Uint8Array;
   /** issued_at of the last receipt (0 on an unused lane). */
   readonly issuedAt: bigint;
+  /**
+   * issued_at of the voucher the last receipt answers: the call belongs to that voucher's cycle.
+   * Null when unknown (a snapshot receipt the seller sent without its voucher), and on an unused lane.
+   */
+  readonly voucherIssuedAt: bigint | null;
   /** The last receipt and its signature, kept to rewind keyd when a voucher never reached the seller. */
   readonly last: { readonly receipt: ReceiptV1; readonly sig: Uint8Array } | null;
 }
@@ -23,15 +28,17 @@ export const FRESH_LANE: LaneHead = Object.freeze({
   cumulative: 0n,
   receiptHash: zeroHash(),
   issuedAt: 0n,
+  voucherIssuedAt: null,
   last: null,
 });
 
-export function headOf(receipt: ReceiptV1, sig: Uint8Array): LaneHead {
+export function headOf(receipt: ReceiptV1, sig: Uint8Array, voucherIssuedAt: bigint | null = null): LaneHead {
   return {
     seq: receipt.seq,
     cumulative: receipt.chargedCumulative,
     receiptHash: receiptHash(receipt),
     issuedAt: receipt.issuedAt,
+    voucherIssuedAt,
     last: { receipt, sig: Uint8Array.from(sig) },
   };
 }
@@ -88,6 +95,12 @@ export class Lanes {
     if (this.usable() === 0) {
       for (const w of this.#waiters.splice(0)) w.reject(noLane());
     }
+  }
+
+  /** Makes a blocked lane usable again without moving it (keyd can sign its next voucher). */
+  unblock(lane: number): void {
+    this.head(lane);
+    this.#blocked.delete(lane);
   }
 
   isBlocked(lane: number): boolean {

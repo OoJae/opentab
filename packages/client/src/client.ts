@@ -2,6 +2,9 @@
  * OpenTabClient: the buyer agent's entry point. It reads a seller's 402 offer, opens a tab with it
  * (mutual handshake, then an agent-sent sponsored `openTab`) and attaches to tabs already open.
  * The returned {@link Tab} pays calls with vouchers and settles once per cycle.
+ *
+ * {@link OpenTabClient.fetch} pays one request: through the tab this client holds with that seller
+ * when there is one, otherwise with a one-off x402 `exact` CCD payment ({@link OpenTabClient.payExact}).
  */
 import {
   accountAddressFromBase58,
@@ -25,6 +28,7 @@ import {
 } from '@opentab/handshake';
 import type { AccountTxSigner } from '@opentab/keyd';
 import { ClientError } from './errors.js';
+import { ExactPayer, type ExactPurchase } from './exact.js';
 import type { ClientChain, FacilitatorPort } from './ports.js';
 import { SponsoredSender } from './sponsored.js';
 import { Tab, type TabSigner } from './tab.js';
@@ -59,6 +63,10 @@ export interface OpenTabClientOptions {
   readonly expirySeconds?: number;
   /** Largest paid response accepted. Default 8 MiB. */
   readonly maxResponseBytes?: number;
+  /** Most one x402 exact payment may cost, microCCD. Default 25 CCD. */
+  readonly maxExactAmount?: bigint;
+  /** A fresh x402 payment-identifier per exact payment. Default @x402/extensions `generatePaymentId()`. */
+  readonly paymentId?: () => string;
 }
 
 export interface OpenTabRequest {
@@ -90,6 +98,9 @@ export class OpenTabClient {
   readonly #fetch: typeof fetch;
   readonly #now: () => number;
   readonly #network: string;
+  /** The tab this client holds with each seller origin (opened or attached here; the latest wins). */
+  readonly #tabs = new Map<string, Tab>();
+  #exact: ExactPayer | undefined;
 
   constructor(opts: OpenTabClientOptions) {
     if (opts.genesis.length !== 32) throw new RangeError('genesis must be 32 bytes');
@@ -156,7 +167,9 @@ export class OpenTabClient {
     });
     const openTx = await this.#sender.submit(o.wallet, 'openTab', encodeOpenTabParams(handshake.openTab));
     const { tabId, view } = await this.#findTab(agreementHash(handshake.agreement));
-    return { tab: this.#tab(tabId, view, origin, req.maxPricePerCall), handshake, openTx };
+    const tab = this.#tab(tabId, view, origin, req.maxPricePerCall);
+    this.#tabs.set(origin, tab);
+    return { tab, handshake, openTx };
   }
 
   /**
@@ -167,9 +180,53 @@ export class OpenTabClient {
     const view = await this.#o.chain.tabOf(tabId);
     if (view === null) throw new ClientError('unknown_tab', `tab ${tabId} does not exist`);
     if (view.lineId !== this.#o.lineId) throw new ClientError('wrong_line', `tab ${tabId} belongs to line ${view.lineId}`);
-    const tab = this.#tab(tabId, view, new URL(opts.url).origin, opts.maxPricePerCall);
+    const origin = new URL(opts.url).origin;
+    const tab = this.#tab(tabId, view, origin, opts.maxPricePerCall);
     await tab.resync();
+    this.#tabs.set(origin, tab);
     return tab;
+  }
+
+  /** The tab this client opened or attached with the seller at `url`'s origin, if any. */
+  tabAt(url: string | URL): Tab | undefined {
+    return this.#tabs.get(new URL(url).origin);
+  }
+
+  /**
+   * Pays one request: with the tab this client holds with that seller when there is one (a voucher,
+   * no chain transaction), otherwise with a one-off x402 `exact` payment ({@link payExact}). Returns
+   * the seller's answer. Throws `no_exact_offer` when there is no tab and the seller's 402 offers no
+   * exact payment (open a tab), and `exact_not_allowed` when its exact accepts are not CCD within
+   * `maxExactAmount`.
+   */
+  async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+    const tab = this.tabAt(new Request(input, init).url);
+    if (tab !== undefined) return tab.fetch(input, init);
+    return (await this.payExact(input, init)).response;
+  }
+
+  /**
+   * Pays one request with x402 `exact`, whatever tabs are open: sends it unpaid, and on a 402 that
+   * offers exact on this network pays one CCD transfer from the buyer wallet to the seller's
+   * agentWallet (sponsored by the facilitator, a fresh payment-identifier on every payment) and
+   * sends it again. An answer that is not a 402 is returned unpaid (`payment: null`). Exact payments
+   * share the wallet's queue with its sponsored updates, so their nonces never race.
+   */
+  async payExact(input: string | URL | Request, init?: RequestInit): Promise<ExactPurchase> {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    const body = req.method === 'GET' || req.method === 'HEAD' ? null : new Uint8Array(await req.arrayBuffer());
+    const send = (headers: Headers): Promise<Response> =>
+      this.#fetch(url, { method: req.method, headers, redirect: 'manual', ...(body === null ? {} : { body }) });
+    this.#exact ??= new ExactPayer({
+      wallet: this.#o.wallet,
+      network: this.#network,
+      nextNonce: (address) => this.#o.chain.nextNonce(address),
+      ...(this.#o.maxExactAmount === undefined ? {} : { maxAmount: this.#o.maxExactAmount }),
+      ...(this.#o.paymentId === undefined ? {} : { paymentId: this.#o.paymentId }),
+    });
+    const wallet = this.#o.wallet.address;
+    return this.#exact.purchase({ url, method: req.method, headers: req.headers, body }, send, (task) => this.#sender.exclusive(wallet, task));
   }
 
   #tab(tabId: bigint, view: TabView, origin: string, maxPricePerCall: bigint): Tab {

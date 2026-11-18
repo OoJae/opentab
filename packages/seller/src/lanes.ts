@@ -14,11 +14,15 @@ export interface SignedReceipt {
   /** ReceiptV1 bytes (domain tag ‖ body). */
   readonly bytes: Uint8Array;
   readonly sig: Uint8Array;
+  /** The buyer-signed VoucherV1 it answers, when known (the buyer dates the call by its issued_at). */
+  readonly voucher?: Uint8Array;
+  readonly voucherSig?: Uint8Array;
 }
 
 /** Decodes a stored receipt (strictly; a corrupt record throws). */
 export function signedReceiptOf(record: ReceiptRecord): SignedReceipt {
-  return { receipt: decodeReceiptV1(record.bytes), bytes: record.bytes, sig: record.sig };
+  const base = { receipt: decodeReceiptV1(record.bytes), bytes: record.bytes, sig: record.sig };
+  return record.voucher === undefined || record.voucherSig === undefined ? base : { ...base, voucher: record.voucher, voucherSig: record.voucherSig };
 }
 
 export interface LaneHead {
@@ -48,7 +52,11 @@ export function totalOf(receipts: readonly SignedReceipt[]): bigint {
   return receipts.reduce((sum, r) => sum + r.receipt.chargedCumulative, 0n);
 }
 
-/** One lane of a corrective snapshot, as JSON: the lane's last receipt and the seller's signature. */
+/**
+ * One lane of a lane snapshot, as JSON: the lane's last receipt and the seller's signature, plus
+ * the voucher it answers and the buyer's signature over it (so the buyer can date the call by the
+ * voucher's issued_at; it checks `H(voucher) = receipt.voucher_hash` and its own signature).
+ */
 export interface LaneReceiptJSON {
   lane: number;
   seq: string;
@@ -56,8 +64,13 @@ export interface LaneReceiptJSON {
   receipt: string;
   /** hex(seller signature) */
   sig: string;
+  /** hex(VoucherV1), when known */
+  voucher?: string;
+  /** hex(buyer signature over the voucher), when known */
+  voucherSig?: string;
 }
 
 export function laneReceiptJSON(r: SignedReceipt): LaneReceiptJSON {
-  return { lane: r.receipt.lane, seq: r.receipt.seq.toString(), receipt: toHex(r.bytes), sig: toHex(r.sig) };
+  const base = { lane: r.receipt.lane, seq: r.receipt.seq.toString(), receipt: toHex(r.bytes), sig: toHex(r.sig) };
+  return r.voucher === undefined || r.voucherSig === undefined ? base : { ...base, voucher: toHex(r.voucher), voucherSig: toHex(r.voucherSig) };
 }

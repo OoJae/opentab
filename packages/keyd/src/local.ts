@@ -42,6 +42,8 @@ export interface LocalKeyringOptions {
   ciOwners?: readonly Uint8Array[];
   maxTabLimit?: bigint;
   maxPricePerCall?: bigint;
+  /** Fail closed unless `tabs` gives every tab's on-chain bound (production directories do). */
+  requireOnChainLimit?: boolean;
 }
 
 /** A {@link KeydCore} exposed as signer objects. */
@@ -82,6 +84,7 @@ export class LocalKeyring {
       ...(opts.ciOwners === undefined ? {} : { ciOwners: opts.ciOwners }),
       ...(opts.maxTabLimit === undefined ? {} : { maxTabLimit: opts.maxTabLimit }),
       ...(opts.maxPricePerCall === undefined ? {} : { maxPricePerCall: opts.maxPricePerCall }),
+      ...(opts.requireOnChainLimit === undefined ? {} : { requireOnChainLimit: opts.requireOnChainLimit }),
     };
     return new LocalKeyring(await KeydCore.open(coreOpts), tabs, audit);
   }

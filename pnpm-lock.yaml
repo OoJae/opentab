@@ -11,6 +11,9 @@ importers:
       '@concordium/web-sdk':
         specifier: 12.0.2
         version: 12.0.2(@protobuf-ts/runtime-rpc@2.11.1)(cbor2@1.12.0)
+      '@opentab/codec':
+        specifier: workspace:*
+        version: link:packages/codec
       '@scure/bip39':
         specifier: 1.6.0
         version: 1.6.0
@@ -87,9 +90,6 @@ importers:
       '@opentab/keyd':
         specifier: workspace:*
         version: link:../keyd
-      '@opentab/registry':
-        specifier: workspace:*
-        version: link:../registry
       '@x402/concordium':
         specifier: 2.31.0
         version: 2.31.0(@protobuf-ts/runtime-rpc@2.11.1)(cbor2@1.12.0)
@@ -99,16 +99,22 @@ importers:
       '@x402/extensions':
         specifier: 2.31.0
         version: 2.31.0(typescript@7.0.2)
-      '@x402/fetch':
-        specifier: 2.31.0
-        version: 2.31.0
-      jose:
-        specifier: 6.2.17
-        version: 6.2.17
       zod:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@electric-sql/pglite':
+        specifier: 0.5.16
+        version: 0.5.16
+      '@opentab/facilitator':
+        specifier: workspace:*
+        version: link:../../services/facilitator
+      '@opentab/seller':
+        specifier: workspace:*
+        version: link:../seller
+      '@opentab/tab-gate':
+        specifier: workspace:*
+        version: link:../../services/tab-gate
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
@@ -117,7 +123,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 5.1.1
-        version: 5.1.1(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15))
+        version: 5.1.1(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6))
 
   packages/codec:
     dependencies:
@@ -245,21 +251,12 @@ importers:
       '@opentab/keyd':
         specifier: workspace:*
         version: link:../keyd
-      '@opentab/registry':
-        specifier: workspace:*
-        version: link:../registry
       '@x402/core':
         specifier: 2.31.0
         version: 2.31.0
-      '@x402/hono':
-        specifier: 2.31.0
-        version: 2.31.0(hono@4.13.19)(typescript@7.0.2)
       hono:
         specifier: 4.13.19
         version: 4.13.19
-      jose:
-        specifier: 6.2.17
-        version: 6.2.17
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -272,7 +269,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 5.1.1
-        version: 5.1.1(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15))
+        version: 5.1.1(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6))
 
   packages/x402-batch-settlement-concordium:
     dependencies:
@@ -295,9 +292,27 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@opentab/keyd':
+        specifier: workspace:*
+        version: link:../keyd
+      '@opentab/tab-gate':
+        specifier: workspace:*
+        version: link:../../services/tab-gate
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
+      '@x402/concordium':
+        specifier: 2.31.0
+        version: 2.31.0(@protobuf-ts/runtime-rpc@2.11.1)(cbor2@1.12.0)
+      '@x402/fetch':
+        specifier: 2.31.0
+        version: 2.31.0
+      '@x402/hono':
+        specifier: 2.31.0
+        version: 2.31.0(hono@4.13.19)(typescript@7.0.2)
+      hono:
+        specifier: 4.13.19
+        version: 4.13.19
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -374,9 +389,6 @@ importers:
       '@x402/core':
         specifier: 2.31.0
         version: 2.31.0
-      '@x402/hono':
-        specifier: 2.31.0
-        version: 2.31.0(hono@4.13.19)(typescript@7.0.2)
       hono:
         specifier: 4.13.19
         version: 4.13.19
@@ -392,7 +404,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: 5.1.1
-        version: 5.1.1(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15))
+        version: 5.1.1(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6))
 
   services/verifier:
     dependencies:
@@ -2296,6 +2308,15 @@ snapshots:
     optionalDependencies:
       vite: 8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15)
 
+  '@vitest/mocker@5.1.1(vite@8.3.8(@types/node@26.6.6))':
+    dependencies:
+      '@jridgewell/trace-mapping': 0.3.31
+      '@vitest/spy': 5.1.1
+      estree-walker: 3.0.3
+      magic-string: 1.4.5
+    optionalDependencies:
+      vite: 8.3.8(@types/node@26.6.6)
+
   '@vitest/spy@5.1.1': {}
 
   '@x402/concordium@2.31.0(@protobuf-ts/runtime-rpc@2.11.1)(cbor2@1.12.0)':
@@ -3088,6 +3109,17 @@ snapshots:
       - utf-8-validate
       - zod
 
+  vite@8.3.8(@types/node@26.6.6):
+    dependencies:
+      lightningcss: 1.33.0
+      picomatch: 4.0.7
+      postcss: 8.5.33
+      rolldown: 1.2.19
+      tinyglobby: 0.2.17
+    optionalDependencies:
+      '@types/node': 26.6.6
+      fsevents: 2.3.3
+
   vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15):
     dependencies:
       lightningcss: 1.33.0
@@ -3116,6 +3148,27 @@ snapshots:
       tinyexec: 1.3.1
       tinyglobby: 0.2.17
       vite: 8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15)
+      why-is-node-running: 3.2.1
+    optionalDependencies:
+      '@types/node': 26.6.6
+    transitivePeerDependencies:
+      - msw
+
+  vitest@5.1.1(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)):
+    dependencies:
+      '@types/chai': 5.2.3
+      '@vitest/mocker': 5.1.1(vite@8.3.8(@types/node@26.6.6))
+      chai: 6.3.0
+      es-module-lexer: 2.3.2
+      expect-type: 1.4.0
+      magic-string: 1.4.5
+      obug: 3.0.0
+      picomatch: 4.0.7
+      std-env: 4.3.0
+      tinybench: 6.2.3
+      tinyexec: 1.3.1
+      tinyglobby: 0.2.17
+      vite: 8.3.8(@types/node@26.6.6)
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 26.6.6

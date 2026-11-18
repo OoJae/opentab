@@ -12,8 +12,10 @@ import {
   decodeReceiptV1,
   ed25519Verify,
   encodeCloseAckV1,
+  decodeVoucherV1,
   type ReceiptV1,
   responseHash,
+  sha256,
   type VoucherV1,
 } from '@opentab/codec';
 import { ClientError } from './errors.js';
@@ -89,6 +91,28 @@ export function verifySnapshotReceipt(scope: SnapshotScope, lane: number, receip
   if (r.chargedCumulative < r.charged) fail('charged_cumulative');
   if (!signedByAny(sig, receipt, scope.sellerKeys)) throw new ClientError('bad_receipt', "the receipt is not signed by the tab's seller key");
   return r;
+}
+
+/**
+ * The issued_at of the voucher a snapshot receipt answers, or null when the seller sent no voucher
+ * or one that is not the buyer's own: it must hash to the receipt's voucher_hash, sit at the same
+ * tab, lane and seq, and carry the buyer's signature.
+ */
+export function snapshotVoucherTime(r: ReceiptV1, voucher: Uint8Array | undefined, sig: Uint8Array | undefined, buyerKey: Uint8Array): bigint | null {
+  if (voucher === undefined || sig === undefined) return null;
+  let v: VoucherV1;
+  try {
+    v = decodeVoucherV1(voucher);
+  } catch {
+    return null;
+  }
+  const ok =
+    bytesEqual(sha256(voucher), r.voucherHash) &&
+    v.tabId === r.tabId &&
+    v.lane === r.lane &&
+    v.seq === r.seq &&
+    ed25519Verify(sig, voucher, buyerKey, STRICT);
+  return ok ? v.issuedAt : null;
 }
 
 /** Checks a CloseAckV1: exactly the ack the contract rebuilds from `close`, signed by the tab's seller key. */

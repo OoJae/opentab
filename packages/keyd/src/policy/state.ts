@@ -29,12 +29,53 @@ export interface ReceiptedHead {
 
 export type LaneHead = PendingHead | ReceiptedHead;
 
+/**
+ * The receipt that ends a lane's earlier cycle segment: the receipt of the last voucher keyd signed
+ * on the lane in a cycle before `before` (a cycle is taken from the voucher's issued_at). It is the
+ * lane's last receipt of every cycle from `cycle` up to `before - 1`, which is what a close naming
+ * such a cycle must state for the lane (spec §2.6). keyd learns it exactly from the first voucher
+ * of cycle `before`, which carries its cumulative and hash.
+ */
+export interface CycleTail {
+  /** Cycle of the voucher this receipt answers; null when keyd cannot date it (a resynced head). */
+  cycle: number | null;
+  /** Cycle of the voucher signed after it. */
+  before: number;
+  seq: bigint;
+  cumulative: bigint;
+  receiptHash: Uint8Array;
+}
+
+/**
+ * A voucher keyd signed at the lane's open position and then replaced: a seq-1 voucher signed
+ * again before the lane's first receipt, or a voucher rewound with resyncLane. The seller holds at
+ * most one voucher per position, so at most one of them (or the pending one) is ever receipted;
+ * keyd still accepts that receipt, within the replaced voucher's own max_price.
+ */
+export interface SupersededVoucher {
+  seq: bigint;
+  acked: bigint;
+  maxPrice: bigint;
+  commitment: Uint8Array;
+  /** Cycle of the voucher's issued_at, or null if unknown. */
+  cycle: number | null;
+}
+
+/** Most replaced vouchers remembered per lane position (the oldest are kept). */
+export const MAX_SUPERSEDED = 16;
+
 export interface LaneState {
   head: LaneHead;
   /** False after a restore until resyncLane verifies a seller receipt. */
   synced: boolean;
   /** The lane values the last signed close stated. */
   closed: { seq: bigint; cumulative: bigint } | null;
+  /** Cycle of the voucher the head belongs to (the last voucher signed); null when unknown. */
+  cycle: number | null;
+  /** The last receipt of the lane's previous cycle segment, or null. */
+  boundary: CycleTail | null;
+  /** Replaced vouchers at the lane's open position. */
+  superseded: readonly SupersededVoucher[];
 }
 
 export interface TabState {
@@ -66,6 +107,26 @@ export const FRESH_HEAD: ReceiptedHead = Object.freeze({
 /** Most the lane can be charged so far: the worst case for a pending voucher. */
 export function laneExposure(head: LaneHead): bigint {
   return head.kind === 'pending' ? head.acked + head.maxPrice : head.cumulative;
+}
+
+/** The largest max_price of the replaced vouchers at position `seq` (0 when there are none). */
+export function supersededMax(lane: Pick<LaneState, 'superseded'> | undefined, seq: bigint): bigint {
+  let max = 0n;
+  for (const s of lane?.superseded ?? []) if (s.seq === seq && s.maxPrice > max) max = s.maxPrice;
+  return max;
+}
+
+/**
+ * Most the lane can be charged so far, counting replaced vouchers at its open position (one of
+ * them may still be receipted instead of the pending voucher).
+ */
+export function laneWorstCase(lane: LaneState): bigint {
+  const h = lane.head;
+  if (h.kind === 'pending') {
+    const other = supersededMax(lane, h.seq);
+    return h.acked + (other > h.maxPrice ? other : h.maxPrice);
+  }
+  return h.cumulative + supersededMax(lane, h.seq + 1n);
 }
 
 /** State key of a (buyer key, bureau, tab). */
@@ -104,10 +165,30 @@ const headSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('receipted'), seq: dec, cumulative: dec, receiptHash: hex32 }),
 ]);
 
+const tailSchema = z.strictObject({
+  cycle: cycle.nullable(),
+  before: cycle,
+  seq: dec,
+  cumulative: dec,
+  receiptHash: hex32,
+});
+
+const supersededSchema = z.strictObject({
+  seq: dec,
+  acked: dec,
+  maxPrice: dec,
+  commitment: hex32,
+  cycle: cycle.nullable(),
+});
+
+/** `cycle`, `boundary` and `superseded` are absent from state files written before keyd tracked them. */
 const laneSchema = z.strictObject({
   head: headSchema,
   synced: z.boolean(),
   closed: z.strictObject({ seq: dec, cumulative: dec }).nullable(),
+  cycle: cycle.nullable().optional(),
+  boundary: tailSchema.nullable().optional(),
+  superseded: z.array(supersededSchema).max(MAX_SUPERSEDED).optional(),
 });
 
 const tabSchema = z.strictObject({
@@ -142,10 +223,23 @@ export function stateToJson(state: PolicyState): string {
   for (const [key, tab] of state.tabs) {
     const lanes: Record<string, unknown> = {};
     for (const [lane, ls] of tab.lanes) {
+      const b = ls.boundary;
       lanes[String(lane)] = {
         head: headToJson(ls.head),
         synced: ls.synced,
         closed: ls.closed === null ? null : { seq: ls.closed.seq.toString(), cumulative: ls.closed.cumulative.toString() },
+        cycle: ls.cycle,
+        boundary:
+          b === null
+            ? null
+            : { cycle: b.cycle, before: b.before, seq: b.seq.toString(), cumulative: b.cumulative.toString(), receiptHash: toHex(b.receiptHash) },
+        superseded: ls.superseded.map((x) => ({
+          seq: x.seq.toString(),
+          acked: x.acked.toString(),
+          maxPrice: x.maxPrice.toString(),
+          commitment: toHex(x.commitment),
+          cycle: x.cycle,
+        })),
       };
     }
     tabs[key] = {
@@ -176,7 +270,16 @@ export function stateFromJson(text: string): PolicyState {
   const tabs = new Map<string, TabState>();
   for (const [key, tab] of Object.entries(parsed.data.tabs)) {
     const lanes = new Map<number, LaneState>();
-    for (const [lane, ls] of Object.entries(tab.lanes)) lanes.set(Number(lane), ls);
+    for (const [lane, ls] of Object.entries(tab.lanes)) {
+      lanes.set(Number(lane), {
+        head: ls.head,
+        synced: ls.synced,
+        closed: ls.closed,
+        cycle: ls.cycle ?? null,
+        boundary: ls.boundary ?? null,
+        superseded: ls.superseded ?? [],
+      });
+    }
     tabs.set(key, { closedCycle: tab.closedCycle, spend: tab.spend, lanes });
   }
   return { generation: parsed.data.generation, counter: parsed.data.counter, restoredAt: parsed.data.restoredAt, tabs };

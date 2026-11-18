@@ -111,8 +111,21 @@ describe('BureauTabDirectory', () => {
     const node = new FakeNode();
     const dir = new BureauTabDirectory(node, { bureau: BUREAU, expectGenesis: GENESIS });
     const terms = await dir.tabTerms(7n);
-    expect(terms).toEqual({ tabId: 7n, maxLanes: 8, openedAt: 1_799_000_000_000n, cycleMs: 3_600_000n, sellerKeys: [SELLER_PUB, ROTATED] });
+    expect(terms).toEqual({
+      tabId: 7n,
+      maxLanes: 8,
+      openedAt: 1_799_000_000_000n,
+      cycleMs: 3_600_000n,
+      sellerKeys: [SELLER_PUB, ROTATED],
+      onChainLimit: 10_000_000n,
+    });
     expect(node.calls).toEqual(['getConsensusStatus', 'tab_bureau.tabOf|0700000000000000', 'tab_bureau.sellerOf|3700000000000000']);
+  });
+
+  it('reads the on-chain bound keyd clamps every voucher policy to: settled_total + limit', async () => {
+    const node = new FakeNode();
+    node.tab = tabView({ settledTotal: 4_000_000n, limit: 10_000_000n });
+    expect((await new BureauTabDirectory(node, { bureau: BUREAU }).tabTerms(7n))?.onChainLimit).toBe(14_000_000n);
   });
 
   it('drops the current key once the seller agent changed hands, and de-duplicates an unrotated key', async () => {

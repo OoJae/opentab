@@ -1,0 +1,198 @@
+/**
+ * The facilitator scheme inside @x402/core's `x402Facilitator`: `/supported`, the stateless voucher
+ * checks of `verify`, and redemption (`settle` of a `{ type: "redeem" }` payload through `/redeem`).
+ */
+import { ClientError, signSponsoredUpdate } from '@opentab/client';
+import {
+  type CloseVoucherV1,
+  CloseVoucherV1Codec,
+  encodeSettleTabParams,
+  encodeVoucherV1,
+  requestHash,
+  toHex,
+  type VoucherV1,
+  VoucherV1Codec,
+  zeroHash,
+} from '@opentab/codec';
+import { batchSettlementRequirement } from '@opentab/seller';
+import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { localFacilitatorClient, redeemRequirements, x402Redeemer } from '../src/index.js';
+import {
+  BUREAU,
+  BUYER_SEED,
+  BUYER_WALLET,
+  GENESIS,
+  makeWorld,
+  NETWORK,
+  PRICE,
+  SELLER_TOKEN,
+  SELLER_WALLET,
+  SPONSOR,
+  TAB_ID,
+  TERMS_URL,
+  type World,
+} from './world.js';
+
+let w: World;
+
+beforeEach(async () => {
+  w = await makeWorld();
+});
+
+afterEach(async () => {
+  await w.close();
+});
+
+const requirement = (over: Partial<PaymentRequirements> = {}): PaymentRequirements => ({
+  ...batchSettlementRequirement({ network: NETWORK, bureau: BUREAU, sellerToken: SELLER_TOKEN, payTo: SELLER_WALLET.address, termsUrl: TERMS_URL, maxPricePerCall: PRICE }),
+  ...over,
+});
+
+/** A TEST-ONLY voucher signed with the buyer seed. */
+function voucherPayload(over: Partial<VoucherV1> = {}, req: PaymentRequirements = requirement()): PaymentPayload {
+  const v: VoucherV1 = {
+    genesis: GENESIS,
+    bureau: BUREAU,
+    tabId: TAB_ID,
+    lane: 0,
+    seq: 1n,
+    ackedCumulative: 0n,
+    maxPrice: PRICE,
+    requestHash: requestHash('GET', '/v1/quote'),
+    prevReceiptHash: zeroHash(),
+    issuedAt: BigInt(w.clock.now()),
+    ...over,
+  };
+  return { x402Version: 2, accepted: req, payload: { tabId: v.tabId.toString(), lane: v.lane, voucher: toHex(encodeVoucherV1(v)), sig: toHex(VoucherV1Codec.sign(v, BUYER_SEED)) } };
+}
+
+describe('supported', () => {
+  it('advertises the binding, the bureau and the sponsor', () => {
+    expect(w.facilitator.getSupported()).toEqual({
+      kinds: [{ x402Version: 2, scheme: 'batch-settlement', network: NETWORK, extra: { binding: 'ccd-tab/v1', bureau: { index: '4242', subindex: '0' } } }],
+      extensions: [],
+      signers: { 'ccd:*': [SPONSOR.address] },
+    });
+  });
+});
+
+describe('verify (vouchers, no seller receipts)', () => {
+  it('accepts a voucher signed by the pinned session key, within limits', async () => {
+    const res = await w.facilitator.verify(voucherPayload(), requirement());
+    expect(res).toMatchObject({ isValid: true, payer: BUYER_WALLET.address, extra: { tabId: '9', lane: 0, seq: '1' } });
+  });
+
+  it('refuses what the bureau and the pinned key refute', async () => {
+    const cases: [PaymentPayload, PaymentRequirements, string][] = [];
+    const tampered = voucherPayload();
+    const p = tampered.payload as Record<string, string>;
+    const bytes = Buffer.from(p['voucher'] as string, 'hex');
+    bytes[92] = (bytes[92] as number) ^ 0xff;
+    cases.push([{ ...tampered, payload: { ...p, voucher: bytes.toString('hex') } }, requirement(), 'bad_signature']);
+    const other = requirement({ extra: { ...requirement().extra, sellerToken: '78' } });
+    cases.push([voucherPayload({}, other), other, 'wrong_seller']);
+    cases.push([voucherPayload({ maxPrice: PRICE - 1n }), requirement(), 'max_price_too_low']);
+    cases.push([voucherPayload({ lane: 9 }), requirement(), 'lane_out_of_range']);
+    cases.push([voucherPayload({ issuedAt: BigInt(w.clock.now() - 300_000) }), requirement(), 'voucher_stale']);
+    cases.push([voucherPayload({ tabId: 99n }), requirement(), 'unknown_tab']);
+    for (const [payload, req, reason] of cases) {
+      expect(await w.facilitator.verify(payload, req), reason).toMatchObject({ isValid: false, invalidReason: reason });
+    }
+  });
+
+  it('refuses a tab check_spend refuses', async () => {
+    w.bureau.tabs.set(TAB_ID, { ...w.bureau.tabs.get(TAB_ID)!, status: 'Defaulted' });
+    expect(await w.facilitator.verify(voucherPayload(), requirement())).toMatchObject({ isValid: false, invalidReason: 'tab_not_active' });
+  });
+
+  it('refuses another scheme or network', async () => {
+    const exact = requirement({ scheme: 'exact' });
+    // x402Facilitator routes by scheme and network: nothing else is registered here.
+    await expect(w.facilitator.verify({ ...voucherPayload(), accepted: exact }, exact)).rejects.toThrow(/No facilitator registered for scheme: exact/);
+    const scheme = w.facilitatorScheme;
+    expect(await scheme.verify(voucherPayload(), exact)).toMatchObject({ isValid: false, invalidReason: 'unsupported_scheme' });
+    const mainnet = requirement({ network: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb' });
+    expect(await scheme.verify({ ...voucherPayload(), accepted: mainnet }, mainnet)).toMatchObject({ isValid: false, invalidReason: 'wrong_network' });
+    expect(await scheme.verify({ ...voucherPayload(), accepted: exact }, requirement())).toMatchObject({ isValid: false, invalidReason: 'accepted_mismatch' });
+  });
+
+  it('never settles a voucher: value moves at redemption', async () => {
+    const res = await w.facilitator.settle(voucherPayload(), requirement());
+    expect(res).toMatchObject({ success: false, errorReason: 'invalid_payload_type', transaction: '' });
+    expect(w.redeem.calls).toHaveLength(0);
+  });
+});
+
+describe('redemption', () => {
+  /** A TEST-ONLY buyer close of lane 0 at `total`, as a sponsored settleTab from the buyer wallet. */
+  async function redemption(total: bigint, attach: bigint = total): Promise<string> {
+    const close: CloseVoucherV1 = {
+      genesis: GENESIS,
+      bureau: BUREAU,
+      tabId: TAB_ID,
+      cycle: 0,
+      lanes: [{ lane: 0, seq: 2n, chargedCumulative: total, lastReceiptHash: zeroHash() }],
+      total,
+      issuedAt: BigInt(w.clock.now()),
+    };
+    return signSponsoredUpdate({
+      sender: BUYER_WALLET.signer,
+      sponsor: SPONSOR.address,
+      bureau: BUREAU,
+      entrypoint: 'settleTab',
+      parameter: encodeSettleTabParams({ close, buyerSig: CloseVoucherV1Codec.sign(close, BUYER_SEED), ackSig: null }),
+      amount: attach,
+      executionEnergy: 3_600n,
+      nonce: 7n,
+      expiry: BigInt(Math.floor(w.clock.now() / 1000) + 300),
+    });
+  }
+
+  const redeemPayload = (transaction: string, req: PaymentRequirements): PaymentPayload => ({
+    x402Version: 2,
+    accepted: req,
+    payload: { type: 'redeem', tabId: TAB_ID.toString(), transaction },
+  });
+
+  it('verifies and forwards one sponsored settleTab; the CCD reaches the seller wallet in that transaction', async () => {
+    const tx = await redemption(2n * PRICE);
+    const req = redeemRequirements({ network: NETWORK, bureau: BUREAU, payTo: SELLER_WALLET.address, amount: 2n * PRICE });
+    expect(await w.facilitator.verify(redeemPayload(tx, req), req)).toMatchObject({ isValid: true, payer: BUYER_WALLET.address, extra: { amount: '2000' } });
+    const res = await w.facilitator.settle(redeemPayload(tx, req), req);
+    expect(res).toMatchObject({ success: true, network: NETWORK, payer: BUYER_WALLET.address, amount: '2000', extra: { tabId: '9' } });
+    expect(res.transaction).toMatch(/^[0-9a-f]{64}$/);
+    expect(w.redeem.calls).toEqual([{ tabId: TAB_ID, transaction: tx }]);
+    expect(w.bureau.received.get(SELLER_WALLET.address)).toBe(2n * PRICE);
+    expect(w.bureau.balance).toBe(0n);
+  });
+
+  it('refuses before /redeem what the contract would refuse', async () => {
+    const tx = await redemption(2n * PRICE);
+    const ok = redeemRequirements({ network: NETWORK, bureau: BUREAU, payTo: SELLER_WALLET.address, amount: 2n * PRICE });
+    const cases: [PaymentPayload, PaymentRequirements, string][] = [
+      [redeemPayload(tx, { ...ok, amount: '1999' }), { ...ok, amount: '1999' }, 'amount_mismatch'],
+      [redeemPayload(tx, { ...ok, payTo: BUYER_WALLET.address }), { ...ok, payTo: BUYER_WALLET.address }, 'payto_not_seller_wallet'],
+      [redeemPayload(await redemption(2n * PRICE, PRICE), { ...ok, amount: '1000' }), { ...ok, amount: '1000' }, 'amount_mismatch'],
+      [redeemPayload('00ff', ok), ok, 'invalid_transaction'],
+      [{ ...redeemPayload(tx, ok), payload: { type: 'redeem', tabId: '10', transaction: tx } }, ok, 'tab_id_mismatch'],
+    ];
+    for (const [payload, req, reason] of cases) {
+      expect(await w.facilitator.settle(payload, req), reason).toMatchObject({ success: false, errorReason: reason });
+    }
+    expect(w.redeem.calls).toHaveLength(0);
+  });
+
+  it('a redemption still waiting for finalization is settlement_pending with its transaction hash', async () => {
+    const tx = await redemption(2n * PRICE);
+    const req = redeemRequirements({ network: NETWORK, bureau: BUREAU, payTo: SELLER_WALLET.address, amount: 2n * PRICE });
+    w.redeem.failNext = new ClientError('finalization_timeout', 'not finalized yet', { status: 504, details: { txHash: 'a'.repeat(64) } });
+    expect(await w.facilitator.settle(redeemPayload(tx, req), req)).toMatchObject({ success: false, errorReason: 'settlement_pending', transaction: 'a'.repeat(64) });
+    // @opentab/client's SponsoredSender resends on finalization_timeout; x402Redeemer maps it back.
+    const redeemer = x402Redeemer({ facilitator: localFacilitatorClient(w.facilitator), network: NETWORK, bureau: BUREAU, chain: w.bureau.clientChain() });
+    w.redeem.failNext = new ClientError('finalization_timeout', 'not finalized yet', { status: 504, details: { txHash: 'a'.repeat(64) } });
+    await expect(redeemer.redeem(TAB_ID, tx)).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'finalization_timeout');
+    expect(await redeemer.redeem(TAB_ID, tx)).toMatchObject({ amount: 2n * PRICE });
+    expect(w.bureau.received.get(SELLER_WALLET.address)).toBe(2n * PRICE);
+  });
+});

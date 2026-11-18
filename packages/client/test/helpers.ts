@@ -28,7 +28,7 @@ import {
   toHex,
   utf8,
 } from '@opentab/codec';
-import { createLocalSigners, KeyFileAccountSigner, type LocalSigners, parseWalletExport } from '@opentab/keyd';
+import { createLocalSigners, KeyFileAccountSigner, type LocalSigners, parseTabAuthHeader, parseWalletExport, TAB_AUTH_HEADER } from '@opentab/keyd';
 import type { ClientChain, FacilitatorInfo, FacilitatorPort, RedeemResult, SubmitResult } from '../src/index.js';
 import { ClientError } from '../src/index.js';
 
@@ -207,14 +207,40 @@ export type Misbehaviour =
   | 'bad_ack'
   | 'close_down'
   /** The call is served and receipted, but this answer is `409 voucher_in_flight`; a resend of the same voucher replays it. */
-  | 'in_flight';
+  | 'in_flight'
+  /** The voucher is refused before it reaches the books: `503 chain_unavailable`. */
+  | 'refuse_503'
+  /** The call is served and receipted, but the answer is lost behind a `503` from in front of the seller. */
+  | 'served_then_503'
+  /** The voucher is claimed and never answered: `409 voucher_in_flight` until a different voucher closes it as stale. */
+  | 'stale';
 
 /**
  * A seller that keeps lane heads from its own receipts and answers like tab-gate. `next` sets how
  * it misbehaves on the next request only.
  */
+interface Served {
+  receipt: ReceiptV1;
+  bytes: Uint8Array;
+  sig: Uint8Array;
+  /** The voucher it answers and the buyer's signature. */
+  voucher?: Uint8Array;
+  voucherSig?: Uint8Array;
+}
+
 export class FakeSeller {
-  readonly heads = new Map<number, { receipt: ReceiptV1; bytes: Uint8Array; sig: Uint8Array }>();
+  readonly heads = new Map<number, Served>();
+  /** Every receipt per lane, in seq order (for close matching by voucher time). */
+  readonly history = new Map<number, Served[]>();
+  /** Calls claimed and never answered, per lane. */
+  readonly stale = new Map<number, { voucherBytes: Uint8Array; voucherSig: Uint8Array; seq: bigint; acked: bigint }>();
+  /** The tab's cycle clock (default: tabView()). */
+  openedAt = tabView().openedAt;
+  cycleMs = tabView().cycleMs;
+  /** Close requests seen. */
+  closes = 0;
+  /** Authenticated GET /tab/:id answered. */
+  statusReads = 0;
   /** Answers kept by commitment id: a resent voucher gets its stored answer again (the seller's replay). */
   readonly #replays = new Map<string, { body: Uint8Array; paymentResponse: string }>();
   next: Misbehaviour = 'none';
@@ -233,14 +259,43 @@ export class FakeSeller {
     const mode = this.next;
     this.next = 'none';
     if (url.pathname === `/tab/${TAB_ID}/close`) return this.#close(req, mode);
-    if (url.pathname === `/tab/${TAB_ID}`) return json(200, { lanes: this.#snapshot() });
+    if (url.pathname === `/tab/${TAB_ID}`) {
+      // Only the tab's buyer may read it: a fresh TabStatusRequestV1 signed by the line key.
+      const auth = parseTabAuthHeader(req.headers.get(TAB_AUTH_HEADER));
+      const fresh = auth !== null && auth.request.tabId === TAB_ID && Math.abs(Number(auth.request.issuedAt) - this.#clock.now()) <= 60_000;
+      if (auth === null || !fresh || !ed25519Verify(auth.sig, auth.bytes, BUYER_PUB)) return json(401, { error: 'unauthorized' });
+      this.statusReads++;
+      return json(200, { lanes: this.#snapshot() });
+    }
     return this.#call(req, url, mode);
   };
 
-  #snapshot() {
-    return [...this.heads.values()]
+  #snapshot(heads: Iterable<Served> = this.heads.values()) {
+    return [...heads]
       .sort((a, b) => a.receipt.lane - b.receipt.lane)
-      .map((h) => ({ lane: h.receipt.lane, seq: h.receipt.seq.toString(), receipt: toHex(h.bytes), sig: toHex(h.sig) }));
+      .map((h) => ({
+        lane: h.receipt.lane,
+        seq: h.receipt.seq.toString(),
+        receipt: toHex(h.bytes),
+        sig: toHex(h.sig),
+        ...(h.voucher === undefined || h.voucherSig === undefined ? {} : { voucher: toHex(h.voucher), voucherSig: toHex(h.voucherSig) }),
+      }));
+  }
+
+  #record(served: Served): void {
+    this.heads.set(served.receipt.lane, served);
+    this.history.set(served.receipt.lane, [...(this.history.get(served.receipt.lane) ?? []), served]);
+  }
+
+  /** The last receipt per lane whose voucher was issued before the end of `cycle` (spec §4, by voucher time). */
+  tails(cycle: number): Served[] {
+    const end = this.openedAt + BigInt(cycle + 1) * this.cycleMs;
+    const out: Served[] = [];
+    for (const list of this.history.values()) {
+      const tail = list.filter((h) => h.voucher !== undefined && decodeVoucherV1(h.voucher).issuedAt < end).at(-1);
+      if (tail !== undefined) out.push(tail);
+    }
+    return out;
   }
 
   async #call(req: Request, url: URL, mode: Misbehaviour): Promise<Response> {
@@ -258,6 +313,28 @@ export class FakeSeller {
       });
     }
     if (mode === 'refuse_403') return json(403, { error: 'past_due' });
+    if (mode === 'refuse_503') return json(503, { error: 'chain_unavailable', message: 'the bureau could not be read' });
+    const voucherSig = Buffer.from(payload.sig, 'hex');
+    const pending = this.stale.get(v.lane);
+    if (pending !== undefined) {
+      if (toHex(pending.voucherBytes) === toHex(voucherBytes)) return json(409, { error: 'voucher_in_flight', message: 'still serving' });
+      // Another voucher on the lane: the stale call is closed with a zero-charge receipt (seller #abandon).
+      this.stale.delete(v.lane);
+      const pv = decodeVoucherV1(pending.voucherBytes);
+      const zero: ReceiptV1 = {
+        genesis: pv.genesis,
+        bureau: pv.bureau,
+        tabId: pv.tabId,
+        lane: pv.lane,
+        seq: pv.seq,
+        voucherHash: sha256(pending.voucherBytes),
+        responseHash: responseHash(new Uint8Array()),
+        charged: 0n,
+        chargedCumulative: pv.ackedCumulative,
+        issuedAt: BigInt(this.#clock.now()),
+      };
+      this.#record({ receipt: zero, bytes: encodeReceiptV1(zero), sig: ReceiptV1Codec.sign(zero, this.#seed), voucher: pending.voucherBytes, voucherSig: pending.voucherSig });
+    }
     if (mode === 'lose_state') {
       // The seller's snapshot is behind what the buyer thinks: it lost the lane's last receipt.
       const head = this.heads.get(v.lane);
@@ -267,6 +344,10 @@ export class FakeSeller {
     const expected = head === undefined ? { seq: 1n, acked: 0n } : { seq: head.receipt.seq + 1n, acked: head.receipt.chargedCumulative };
     if (v.seq !== expected.seq || v.ackedCumulative !== expected.acked) {
       return json(402, { error: 'lane_out_of_sync', lanes: this.#snapshot() });
+    }
+    if (mode === 'stale') {
+      this.stale.set(v.lane, { voucherBytes, voucherSig, seq: v.seq, acked: v.ackedCumulative });
+      return json(409, { error: 'voucher_in_flight', message: 'still serving' });
     }
     this.calls++;
     const body = utf8(JSON.stringify({ path: url.pathname + url.search, n: this.calls }));
@@ -285,8 +366,11 @@ export class FakeSeller {
     };
     const bytes = encodeReceiptV1(receipt);
     const sig = ReceiptV1Codec.sign(receipt, mode === 'bad_receipt_sig' ? OTHER_SEED : this.#seed);
-    if (mode === 'none' || mode === 'drop_response' || mode === 'in_flight') this.heads.set(v.lane, { receipt, bytes, sig });
+    if (mode === 'none' || mode === 'drop_response' || mode === 'in_flight' || mode === 'served_then_503') {
+      this.#record({ receipt, bytes, sig, voucher: voucherBytes, voucherSig });
+    }
     if (mode === 'drop_response') throw new TypeError('fetch failed: the answer was lost');
+    if (mode === 'served_then_503') return json(503, { error: 'service_unavailable', message: 'upstream proxy error' });
     const response = { commitmentId: toHex(sha256(voucherBytes)), charged: charged.toString(), receipt: toHex(bytes), sig: toHex(sig) };
     if (mode === 'in_flight') {
       this.#replays.set(response.commitmentId, { body, paymentResponse: Buffer.from(JSON.stringify(response)).toString('base64') });
@@ -305,10 +389,21 @@ export class FakeSeller {
   }
 
   async #close(req: Request, mode: Misbehaviour): Promise<Response> {
+    this.closes++;
     if (mode === 'close_down') throw new TypeError('fetch failed');
     if (mode === 'close_mismatch') return json(409, { error: 'close_mismatch', cycle: 0, lanes: this.#snapshot(), mismatches: [] });
     const body = (await req.json()) as { close: string; sig: string };
     const close = decodeCloseVoucherV1(Buffer.from(body.close, 'hex'));
+    // Ack only a close stating exactly the last receipt of each lane of the named cycle (by voucher time).
+    const tails = this.tails(close.cycle);
+    const stated = new Map(close.lanes.map((l) => [l.lane, l]));
+    const matches =
+      tails.length === stated.size &&
+      tails.every((t) => {
+        const l = stated.get(t.receipt.lane);
+        return l !== undefined && l.seq === t.receipt.seq && toHex(l.lastReceiptHash) === toHex(sha256(t.bytes));
+      });
+    if (!matches) return json(409, { error: 'close_mismatch', cycle: close.cycle, lanes: this.#snapshot(tails), mismatches: [] });
     const ack = closeAckFor(close);
     const sig = CloseAckV1Codec.sign(mode === 'bad_ack' ? { ...ack, cycle: ack.cycle + 1 } : ack, this.#seed);
     return json(200, { ack: toHex(encodeCloseAckV1(ack)), sig: toHex(sig) });

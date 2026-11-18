@@ -408,6 +408,41 @@ describe('seller keys for resync', () => {
     expect(fresh).toBe(1);
   });
 
+  it('re-reads a cached on-chain bound before refusing over it (settled_total grows with each settlement)', async () => {
+    const clock = new Clock();
+    let settled = 0n;
+    const reads: boolean[] = [];
+    let cached: ReturnType<typeof tabTerms> | null = null;
+    const chain: TabDirectory = {
+      tabTerms: async (id, opts) => {
+        reads.push(opts?.fresh === true);
+        if (opts?.fresh === true || cached === null) cached = tabTerms(id, { onChainLimit: settled + 300n });
+        return cached;
+      },
+    };
+    const k = await keyring(clock, { tabs: chain });
+    const lane = new Lane(TAB, 0);
+    const v1 = lane.next(300n, BigInt(T0));
+    await k.buyer('buyer').signVoucher(v1, { tabLimit: 10n ** 9n });
+    lane.receive(v1, 300n);
+    // Over the cached bound: refused after one fresh read that still says 300.
+    await expectCode(k.buyer('buyer').signVoucher(lane.next(1n, BigInt(T0)), { tabLimit: 10n ** 9n }), 'over_tab_limit');
+    expect(reads.at(-1)).toBe(true);
+    // The buyer settles 300: the fresh read raises the bound and the voucher is signed.
+    settled = 300n;
+    await k.buyer('buyer').signVoucher(lane.next(300n, BigInt(T0)), { tabLimit: 10n ** 9n });
+    expect(reads.at(-1)).toBe(true);
+  });
+
+  it('fails closed in production mode when the directory gives no on-chain bound', async () => {
+    const clock = new Clock();
+    const s = new StaticTabDirectory();
+    s.set(tabTerms(TAB));
+    const k = await LocalKeyring.open({ keys: [{ name: 'buyer', role: 'buyer', seed: BUYER_SEED }], bureau: BUREAU, now: clock.fn, tabs: s, requireOnChainLimit: true });
+    await expectCode(k.buyer('buyer').signVoucher(new Lane(TAB, 0).next(100n, BigInt(T0)), POLICY), 'unavailable');
+    await k.close();
+  });
+
   it('fails closed when the tab is unknown, the directory is down, or returns malformed terms', async () => {
     const clock = new Clock();
     const v = new Lane(99n, 0).next(100n, BigInt(T0));

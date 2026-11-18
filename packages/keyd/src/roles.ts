@@ -24,6 +24,7 @@ export const SIGNING_METHODS = [
   'signCloseAck',
   'signReport',
   'signAttestation',
+  'signStatusRequest',
   'resyncLane',
 ] as const;
 export type SigningMethod = (typeof SIGNING_METHODS)[number];
@@ -38,6 +39,7 @@ const ROLE_METHODS: Readonly<Record<SigningMethod, readonly KeyRole[]>> = {
   signCloseAck: ['seller'],
   signReport: ['seller'],
   signAttestation: ['attestor', 'ci-attestor'],
+  signStatusRequest: ['buyer'],
   resyncLane: ['buyer'],
 };
 

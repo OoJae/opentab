@@ -244,4 +244,31 @@ describe('HttpRelayClient', () => {
     ).rejects.toBeInstanceOf(RelayError);
     expect(() => new HttpRelayClient({ baseUrl: 'file:///etc' })).toThrow();
   });
+
+  it('surfaces the bureau error name and reject code of a refused dry run or a rejected transaction', async () => {
+    const dryRun = { error: 'dry_run_failed', message: 'dry run rejected: TooEarly', rejectCode: -7326, reason: 'RejectedReceive', bureauError: 'TooEarly' };
+    await expect(relayWith(() => Response.json(dryRun, { status: 422 })).client.relay('reportDefault', new Uint8Array())).rejects.toMatchObject({
+      name: 'RelayError',
+      status: 422,
+      code: 'dry_run_failed',
+      bureauError: 'TooEarly',
+      rejectCode: -7326,
+    });
+    const rejected = { error: 'transaction_rejected', message: 'rejected: NoDebt', txHash: 'ab'.repeat(32), blockHash: 'cd'.repeat(32), rejectCode: -7327, bureauError: 'NoDebt' };
+    await expect(relayWith(() => Response.json(rejected, { status: 422 })).client.relay('reportDefault', new Uint8Array())).rejects.toMatchObject({
+      code: 'transaction_rejected',
+      bureauError: 'NoDebt',
+      rejectCode: -7327,
+    });
+    // Absent, null or malformed fields are not trusted.
+    for (const extra of [{}, { bureauError: null, rejectCode: null }, { bureauError: 'No Debt!', rejectCode: 1.5 }, { bureauError: 'x'.repeat(41), rejectCode: '-7327' }]) {
+      await expect(
+        relayWith(() => Response.json({ error: 'dry_run_failed', message: 'm', ...extra }, { status: 422 })).client.relay('reportDefault', new Uint8Array()),
+      ).rejects.toMatchObject({ code: 'dry_run_failed', bureauError: null, rejectCode: null });
+    }
+    await expect(relayWith(() => new Response('oops', { status: 500 })).client.relay('reportDefault', new Uint8Array())).rejects.toMatchObject({
+      bureauError: null,
+      rejectCode: null,
+    });
+  });
 });

@@ -7,7 +7,9 @@ The buyer SDK of ccd-tab/v1. A buyer agent uses it to:
   by its own wallet through the facilitator (`openTab`);
 - pay calls with `VoucherV1` on up to 16 lanes, with zero chain transactions per call (`tab.fetch`);
 - settle once per cycle: `CloseVoucherV1`, the seller's `CloseAckV1`, and a sponsored `settleTab`
-  that attaches exactly the amount due (`tab.settle`).
+  that attaches exactly the amount due (`tab.settle`);
+- pay one-off calls with x402 `exact` (one sponsored CCD transfer) when it holds no tab with the
+  seller (`client.fetch`, `client.payExact`).
 
 Every signature comes from keyd (`@opentab/keyd`): the buyer session key for vouchers, closes, the
 hello and the agreement, and the wallet's `AccountTxSigner` for transactions.
@@ -35,8 +37,10 @@ const { tab } = await client.openTab({ url: 'https://api.seller.example', seller
   payTo: offer.payTo, limit: 50_000_000n, cycleMs: 86_400_000n, maxLanes: 16, maxPricePerCall: offer.maxPricePerCall });
 
 const res = await tab.fetch('https://api.seller.example/v1/quote?i=1');   // pays with a voucher
-const settled = await tab.settle();                                        // null when nothing is due
+const settled = await tab.settle();                                        // the previous cycle; null when nothing is due
+await tab.settle({ through: 'current' });                                  // everything, before closing the tab
 tab.status();                                                              // receipted, settled, outstanding, lanes
+await tab.resync();                                                        // GET /tab/:id, signed by the line key
 const resumed = await client.attach(tabId, { url, maxPricePerCall });      // after a restart
 ```
 
@@ -51,17 +55,89 @@ const resumed = await client.attach(tabId, { url, maxPricePerCall });      // af
   receipt it, so the same voucher is resent (`inFlightRetries`, default 5, from `inFlightDelayMs`
   250 ms, doubling) until the seller replays its receipt; keyd is never rewound past it, and a lane
   still in flight after the retries is blocked until `tab.resync()` picks up the receipt. Any other
-  refusal (403 `past_due`, `owner_defaulted`, ...) is returned
-  to the caller after keyd's lane is rewound to the last verified receipt. A lane that cannot be
-  rewound (refused before its first receipt, or answered with an unusable receipt) is blocked until
-  `tab.resync()` reads the seller's snapshot; with no usable lane left calls fail `no_usable_lane`.
-- **`Tab.settle`** waits for calls in flight and holds new ones, states every lane ahead of its
-  on-chain record, names the cycle of its latest receipt (the previous cycle when every receipt is
-  from it, so calls go on in the current one), verifies the ack against the contract's rebuilt
-  `closeAckFor(close)`, and redeems through `SponsoredSender` (one worker per payer; rebuild on
-  `nonce_mismatch`, resend the same transaction on `finalization_timeout`). A seller that gives no
-  ack does not block the payment (`acked: false`).
+  refusal (403 `past_due`, `owner_defaulted`, 503 `chain_unavailable`, ...) is returned to the
+  caller after keyd's lane is rewound to the last verified receipt.
+- **A lane refused before its first receipt is never stuck.** There is no receipt to rewind to, so
+  the next call simply signs seq 1 again (`acked_cumulative` 0); keyd allows that while the lane's
+  seq-1 voucher has no receipt. If the seller had served the first voucher after all, the re-signed
+  one meets a corrective with that receipt, keyd accepts it (it remembers the voucher it replaced)
+  and the call goes on at seq 2. Nothing is charged twice: the seller holds one voucher per lane
+  position and charges each commitment once, and a seq-1 voucher proves no debt. The same holds
+  for a stale call the seller closes with a zero-charge receipt after the buyer re-signed its
+  position. Only a lane answered with an unusable receipt is blocked until `tab.resync()`; with no
+  usable lane left calls fail `no_usable_lane`. Each voucher on a lane gets a later `issued_at`
+  than the one before, so no two vouchers are ever alike.
+- **`Tab.settle(opts?)`** settles one cycle at a time and verifies the ack against the contract's
+  rebuilt `closeAckFor(close)`, then redeems through `SponsoredSender` (one worker per payer;
+  rebuild on `nonce_mismatch`, resend the same transaction on `finalization_timeout`). A seller that
+  gives no ack does not block the payment (`acked: false`). `through`:
+  - `previous` (the default from cycle 1 on): the finished cycles. The close names the previous
+    cycle and states every lane at its last receipt *of that cycle*; calls go on meanwhile (it only
+    waits for calls that started before the current cycle) and afterwards.
+  - `current`: everything receipted, naming the current cycle (a final settlement before closing
+    the tab). It holds new calls while it runs, and keyd then refuses vouchers until the next cycle.
+  - `auto` (default): `previous`, except in cycle 0, which has no finished cycle: there it is
+    `current` (every cycle-0 settlement is OnTime). An agent that calls without pause from the start
+    should pass `previous`.
+  A close mismatch (`409`) resyncs only lanes on which the seller is ahead, then closes once more.
+- **`Tab.resync`** reads `GET /tab/:id` with `CCD-TAB-AUTH`: a TabStatusRequestV1 for this tab,
+  signed by keyd's `signStatusRequest` with the line key (tab-gate answers anyone else `401`). Lane
+  snapshot entries carry the voucher each receipt answers; the client checks its hash and its own
+  signature on it and dates the call by its `issued_at`.
 - Errors are `ClientError { code, status, details }`; keyd refusals arrive as keyd's `KeydError`.
+
+### Cycles: calling continuously and settling on time
+
+A call belongs to the cycle of its voucher's `issued_at`. That is the instant `reportDefault`
+judges evidence by (spec §3.7: vouchers issued up to the end of the reported cycle), it is signed by
+the buyer, and keyd, the client and the seller all use it, so they agree on every cycle boundary.
+
+The fix to "the close names the cycle of the latest receipt and keyd then refuses every voucher until
+the next cycle": inside the grace period after cycle `c` ends, `settle()` names cycle `c` (the
+previous one) and states each lane at the last receipt of a voucher issued before `end(c)`. That is
+exactly what `settleTab` accepts (spec §2.6, §3.7: the current cycle or the one before it, each
+lane at least its recorded `seq` and cumulative, `total` the sum of stated or recorded values) and
+exactly what the seller acks (tab-gate acks a close of `c` only when it states its receipts of
+`c`). keyd's rule that vouchers of a closed cycle are refused then only bites cycle `c`, which is
+over, so calls in cycle `c + 1` go on before, during and after the settlement. The settlement lands
+inside `grace_ms` of the cycle start, which is what the contract records as OnTime, and the
+cumulative it settles covers every voucher of cycle `c`, so the seller can never prove a default for
+it.
+
+## One-off purchases (x402 `exact`)
+
+```ts
+const res = await client.fetch('https://api.seller.example/v1/quote?i=1');  // the tab with that seller, else exact
+const { response, payment } = await client.payExact(url);                  // exact, even with a tab open
+payment?.paymentId;      // the payment-identifier the payment named
+payment?.settlement;     // the seller's PAYMENT-RESPONSE (the facilitator's SettleResponse)
+client.tabAt(url);       // the tab opened or attached with that origin, if any
+```
+
+- **`client.fetch`** uses the tab this client opened (`openTab`) or attached (`attach`) with the
+  request's origin. With no tab there it pays with `exact`; that is also the only way to pay a
+  seller whose 402 offers only `exact`. A seller whose 402 offers no `exact` accept on this network
+  answers `no_exact_offer` (status 402): open a tab instead.
+- **`client.payExact`** sends the request unpaid; on a 402 it pays one `exact` accept and sends the
+  request again with `PAYMENT-SIGNATURE`. A non-402 answer is returned with `payment: null`. The
+  seller's answer to the paid request is returned as is (a refusal included); `payment.settlement`
+  is its decoded `PAYMENT-RESPONSE`.
+- The payment is built by `@x402/core`'s `x402Client` with `@x402/concordium` 2.31.0's
+  `ExactConcordiumScheme` (`ExactPayer` in `src/exact.ts`):
+  - **CCD only.** `spendControls.allowedAssets` is `[CCD]` capped at `maxExactAmount` per payment
+    (default 25 CCD), and a policy drops every other asset, because x402's default Concordium
+    asset (USDR, a PLT) would otherwise pass. Anything else fails `exact_not_allowed` before
+    anything is signed or sent.
+  - **payment-identifier.** Every payment names a fresh `@x402/extensions` payment id
+    (`extensions["payment-identifier"].info.id`; `paymentId` overrides the generator). The
+    facilitator requires it and is idempotent on it.
+  - **Signing.** The scheme builds the sponsored transfer (sponsor = the accept's
+    `extra.feePayer`); the client checks it is exactly the CCD transfer of the accept's amount to
+    its `payTo`, sponsored by `feePayer`, and the buyer wallet's `AccountTxSigner` signs it as
+    sender (so ccd-signer sees the whole transaction). The facilitator's sponsor pays the fee.
+  - **Nonces.** The scheme reads the wallet nonce through the client's `ClientChain` instead of
+    opening its own gRPC connection, and each exact payment runs in the wallet's `SponsoredSender`
+    queue, after its earlier `openTab`/`settleTab` and before later ones, so nonces never race.
 
 ## Ports
 
@@ -80,12 +156,16 @@ pnpm --dir packages/client typecheck
 ## Mocked vs live
 
 The unit tests use real keyd in-process signers, a scriptable fake seller, a fake chain and a fake
-facilitator. `e2e/local` runs the client against the real tab-gate, facilitator and keyd daemon
-over HTTP and a Unix socket. Nothing here talks to a chain.
+facilitator. `test/exact.test.ts` runs `exact` purchases against the real `services/tab-gate` (full
+mode, with an exact offer) and the real `services/facilitator` over a PGlite ledger and an in-memory
+chain port that verifies every sender and sponsor signature and nonce. `e2e/local` runs the client
+against the real tab-gate, facilitator and keyd daemon over HTTP and a Unix socket. Nothing here
+talks to a chain.
 
 ## Needs funded testnet accounts
 
 - `openTab` and `settleTab` through the live facilitator: a funded buyer wallet W (its own nonce,
   sponsored), a registered seller, an open line and bound session keys.
 - `GrpcClientChain.dryRun` against the deployed bureau with W as invoker.
-- x402 `exact` (`ExactConcordiumScheme`) one-off payments are not implemented in this package yet.
+- An x402 `exact` CCD payment through the live facilitator: a funded buyer wallet W (single key; the
+  scheme builds one sender signature) and a seller whose agentWallet is the 402's `payTo`.

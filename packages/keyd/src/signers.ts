@@ -18,7 +18,8 @@ import {
 import type { KeydStatus } from './core.js';
 import type { KeyInfo } from './keys/key.js';
 import type { LaneSyncResult } from './policy/engine.js';
-import type { AttestorSigner, BuyerSigner, SellerSigner, VoucherPolicy } from './signer.js';
+import type { AttestorSigner, BuyerSigner, SellerSigner, StatusRequestSigner, VoucherPolicy } from './signer.js';
+import type { TabStatusRequestV1 } from './statusRequest.js';
 
 /** keyd's typed API addressed by key name. */
 export interface KeydBackend {
@@ -33,6 +34,7 @@ export interface KeydBackend {
   signCloseAck(name: string, ack: CloseAckV1): Promise<Uint8Array>;
   signReport(name: string, report: ReportV1): Promise<Uint8Array>;
   signAttestation(name: string, attestation: ConsentAttestationV1): Promise<Uint8Array>;
+  signStatusRequest(name: string, request: TabStatusRequestV1): Promise<Uint8Array>;
   resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
 }
 
@@ -44,8 +46,8 @@ export interface LaneResyncer {
   resyncLane(receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
 }
 
-/** A buyer signer that can also resync lanes. */
-export type KeydBuyerSigner = BuyerSigner & LaneResyncer;
+/** A buyer signer that can also resync lanes and prove the line key to a seller's status route. */
+export type KeydBuyerSigner = BuyerSigner & LaneResyncer & StatusRequestSigner;
 
 export function keyIdFromInfo(info: KeyInfo): ExternalKeyId {
   return { namespace: info.keyId.namespace, keyType: info.keyId.keyType, publicKey: fromHex(info.keyId.publicKey, 32) };
@@ -73,6 +75,7 @@ export function bindBuyer(backend: KeydBackend, name: string): KeydBuyerSigner {
     signAgreement: (agreement) => backend.signAgreement(name, agreement),
     signVoucher: (voucher, policy) => backend.signVoucher(name, voucher, policy),
     signClose: (close) => backend.signClose(name, close),
+    signStatusRequest: (request) => backend.signStatusRequest(name, request),
     resyncLane: (receipt, signature) => backend.resyncLane(name, receipt, signature),
   };
 }

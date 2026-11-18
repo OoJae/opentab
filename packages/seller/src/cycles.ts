@@ -4,7 +4,8 @@
  *
  * - PastDue (spec §4): a finished cycle `c` whose receipted charges `settled_total` does not cover,
  *   once its grace period has passed (`now > end(c) + grace_ms`, the same instant from which the
- *   contract records a settlement as Late).
+ *   contract records a settlement as Late). A call's charge falls in the cycle of its voucher's
+ *   issued_at, like reportDefault evidence.
  * - Report window (spec §3.7 reportDefault): open for cycle `c` from
  *   `end(c) + grace_ms + settle_window_ms` (inclusive, `now >= opens_at`).
  */

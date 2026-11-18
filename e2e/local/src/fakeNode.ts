@@ -86,6 +86,8 @@ export class FakeNode implements ChainPort {
   readonly sent: SentTransaction[] = [];
   /** Execution energy every bureau call uses. */
   readonly usedEnergy = 3_000n;
+  /** While set, the sellers' bureau reads fail (the node is unreachable from the tab-gates). */
+  sellerReadsDown = false;
 
   constructor(bureau: FakeBureau, now: () => number) {
     this.bureau = bureau;
@@ -272,13 +274,16 @@ export class FakeNode implements ChainPort {
     };
   }
 
-  /** The seller's tab_bureau views. */
+  /** The seller's tab_bureau views; they throw while {@link FakeNode.sellerReadsDown} is set. */
   sellerBureau(): BureauPort {
+    const up = (): void => {
+      if (this.sellerReadsDown) throw new Error('the node is unreachable');
+    };
     return {
-      tabOf: async (tabId) => this.bureau.tabOf(tabId),
-      lineOf: async (lineId) => this.bureau.lineOf(lineId),
-      sellerOf: async (tokenId) => this.bureau.sellerOf(tokenId),
-      checkSpend: async (tabId, amountAfter): Promise<SpendDecision> => this.bureau.checkSpend(tabId, amountAfter, this.#blockTime()),
+      tabOf: async (tabId) => (up(), this.bureau.tabOf(tabId)),
+      lineOf: async (lineId) => (up(), this.bureau.lineOf(lineId)),
+      sellerOf: async (tokenId) => (up(), this.bureau.sellerOf(tokenId)),
+      checkSpend: async (tabId, amountAfter): Promise<SpendDecision> => (up(), this.bureau.checkSpend(tabId, amountAfter, this.#blockTime())),
     };
   }
 
@@ -304,7 +309,7 @@ export class FakeNode implements ChainPort {
     };
   }
 
-  /** keyd's tab directory: lane count, cycle clock and the tab's seller key snapshot. */
+  /** keyd's tab directory: lane count, cycle clock, the tab's seller key snapshot and its on-chain bound. */
   tabDirectory(): TabDirectory {
     return {
       tabTerms: async (tabId): Promise<TabTerms | null> => {
@@ -312,7 +317,14 @@ export class FakeNode implements ChainPort {
         if (tab === null) return null;
         const seller = this.bureau.sellerOf(tab.sellerToken);
         const current = seller !== null && bytesEqual(seller.owner, tab.sellerOwner) ? [seller.sessionKey.publicKey] : [];
-        return { tabId, maxLanes: tab.maxLanes, openedAt: tab.openedAt, cycleMs: tab.cycleMs, sellerKeys: [tab.sellerKey, ...current] };
+        return {
+          tabId,
+          maxLanes: tab.maxLanes,
+          openedAt: tab.openedAt,
+          cycleMs: tab.cycleMs,
+          sellerKeys: [tab.sellerKey, ...current],
+          onChainLimit: tab.settledTotal + tab.limit,
+        };
       },
     };
   }

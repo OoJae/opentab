@@ -15,8 +15,16 @@
  *   same voucher is resent (the seller replays its receipt once it is done). keyd is never rewound
  *   past it; if the seller is still serving it after the retries, the lane waits for a resync;
  * - any other refusal never reached the seller's books, so keyd's lane is rewound to the last
- *   verified receipt (`resyncLane`), and the seller's answer is returned to the caller. A lane with
- *   no receipt to rewind to is blocked until the seller's snapshot resyncs it ({@link Tab.resync}).
+ *   verified receipt (`resyncLane`), and the seller's answer is returned to the caller. A lane
+ *   refused before its first receipt needs no rewind: keyd signs seq 1 again (acked 0) for the next
+ *   call. keyd keeps every voucher it replaced at a lane position, so if the seller had one of them
+ *   after all, the corrective receipt still resyncs the lane (one voucher per position is ever
+ *   receipted, so nothing is charged twice).
+ *
+ * Cycles: a call belongs to the cycle of its voucher's issued_at. {@link Tab.settle} settles the
+ * finished cycles by default: it names the previous cycle and states each lane at its last receipt
+ * of that cycle, so calls go on in the current cycle while it settles (settleTab accepts the
+ * previous cycle, and each lane only has to be at least its recorded state).
  */
 import {
   type CloseVoucherV1,
@@ -31,11 +39,19 @@ import {
   toHex,
   type VoucherV1,
 } from '@opentab/codec';
-import type { AccountTxSigner, BuyerSigner, VoucherPolicy } from '@opentab/keyd';
+import {
+  type AccountTxSigner,
+  type BuyerSigner,
+  encodeTabAuthHeader,
+  encodeTabStatusRequestV1,
+  TAB_AUTH_HEADER,
+  type TabStatusRequestV1,
+  type VoucherPolicy,
+} from '@opentab/keyd';
 import { ClientError } from './errors.js';
 import { headOf, type LaneHead, Lanes } from './lanes.js';
 import type { ClientChain } from './ports.js';
-import { verifyCloseAck, verifyReceipt, verifySnapshotReceipt } from './receipts.js';
+import { snapshotVoucherTime, verifyCloseAck, verifyReceipt, verifySnapshotReceipt } from './receipts.js';
 import type { SponsoredSender } from './sponsored.js';
 import {
   encodePaymentSignature,
@@ -50,9 +66,13 @@ import {
   readJson,
 } from './wire.js';
 
-/** keyd's buyer signer; `resyncLane` (keyd's `KeydBuyerSigner`) lets lanes recover from refusals. */
+/**
+ * keyd's buyer signer. `resyncLane` (keyd's `KeydBuyerSigner`) lets lanes recover from refusals;
+ * `signStatusRequest` proves the line key to the seller's `GET /tab/:id` ({@link Tab.resync}).
+ */
 export type TabSigner = BuyerSigner & {
   resyncLane?(receipt: ReceiptV1, signature: Uint8Array): Promise<unknown>;
+  signStatusRequest?(request: TabStatusRequestV1): Promise<Uint8Array>;
 };
 
 export interface TabDeps {
@@ -82,6 +102,25 @@ export interface TabDeps {
   readonly inFlightRetries?: number;
   /** First wait before such a resend, doubling each time. Default 250 ms. */
   readonly inFlightDelayMs?: number;
+}
+
+/** What {@link Tab.settle} settles. */
+export interface SettleOptions {
+  /**
+   * `previous`: the finished cycles. The close names the previous cycle and states each lane at
+   * its last receipt of that cycle (by voucher issued_at); calls go on meanwhile, and in the
+   * current cycle afterwards. Nothing is settled in cycle 0. Call it once per cycle, inside the
+   * grace period after a cycle ends, to settle on time.
+   *
+   * `current`: everything receipted, naming the current cycle (a final settlement, before the
+   * tab is closed). It holds new calls while it runs, and keyd refuses vouchers in a cycle a
+   * signed close names, so calls fail `cycle_closed` until the next cycle.
+   *
+   * `auto` (default): `previous` from cycle 1 on; in cycle 0, which has no finished cycle,
+   * `current` (an early payment; every cycle-0 settlement is OnTime). An agent that calls without
+   * pause from the start and settles on a timer should pass `previous`.
+   */
+  readonly through?: 'auto' | 'previous' | 'current';
 }
 
 /** The outcome of {@link Tab.settle}. */
@@ -126,9 +165,23 @@ export class Tab {
   readonly #sellerKeys: Uint8Array[];
   #view: TabView;
   #calls = 0;
-  #inFlight = 0;
-  #idle: (() => void) | null = null;
-  #settling: Promise<void> | null = null;
+  /** Calls in flight: id → when they started (ms). */
+  readonly #active = new Map<number, bigint>();
+  #nextCall = 0;
+  /** Woken whenever a call ends. */
+  #ended: (() => void)[] = [];
+  /** Set while a `current` settlement holds new calls. */
+  #hold: Promise<void> | null = null;
+  /** Settlements run one at a time. */
+  #settleQueue: Promise<void> = Promise.resolve();
+  /**
+   * Per lane, the last receipt of its previous cycle segment and the cycle of the voucher after
+   * it: the lane's last receipt of every cycle before `before` (from the receipt's own cycle on).
+   */
+  readonly #boundaries = new Map<number, { readonly head: LaneHead; readonly before: number }>();
+  #buyerKey: Uint8Array | null = null;
+  /** The issued_at of the last voucher signed per lane: each voucher gets a later one, so no two are alike. */
+  readonly #lastIssued = new Map<number, bigint>();
 
   constructor(deps: TabDeps) {
     this.#d = deps;
@@ -152,7 +205,7 @@ export class Tab {
     const url = new URL(req.url);
     if (url.origin !== this.#d.origin) throw new ClientError('wrong_origin', `tab ${this.tabId} pays ${this.#d.origin}, not ${url.origin}`);
     const body = new Uint8Array(await req.arrayBuffer());
-    await this.#enter();
+    const call = await this.#enter();
     let lane: number | undefined;
     try {
       lane = await this.#lanes.acquire();
@@ -162,7 +215,7 @@ export class Tab {
       }
     } finally {
       if (lane !== undefined) this.#lanes.release(lane);
-      this.#leave();
+      this.#leave(call);
     }
   };
 
@@ -170,6 +223,10 @@ export class Tab {
   async #callOnLane(lane: number, req: Request, url: URL, body: Uint8Array, last: boolean): Promise<CallOutcome> {
     const d = this.#d;
     const head = this.#lanes.head(lane);
+    const previous = this.#lastIssued.get(lane);
+    let issuedAt = BigInt(d.now());
+    if (previous !== undefined && issuedAt <= previous) issuedAt = previous + 1n;
+    this.#lastIssued.set(lane, issuedAt);
     const voucher: VoucherV1 = {
       genesis: d.genesis,
       bureau: d.bureau,
@@ -180,7 +237,7 @@ export class Tab {
       maxPrice: d.maxPricePerCall,
       requestHash: requestHash(req.method, url.pathname + url.search, body),
       prevReceiptHash: head.receiptHash,
-      issuedAt: BigInt(d.now()),
+      issuedAt,
     };
     const sig = await d.signer.signVoucher(voucher, this.#policy());
     const voucherBytes = encodeVoucherV1(voucher);
@@ -226,7 +283,7 @@ export class Tab {
         this.#lanes.block(lane);
         throw e;
       }
-      this.#lanes.advance(lane, headOf(receipt, receiptSig));
+      this.#moveTo(lane, headOf(receipt, receiptSig, voucher.issuedAt), false);
       this.#calls++;
       return { kind: 'done', response: new Response(nullBody(res.status, bytes), { status: res.status, statusText: res.statusText, headers: res.headers }) };
     }
@@ -239,7 +296,7 @@ export class Tab {
     // No receipt: the seller refused the voucher before serving the call.
     const json = jsonOf(bytes);
     if (res.status === 402 && errorCodeOf(json)?.error === 'lane_out_of_sync' && !last) {
-      await this.#resyncFrom(parseLaneSnapshot(json), lane);
+      await this.#resyncFrom(parseLaneSnapshot(json), { onlyLane: lane });
       if (!this.#lanes.isBlocked(lane)) return { kind: 'retry' };
     } else {
       await this.#rewind(lane);
@@ -268,11 +325,15 @@ export class Tab {
     return this.#d.cycleBudget === undefined ? { tabLimit } : { tabLimit, cycleBudget: this.#d.cycleBudget };
   }
 
-  /** Puts keyd's lane back on the last verified receipt after a refused voucher. */
+  /**
+   * Puts keyd's lane back on the last verified receipt after a refused voucher. A lane with no
+   * receipt yet needs nothing: keyd signs its seq 1 again (acked 0, it proves no debt).
+   */
   async #rewind(lane: number): Promise<void> {
     const last = this.#lanes.head(lane).last;
+    if (last === null) return;
     const resync = this.#d.signer.resyncLane;
-    if (last === null || resync === undefined) {
+    if (resync === undefined) {
       this.#lanes.block(lane);
       return;
     }
@@ -283,33 +344,103 @@ export class Tab {
     }
   }
 
-  /** Resyncs `onlyLane` (or every lane) from a seller-signed lane snapshot. */
-  async #resyncFrom(snapshot: readonly LaneReceipt[], onlyLane?: number): Promise<void> {
+  /**
+   * Resyncs `onlyLane` (or every lane) from a seller-signed lane snapshot. With `aheadOnly`, only
+   * lanes where the seller holds a later receipt than the buyer move (a close mismatch carries the
+   * seller's view of a finished cycle, which is behind lanes that went on in the current one).
+   */
+  async #resyncFrom(snapshot: readonly LaneReceipt[], opts: { onlyLane?: number; aheadOnly?: boolean } = {}): Promise<boolean> {
     const scope = { genesis: this.#d.genesis, bureau: this.#d.bureau, tabId: this.tabId, maxLanes: this.#lanes.count, sellerKeys: this.#sellerKeys };
     const resync = this.#d.signer.resyncLane;
+    const buyerKey = await this.#ownKey();
+    let moved = false;
     for (const entry of snapshot) {
-      if (onlyLane !== undefined && entry.lane !== onlyLane) continue;
+      if (opts.onlyLane !== undefined && entry.lane !== opts.onlyLane) continue;
       const receipt = verifySnapshotReceipt(scope, entry.lane, entry.receipt, entry.sig);
+      if (opts.aheadOnly === true && receipt.seq <= this.#lanes.head(entry.lane).seq) continue;
       if (resync === undefined) {
         this.#lanes.block(entry.lane);
         continue;
       }
       try {
         await resync.call(this.#d.signer, receipt, entry.sig);
-        this.#lanes.reset(entry.lane, headOf(receipt, entry.sig));
+        this.#moveTo(entry.lane, headOf(receipt, entry.sig, snapshotVoucherTime(receipt, entry.voucher, entry.voucherSig, buyerKey)), true);
+        moved = true;
       } catch {
         this.#lanes.block(entry.lane);
       }
     }
-    if (onlyLane !== undefined && !snapshot.some((e) => e.lane === onlyLane)) this.#lanes.block(onlyLane);
+    if (opts.onlyLane !== undefined && !snapshot.some((e) => e.lane === opts.onlyLane)) {
+      // No receipt on the lane yet: keyd signs seq 1 again, so the lane stays usable.
+      if (this.#lanes.head(opts.onlyLane).seq === 0n) this.#lanes.unblock(opts.onlyLane);
+      else this.#lanes.block(opts.onlyLane);
+    }
+    return moved;
   }
 
-  /** Reads the seller's lane snapshot (`GET /tab/:id`) and resyncs every lane from it. */
+  /**
+   * Reads the seller's lane snapshot (`GET /tab/:id`) and resyncs every lane from it. The request
+   * carries `CCD-TAB-AUTH`, a TabStatusRequestV1 signed by the line key (only the buyer may read
+   * its tab's receipts and amounts).
+   */
   async resync(): Promise<void> {
-    const res = await this.#d.fetch(new URL(tabPath(this.tabId), this.#d.origin), { headers: { accept: 'application/json' }, redirect: 'manual' });
+    const headers: Record<string, string> = { accept: 'application/json' };
+    const signStatus = this.#d.signer.signStatusRequest;
+    if (signStatus !== undefined) {
+      const request: TabStatusRequestV1 = { genesis: this.#d.genesis, bureau: this.#d.bureau, tabId: this.tabId, issuedAt: BigInt(this.#d.now()) };
+      headers[TAB_AUTH_HEADER] = encodeTabAuthHeader(encodeTabStatusRequestV1(request), await signStatus.call(this.#d.signer, request));
+    }
+    const res = await this.#d.fetch(new URL(tabPath(this.tabId), this.#d.origin), { headers, redirect: 'manual' });
     const json = await readJson(res);
     if (!res.ok) throw new ClientError(errorCodeOf(json)?.error ?? 'seller_error', `GET ${tabPath(this.tabId)}: ${res.status}`, { status: res.status });
-    await this.#resyncFrom(parseLaneSnapshot(json));
+    const snapshot = parseLaneSnapshot(json);
+    await this.#resyncFrom(snapshot);
+    // A blocked lane without any receipt can sign seq 1 again.
+    for (let lane = 0; lane < this.#lanes.count; lane++) {
+      if (this.#lanes.isBlocked(lane) && this.#lanes.head(lane).seq === 0n && !snapshot.some((e) => e.lane === lane)) this.#lanes.unblock(lane);
+    }
+  }
+
+  /** The line's session public key (the buyer's own vouchers in a snapshot verify against it). */
+  async #ownKey(): Promise<Uint8Array> {
+    this.#buyerKey ??= Uint8Array.from(await this.#d.signer.publicKey());
+    return this.#buyerKey;
+  }
+
+  /** The cycle of a voucher time, or null when it is unknown. */
+  #cycleOf(t: bigint | null): number | null {
+    return t === null ? null : cycleAt(this.#view, t);
+  }
+
+  /**
+   * Moves a lane to `next` (forward with `advance`, or as a snapshot says with `reset`) and keeps
+   * its cycle boundary as keyd does: when the lane's voucher cycle moves on, the previous head is
+   * the lane's last receipt of the cycles before.
+   */
+  #moveTo(lane: number, next: LaneHead, reset: boolean): void {
+    const prev = this.#lanes.head(lane);
+    if (next.seq > prev.seq && prev.seq > 0n) {
+      const pc = this.#cycleOf(prev.voucherIssuedAt);
+      const nc = this.#cycleOf(next.voucherIssuedAt);
+      if (nc !== null && (pc === null || pc < nc)) this.#boundaries.set(lane, { head: prev, before: nc });
+    } else if (next.seq < prev.seq) {
+      const b = this.#boundaries.get(lane);
+      if (b !== undefined && b.head.seq >= next.seq) this.#boundaries.delete(lane);
+    }
+    if (reset) this.#lanes.reset(lane, next);
+    else this.#lanes.advance(lane, next);
+  }
+
+  /** The lane's last receipt of cycle `c` (by voucher issued_at), or null when it has none. */
+  #tailAt(lane: number, c: number): LaneHead | null {
+    const h = this.#lanes.head(lane);
+    if (h.seq === 0n) return null;
+    const hc = this.#cycleOf(h.voucherIssuedAt);
+    if (hc === null || hc <= c) return h;
+    const b = this.#boundaries.get(lane);
+    if (b === undefined || b.before <= c) return null;
+    const bc = this.#cycleOf(b.head.voucherIssuedAt);
+    return bc === null || bc <= c ? b.head : null;
   }
 
   /** Re-reads the tab from the chain. */
@@ -321,57 +452,74 @@ export class Tab {
   }
 
   /**
-   * Settles what the lanes have receipted beyond `settled_total`: waits for calls in flight, signs a
-   * CloseVoucherV1 stating every lane ahead of its on-chain record, collects the seller's
-   * CloseAckV1, and redeems a sponsored `settleTab` attaching exactly the amount due. Returns null
-   * when nothing is due. Calls made meanwhile wait for the settlement.
+   * Settles a cycle (see {@link SettleOptions}): signs a CloseVoucherV1 that names it and states each
+   * lane at its last receipt of that cycle, collects the seller's CloseAckV1, and redeems a
+   * sponsored `settleTab` attaching exactly the amount due. Returns null when nothing is due.
+   * Settlements run one at a time. Settling the previous cycle (the default from cycle 1 on) lets
+   * calls go on meanwhile; it only waits for calls that started before the current cycle.
    */
-  async settle(): Promise<Settlement | null> {
-    while (this.#settling !== null) await this.#settling;
+  async settle(opts: SettleOptions = {}): Promise<Settlement | null> {
+    const prior = this.#settleQueue;
     let done!: () => void;
-    this.#settling = new Promise<void>((r) => {
+    this.#settleQueue = new Promise<void>((r) => {
       done = r;
     });
     try {
-      if (this.#inFlight > 0) await new Promise<void>((r) => (this.#idle = r));
-      return await this.#settle(true);
+      await prior;
+      let through = opts.through ?? 'auto';
+      if (through === 'auto') through = cycleAt(this.#view, BigInt(this.#d.now())) === 0 ? 'current' : 'previous';
+      if (through === 'current') {
+        let release!: () => void;
+        this.#hold = new Promise<void>((r) => {
+          release = r;
+        });
+        try {
+          await this.#drain(null);
+          return await this.#settle('current', true);
+        } finally {
+          this.#hold = null;
+          release();
+        }
+      }
+      const view = await this.refresh();
+      const start = view.openedAt + BigInt(cycleAt(view, BigInt(this.#d.now()))) * view.cycleMs;
+      await this.#drain(start);
+      return await this.#settle('previous', true);
     } finally {
-      this.#settling = null;
       done();
     }
   }
 
-  async #settle(mayResync: boolean): Promise<Settlement | null> {
+  async #settle(through: 'previous' | 'current', mayResync: boolean): Promise<Settlement | null> {
     const d = this.#d;
     const tab = await this.refresh();
-    const heads = this.#lanes.heads();
-    const stated = heads
-      .map((h, lane) => ({ h, lane }))
-      .filter(({ h, lane }) => h.seq > (tab.lanes[lane]?.seq ?? 0n));
-    let total = 0n;
-    heads.forEach((h, lane) => {
-      const recorded = tab.lanes[lane]?.chargedCumulative ?? 0n;
-      total += h.cumulative > recorded ? h.cumulative : recorded;
-    });
-    const amount = total - tab.settledTotal;
-    if (stated.length === 0 || amount <= 0n) return null;
-
     const now = BigInt(d.now());
     const current = cycleAt(tab, now);
-    let cycle = Math.max(current - 1, tab.lastSettledCycle ?? 0);
-    for (const { h } of stated) cycle = Math.max(cycle, cycleAt(tab, h.issuedAt));
-    const close: CloseVoucherV1 = {
-      genesis: d.genesis,
-      bureau: d.bureau,
-      tabId: this.tabId,
-      cycle,
-      lanes: stated.map(({ h, lane }) => ({ lane, seq: h.seq, chargedCumulative: h.cumulative, lastReceiptHash: h.receiptHash })),
-      total,
-      issuedAt: now,
-    };
+    const cycle = through === 'current' ? current : current - 1;
+    if (cycle < 0 || cycle < (tab.lastSettledCycle ?? 0)) return null;
+    // Every lane with a receipt in the cycle is stated at its last one (at least its recorded state).
+    const lanes: CloseVoucherV1['lanes'] = [];
+    let total = 0n;
+    for (let lane = 0; lane < this.#lanes.count; lane++) {
+      const recorded = tab.lanes[lane] ?? { seq: 0n, chargedCumulative: 0n };
+      const t = this.#tailAt(lane, cycle);
+      if (t === null) {
+        total += recorded.chargedCumulative;
+        continue;
+      }
+      if (t.seq < recorded.seq || t.cumulative < recorded.chargedCumulative) {
+        throw new ClientError('lane_behind_chain', `lane ${lane}: the chain records seq ${recorded.seq}; resync the tab`);
+      }
+      lanes.push({ lane, seq: t.seq, chargedCumulative: t.cumulative, lastReceiptHash: t.receiptHash });
+      total += t.cumulative;
+    }
+    const amount = total - tab.settledTotal;
+    if (lanes.length === 0 || amount <= 0n) return null;
+
+    const close: CloseVoucherV1 = { genesis: d.genesis, bureau: d.bureau, tabId: this.tabId, cycle, lanes, total, issuedAt: now };
     const closeSig = await d.signer.signClose(close);
     const ack = await this.#collectAck(close, closeSig);
-    if (ack === 'resynced' && mayResync) return this.#settle(false);
+    if (ack === 'resynced' && mayResync) return this.#settle(through, false);
     const ackSig = ack instanceof Uint8Array ? ack : null;
 
     const parameter = encodeSettleTabParams({ close, buyerSig: closeSig, ackSig });
@@ -404,7 +552,8 @@ export class Tab {
       return sig;
     }
     if (res.status === 409 && errorCodeOf(json)?.error === 'close_mismatch') {
-      await this.#resyncFrom(parseLaneSnapshot(json));
+      // The seller's last receipts of the named cycle: catch up on any lane it is ahead on, then close again.
+      await this.#resyncFrom(parseLaneSnapshot(json), { aheadOnly: true });
       return 'resynced';
     }
     return null;
@@ -431,17 +580,22 @@ export class Tab {
     return this.#lanes.head(lane);
   }
 
-  async #enter(): Promise<void> {
-    while (this.#settling !== null) await this.#settling;
-    this.#inFlight++;
+  async #enter(): Promise<number> {
+    while (this.#hold !== null) await this.#hold;
+    const id = this.#nextCall++;
+    this.#active.set(id, BigInt(this.#d.now()));
+    return id;
   }
 
-  #leave(): void {
-    this.#inFlight--;
-    if (this.#inFlight === 0 && this.#idle !== null) {
-      const idle = this.#idle;
-      this.#idle = null;
-      idle();
+  #leave(id: number): void {
+    this.#active.delete(id);
+    for (const wake of this.#ended.splice(0)) wake();
+  }
+
+  /** Waits until no call that started before `before` (any call, when null) is in flight. */
+  async #drain(before: bigint | null): Promise<void> {
+    while ([...this.#active.values()].some((t) => before === null || t < before)) {
+      await new Promise<void>((r) => this.#ended.push(r));
     }
   }
 }

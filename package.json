@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@concordium/web-sdk": "12.0.2",
+    "@opentab/codec": "workspace:*",
     "@scure/bip39": "1.6.0",
     "@types/node": "26.6.6",
     "tsx": "4.23.15",

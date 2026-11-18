@@ -8,12 +8,14 @@
  * when the route fails (then it is charged by `charge`, 0 by default), so the buyer's lane moves on.
  */
 import { caip2FromGenesis, toHex } from '@opentab/codec';
+import { TAB_AUTH_HEADER } from '@opentab/keyd';
 import type { PaymentRequirements, ResourceInfo } from '@x402/core/types';
 import type { Context, Handler, MiddlewareHandler } from 'hono';
 import type { BeginResult, CallTicket, CompletedCall, SellerEngine } from './engine.js';
 import { SellerError } from './errors.js';
 import { laneReceiptJSON, type LaneReceiptJSON, type SignedReceipt } from './lanes.js';
 import type { StoredResponse } from './store/types.js';
+import { readHashed } from './util/readHashed.js';
 import { readLimited } from './util/readLimited.js';
 import {
   BATCH_SETTLEMENT_SCHEME,
@@ -187,16 +189,23 @@ export function tabPayment(opts: TabPaymentOptions): MiddlewareHandler<TabPaymen
     c.set('opentab', { tabId: v.tabId, lane: v.lane, seq: v.seq, commitmentId: toHex(ticket.commitmentId), price });
     await next();
 
+    // The receipt (in a header) hashes the whole body, so a paid body is read before anything is
+    // sent: chunk by chunk, hashed as it arrives, and cut off (stream cancelled) past the bound.
     const routed = c.res;
-    const read = await readLimited(routed.body, maxResponse);
+    const read = await readHashed(routed.body, maxResponse);
     const stored: StoredResponse =
       read === null
         ? { status: 502, contentType: 'application/json', body: TOO_LARGE_BODY }
-        : { status: routed.status, contentType: routed.headers.get('content-type'), body: read };
+        : { status: routed.status, contentType: routed.headers.get('content-type'), body: read.body };
     const charged = read === null ? 0n : charge({ status: stored.status, body: stored.body, price });
     let done: CompletedCall;
     try {
-      done = await engine.complete(ticket, { charge: charged, response: stored, retain: stored.body.byteLength <= maxRetained });
+      done = await engine.complete(ticket, {
+        charge: charged,
+        response: stored,
+        retain: stored.body.byteLength <= maxRetained,
+        ...(read === null ? {} : { responseHash: read.hash }),
+      });
     } catch (e) {
       replaceResponse(c, json(503, { error: 'receipt_unavailable', message: (e as Error).message }));
       return;
@@ -265,11 +274,16 @@ export function tabCloseHandler(engine: SellerEngine): Handler {
   };
 }
 
-/** `GET /tab/:id`: receipted, settled and due amounts (decimal strings) and the lane snapshot. */
+/**
+ * `GET /tab/:id`, for the tab's buyer only: receipted, settled and due amounts (decimal strings)
+ * and the lane snapshot. It needs `CCD-TAB-AUTH: <hex(TabStatusRequestV1)>.<hex(sig)>` signed by the
+ * line's session key ({@link SellerEngine.authorizeStatus}); anyone else gets `401 unauthorized`.
+ */
 export function tabStatusHandler(engine: SellerEngine): Handler {
   return async (c) => {
     try {
       const tabId = parseU64Param(c.req.param('id'), 'tab id');
+      await engine.authorizeStatus(tabId, c.req.header(TAB_AUTH_HEADER));
       const s = await engine.tabStatus(tabId);
       if (s === null) return json(404, { error: 'unknown_tab', message: `tab ${tabId} is not a tab of this seller` });
       const due = (d: typeof s.pastDue) =>

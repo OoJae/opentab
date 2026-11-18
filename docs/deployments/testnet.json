@@ -1,0 +1,45 @@
+{
+  "network": "testnet",
+  "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+  "contract": "tab_bureau",
+  "instance": {
+    "index": "13064",
+    "subindex": "0"
+  },
+  "moduleRef": "cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d",
+  "verifiableBuild": false,
+  "deployModuleTx": "8b719f5581aa35360b03d4371feb12752a420c67db7885ddb9889ac00e9df071",
+  "initTx": "d20ff69f5a62869770c43a6a2c4372e9412a1ae179702bd44b17103e29371cd6",
+  "admin": "3sd3fK6BbwyKVaV3HKFX4e11tJvwKtc71R7driob1jCH1pPx7y",
+  "config": {
+    "allowedIdps": [
+      0,
+      3,
+      4,
+      5
+    ],
+    "attestors": [
+      "4caeea7eb2e36885794559ab50a91d28b5a3c7454ed680b40f6ba8a2a6fbca49"
+    ],
+    "ciAttestors": [
+      "3c8558ffe8076f9bde49805c9854f15229fd4bdc0f44b5a1d1bd65715fa5e507"
+    ],
+    "tierBaseMicroCcd": [
+      "500000000",
+      "2000000000",
+      "5000000000"
+    ],
+    "maxSteps": 7,
+    "minStepMicroCcd": "100000000",
+    "maxLanes": 16,
+    "settleWindowMs": "600000",
+    "flagTtlMs": "86400000",
+    "initParameterHex": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796023200000000000000000000000000000e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb013200000000000000000000000000003236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd7a559ed5e207a0860e483508c647a8d4d2a9c99b81c7d8c3906979f970799a0104000000000003000000040000000500000001004caeea7eb2e36885794559ab50a91d28b5a3c7454ed680b40f6ba8a2a6fbca4901003c8558ffe8076f9bde49805c9854f15229fd4bdc0f44b5a1d1bd65715fa5e5070065cd1d00000000009435770000000000f2052a010000000700e1f505000000001000c027090000000000005c260500000000000000000000000000000000000000000000000000000000"
+  },
+  "deployedAt": "2026-11-18T17:11:03.572Z",
+  "explorer": {
+    "instance": "https://ccdexplorer.io/testnet/instance/13064/0",
+    "deployModuleTx": "https://ccdexplorer.io/testnet/transaction/8b719f5581aa35360b03d4371feb12752a420c67db7885ddb9889ac00e9df071",
+    "initTx": "https://ccdexplorer.io/testnet/transaction/d20ff69f5a62869770c43a6a2c4372e9412a1ae179702bd44b17103e29371cd6"
+  }
+}

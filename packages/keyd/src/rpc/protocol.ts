@@ -18,6 +18,7 @@ import {
   policyWire,
   receiptWire,
   reportWire,
+  statusRequestWire,
   u64Wire,
   voucherWire,
 } from './wire.js';
@@ -81,6 +82,7 @@ export const METHOD_PARAMS = {
   signCloseAck: signed({ ack: closeAckWire.schema }),
   signReport: signed({ report: reportWire.schema }),
   signAttestation: signed({ attestation: attestationWire.schema }),
+  signStatusRequest: signed({ request: statusRequestWire.schema }),
   resyncLane: signed({ receipt: receiptWire.schema, signature: bytesWire(64) }),
 } as const;
 

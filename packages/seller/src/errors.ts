@@ -5,7 +5,7 @@
 import { SPEND_NOGO_REASONS, type SpendNoGoReason } from '@opentab/codec';
 
 /** HTTP statuses the SDK uses. */
-export type SellerErrorStatus = 400 | 402 | 403 | 409 | 413 | 502 | 503;
+export type SellerErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 413 | 502 | 503;
 
 export class SellerError extends Error {
   override readonly name = 'SellerError';

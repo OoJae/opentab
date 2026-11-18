@@ -150,6 +150,7 @@ describe('role checks', () => {
     signCloseAck: ['seller'],
     signReport: ['seller'],
     signAttestation: ['attestor', 'ci-attestor'],
+    signStatusRequest: ['buyer'],
     resyncLane: ['buyer'],
   };
 
@@ -179,6 +180,8 @@ describe('role checks', () => {
         return core.signAttestation(key, attestation());
       case 'resyncLane':
         return core.resyncLane(key, r, sellerSign(r));
+      case 'signStatusRequest':
+        return core.signStatusRequest(key, { genesis: GENESIS, bureau: BUREAU, tabId: 7n, issuedAt: NOW });
       default:
         throw new Error(method);
     }

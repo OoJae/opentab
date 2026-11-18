@@ -12,12 +12,42 @@ stays in keyd; tab-gate reaches it over keyd's socket.
 | `POST /.well-known/ccd-tab/handshake` | the seller side of the handshake (spec §5) |
 | `GET /.well-known/ccd-tab/terms` | the canonical (JCS) terms document; `H(bytes)` is every agreement's `terms_hash` |
 | `POST /tab/:id/close` | `{ ack, sig }` or `409 close_mismatch` with a lane snapshot |
-| `GET /tab/:id` | receipted, settled, outstanding, `settlementDue`, `pastDue`, lane snapshot |
+| `GET /tab/:id` | for the tab's buyer only (`CCD-TAB-AUTH`, below): receipted, settled, outstanding, `settlementDue`, `pastDue`, lane snapshot; `401` for anyone else |
 | `GET /healthz`, `GET /metrics` | health; Prometheus counters (paid calls, refusals, handshakes, reports, check_spend reads) |
 | every priced route | paid by a voucher (batch-settlement) or by x402 `exact`, then proxied |
 
 Unpriced routes answer `404 no_such_route`. A priced route without payment answers `402` with
 `PAYMENT-REQUIRED` listing `exact` (when configured) and `batch-settlement` (spec §4).
+
+## Tab status authentication (an addition to spec §4)
+
+Tab ids are sequential and `GET /tab/:id` shows a tab's receipts, outstanding amount and past-due
+status, so only the tab's buyer may read it. The request carries one header:
+
+```
+CCD-TAB-AUTH: <hex(TabStatusRequestV1)>.<hex(signature)>
+
+TabStatusRequestV1 ::= "CCD-TAB/v1/status"   (17 bytes)
+                       genesis: Hash
+                       bureau: ContractAddress
+                       tab_id: u64
+                       issued_at: Timestamp
+```
+
+The signature is the line's session key's ed25519 signature over those 81 bytes. keyd signs the
+message as `signStatusRequest`, a typed method for buyer keys only; keyd still never signs
+caller-supplied bytes. The gate checks:
+
+- the tab id, genesis and bureau;
+- `|now - issued_at| <= 60 s`;
+- the signature against `lineOf(tab.line_id).session_key`, the key that signs the tab's vouchers.
+
+The answer is `401 { error: "unauthorized" }` without any tab data when a check fails, and `404`
+when the tab is not this seller's. A captured header can be replayed for at most 60 s, and only to
+read the status. No other ccd-tab/v1 domain tag is a prefix of `"CCD-TAB/v1/status"`, and no tag
+has it as a prefix. Spec draft 0.2 does not define this message or the header; they are proposed
+additions to §2 and §4. The corrective lane snapshots of a `402` and of a `409 close_mismatch` stay
+as they are, because only a caller holding a voucher or close signed by the line key ever gets them.
 
 ## Modes
 
@@ -35,6 +65,18 @@ Unpriced routes answer `404 no_such_route`. A priced route without payment answe
 
 The proxy drops hop-by-hop headers, asks the upstream for `accept-encoding: identity` and removes
 any `content-encoding`, because the receipt hashes the exact bytes the buyer receives.
+
+Payment headers (`PAYMENT-SIGNATURE`, `X-PAYMENT`, `PAYMENT-RESPONSE`) never reach the upstream in
+full mode, nor on a tab-paid call in passthrough mode: an `exact` PAYMENT-SIGNATURE is a
+sender-signed transaction still waiting for the sponsor's signature, and a voucher is the buyer's
+commitment. Only an unpaid passthrough call keeps them, for the upstream's own x402.
+
+Upstream response bodies are streamed, never buffered by the proxy. An exact-paid or passthrough
+body goes to the client as it arrives (when an exact settlement fails, the withheld body's stream
+is cancelled). A tab-paid body is necessarily read in full before the answer is sent, because its
+`ReceiptV1` (with `response_hash`) travels in the `PAYMENT-RESPONSE` header: the seller middleware
+reads it chunk by chunk, hashing as it goes, up to 8 MiB; a larger body is cut off there (the
+upstream stream is cancelled) and answered `502` charged 0.
 
 ## API
 

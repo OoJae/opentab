@@ -31,6 +31,11 @@ export interface PolicyEngineOptions {
   now: () => number;
   maxSkewMs: number;
   maxPricePerCall?: bigint | undefined;
+  /**
+   * The directory reads the chain: every tab's terms must carry its on-chain bound
+   * (`settled_total + limit`), and a voucher is refused (fail closed) when they do not.
+   */
+  requireOnChainLimit?: boolean | undefined;
 }
 
 /** The lane head after a resync. */
@@ -90,19 +95,34 @@ export class PolicyEngine {
     return n;
   }
 
-  /** Applies the voucher rules, commits, then returns `release()`. */
+  /**
+   * Applies the voucher rules, commits, then returns `release()`. The caller's policy is clamped to
+   * the tab's on-chain bound when the directory knows it; a refusal over a bound read from a cache
+   * is decided again on a fresh read (settlements raise `settled_total`).
+   */
   async voucher<T>(buyerKey: Uint8Array, v: VoucherV1, policy: VoucherPolicy, release: () => Promise<T>): Promise<T> {
-    const terms = await this.#terms(v.tabId);
+    let terms = await this.#terms(v.tabId);
+    const plan = (t: TabTerms): TabState =>
+      planVoucher(this.#pending.tabs.get(tabKey(buyerKey, this.#opts.bureau, v.tabId)), v, policy, {
+        terms: t,
+        now: this.#opts.now(),
+        maxSkewMs: this.#opts.maxSkewMs,
+        restoredAt: this.#pending.restoredAt,
+        maxPricePerCall: this.#opts.maxPricePerCall,
+      });
     this.#healthy();
-    const key = tabKey(buyerKey, this.#opts.bureau, v.tabId);
-    const next = planVoucher(this.#pending.tabs.get(key), v, policy, {
-      terms,
-      now: this.#opts.now(),
-      maxSkewMs: this.#opts.maxSkewMs,
-      restoredAt: this.#pending.restoredAt,
-      maxPricePerCall: this.#opts.maxPricePerCall,
-    });
-    await this.#commit(key, next);
+    let next: TabState;
+    try {
+      next = plan(terms);
+    } catch (err) {
+      const bound = terms.onChainLimit;
+      const clamped = bound !== undefined && (policy.tabLimit > bound || (policy.cycleBudget ?? 0n) > bound);
+      if (!(err instanceof KeydError) || !clamped || (err.code !== 'over_tab_limit' && err.code !== 'over_cycle_budget')) throw err;
+      terms = await this.#terms(v.tabId, true);
+      this.#healthy();
+      next = plan(terms);
+    }
+    await this.#commit(tabKey(buyerKey, this.#opts.bureau, v.tabId), next);
     return release();
   }
 
@@ -149,6 +169,9 @@ export class PolicyEngine {
     }
     if (terms === null) throw new KeydError('tab_unknown', `tab ${tabId} does not exist`);
     assertTabTerms(terms, tabId);
+    if (this.#opts.requireOnChainLimit === true && terms.onChainLimit === undefined) {
+      throw new KeydError('unavailable', `tab ${tabId}: the tab directory gave no on-chain limit`);
+    }
     return terms;
   }
 

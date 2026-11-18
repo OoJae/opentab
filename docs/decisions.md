@@ -33,5 +33,26 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   the owner under every tier (spec §3.4).
 - 18 Nov 2026: removed the time-only PastDue from `check_spend`. It froze every tab that sat idle for
   a cycle. tab-gate decides PastDue from receipts (spec §3.9, §4).
-- Open: `cargo-concordium` is not installed yet, so there is no schema-embedded or verifiable build;
-  deploy needs `cargo concordium build --schema-embed --verifiable` first.
+- 18 Nov 2026: built the off-chain layer (keyd, handshake, seller, client, tab-gate, facilitator,
+  verifier, x402 binding, e2e/local). Signing keys live only in keyd, which signs typed messages
+  only (no raw-bytes method) and persists each lane's high-water mark before releasing a signature.
+  The local loop runs handshake, openTab, 400 calls on 16 lanes with zero chain transactions,
+  settle, default and refusal at a second gate.
+- 18 Nov 2026: a second adversarial review of the off-chain layer found and fixed four defects: an
+  exact payment replayed for unlimited calls at tab-gate, a stale `check_spend` Go after a default
+  event, unbounded proxy request bodies, and a client rewind that stuck lanes. Follow-up fixes:
+  refused first vouchers no longer block a lane; calls belong to the cycle of their voucher's
+  `issued_at`, so buyers settle cycle `c` in the grace of `c + 1` while calling continuously; keyd
+  clamps voucher policy to the on-chain `settled_total + limit`; `GET /tab/:id` needs a signed
+  `TabStatusRequestV1`. Spec draft 0.3 §7.
+- 18 Nov 2026: testnet identities and accounts are created by `scripts/testnet/accounts.ts` from a
+  project wallet whose recovery phrase stays in `~/opentab-keys/` (runbook
+  `docs/runbooks/testnet-accounts.md`); the 16 team accounts are in `docs/provenance.md`.
+- 18 Nov 2026: deployed `tab_bureau` to testnet: module
+  `cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d`, instance `<13064,0>`, admin
+  `DEPLOYER` (`docs/deployments/testnet.json`). The `config` view returns exactly the init bytes and
+  the instance holds 0 CCD. This is a regular `cargo concordium build` (schema embedded); the
+  verifiable build needs Docker and will replace it through the admin `upgrade` entrypoint, keeping
+  the address.
+- Open: hosting is a Railway project `opentab` with Postgres; services are not deployed yet. The
+  custom domain is pending.

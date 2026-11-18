@@ -11,6 +11,13 @@
  * the seller key, encodes `ReportDefaultParams` with the codec and submits it through the
  * facilitator's `POST /relay`. While a tab stays Defaulted, later cycles are reported as more debt
  * becomes provable.
+ *
+ * When the contract refuses a report, the facilitator's answer names the reject (`bureauError`):
+ * - `TooEarly`: the chain's block time has not reached the report window that the reporter's clock
+ *   already passed; the same cycle is retried `tooEarlyRetryMs` (10 s) after the window opened or
+ *   the last attempt, whichever is later, instead of after the generic `retryAfterMs` backoff;
+ * - `NoDebt`: the chain says the evidence proves nothing beyond what is settled or already
+ *   reported; the cycle is not tried again unless the evidence later proves a larger total.
  */
 import {
   type ContractAddress,
@@ -22,7 +29,7 @@ import {
   type TabView,
 } from '@opentab/codec';
 import { type Clock, type SellerConfig, systemClock } from './config.js';
-import { cycleEndOf, latestReportableCycle } from './cycles.js';
+import { cycleEndOf, latestReportableCycle, reportOpensAt } from './cycles.js';
 import type { BureauPort, RelayPort } from './ports.js';
 import type { SellerSigner } from './signer.js';
 import type { SellerStore } from './store/types.js';
@@ -73,7 +80,15 @@ export type ReportOutcome =
       readonly txHash: string;
       readonly blockHash: string;
     }
-  | { readonly tabId: bigint; readonly kind: 'failed'; readonly cycle: number; readonly proven: bigint; readonly error: string }
+  | {
+      readonly tabId: bigint;
+      readonly kind: 'failed';
+      readonly cycle: number;
+      readonly proven: bigint;
+      readonly error: string;
+      /** The contract's reject name (`TooEarly`, `NoDebt`, ...) or the relay's error code; null if unknown. */
+      readonly errorCode: string | null;
+    }
   | { readonly tabId: bigint; readonly kind: 'skipped'; readonly reason: SkipReason };
 
 export type SkipReason =
@@ -84,7 +99,25 @@ export type SkipReason =
   | 'no_debt'
   | 'already_reported'
   | 'backoff'
+  /** The chain refused the report as TooEarly; it is retried shortly. */
+  | 'too_early'
   | 'chain_unavailable';
+
+/** The contract rejects the reporter reacts to (spec §3.11). */
+const TOO_EARLY = 'TooEarly';
+const NO_DEBT = 'NoDebt';
+
+/**
+ * The machine-readable reason of a relay failure: the contract's reject name when the facilitator
+ * reported one (`RelayError.bureauError`), else the relay's error code, else null. Read by shape so
+ * any {@link RelayPort} implementation can surface it.
+ */
+function errorCodeOf(e: unknown): string | null {
+  if (typeof e !== 'object' || e === null) return null;
+  const { bureauError, code } = e as { bureauError?: unknown; code?: unknown };
+  if (typeof bureauError === 'string' && bureauError !== '') return bureauError;
+  return typeof code === 'string' && code !== '' ? code : null;
+}
 
 export interface DefaultReporterDeps {
   readonly config: SellerConfig;
@@ -96,6 +129,11 @@ export interface DefaultReporterDeps {
   readonly clock?: Clock;
   /** Wait this long after a failed submission before retrying the same cycle. Default 60 s. */
   readonly retryAfterMs?: number;
+  /**
+   * After a `TooEarly` refusal, retry this long after the later of the report window's opening and
+   * the refused attempt (the chain's block time lags the reporter's clock). Default 10 s.
+   */
+  readonly tooEarlyRetryMs?: number;
   /** Called with every outcome of {@link DefaultReporter.tick}. */
   readonly onOutcome?: (outcome: ReportOutcome) => void;
 }
@@ -104,6 +142,7 @@ export class DefaultReporter {
   readonly #d: DefaultReporterDeps;
   readonly #clock: Clock;
   readonly #retryAfter: bigint;
+  readonly #tooEarlyRetry: bigint;
   #timer: ReturnType<typeof setInterval> | undefined;
   #running: Promise<ReportOutcome[]> | undefined;
 
@@ -111,6 +150,7 @@ export class DefaultReporter {
     this.#d = deps;
     this.#clock = deps.clock ?? systemClock;
     this.#retryAfter = BigInt(deps.retryAfterMs ?? 60_000);
+    this.#tooEarlyRetry = BigInt(deps.tooEarlyRetryMs ?? 10_000);
   }
 
   /** Considers one tab and reports it when a report is due. */
@@ -143,8 +183,17 @@ export class DefaultReporter {
 
     const history = (await store.reports(tabId)).filter((r) => r.cycle === cycle);
     if (history.some((r) => r.status === 'submitted' && r.proven >= proven)) return skip('already_reported');
+    // The chain refused this evidence as NoDebt: stop, unless the evidence now proves more.
+    if (history.some((r) => r.status === 'failed' && r.errorCode === NO_DEBT && r.proven >= proven)) return skip('no_debt');
     const last = history.at(-1);
-    if (last?.status === 'failed' && now - last.at < this.#retryAfter) return skip('backoff');
+    if (last?.status === 'failed') {
+      if (last.errorCode === TOO_EARLY) {
+        const opens = reportOpensAt(tab, BigInt(cycle));
+        if (now < (last.at > opens ? last.at : opens) + this.#tooEarlyRetry) return skip('too_early');
+      } else if (last.errorCode !== NO_DEBT && now - last.at < this.#retryAfter) {
+        return skip('backoff');
+      }
+    }
 
     const built = await buildReportDefault(
       { genesis: config.genesis, bureau: config.bureau, tabId, cycle, vouchers, openedAt: tab.openedAt, cycleMs: tab.cycleMs },
@@ -153,12 +202,13 @@ export class DefaultReporter {
     const base = { tabId, cycle, proven, vouchersHash: built.vouchersHash, at: now };
     try {
       const sent = await this.#d.relay.relay('reportDefault', built.parameter);
-      await store.recordReport({ ...base, status: 'submitted', txHash: sent.txHash, blockHash: sent.blockHash, error: null });
+      await store.recordReport({ ...base, status: 'submitted', txHash: sent.txHash, blockHash: sent.blockHash, error: null, errorCode: null });
       return { tabId, kind: 'submitted', cycle, proven, txHash: sent.txHash, blockHash: sent.blockHash };
     } catch (e) {
       const error = (e as Error).message;
-      await store.recordReport({ ...base, status: 'failed', txHash: null, blockHash: null, error });
-      return { tabId, kind: 'failed', cycle, proven, error };
+      const errorCode = errorCodeOf(e);
+      await store.recordReport({ ...base, status: 'failed', txHash: null, blockHash: null, error, errorCode });
+      return { tabId, kind: 'failed', cycle, proven, error, errorCode };
     }
   }
 

@@ -15,11 +15,26 @@ export class RelayError extends Error {
   readonly status: number | null;
   /** The facilitator's snake_case error code, or a local one. */
   readonly code: string;
+  /**
+   * The tab_bureau reject name (spec §3.11, e.g. `TooEarly`, `NoDebt`) when the facilitator's dry run
+   * or the finalized transaction was refused by the contract (`422 dry_run_failed` /
+   * `transaction_rejected` carry `bureauError`), else null.
+   */
+  readonly bureauError: string | null;
+  /** The contract's reject code (e.g. -7326), else null. */
+  readonly rejectCode: number | null;
 
-  constructor(status: number | null, code: string, message: string) {
+  constructor(
+    status: number | null,
+    code: string,
+    message: string,
+    chain: { readonly bureauError?: string | null; readonly rejectCode?: number | null } = {},
+  ) {
     super(`relay ${code}: ${message}`);
     this.status = status;
     this.code = code;
+    this.bureauError = chain.bureauError ?? null;
+    this.rejectCode = chain.rejectCode ?? null;
   }
 }
 
@@ -38,6 +53,15 @@ export interface HttpRelayOptions {
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const okSchema = z.object({ txHash: hash, blockHash: hash }).loose();
 const errorSchema = z.object({ error: z.string().regex(/^[a-z0-9_]{1,64}$/), message: z.string().max(2048) }).loose();
+/** The contract reject the facilitator reports; each field is taken only when well formed. */
+const bureauErrorSchema = z.string().regex(/^[A-Za-z]{1,40}$/);
+const rejectCodeSchema = z.number().int().min(-0x8000_0000).max(0x7fff_ffff);
+
+function chainRejectOf(body: Record<string, unknown>): { bureauError: string | null; rejectCode: number | null } {
+  const name = bureauErrorSchema.safeParse(body['bureauError']);
+  const code = rejectCodeSchema.safeParse(body['rejectCode']);
+  return { bureauError: name.success ? name.data : null, rejectCode: code.success ? code.data : null };
+}
 
 export class HttpRelayClient implements RelayPort {
   readonly #url: URL;
@@ -73,7 +97,7 @@ export class HttpRelayClient implements RelayPort {
     if (!res.ok) {
       const err = errorSchema.safeParse(body);
       throw err.success
-        ? new RelayError(res.status, err.data.error, err.data.message)
+        ? new RelayError(res.status, err.data.error, err.data.message, chainRejectOf(err.data))
         : new RelayError(res.status, 'http_error', `HTTP ${res.status}`);
     }
     const ok = okSchema.safeParse(body);

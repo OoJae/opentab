@@ -37,6 +37,7 @@ import {
   type TabView,
   type VoucherV1,
 } from '@opentab/codec';
+import { parseTabAuthHeader } from '@opentab/keyd';
 import { closeMismatches, type CloseMismatch } from './close.js';
 import { type Clock, type SellerConfig, systemClock } from './config.js';
 import { cycleAt, cycleEndOf, graceEndOf, latestGraceExpiredCycle } from './cycles.js';
@@ -88,6 +89,11 @@ export interface CallOutcome {
   readonly response: StoredResponse;
   /** Keep the response so a replayed voucher gets it back. */
   readonly retain: boolean;
+  /**
+   * H(response.body) when the caller already computed it while reading the body (the middleware
+   * hashes the stream chunk by chunk); otherwise the engine hashes the body.
+   */
+  readonly responseHash?: Uint8Array;
 }
 
 export interface CompletedCall {
@@ -103,7 +109,7 @@ export type CloseResult =
   | {
       readonly kind: 'corrective';
       readonly cycle: number;
-      /** The last receipt of each lane issued before the named cycle ended. */
+      /** The last receipt of each lane whose voucher was issued before the named cycle ended. */
       readonly lanes: readonly SignedReceipt[];
       readonly mismatches: readonly CloseMismatch[];
     };
@@ -144,6 +150,9 @@ export interface SellerEngineDeps {
 function abs(x: bigint): bigint {
   return x < 0n ? -x : x;
 }
+
+/** How far a status request's issued_at may be from the seller clock, either way. */
+export const STATUS_AUTH_WINDOW_MS = 60_000n;
 
 /** The raw ed25519 key of a pinned `ccdtab:session-v1` key, or null for any other key. */
 function sessionPublicKey(key: ExternalKeyId): Uint8Array | null {
@@ -285,7 +294,7 @@ export class SellerEngine {
   async complete(ticket: CallTicket, outcome: CallOutcome): Promise<CompletedCall> {
     const v = ticket.voucher;
     const charged = outcome.charge < 0n ? 0n : outcome.charge > ticket.price ? ticket.price : outcome.charge;
-    const receipt = await this.#signReceipt(v, ticket.commitmentId, responseHash(outcome.response.body), charged);
+    const receipt = await this.#signReceipt(v, ticket.commitmentId, outcome.responseHash ?? responseHash(outcome.response.body), charged);
     const stored = await this.#store.complete(
       ticket.commitmentId,
       { tabId: v.tabId, lane: v.lane, seq: v.seq, bytes: receipt.bytes, sig: receipt.sig, issuedAt: receipt.receipt.issuedAt },
@@ -330,9 +339,36 @@ export class SellerEngine {
     return { kind: 'ack', ack, bytes: encodeCloseAckV1(ack), sig: await this.#signer.signCloseAck(ack) };
   }
 
-  /** The last receipt of each lane (issued before `before` when given): a lane snapshot to resync from. */
+  /**
+   * The last receipt of each lane (of calls whose voucher was issued before `before`, when given),
+   * with the voucher it answers: a lane snapshot to resync from.
+   */
   async laneSnapshot(tabId: bigint, before?: bigint): Promise<SignedReceipt[]> {
     return (await this.#store.lastReceipts(tabId, before)).map(signedReceiptOf);
+  }
+
+  /**
+   * Checks that `GET /tab/:id` comes from the tab's buyer: a `CCD-TAB-AUTH` TabStatusRequestV1 for
+   * this tab, network and bureau, issued within {@link STATUS_AUTH_WINDOW_MS} of the seller clock and
+   * signed by the line's pinned session key (the key that signs its vouchers). Throws 401
+   * `unauthorized`, 404 for a tab that is not this seller's, or 503 when the chain cannot be read.
+   */
+  async authorizeStatus(tabId: bigint, header: string | undefined): Promise<void> {
+    const unauthorized = (why: string) => new SellerError(401, 'unauthorized', `GET /tab/${tabId} needs CCD-TAB-AUTH: ${why}`);
+    const auth = parseTabAuthHeader(header);
+    if (auth === null) throw unauthorized('a TabStatusRequestV1 signed by the line key');
+    const r = auth.request;
+    if (r.tabId !== tabId || !bytesEqual(r.genesis, this.config.genesis) || !contractAddressEqual(r.bureau, this.config.bureau)) {
+      throw unauthorized('the request names another tab, network or bureau');
+    }
+    if (abs(this.#clock() - r.issuedAt) > STATUS_AUTH_WINDOW_MS) throw unauthorized('the request is not fresh');
+    const tab = await this.#read(() => this.#gate.tab(tabId));
+    if (tab === null || tab.sellerToken !== this.config.sellerToken) {
+      throw new SellerError(404, 'unknown_tab', `tab ${tabId} is not a tab of this seller`);
+    }
+    const line = await this.#read(() => this.#gate.line(tab.lineId));
+    const key = line === null ? null : sessionPublicKey(line.sessionKey);
+    if (key === null || !ed25519Verify(auth.sig, auth.bytes, key)) throw unauthorized("the request is not signed by the line's session key");
   }
 
   /** Receipted, settled and due amounts of a tab, for a status endpoint or a "settlement due" signal. */
@@ -369,7 +405,7 @@ export class SellerEngine {
     return cycle === null ? null : this.#dueThrough(tabId, tab, cycle);
   }
 
-  /** Receipted through the end of `cycle` beyond settled_total, or null when it is settled. */
+  /** Receipted through the end of `cycle` (by voucher issued_at) beyond settled_total, or null when it is settled. */
   async #dueThrough(tabId: bigint, tab: TabView, cycle: bigint): Promise<CycleDue | null> {
     const through = totalOf((await this.#store.lastReceipts(tabId, cycleEndOf(tab, cycle))).map(signedReceiptOf));
     if (through <= tab.settledTotal) return null;

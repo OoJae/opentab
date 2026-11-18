@@ -6,7 +6,8 @@
  *   payload: { tabId, lane, voucher: hex(VoucherV1), sig: hex } }`).
  * - `PAYMENT-RESPONSE` = base64(JSON `{ commitmentId, charged, receipt: hex(ReceiptV1), sig }`).
  * - A corrective `402`, a close mismatch (`409`) and `GET /tab/:id` carry lane snapshots
- *   `lanes: [{ lane, seq, receipt, sig }]`.
+ *   `lanes: [{ lane, seq, receipt, sig, voucher?, voucherSig? }]` (the voucher a receipt answers lets
+ *   the buyer date the call by its issued_at, after checking its hash and its own signature).
  * - `POST /tab/:id/close` answers `{ ack: hex(CloseAckV1), sig }`.
  * - `PAYMENT-REQUIRED` = base64(JSON x402 v2 PaymentRequired); its `batch-settlement` accept carries
  *   `extra: { binding: "ccd-tab/v1", bureau, sellerToken, termsUrl, maxPricePerCall }`.
@@ -18,6 +19,7 @@ import {
   MAX_LANES,
   ReceiptV1Codec,
   toHex,
+  VoucherV1Codec,
 } from '@opentab/codec';
 import { z } from 'zod';
 import { ClientError } from './errors.js';
@@ -100,7 +102,14 @@ export function parsePaymentResponse(value: string): PaymentResponse {
 }
 
 const laneReceiptSchema = z
-  .object({ lane: z.number().int().min(0).max(MAX_LANES - 1), seq: u64, receipt: RECEIPT_HEX, sig: SIG_HEX })
+  .object({
+    lane: z.number().int().min(0).max(MAX_LANES - 1),
+    seq: u64,
+    receipt: RECEIPT_HEX,
+    sig: SIG_HEX,
+    voucher: hexOf(VoucherV1Codec.size ?? 0).optional(),
+    voucherSig: SIG_HEX.optional(),
+  })
   .strict();
 
 /** One lane of a seller-signed lane snapshot. */
@@ -110,6 +119,9 @@ export interface LaneReceipt {
   /** ReceiptV1 bytes. */
   readonly receipt: Uint8Array;
   readonly sig: Uint8Array;
+  /** The VoucherV1 the receipt answers and the buyer's signature, when the seller sent them (unverified). */
+  readonly voucher?: Uint8Array;
+  readonly voucherSig?: Uint8Array;
 }
 
 /** The `lanes` of a corrective 402, a close mismatch or a tab status body (other fields are ignored). */
@@ -119,7 +131,13 @@ export function parseLaneSnapshot(body: unknown): LaneReceipt[] {
     .loose()
     .safeParse(body);
   if (!parsed.success) throw new ClientError('malformed_response', `lane snapshot: ${issues(parsed.error)}`);
-  return parsed.data.lanes.map((l) => ({ lane: l.lane, seq: l.seq, receipt: fromHex(l.receipt), sig: fromHex(l.sig) }));
+  return parsed.data.lanes.map((l) => ({
+    lane: l.lane,
+    seq: l.seq,
+    receipt: fromHex(l.receipt),
+    sig: fromHex(l.sig),
+    ...(l.voucher === undefined || l.voucherSig === undefined ? {} : { voucher: fromHex(l.voucher), voucherSig: fromHex(l.voucherSig) }),
+  }));
 }
 
 const closeAckSchema = z.object({ ack: hexOf(CloseAckV1Codec.size ?? 0), sig: SIG_HEX }).strict();

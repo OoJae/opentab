@@ -75,6 +75,12 @@ function checkSkewMs(t: bigint, ctx: MessageContext, what: string): void {
   ensure(d <= skew && d >= -skew, 'clock_skew', `${what} is more than ${ctx.maxSkewMs} ms from keyd's clock`);
 }
 
+/** A status request (TabStatusRequestV1): this network and bureau, issued_at within keyd's clock skew. */
+export function checkStatusRequest(r: { genesis: Uint8Array; bureau: ContractAddress; issuedAt: bigint }, ctx: MessageContext): void {
+  checkDomain(r, ctx, 'status request');
+  checkSkewMs(r.issuedAt, ctx, 'status request issued_at');
+}
+
 function checkSkewSeconds(seconds: number, ctx: MessageContext, what: string): void {
   checkSkewMs(BigInt(seconds) * 1000n, ctx, what);
 }

@@ -35,6 +35,7 @@ import type { KeyInfo } from '../keys/key.js';
 import type { LaneSyncResult } from '../policy/engine.js';
 import type { AttestorSigner, SellerSigner, VoucherPolicy } from '../signer.js';
 import { bindAttestor, bindBuyer, bindSeller, type KeydBackend, type KeydBuyerSigner } from '../signers.js';
+import { encodeTabStatusRequestV1, type TabStatusRequestV1 } from '../statusRequest.js';
 import {
   JSONRPC_ERROR,
   keyInfoSchema,
@@ -54,6 +55,7 @@ import {
   policyWire,
   receiptWire,
   reportWire,
+  statusRequestWire,
   voucherWire,
 } from './wire.js';
 
@@ -66,19 +68,32 @@ export interface KeydClientOptions {
   maxMessageBytes?: number;
   /**
    * Requests this client keeps in flight on its connection (default 8, the daemon's
-   * per-connection limit); further calls wait for a free slot instead of being refused.
+   * per-connection limit); further calls wait for a free slot instead of being refused. A request
+   * that times out client-side keeps its slot until the daemon answers it (the daemon still counts
+   * it); when every slot is held that way, the client opens a new connection.
    */
   maxInflight?: number;
+  /**
+   * How long every slot may stay held by timed-out requests before the client gives the
+   * connection up and opens a new one (default 4 × timeoutMs).
+   */
+  recycleAfterMs?: number;
 }
 
 interface Pending {
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
+  /** The connection the request was written to. */
+  socket: net.Socket;
+  /** Frees the connection slot (once). */
+  release: () => void;
+  /** The caller already got a timeout; the daemon may still be working on it. */
+  timedOut: boolean;
 }
 
 export class KeydClient implements KeydBackend {
-  readonly #opts: Required<KeydClientOptions>;
+  readonly #opts: Required<Omit<KeydClientOptions, 'recycleAfterMs'>> & { recycleAfterMs: number };
   #socket: net.Socket | undefined;
   #connecting: Promise<net.Socket> | undefined;
   readonly #pending = new Map<number, Pending>();
@@ -86,10 +101,14 @@ export class KeydClient implements KeydBackend {
   #nextId = 1;
   #closed = false;
   #active = 0;
+  /** Timed-out requests still holding a slot on the current connection. */
+  #orphans = 0;
+  #recycle: NodeJS.Timeout | undefined;
   readonly #waiting: (() => void)[] = [];
 
   constructor(opts: KeydClientOptions) {
-    this.#opts = { timeoutMs: 10_000, maxMessageBytes: MAX_MESSAGE_BYTES, maxInflight: 8, ...opts };
+    const timeoutMs = opts.timeoutMs ?? 10_000;
+    this.#opts = { maxMessageBytes: MAX_MESSAGE_BYTES, maxInflight: 8, ...opts, timeoutMs, recycleAfterMs: opts.recycleAfterMs ?? 4 * timeoutMs };
     if (!Number.isInteger(this.#opts.maxInflight) || this.#opts.maxInflight < 1) throw new RangeError('maxInflight must be a positive integer');
   }
 
@@ -165,6 +184,10 @@ export class KeydClient implements KeydBackend {
     );
   }
 
+  signStatusRequest(name: string, request: TabStatusRequestV1): Promise<Uint8Array> {
+    return this.#signed('signStatusRequest', name, { request: statusRequestWire.toWire(request) }, encodeTabStatusRequestV1(request));
+  }
+
   async resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult> {
     const result = await this.#call('resyncLane', { key: name, receipt: receiptWire.toWire(receipt), signature: toHex(signature) });
     return parse(resyncResultSchema, result, 'resyncLane');
@@ -173,8 +196,9 @@ export class KeydClient implements KeydBackend {
   /** Closes the connection; pending and queued requests fail with `unavailable`. */
   close(): void {
     this.#closed = true;
+    clearTimeout(this.#recycle);
     this.#socket?.destroy();
-    this.#failAll(new KeydError('unavailable', 'the keyd client was closed'));
+    this.#failAll(new KeydError('unavailable', 'the keyd client was closed'), null);
     for (const wake of this.#waiting.splice(0)) wake();
   }
 
@@ -189,35 +213,80 @@ export class KeydClient implements KeydBackend {
     return signature;
   }
 
-  /** Runs one request in a connection slot; a released slot passes straight to the next waiter. */
+  /**
+   * Runs one request in a connection slot. The slot is held until the daemon answers (or the
+   * connection closes), not just until the caller gives up, because the daemon counts the request
+   * against its per-connection limit until then. A released slot passes straight to the next waiter.
+   */
   async #call(method: RpcMethod, params: JsonObject): Promise<unknown> {
     if (this.#active < this.#opts.maxInflight) this.#active++;
     else await new Promise<void>((wake) => this.#waiting.push(wake));
-    try {
-      return await this.#send(method, params);
-    } finally {
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
       const next = this.#waiting.shift();
       if (next === undefined) this.#active--;
       else next();
-    }
+    };
+    return this.#send(method, params, release);
   }
 
-  async #send(method: RpcMethod, params: JsonObject): Promise<unknown> {
-    if (this.#closed) throw new KeydError('unavailable', 'the keyd client was closed');
-    const socket = await this.#connect();
+  async #send(method: RpcMethod, params: JsonObject, release: () => void): Promise<unknown> {
+    let socket: net.Socket;
+    try {
+      if (this.#closed) throw new KeydError('unavailable', 'the keyd client was closed');
+      socket = await this.#connect();
+    } catch (err) {
+      release();
+      throw err;
+    }
     const id = this.#nextId++;
     const line = `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
     if (Buffer.byteLength(line) > this.#opts.maxMessageBytes) {
+      release();
       throw new KeydError('message_too_large', `${method} request exceeds ${this.#opts.maxMessageBytes} bytes`);
     }
     return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#pending.delete(id);
-        reject(new KeydError('unavailable', `keyd did not answer ${method} within ${this.#opts.timeoutMs} ms`));
-      }, this.#opts.timeoutMs);
-      this.#pending.set(id, { resolve, reject, timer });
+      const entry: Pending = {
+        resolve,
+        reject,
+        socket,
+        release,
+        timedOut: false,
+        timer: setTimeout(() => {
+          // The caller gives up; the request keeps its slot until the daemon answers it.
+          entry.timedOut = true;
+          this.#orphans++;
+          reject(new KeydError('unavailable', `keyd did not answer ${method} within ${this.#opts.timeoutMs} ms`));
+          this.#watchOrphans(socket);
+        }, this.#opts.timeoutMs),
+      };
+      this.#pending.set(id, entry);
       socket.write(line);
     });
+  }
+
+  /**
+   * When every slot is held by a timed-out request, waits `recycleAfterMs` for the daemon to answer
+   * one; if none is answered by then, the connection is given up (its slots are freed, and the
+   * daemon's limit applies to the new connection afresh).
+   */
+  #watchOrphans(socket: net.Socket): void {
+    if (this.#orphans < this.#opts.maxInflight || this.#recycle !== undefined) return;
+    this.#recycle = setTimeout(() => {
+      this.#recycle = undefined;
+      if (this.#orphans >= this.#opts.maxInflight && !socket.destroyed) socket.destroy();
+    }, this.#opts.recycleAfterMs);
+    this.#recycle.unref();
+  }
+
+  /** Removes a request and frees its slot. */
+  #finish(id: number, entry: Pending): void {
+    this.#pending.delete(id);
+    clearTimeout(entry.timer);
+    if (entry.timedOut) this.#orphans--;
+    entry.release();
   }
 
   #connect(): Promise<net.Socket> {
@@ -252,7 +321,7 @@ export class KeydClient implements KeydBackend {
       });
       socket.on('close', () => {
         if (this.#socket === socket) this.#socket = undefined;
-        this.#failAll(new KeydError('unavailable', 'the keyd connection closed'));
+        this.#failAll(new KeydError('unavailable', 'the keyd connection closed'), socket);
       });
     });
     return this.#connecting;
@@ -269,22 +338,23 @@ export class KeydClient implements KeydBackend {
     if (!res.success) return;
     const msg = res.data;
     if (typeof msg.id !== 'number') {
-      if ('error' in msg) this.#failAll(toKeydError(msg.error));
+      if ('error' in msg) this.#failAll(toKeydError(msg.error), null);
       return;
     }
     const pending = this.#pending.get(msg.id);
     if (pending === undefined) return;
-    this.#pending.delete(msg.id);
-    clearTimeout(pending.timer);
+    this.#finish(msg.id, pending);
+    if (pending.timedOut) return;
     if ('error' in msg) pending.reject(toKeydError(msg.error));
     else pending.resolve(msg.result);
   }
 
-  #failAll(err: Error): void {
-    for (const [id, p] of this.#pending) {
-      clearTimeout(p.timer);
-      p.reject(err);
-      this.#pending.delete(id);
+  /** Fails the requests written to `socket` (every request when null) and frees their slots. */
+  #failAll(err: Error, socket: net.Socket | null): void {
+    for (const [id, p] of [...this.#pending]) {
+      if (socket !== null && p.socket !== socket) continue;
+      this.#finish(id, p);
+      if (!p.timedOut) p.reject(err);
     }
   }
 }

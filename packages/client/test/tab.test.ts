@@ -125,10 +125,10 @@ describe('paid calls', () => {
     expect(tab.status().lanes[lane]?.seq).toBe(2n);
   });
 
-  it('blocks a lane refused before its first receipt and fails once no lane is usable', async () => {
-    for (let i = 0; i < 4; i++) {
-      seller.next = 'refuse_403';
-      expect((await tab.fetch(`${ORIGIN}/v1/a`)).status).toBe(403);
+  it('fails no_usable_lane once every lane is blocked', async () => {
+    for (const mode of ['bad_receipt_sig', 'bad_receipt_sig', 'bad_receipt_sig', 'bad_receipt_sig'] as const) {
+      seller.next = mode;
+      await expect(tab.fetch(`${ORIGIN}/v1/a`)).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'bad_receipt');
     }
     expect(tab.status().lanes.every((l) => l.blocked)).toBe(true);
     await expect(tab.fetch(`${ORIGIN}/v1/a`)).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'no_usable_lane');
@@ -202,10 +202,10 @@ describe('paid calls', () => {
 });
 
 describe('settlement', () => {
-  it('closes every lane ahead of the chain, collects the ack and redeems exactly the amount due', async () => {
+  it('closes every lane with receipts, collects the ack and redeems exactly the amount due', async () => {
     await Promise.all(Array.from({ length: 10 }, (_, i) => tab.fetch(`${ORIGIN}/v1/a?i=${i}`)));
     clock.ms += 1_000;
-    const settlement = await tab.settle();
+    const settlement = await tab.settle({ through: 'current' });
     expect(settlement).toMatchObject({ cycle: 0, total: 10n * PRICE, amount: 10n * PRICE, acked: true });
     const st = settlement!;
     expect(CloseVoucherV1Codec.verify(st.close, st.closeSig, BUYER_PUB)).toBe(true);
@@ -215,7 +215,7 @@ describe('settlement', () => {
     expect(tx).toMatchObject({ amount: 10n * PRICE, sender: WALLET.address });
     expect(tx.params.ackSig).toEqual(st.ackSig);
     expect(tab.status()).toMatchObject({ settledTotal: 10n * PRICE, outstanding: 0n });
-    expect(await tab.settle()).toBeNull();
+    expect(await tab.settle({ through: 'current' })).toBeNull();
     expect(facilitator.redeemed).toHaveLength(1);
   });
 
@@ -230,17 +230,17 @@ describe('settlement', () => {
   it('settles without an ack when the seller is unreachable or its ack is not the contract ack', async () => {
     await tab.fetch(`${ORIGIN}/v1/a`);
     seller.next = 'close_down';
-    expect(await tab.settle()).toMatchObject({ acked: false, amount: PRICE });
+    expect(await tab.settle({ through: 'current' })).toMatchObject({ acked: false, amount: PRICE });
     clock.ms += Number(chain.tab.cycleMs);
     await tab.fetch(`${ORIGIN}/v1/a`);
     seller.next = 'bad_ack';
-    await expect(tab.settle()).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'bad_ack');
+    await expect(tab.settle({ through: 'current' })).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'bad_ack');
   });
 
   it('resyncs from a close mismatch and closes again', async () => {
     await tab.fetch(`${ORIGIN}/v1/a`);
     seller.next = 'close_mismatch';
-    const settlement = await tab.settle();
+    const settlement = await tab.settle({ through: 'current' });
     expect(settlement).toMatchObject({ acked: true, amount: PRICE });
   });
 
@@ -253,7 +253,7 @@ describe('settlement', () => {
       new ClientError('nonce_mismatch', 'stale', { status: 409, details: { expectedNonce: '6' } }),
       new ClientError('finalization_timeout', 'slow', { status: 504 }),
     );
-    expect(await tab.settle()).toMatchObject({ amount: PRICE });
+    expect(await tab.settle({ through: 'current' })).toMatchObject({ amount: PRICE });
     const [first, second, third] = facilitator.redeemed.map((r) => r.transaction);
     expect(first).not.toBe(second);
     expect(second).toBe(third);
@@ -273,7 +273,7 @@ describe('settlement', () => {
     tab = makeTab({ fetch: slowFetch });
     const slow = tab.fetch(`${ORIGIN}/v1/slow`);
     await new Promise((r) => setTimeout(r, 10));
-    const settling = tab.settle();
+    const settling = tab.settle({ through: 'current' });
     await new Promise((r) => setTimeout(r, 10));
     expect(facilitator.redeemed).toHaveLength(0);
     release();
@@ -285,7 +285,7 @@ describe('settlement', () => {
   it('fails when the facilitator reports another amount than the one due', async () => {
     await tab.fetch(`${ORIGIN}/v1/a`);
     facilitator.onRedeem = () => 1n;
-    await expect(tab.settle()).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'amount_mismatch');
+    await expect(tab.settle({ through: 'current' })).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'amount_mismatch');
   });
 
   it('resyncs every lane from the seller snapshot (GET /tab/:id)', async () => {

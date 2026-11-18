@@ -6,6 +6,11 @@
  * Lane facts keyd relies on (spec §2.4-2.6): voucher `seq` on a lane carries the receipted lane
  * total before it (`acked_cumulative`) and H(receipt seq-1); its receipt charges at most
  * `max_price`. So after signing voucher n keyd knows receipt n-1 exactly and bounds receipt n.
+ *
+ * Cycles: a call belongs to the cycle of its voucher's `issued_at` (the same instant
+ * `reportDefault` judges evidence by). keyd keeps, per lane, the cycle of its last voucher and the
+ * last receipt of the lane's previous cycle segment, so a close may name the previous cycle and
+ * state each lane exactly at its last receipt of that cycle while vouchers go on in the current one.
  */
 import {
   bytesEqual,
@@ -19,7 +24,19 @@ import {
 } from '@opentab/codec';
 import { ensure, KeydError } from '../errors.js';
 import type { VoucherPolicy } from '../signer.js';
-import { FRESH_HEAD, type LaneHead, type LaneState, laneExposure, type ReceiptedHead, type TabState } from './state.js';
+import {
+  type CycleTail,
+  FRESH_HEAD,
+  type LaneHead,
+  type LaneState,
+  laneExposure,
+  laneWorstCase,
+  MAX_SUPERSEDED,
+  type ReceiptedHead,
+  type SupersededVoucher,
+  supersededMax,
+  type TabState,
+} from './state.js';
 import type { TabTerms } from './tabs.js';
 
 const ZERO_HASH = zeroHash();
@@ -74,6 +91,10 @@ function checkSkew(t: bigint, clock: PolicyClock, what: string): void {
   ensure(d <= skew && d >= -skew, 'clock_skew', `${what} ${t} is more than ${clock.maxSkewMs} ms from keyd's clock`);
 }
 
+function max(a: bigint, b: bigint): bigint {
+  return a > b ? a : b;
+}
+
 /** Validates a voucher policy supplied by a caller. */
 export function checkPolicy(policy: VoucherPolicy): void {
   ensure(typeof policy.tabLimit === 'bigint' && policy.tabLimit >= 0n, 'invalid_params', 'policy.tabLimit must be a non-negative bigint');
@@ -85,14 +106,38 @@ export function checkPolicy(policy: VoucherPolicy): void {
 }
 
 /**
- * Voucher rules: lane in range; issued_at within the skew and not before the tab opened; its
- * cycle not closed; max_price within the operator cap; the lane synced; seq = last + 1; the acked
- * total consistent with the lane head (exactly the known receipt, or within the pending voucher's
- * bound); Σ lane exposure <= tabLimit; Σ max_price this cycle <= cycleBudget.
+ * The caller's policy within the tab's on-chain bound (`settled_total + limit`) when the tab
+ * directory knows it: a caller can only tighten what the chain allows, never widen it.
  */
-export function planVoucher(tab: TabState | undefined, v: VoucherV1, policy: VoucherPolicy, ctx: VoucherContext): TabState {
+export function clampPolicy(policy: VoucherPolicy, onChainLimit: bigint | undefined): VoucherPolicy {
+  if (onChainLimit === undefined) return policy;
+  const tabLimit = policy.tabLimit < onChainLimit ? policy.tabLimit : onChainLimit;
+  if (policy.cycleBudget === undefined) return { tabLimit };
+  return { tabLimit, cycleBudget: policy.cycleBudget < onChainLimit ? policy.cycleBudget : onChainLimit };
+}
+
+/** Remembers a replaced voucher at its position; entries of other positions are dropped, the oldest are kept. */
+function withSuperseded(list: readonly SupersededVoucher[], entry: SupersededVoucher): SupersededVoucher[] {
+  const kept = list.filter((s) => s.seq === entry.seq);
+  if (kept.some((s) => bytesEqual(s.commitment, entry.commitment))) return kept;
+  return kept.length >= MAX_SUPERSEDED ? kept : [...kept, entry];
+}
+
+/**
+ * Voucher rules: lane in range; issued_at within the skew and not before the tab opened; its
+ * cycle not closed and not before the lane's last voucher; max_price within the operator cap; the
+ * lane synced; seq = last + 1 (or seq 1 again while the lane's seq-1 voucher has no receipt); the
+ * acked total consistent with the lane head (exactly the known receipt, or within the pending
+ * voucher's bound); Σ lane exposure <= tabLimit; Σ max_price this cycle <= cycleBudget.
+ *
+ * A seq-1 voucher can be signed again at seq 1 because it proves no debt (acked_cumulative 0) and
+ * the seller serves at most one voucher per lane position (and charges each commitment once), so
+ * at most one of them is ever receipted; the replaced one is remembered so its receipt still fits.
+ */
+export function planVoucher(tab: TabState | undefined, v: VoucherV1, caller: VoucherPolicy, ctx: VoucherContext): TabState {
   const { terms } = ctx;
-  checkPolicy(policy);
+  checkPolicy(caller);
+  const policy = clampPolicy(caller, terms.onChainLimit);
   checkLane(v.lane, terms);
   checkSkew(v.issuedAt, ctx, 'voucher issued_at');
   ensure(v.issuedAt >= terms.openedAt, 'clock_skew', 'voucher issued_at is before the tab opened');
@@ -107,26 +152,71 @@ export function planVoucher(tab: TabState | undefined, v: VoucherV1, policy: Vou
   ensure(isLaneSynced(tab, v.lane, terms, ctx.restoredAt), 'lane_unsynced', `lane ${v.lane} must be resynced from a seller receipt after a restore`);
 
   const rec = tab?.lanes.get(v.lane);
+  ensure(
+    rec === undefined || rec.cycle === null || cycle >= rec.cycle,
+    'clock_skew',
+    `lane ${v.lane}: voucher issued_at is in cycle ${cycle}, before the lane's last voucher (cycle ${rec?.cycle})`,
+  );
   const head: LaneHead = rec?.head ?? FRESH_HEAD;
-  ensure(v.seq === head.seq + 1n, 'seq_not_next', `lane ${v.lane}: expected seq ${head.seq + 1n}, got ${v.seq}`);
-  if (head.kind === 'pending') {
-    ensure(
-      v.ackedCumulative >= head.acked && v.ackedCumulative <= head.acked + head.maxPrice,
-      'acked_mismatch',
-      `lane ${v.lane}: acked ${v.ackedCumulative} is outside [${head.acked}, ${head.acked + head.maxPrice}]`,
-    );
-    ensure(
-      !bytesEqual(v.prevReceiptHash, ZERO_HASH) && !bytesEqual(v.prevReceiptHash, head.prevReceiptHash),
-      'prev_receipt_mismatch',
-      `lane ${v.lane}: prev_receipt_hash cannot be the hash of an earlier receipt`,
-    );
+  const commitment = commitmentId(v);
+  // A different seq-1 voucher in place of one that has no receipt (never the same voucher twice).
+  const resign =
+    head.kind === 'pending' &&
+    head.seq === 1n &&
+    v.seq === 1n &&
+    !bytesEqual(commitment, head.commitment) &&
+    !(rec?.superseded ?? []).some((s) => bytesEqual(s.commitment, commitment));
+  if (resign) {
+    ensure(v.ackedCumulative === 0n, 'acked_mismatch', `lane ${v.lane}: a seq-1 voucher acknowledges nothing (acked 0)`);
+    ensure(bytesEqual(v.prevReceiptHash, ZERO_HASH), 'prev_receipt_mismatch', `lane ${v.lane}: a seq-1 voucher has a zero prev_receipt_hash`);
   } else {
-    ensure(v.ackedCumulative === head.cumulative, 'acked_mismatch', `lane ${v.lane}: acked must be ${head.cumulative}, got ${v.ackedCumulative}`);
-    ensure(bytesEqual(v.prevReceiptHash, head.receiptHash), 'prev_receipt_mismatch', `lane ${v.lane}: prev_receipt_hash does not match the last receipt`);
+    ensure(v.seq === head.seq + 1n, 'seq_not_next', `lane ${v.lane}: expected seq ${head.seq + 1n}, got ${v.seq}`);
+    if (head.kind === 'pending') {
+      const bound = head.acked + max(head.maxPrice, supersededMax(rec, head.seq));
+      ensure(
+        v.ackedCumulative >= head.acked && v.ackedCumulative <= bound,
+        'acked_mismatch',
+        `lane ${v.lane}: acked ${v.ackedCumulative} is outside [${head.acked}, ${bound}]`,
+      );
+      ensure(
+        !bytesEqual(v.prevReceiptHash, ZERO_HASH) && !bytesEqual(v.prevReceiptHash, head.prevReceiptHash),
+        'prev_receipt_mismatch',
+        `lane ${v.lane}: prev_receipt_hash cannot be the hash of an earlier receipt`,
+      );
+    } else {
+      ensure(v.ackedCumulative === head.cumulative, 'acked_mismatch', `lane ${v.lane}: acked must be ${head.cumulative}, got ${v.ackedCumulative}`);
+      ensure(bytesEqual(v.prevReceiptHash, head.receiptHash), 'prev_receipt_mismatch', `lane ${v.lane}: prev_receipt_hash does not match the last receipt`);
+    }
   }
 
-  let exposure = v.ackedCumulative + v.maxPrice;
-  for (const [lane, ls] of tab?.lanes ?? []) if (lane !== v.lane) exposure += laneExposure(ls.head);
+  const superseded =
+    resign && head.kind === 'pending'
+      ? withSuperseded(rec?.superseded ?? [], {
+          seq: head.seq,
+          acked: head.acked,
+          maxPrice: head.maxPrice,
+          commitment: head.commitment,
+          cycle: rec?.cycle ?? null,
+        })
+      : (rec?.superseded ?? []).filter((s) => s.seq === v.seq);
+  const lane: LaneState = {
+    head: {
+      kind: 'pending',
+      seq: v.seq,
+      acked: v.ackedCumulative,
+      maxPrice: v.maxPrice,
+      prevReceiptHash: Uint8Array.from(v.prevReceiptHash),
+      commitment,
+    },
+    synced: true,
+    closed: rec?.closed ?? null,
+    cycle,
+    boundary: nextBoundary(rec, v, cycle, resign),
+    superseded,
+  };
+
+  let exposure = laneWorstCase(lane);
+  for (const [n, ls] of tab?.lanes ?? []) if (n !== v.lane) exposure += laneWorstCase(ls);
   ensure(exposure <= policy.tabLimit, 'over_tab_limit', `tab exposure ${exposure} would exceed tabLimit ${policy.tabLimit}`);
 
   const prev = tab?.spend ?? null;
@@ -139,43 +229,79 @@ export function planVoucher(tab: TabState | undefined, v: VoucherV1, policy: Vou
   );
 
   const lanes = new Map(tab?.lanes ?? []);
-  lanes.set(v.lane, {
-    head: {
-      kind: 'pending',
-      seq: v.seq,
-      acked: v.ackedCumulative,
-      maxPrice: v.maxPrice,
-      prevReceiptHash: Uint8Array.from(v.prevReceiptHash),
-      commitment: commitmentId(v),
-    },
-    synced: true,
-    closed: rec?.closed ?? null,
-  });
+  lanes.set(v.lane, lane);
   return { closedCycle, spend, lanes };
 }
 
-/** The receipted head a close's lane state implies, given keyd's head for that lane. */
-function closeLaneHead(head: LaneHead, s: CloseVoucherV1['lanes'][number]): ReceiptedHead {
+/**
+ * The lane's boundary after signing `v` in `cycle`: when `v` is the lane's first voucher of a
+ * later cycle, the receipt it acknowledges (seq - 1, exactly known from `v`) ends the earlier segment.
+ */
+function nextBoundary(rec: LaneState | undefined, v: VoucherV1, cycle: number, resign: boolean): CycleTail | null {
+  const current = rec?.boundary ?? null;
+  if (rec === undefined || resign || v.seq < 2n) return current;
+  if (rec.cycle !== null && rec.cycle >= cycle) return current;
+  return { cycle: rec.cycle, before: cycle, seq: v.seq - 1n, cumulative: v.ackedCumulative, receiptHash: Uint8Array.from(v.prevReceiptHash) };
+}
+
+/**
+ * The boundary once the lane's head is the receipt at `seq` of a voucher from `cycle` (a replaced
+ * voucher's receipt was accepted): a transition into the head's position now lands in that cycle.
+ */
+function boundaryAt(b: CycleTail | null, seq: bigint, cycle: number | null): CycleTail | null {
+  if (b === null || b.seq !== seq - 1n || cycle === null) return b;
+  if (b.cycle !== null && b.cycle >= cycle) return null;
+  return { ...b, before: cycle };
+}
+
+/** What a close naming cycle `c` must state for a lane. */
+type Tail =
+  /** The lane's head: every voucher it holds is from cycle `c` or before (or keyd cannot date it). */
+  | { readonly kind: 'head' }
+  /** Exactly this receipt: the lane's last one of cycle `c`; later vouchers are from later cycles. */
+  | { readonly kind: 'exact'; readonly seq: bigint; readonly cumulative: bigint; readonly receiptHash: Uint8Array }
+  /** Nothing: every voucher of the lane is from a later cycle. */
+  | { readonly kind: 'none' };
+
+function tailAt(ls: LaneState, lane: number, c: number): Tail {
+  if (ls.cycle === null || ls.cycle <= c) return { kind: 'head' };
+  const b = ls.boundary;
+  if (b === null) return { kind: 'none' };
+  if (b.before > c && (b.cycle === null || b.cycle <= c)) {
+    return { kind: 'exact', seq: b.seq, cumulative: b.cumulative, receiptHash: b.receiptHash };
+  }
+  throw new KeydError('close_mismatch', `lane ${lane}: keyd does not know the lane's last receipt of cycle ${c}`);
+}
+
+/**
+ * A close statement at the lane's head: the known receipt exactly; or, for a pending voucher, its
+ * own seq (within its bound) or the seq before it (exactly). Returns the lane after the close.
+ */
+function closeAtHead(rec: LaneState, s: CloseVoucherV1['lanes'][number]): LaneState {
+  const head = rec.head;
+  const closed = { seq: s.seq, cumulative: s.chargedCumulative };
   if (head.kind === 'receipted') {
     ensure(
       s.seq === head.seq && s.chargedCumulative === head.cumulative && bytesEqual(s.lastReceiptHash, head.receiptHash),
       'close_mismatch',
       `lane ${s.lane}: the close must state seq ${head.seq}, cumulative ${head.cumulative} and the known receipt hash`,
     );
-    return head;
+    return { ...rec, closed };
   }
   if (s.seq === head.seq) {
+    const bound = head.acked + max(head.maxPrice, supersededMax(rec, head.seq));
     ensure(
-      s.chargedCumulative >= head.acked && s.chargedCumulative <= head.acked + head.maxPrice,
+      s.chargedCumulative >= head.acked && s.chargedCumulative <= bound,
       'close_mismatch',
-      `lane ${s.lane}: cumulative ${s.chargedCumulative} is outside [${head.acked}, ${head.acked + head.maxPrice}]`,
+      `lane ${s.lane}: cumulative ${s.chargedCumulative} is outside [${head.acked}, ${bound}]`,
     );
     ensure(
       !bytesEqual(s.lastReceiptHash, ZERO_HASH) && !bytesEqual(s.lastReceiptHash, head.prevReceiptHash),
       'close_mismatch',
       `lane ${s.lane}: last_receipt_hash cannot be the hash of an earlier receipt`,
     );
-    return { kind: 'receipted', seq: s.seq, cumulative: s.chargedCumulative, receiptHash: Uint8Array.from(s.lastReceiptHash) };
+    const receipted: ReceiptedHead = { kind: 'receipted', seq: s.seq, cumulative: s.chargedCumulative, receiptHash: Uint8Array.from(s.lastReceiptHash) };
+    return { ...rec, head: receipted, closed, superseded: [] };
   }
   if (s.seq === head.seq - 1n) {
     ensure(
@@ -183,16 +309,36 @@ function closeLaneHead(head: LaneHead, s: CloseVoucherV1['lanes'][number]): Rece
       'close_mismatch',
       `lane ${s.lane}: seq ${s.seq} must state cumulative ${head.acked} and the receipt hash voucher ${head.seq} named`,
     );
-    return { kind: 'receipted', seq: s.seq, cumulative: head.acked, receiptHash: head.prevReceiptHash };
+    // The pending voucher is set aside, like a rewind: its receipt still fits if it comes.
+    return { ...rewound(rec, head), closed };
   }
   throw new KeydError('close_mismatch', `lane ${s.lane}: seq ${s.seq} is neither ${head.seq} nor ${head.seq - 1n}`);
 }
 
+/** The lane rewound from its pending voucher to the receipt before it; the voucher is remembered as replaced. */
+function rewound(rec: LaneState, head: Extract<LaneHead, { kind: 'pending' }>): LaneState {
+  const receipted: ReceiptedHead = { kind: 'receipted', seq: head.seq - 1n, cumulative: head.acked, receiptHash: head.prevReceiptHash };
+  const superseded = withSuperseded(rec.superseded, {
+    seq: head.seq,
+    acked: head.acked,
+    maxPrice: head.maxPrice,
+    commitment: head.commitment,
+    cycle: rec.cycle,
+  });
+  // Voucher seq-1 was signed in the boundary's cycle when the boundary is its receipt, else in the same cycle.
+  const b = rec.boundary;
+  if (b !== null && b.seq === receipted.seq) return { ...rec, head: receipted, cycle: b.cycle, boundary: null, superseded };
+  return { ...rec, head: receipted, superseded };
+}
+
 /**
  * Close rules: issued_at within the skew; the cycle is the current one or the one before and not
- * before the last close; lanes strictly increasing, in range, synced and consistent with the
- * persisted lane heads; every lane that changed since the last close is stated; `total` equals
- * the sum over all lanes ever used of their (new) receipted cumulative.
+ * before the last close; lanes strictly increasing, in range and synced. Each stated lane is the
+ * lane's last receipt of the named cycle: the head (as known or bounded) when the lane's vouchers
+ * are all from that cycle or before, else exactly the receipt that ended that cycle on the lane;
+ * a lane whose vouchers are all from later cycles is not stated. Every lane whose last receipt of
+ * the cycle differs from what the last close stated must be stated, and `total` is the sum over
+ * all lanes of the stated (or last closed) cumulative.
  */
 export function planClose(tab: TabState | undefined, close: CloseVoucherV1, ctx: CloseContext): TabState {
   const { terms } = ctx;
@@ -211,9 +357,10 @@ export function planClose(tab: TabState | undefined, close: CloseVoucherV1, ctx:
     'cycle_out_of_range',
     `close cycle ${close.cycle} is before the last closed cycle ${tab.closedCycle}`,
   );
+  const c = close.cycle;
 
   const lanes = new Map<number, LaneState>(tab.lanes);
-  const stated = new Set<number>();
+  const stated = new Map<number, bigint>();
   let previous = -1;
   for (const s of close.lanes) {
     ensure(s.lane > previous, 'close_mismatch', 'close lanes must be strictly increasing');
@@ -222,26 +369,51 @@ export function planClose(tab: TabState | undefined, close: CloseVoucherV1, ctx:
     const rec = tab.lanes.get(s.lane);
     ensure(rec !== undefined, 'close_mismatch', `lane ${s.lane}: keyd signed no voucher on it`);
     ensure(rec.synced, 'lane_unsynced', `lane ${s.lane} must be resynced before it can be closed`);
-    const head = closeLaneHead(rec.head, s);
-    lanes.set(s.lane, { head, synced: true, closed: { seq: head.seq, cumulative: head.cumulative } });
-    stated.add(s.lane);
+    const tail = tailAt(rec, s.lane, c);
+    if (tail.kind === 'none') throw new KeydError('close_mismatch', `lane ${s.lane}: it has no voucher in cycle ${c} or before`);
+    if (tail.kind === 'exact') {
+      ensure(
+        s.seq === tail.seq && s.chargedCumulative === tail.cumulative && bytesEqual(s.lastReceiptHash, tail.receiptHash),
+        'close_mismatch',
+        `lane ${s.lane}: the close must state the lane's last receipt of cycle ${c}: seq ${tail.seq}, cumulative ${tail.cumulative}`,
+      );
+      lanes.set(s.lane, { ...rec, closed: { seq: s.seq, cumulative: s.chargedCumulative } });
+    } else {
+      lanes.set(s.lane, closeAtHead(rec, s));
+    }
+    stated.set(s.lane, s.chargedCumulative);
   }
 
   let total = 0n;
-  for (const [lane, ls] of lanes) {
-    const h = ls.head;
-    if (!stated.has(lane)) {
+  for (const [lane, ls] of tab.lanes) {
+    const cum = stated.get(lane);
+    if (cum !== undefined) {
+      total += cum;
+      continue;
+    }
+    const tail = tailAt(ls, lane, c);
+    if (tail.kind === 'head') {
+      const h = ls.head;
       ensure(
         h.kind === 'receipted' && ls.closed !== null && ls.closed.seq === h.seq && ls.closed.cumulative === h.cumulative,
         'close_incomplete',
         `lane ${lane} changed since the last close and must be stated`,
       );
+      total += laneExposure(h);
+    } else if (tail.kind === 'exact') {
+      ensure(
+        ls.closed !== null && ls.closed.seq === tail.seq && ls.closed.cumulative === tail.cumulative,
+        'close_incomplete',
+        `lane ${lane} has receipts in cycle ${c} the last close did not state; it must be stated`,
+      );
+      total += tail.cumulative;
+    } else {
+      total += ls.closed?.cumulative ?? 0n;
     }
-    total += laneExposure(h);
   }
   ensure(close.total === total, 'close_total_mismatch', `close total must be ${total}, got ${close.total}`);
   return {
-    closedCycle: tab.closedCycle === null ? close.cycle : Math.max(tab.closedCycle, close.cycle),
+    closedCycle: tab.closedCycle === null ? c : Math.max(tab.closedCycle, c),
     spend: tab.spend,
     lanes,
   };
@@ -249,10 +421,16 @@ export function planClose(tab: TabState | undefined, close: CloseVoucherV1, ctx:
 
 /**
  * Resync rules for a seller receipt whose signature the caller has already verified against the
- * tab's seller keys. A synced lane accepts the receipt for its pending voucher (it must answer
- * that voucher's commitment within its max_price) or for the voucher before (a rewind: the pending
- * voucher never reached the seller). An unsynced lane also accepts a later receipt, whose
- * cumulative may not be below what keyd already knew. Older receipts are refused.
+ * tab's seller keys.
+ *
+ * - A synced lane accepts the receipt for its pending voucher (it must answer that voucher's
+ *   commitment within its max_price) or for the voucher before (a rewind: the pending voucher is
+ *   set aside as replaced, because the seller may still hold it).
+ * - At the lane's open position it also accepts the receipt of a replaced voucher (within that
+ *   voucher's max_price), and a zero-charge receipt for any voucher (a seller closing a stale call:
+ *   it adds no debt, its cumulative is exactly the known total).
+ * - An unsynced lane also accepts a later receipt, whose cumulative may not be below what keyd
+ *   already knew. Older receipts are refused.
  */
 export function planResync(tab: TabState | undefined, r: ReceiptV1, ctx: ResyncContext): { tab: TabState; head: ReceiptedHead } {
   checkLane(r.lane, ctx.terms);
@@ -260,43 +438,56 @@ export function planResync(tab: TabState | undefined, r: ReceiptV1, ctx: ResyncC
   ensure(r.charged <= r.chargedCumulative, 'receipt_mismatch', 'receipt charged exceeds its cumulative');
   const fromReceipt: ReceiptedHead = { kind: 'receipted', seq: r.seq, cumulative: r.chargedCumulative, receiptHash: receiptHash(r) };
   const rec = tab?.lanes.get(r.lane);
-  let next: ReceiptedHead;
+  let next: LaneState;
   if (rec === undefined) {
     ensure(!isLaneSynced(tab, r.lane, ctx.terms, ctx.restoredAt), 'receipt_mismatch', `lane ${r.lane}: keyd signed no voucher on it`);
-    next = fromReceipt;
-  } else if (rec.head.kind === 'pending') {
-    const head = rec.head;
-    if (r.seq === head.seq) {
-      ensure(bytesEqual(r.voucherHash, head.commitment), 'receipt_mismatch', `lane ${r.lane}: the receipt answers a different voucher`);
-      ensure(
-        r.charged <= head.maxPrice && r.chargedCumulative === head.acked + r.charged,
-        'receipt_mismatch',
-        `lane ${r.lane}: the receipt's charge does not fit voucher ${head.seq}`,
-      );
-      next = fromReceipt;
-    } else if (r.seq === head.seq - 1n) {
-      ensure(
-        r.chargedCumulative === head.acked && bytesEqual(fromReceipt.receiptHash, head.prevReceiptHash),
-        'receipt_mismatch',
-        `lane ${r.lane}: receipt ${r.seq} is not the one voucher ${head.seq} acknowledged`,
-      );
-      next = fromReceipt;
-    } else if (r.seq > head.seq && !rec.synced) {
-      ensure(r.chargedCumulative >= head.acked, 'receipt_mismatch', `lane ${r.lane}: the receipt's cumulative is below the known total`);
-      next = fromReceipt;
-    } else if (r.seq > head.seq) {
-      throw new KeydError('receipt_mismatch', `lane ${r.lane}: receipt ${r.seq} is for a voucher keyd never signed`);
-    } else {
-      throw new KeydError('stale_receipt', `lane ${r.lane}: receipt ${r.seq} is older than voucher ${head.seq - 1n}`);
-    }
+    next = { head: fromReceipt, synced: true, closed: null, cycle: null, boundary: null, superseded: [] };
   } else {
     const head = rec.head;
-    if (r.seq === head.seq) {
+    const open = head.kind === 'pending' ? head.seq : head.seq + 1n;
+    const known = head.kind === 'pending' ? head.acked : head.cumulative;
+    const pendingOwn = head.kind === 'pending' && r.seq === head.seq && bytesEqual(r.voucherHash, head.commitment);
+    const replaced = rec.superseded.find((s) => s.seq === r.seq && bytesEqual(s.commitment, r.voucherHash));
+    if (r.seq === open && !pendingOwn && replaced !== undefined) {
+      ensure(
+        replaced.acked === known && r.charged <= replaced.maxPrice && r.chargedCumulative === replaced.acked + r.charged,
+        'receipt_mismatch',
+        `lane ${r.lane}: the receipt's charge does not fit the replaced voucher ${r.seq}`,
+      );
+      next = { ...rec, head: fromReceipt, synced: true, cycle: replaced.cycle, boundary: boundaryAt(rec.boundary, r.seq, replaced.cycle), superseded: [] };
+    } else if (r.seq === open && !pendingOwn && r.charged === 0n && r.chargedCumulative === known && rec.synced) {
+      // A zero-charge receipt at the open position: the seller closed a call of this lane; it adds no debt.
+      next = { ...rec, head: fromReceipt, cycle: null, superseded: [] };
+    } else if (head.kind === 'pending') {
+      if (r.seq === head.seq) {
+        ensure(pendingOwn, 'receipt_mismatch', `lane ${r.lane}: the receipt answers a different voucher`);
+        ensure(
+          r.charged <= head.maxPrice && r.chargedCumulative === head.acked + r.charged,
+          'receipt_mismatch',
+          `lane ${r.lane}: the receipt's charge does not fit voucher ${head.seq}`,
+        );
+        next = { ...rec, head: fromReceipt, synced: true, superseded: [] };
+      } else if (r.seq === head.seq - 1n) {
+        ensure(
+          r.chargedCumulative === head.acked && bytesEqual(fromReceipt.receiptHash, head.prevReceiptHash),
+          'receipt_mismatch',
+          `lane ${r.lane}: receipt ${r.seq} is not the one voucher ${head.seq} acknowledged`,
+        );
+        next = { ...rewound(rec, head), synced: true };
+      } else if (r.seq > head.seq && !rec.synced) {
+        ensure(r.chargedCumulative >= head.acked, 'receipt_mismatch', `lane ${r.lane}: the receipt's cumulative is below the known total`);
+        next = { ...rec, head: fromReceipt, synced: true, cycle: null, boundary: null, superseded: [] };
+      } else if (r.seq > head.seq) {
+        throw new KeydError('receipt_mismatch', `lane ${r.lane}: receipt ${r.seq} is for a voucher keyd never signed`);
+      } else {
+        throw new KeydError('stale_receipt', `lane ${r.lane}: receipt ${r.seq} is older than voucher ${head.seq - 1n}`);
+      }
+    } else if (r.seq === head.seq) {
       ensure(bytesEqual(fromReceipt.receiptHash, head.receiptHash), 'receipt_mismatch', `lane ${r.lane}: a different receipt ${r.seq} is already known`);
-      next = head;
+      next = { ...rec, synced: true };
     } else if (r.seq > head.seq && !rec.synced) {
       ensure(r.chargedCumulative >= head.cumulative, 'receipt_mismatch', `lane ${r.lane}: the receipt's cumulative is below the known total`);
-      next = fromReceipt;
+      next = { ...rec, head: fromReceipt, synced: true, cycle: null, boundary: null, superseded: [] };
     } else if (r.seq > head.seq) {
       throw new KeydError('receipt_mismatch', `lane ${r.lane}: receipt ${r.seq} is for a voucher keyd never signed`);
     } else {
@@ -304,6 +495,8 @@ export function planResync(tab: TabState | undefined, r: ReceiptV1, ctx: ResyncC
     }
   }
   const lanes = new Map<number, LaneState>(tab?.lanes ?? []);
-  lanes.set(r.lane, { head: next, synced: true, closed: rec?.closed ?? null });
-  return { tab: { closedCycle: tab?.closedCycle ?? null, spend: tab?.spend ?? null, lanes }, head: next };
+  lanes.set(r.lane, next);
+  const h = next.head;
+  if (h.kind !== 'receipted') throw new KeydError('internal', 'a resync must leave a receipted head');
+  return { tab: { closedCycle: tab?.closedCycle ?? null, spend: tab?.spend ?? null, lanes }, head: h };
 }

@@ -42,6 +42,7 @@ import type { TabDirectory } from './policy/tabs.js';
 import { assertRoleAllowed, type SigningMethod } from './roles.js';
 import type { VoucherPolicy } from './signer.js';
 import type { KeydBackend } from './signers.js';
+import { encodeTabStatusRequestV1, type TabStatusRequestV1 } from './statusRequest.js';
 import {
   checkAccept,
   checkAgreement,
@@ -49,6 +50,7 @@ import {
   checkDomain,
   checkHello,
   checkReceipt,
+  checkStatusRequest,
   type MessageContext,
 } from './validate.js';
 
@@ -73,6 +75,8 @@ export interface KeydCoreOptions {
   maxTabLimit?: bigint;
   /** Operator cap on any voucher's max_price, microCCD. */
   maxPricePerCall?: bigint;
+  /** Fail closed unless the tab directory gives every tab's on-chain bound (the daemon's gRPC directory does). */
+  requireOnChainLimit?: boolean;
 }
 
 export interface KeydStatus {
@@ -128,6 +132,7 @@ export class KeydCore {
       now,
       maxSkewMs: opts.maxSkewMs ?? DEFAULT_MAX_SKEW_MS,
       maxPricePerCall: opts.maxPricePerCall,
+      requireOnChainLimit: opts.requireOnChainLimit,
     });
     const core = new KeydCore(opts, engine);
     const reason = engine.restoreReason;
@@ -156,6 +161,7 @@ export class KeydCore {
       signCloseAck: (name, m) => this.signCloseAck(name, m),
       signReport: (name, m) => this.signReport(name, m),
       signAttestation: (name, m) => this.signAttestation(name, m),
+      signStatusRequest: (name, m) => this.signStatusRequest(name, m),
       resyncLane: (name, r, sig) => this.resyncLane(name, r, sig),
     };
   }
@@ -246,6 +252,14 @@ export class KeydCore {
     return this.#sign('signAttestation', name, (key, ctx) => {
       checkAttestation(attestation, ctx, key.role === 'ci-attestor', this.#ciOwners);
       return ConsentAttestationV1Codec.encode(attestation);
+    });
+  }
+
+  /** The buyer's short-lived proof of the line key for a seller's `GET /tab/:id` (no policy state). */
+  signStatusRequest(name: string, request: TabStatusRequestV1): Promise<Uint8Array> {
+    return this.#sign('signStatusRequest', name, (_key, ctx) => {
+      checkStatusRequest(request, ctx);
+      return encodeTabStatusRequestV1(request);
     });
   }
 

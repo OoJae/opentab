@@ -1,9 +1,10 @@
-import { decodeCloseAckV1, decodeReceiptV1, fromHex, ReceiptV1Codec, responseHash, toHex, utf8 } from '@opentab/codec';
+import { decodeCloseAckV1, decodeReceiptV1, ed25519Sign, fromHex, ReceiptV1Codec, responseHash, toHex, utf8 } from '@opentab/codec';
+import { encodeTabAuthHeader, encodeTabStatusRequestV1, TAB_AUTH_HEADER } from '@opentab/keyd';
 import type { PaymentRequirements } from '@x402/core/types';
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { tabCloseHandler, tabPayment, type TabPaymentEnv, type TabPaymentOptions, tabStatusHandler } from '../src/index.js';
-import { CCD, type Fixture, HOUR, SELLER_PUB, setup, T0 } from './helpers.js';
+import { BUREAU, BUYER_SEED, CCD, type Fixture, GENESIS, HOUR, OTHER_SEED, SELLER_PUB, setup, T0 } from './helpers.js';
 
 const PAY_TO = '3TQPM3BmXjumRmj27ZFAApWJzfqJojrL2jUzX86EtjBcbggRta';
 
@@ -151,6 +152,64 @@ describe('tabPayment middleware', () => {
     expect(toHex(receipt.responseHash)).toBe(toHex(responseHash(text)));
   });
 
+  it('hashes a streamed response chunk by chunk and hands the hash to the engine', async () => {
+    const f = setup();
+    const hashes: (Uint8Array | undefined)[] = [];
+    const complete = f.engine.complete.bind(f.engine);
+    f.engine.complete = async (ticket, outcome) => {
+      hashes.push(outcome.responseHash);
+      return complete(ticket, outcome);
+    };
+    const a = app(f);
+    const chunks = ['{"part":1,', '"part2":"', 'x'.repeat(5000), '"}'];
+    a.get('/data/stream', () => {
+      let i = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const next = chunks[i++];
+          if (next === undefined) controller.close();
+          else controller.enqueue(utf8(next));
+        },
+      });
+      return new Response(stream, { headers: { 'content-type': 'application/json' } });
+    });
+    const { res } = await call(f, a, '/data/stream');
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toBe(chunks.join(''));
+    const { receipt } = acceptReceipt(f, res);
+    expect(toHex(receipt.responseHash)).toBe(toHex(responseHash(body)));
+    expect(hashes).toHaveLength(1);
+    expect(toHex(hashes[0] ?? new Uint8Array())).toBe(toHex(responseHash(body)));
+  });
+
+  it('stops reading an endless response at maxResponseBytes and answers 502 charged 0', async () => {
+    const f = setup();
+    const a = app(f, { maxResponseBytes: 10_000 });
+    let pulled = 0;
+    let cancelled = false;
+    a.get('/data/endless', () => {
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled++;
+            controller.enqueue(new Uint8Array(1024));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(stream);
+    });
+    const { res } = await call(f, a, '/data/endless');
+    expect(res.status).toBe(502);
+    expect(acceptReceipt(f, res).receipt.charged).toBe(0n);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(20);
+  });
+
   it('sends a corrective 402: all lanes in the body, the voucher lane in PAYMENT-REQUIRED', async () => {
     const f = setup();
     const a = app(f);
@@ -249,12 +308,12 @@ describe('close and status routes', () => {
     expect((await a.request('/tab/7/close', { method: 'POST', body: 'x'.repeat(9000) })).status).toBe(413);
   });
 
-  it('GET /tab/:id reports the tab in decimal strings', async () => {
+  it('GET /tab/:id reports the tab in decimal strings to its buyer', async () => {
     const f = setup({ now: T0 + 60_000n });
     const a = app(f);
     acceptReceipt(f, (await call(f, a, '/data/x')).res);
     f.clock.now = T0 + HOUR + 60_000n;
-    const res = await a.request('/tab/7');
+    const res = await a.request('/tab/7', { headers: { [TAB_AUTH_HEADER]: statusAuth(f.clock.now) } });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
       tabId: '7',
@@ -266,6 +325,35 @@ describe('close and status routes', () => {
       settlementDue: { cycle: '0', amount: '1000000' },
       pastDue: null,
     });
-    expect((await a.request('/tab/99')).status).toBe(404);
+    expect((await a.request('/tab/99', { headers: { [TAB_AUTH_HEADER]: statusAuth(f.clock.now, 99n) } })).status).toBe(404);
+  });
+
+  it('GET /tab/:id answers 401 without a fresh request signed by the line key, and leaks nothing', async () => {
+    const f = setup({ now: T0 + 60_000n });
+    const a = app(f);
+    acceptReceipt(f, (await call(f, a, '/data/x')).res);
+    const refused = async (headers: Record<string, string>) => {
+      const res = await a.request('/tab/7', { headers });
+      expect(res.status).toBe(401);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({ error: 'unauthorized' });
+      for (const field of ['lanes', 'receiptedTotal', 'outstanding', 'pastDue', 'settlementDue']) expect(body).not.toHaveProperty(field);
+    };
+    await refused({});
+    await refused({ [TAB_AUTH_HEADER]: 'garbage' });
+    // Signed by another key, for another tab, stale, or from the future.
+    await refused({ [TAB_AUTH_HEADER]: statusAuth(f.clock.now, 7n, OTHER_SEED) });
+    await refused({ [TAB_AUTH_HEADER]: statusAuth(f.clock.now, 8n) });
+    await refused({ [TAB_AUTH_HEADER]: statusAuth(f.clock.now - 61_000n) });
+    await refused({ [TAB_AUTH_HEADER]: statusAuth(f.clock.now + 61_000n) });
+    // Unauthenticated callers cannot probe for tabs either.
+    expect((await a.request('/tab/99')).status).toBe(401);
+    expect((await a.request('/tab/7', { headers: { [TAB_AUTH_HEADER]: statusAuth(f.clock.now) } })).status).toBe(200);
   });
 });
+
+/** A CCD-TAB-AUTH value: a TabStatusRequestV1 for `tabId` at `at`, signed by `seed` (the buyer's line key by default). */
+function statusAuth(at: bigint, tabId = 7n, seed: Uint8Array = BUYER_SEED): string {
+  const bytes = encodeTabStatusRequestV1({ genesis: GENESIS, bureau: BUREAU, tabId, issuedAt: at });
+  return encodeTabAuthHeader(bytes, ed25519Sign(bytes, seed));
+}

@@ -7,5 +7,5 @@ export { loadEnv, type TabGateEnv } from './config.js';
 export { exactPayload, exactPayment, ExactPaymentLog, exactPaymentId, type ExactOffer, exactRequirement } from './exact.js';
 export { Metrics } from './metrics.js';
 export { maxPrice, parsePrices, type PriceRule, priceOf } from './prices.js';
-export { forward, INTERNAL_PAID_HEADER, type ProxyOptions, upstreamUrl } from './proxy.js';
+export { forward, INTERNAL_PAID_HEADER, PAYMENT_HEADERS, type ProxyOptions, upstreamUrl } from './proxy.js';
 export { TERMS_PATH, termsDocument, type TermsDocument, type TermsInput } from './terms.js';

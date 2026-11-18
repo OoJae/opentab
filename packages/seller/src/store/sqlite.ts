@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS reports (
   tx_hash TEXT,
   block_hash TEXT,
   error TEXT,
-  at INTEGER NOT NULL
+  at INTEGER NOT NULL,
+  error_code TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS reports_by_tab ON reports (tab_id, id);
 `;
@@ -115,6 +116,8 @@ function receiptOf(row: Row): ReceiptRecord | null {
     bytes: bytes(row, 'receipt'),
     sig: bytes(row, 'receipt_sig'),
     issuedAt: big(row, 'receipt_issued_at'),
+    voucher: bytes(row, 'voucher'),
+    voucherSig: bytes(row, 'voucher_sig'),
   };
 }
 
@@ -152,6 +155,9 @@ export class SqliteSellerStore implements SellerStore {
     this.#db = new DatabaseSync(path);
     this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
     this.#db.exec(SCHEMA);
+    // Stores created before `error_code` existed get the column (NULL for their old rows).
+    const columns = this.#db.prepare('PRAGMA table_info(reports)').all() as Row[];
+    if (!columns.some((c) => c['name'] === 'error_code')) this.#db.exec('ALTER TABLE reports ADD COLUMN error_code TEXT');
   }
 
   #stmt(sql: string): StatementSync {
@@ -185,7 +191,7 @@ export class SqliteSellerStore implements SellerStore {
     const rows = this.#all(
       `SELECT ${CALL_COLUMNS} FROM (
          SELECT *, ROW_NUMBER() OVER (PARTITION BY lane ORDER BY seq DESC) AS rn
-         FROM calls WHERE tab_id = ? AND receipt IS NOT NULL AND receipt_issued_at < ?
+         FROM calls WHERE tab_id = ? AND receipt IS NOT NULL AND voucher_issued_at < ?
        ) WHERE rn = 1 ORDER BY lane`,
       i64(tabId, 'tab id'),
       before === undefined ? I64_MAX : i64(before, 'before'),
@@ -278,8 +284,8 @@ export class SqliteSellerStore implements SellerStore {
 
   async recordReport(report: ReportRecord): Promise<void> {
     this.#run(
-      `INSERT INTO reports (tab_id, cycle, proven, vouchers_hash, status, tx_hash, block_hash, error, at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO reports (tab_id, cycle, proven, vouchers_hash, status, tx_hash, block_hash, error, at, error_code)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       i64(report.tabId, 'tab id'),
       report.cycle,
       report.proven.toString(),
@@ -289,12 +295,13 @@ export class SqliteSellerStore implements SellerStore {
       report.blockHash,
       report.error,
       i64(report.at, 'report time'),
+      report.errorCode,
     );
   }
 
   async reports(tabId: bigint): Promise<ReportRecord[]> {
     return this.#all(
-      'SELECT tab_id, cycle, proven, vouchers_hash, status, tx_hash, block_hash, error, at FROM reports WHERE tab_id = ? ORDER BY id',
+      'SELECT tab_id, cycle, proven, vouchers_hash, status, tx_hash, block_hash, error, error_code, at FROM reports WHERE tab_id = ? ORDER BY id',
       i64(tabId, 'tab id'),
     ).map((r) => {
       const status = text(r, 'status');
@@ -308,6 +315,7 @@ export class SqliteSellerStore implements SellerStore {
         txHash: nullableText(r, 'tx_hash'),
         blockHash: nullableText(r, 'block_hash'),
         error: nullableText(r, 'error'),
+        errorCode: nullableText(r, 'error_code'),
         at: big(r, 'at'),
       };
     });

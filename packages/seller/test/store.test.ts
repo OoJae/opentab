@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { type NewCall, SqliteSellerStore } from '../src/index.js';
 
@@ -56,17 +60,21 @@ describe('SqliteSellerStore', () => {
     s.close();
   });
 
-  it('returns the last receipt per lane, optionally before a time', async () => {
+  it('returns the last receipt per lane with its voucher, optionally of calls whose voucher was issued before a time', async () => {
     const s = new SqliteSellerStore(':memory:');
-    for (const [n, lane, at] of [
-      [1, 0, 100n],
-      [2, 0, 200n],
-      [3, 1, 150n],
-      [4, 0, 300n],
+    // [n, lane, voucher issued_at, receipt issued_at]: call 4's receipt is dated before its voucher's
+    // time bound, call 2's after: only the voucher time decides the cycle of a call.
+    for (const [n, lane, voucherAt, receiptAt] of [
+      [1, 0, 100n, 100n],
+      [2, 0, 200n, 350n],
+      [3, 1, 150n, 150n],
+      [4, 0, 300n, 250n],
     ] as const) {
-      await s.claim(call(n, { lane, seq: BigInt(n) }));
-      await s.complete(id(n), receipt(n, at, { lane }), null);
+      await s.claim(call(n, { lane, seq: BigInt(n), voucherIssuedAt: voucherAt }));
+      await s.complete(id(n), receipt(n, receiptAt, { lane }), null);
     }
+    const [head] = await s.lastReceipts(1n);
+    expect(head).toMatchObject({ voucher: Uint8Array.of(4), voucherSig: sig(4) });
     await s.claim(call(5, { tabId: 2n }));
     await s.complete(id(5), receipt(5, 1n, { tabId: 2n }), null);
     expect((await s.lastReceipts(1n)).map((r) => [r.lane, r.seq])).toEqual([
@@ -106,13 +114,36 @@ describe('SqliteSellerStore', () => {
     await s.retireTab(1n);
     expect(await s.trackedTabs()).toEqual([3n]);
     const base = { tabId: 3n, cycle: 2, proven: 7n, vouchersHash: id(9), at: 5n };
-    await s.recordReport({ ...base, status: 'failed', txHash: null, blockHash: null, error: 'boom' });
-    await s.recordReport({ ...base, status: 'submitted', txHash: 'aa', blockHash: 'bb', error: null });
+    await s.recordReport({ ...base, status: 'failed', txHash: null, blockHash: null, error: 'boom', errorCode: 'TooEarly' });
+    await s.recordReport({ ...base, status: 'submitted', txHash: 'aa', blockHash: 'bb', error: null, errorCode: null });
     expect(await s.reports(3n)).toEqual([
-      { ...base, status: 'failed', txHash: null, blockHash: null, error: 'boom' },
-      { ...base, status: 'submitted', txHash: 'aa', blockHash: 'bb', error: null },
+      { ...base, status: 'failed', txHash: null, blockHash: null, error: 'boom', errorCode: 'TooEarly' },
+      { ...base, status: 'submitted', txHash: 'aa', blockHash: 'bb', error: null, errorCode: null },
     ]);
     s.close();
+  });
+
+  it('adds the error_code column to a reports table created before it existed', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'seller-store-'));
+    const file = path.join(dir, 'old.sqlite');
+    const old = new DatabaseSync(file);
+    old.exec(`CREATE TABLE reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, tab_id INTEGER NOT NULL, cycle INTEGER NOT NULL, proven TEXT NOT NULL,
+      vouchers_hash BLOB NOT NULL, status TEXT NOT NULL CHECK (status IN ('submitted', 'failed')), tx_hash TEXT,
+      block_hash TEXT, error TEXT, at INTEGER NOT NULL) STRICT;
+      INSERT INTO reports (tab_id, cycle, proven, vouchers_hash, status, tx_hash, block_hash, error, at)
+      VALUES (3, 1, '7', x'${'09'.repeat(32)}', 'failed', NULL, NULL, 'old', 4);`);
+    old.close();
+    const s = new SqliteSellerStore(file);
+    await s.recordReport({ tabId: 3n, cycle: 2, proven: 8n, vouchersHash: id(9), at: 5n, status: 'failed', txHash: null, blockHash: null, error: 'x', errorCode: 'NoDebt' });
+    expect((await s.reports(3n)).map((r) => [r.cycle, r.error, r.errorCode])).toEqual([
+      [1, 'old', null],
+      [2, 'x', 'NoDebt'],
+    ]);
+    s.close();
+    // Opening it again does not try to add the column twice.
+    new SqliteSellerStore(file).close();
+    await rm(dir, { recursive: true, force: true });
   });
 
   it('refuses values that do not fit a SQLite integer instead of wrapping them', async () => {

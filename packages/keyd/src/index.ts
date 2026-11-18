@@ -5,6 +5,7 @@
  * its client, in-process signers for tests, and Concordium account-transaction signers.
  */
 export * from './signer.js';
+export * from './statusRequest.js';
 export * from './errors.js';
 export * from './roles.js';
 export { type KeyInfo, KEY_NAME_RE, keyFromSeed, keyInfo, type LoadedKey } from './keys/key.js';

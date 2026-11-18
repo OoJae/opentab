@@ -16,15 +16,16 @@
     "@opentab/codec": "workspace:*",
     "@opentab/handshake": "workspace:*",
     "@opentab/keyd": "workspace:*",
-    "@opentab/registry": "workspace:*",
     "@x402/concordium": "2.31.0",
     "@x402/core": "2.31.0",
     "@x402/extensions": "2.31.0",
-    "@x402/fetch": "2.31.0",
-    "jose": "6.2.17",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@opentab/facilitator": "workspace:*",
+    "@opentab/seller": "workspace:*",
+    "@opentab/tab-gate": "workspace:*",
     "@types/node": "26.6.6",
     "typescript": "7.0.2",
     "vitest": "5.1.1"

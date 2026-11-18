@@ -67,6 +67,14 @@ export class SponsoredSender {
     );
   }
 
+  /**
+   * Runs `task` in `payer`'s queue, after its earlier sponsored updates and before later ones (x402
+   * exact payments use this: they spend the same wallet nonce).
+   */
+  exclusive<R>(payer: string, task: () => Promise<R>): Promise<R> {
+    return this.#serial(payer, task);
+  }
+
   async #send<R>(
     wallet: AccountTxSigner,
     entrypoint: string,

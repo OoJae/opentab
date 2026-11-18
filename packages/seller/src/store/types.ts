@@ -25,6 +25,9 @@ export interface ReceiptRecord {
   readonly sig: Uint8Array;
   /** The receipt's issued_at. */
   readonly issuedAt: bigint;
+  /** The VoucherV1 bytes it answers and the buyer's signature (set when read back from the store). */
+  readonly voucher?: Uint8Array;
+  readonly voucherSig?: Uint8Array;
 }
 
 /** A call to claim: an accepted voucher about to be served. */
@@ -75,14 +78,21 @@ export interface ReportRecord {
   readonly txHash: string | null;
   readonly blockHash: string | null;
   readonly error: string | null;
+  /**
+   * Why a failed report failed, machine-readably: the contract's reject name when the chain refused
+   * it (`TooEarly`, `NoDebt`, ...), else the relay's snake_case error code; null when submitted.
+   */
+  readonly errorCode: string | null;
   readonly at: bigint;
 }
 
 export interface SellerStore {
   findCall(commitmentId: Uint8Array): Promise<CallRecord | null>;
   /**
-   * The last receipt of each lane of a tab (lanes without receipts are absent), counting only
-   * receipts issued strictly before `before` when it is given.
+   * The last receipt of each lane of a tab (lanes without receipts are absent), with the voucher it
+   * answers. When `before` is given, only calls whose voucher was issued strictly before it count:
+   * a call belongs to the cycle of its voucher's issued_at, the instant reportDefault judges
+   * evidence by, so the buyer, keyd and the seller agree on every cycle boundary.
    */
   lastReceipts(tabId: bigint, before?: bigint): Promise<ReceiptRecord[]>;
   /** Calls of a tab that are still in flight. */

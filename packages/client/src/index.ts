@@ -11,7 +11,19 @@ export * from './receipts.js';
 export { FRESH_LANE, headOf, type LaneHead, Lanes } from './lanes.js';
 export { energyWithMargin, signSponsoredUpdate, type SponsoredUpdate } from './tx.js';
 export { SponsoredSender, type SponsoredSenderOptions } from './sponsored.js';
-export { cycleAt, type Settlement, Tab, type TabDeps, type TabSigner, type TabStatus } from './tab.js';
+export { cycleAt, type SettleOptions, type Settlement, Tab, type TabDeps, type TabSigner, type TabStatus } from './tab.js';
 export { type OpenedTab, OpenTabClient, type OpenTabClientOptions, type OpenTabRequest } from './client.js';
+export {
+  CCD_ASSET,
+  DEFAULT_MAX_EXACT_AMOUNT,
+  EXACT_SCHEME,
+  exactOffer,
+  type ExactPayment,
+  type ExactPaymentInfo,
+  ExactPayer,
+  type ExactPayerOptions,
+  type ExactPurchase,
+  type ExactRequest,
+} from './exact.js';
 export { type ClientGrpc, GrpcClientChain, type GrpcClientChainOptions } from './adapters/grpc.js';
 export { HttpFacilitator, type HttpFacilitatorOptions } from './adapters/facilitator.js';

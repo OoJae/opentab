@@ -200,6 +200,60 @@ describe('DefaultReporter: timing', () => {
     expect(await reporter.reportTab(f.tabId)).toMatchObject({ reason: 'already_reported' });
   });
 
+  it('retries a TooEarly refusal shortly after the window opens on chain, not after the generic backoff', async () => {
+    const f = await unpaidCycle0();
+    const relay = new FakeRelay();
+    // The reporter's clock says the window is open; the chain's block time has not got there yet.
+    relay.fail = new RelayError(422, 'dry_run_failed', 'dry run rejected: TooEarly', { bureauError: 'TooEarly', rejectCode: -7326 });
+    const reporter = new DefaultReporter({ config: f.config, bureau: f.bureau, store: f.store, signer: f.signer, relay, clock: f.clock.fn, tooEarlyRetryMs: 5_000 });
+    f.clock.now = OPENS_0;
+    expect(await reporter.reportTab(f.tabId)).toMatchObject({ kind: 'failed', cycle: 0, errorCode: 'TooEarly' });
+    expect(await f.store.reports(f.tabId)).toMatchObject([{ status: 'failed', errorCode: 'TooEarly' }]);
+    f.clock.now = OPENS_0 + 4_999n;
+    expect(await reporter.reportTab(f.tabId)).toMatchObject({ kind: 'skipped', reason: 'too_early' });
+    expect(relay.sent).toHaveLength(1);
+    relay.fail = null;
+    // Well before the generic 60 s backoff.
+    f.clock.now = OPENS_0 + 5_000n;
+    expect(await reporter.reportTab(f.tabId)).toMatchObject({ kind: 'submitted', cycle: 0 });
+    expect(relay.sent).toHaveLength(2);
+  });
+
+  it('defaults the TooEarly retry to 10 s', async () => {
+    const f = await unpaidCycle0();
+    const relay = new FakeRelay();
+    relay.fail = new RelayError(422, 'dry_run_failed', 'TooEarly', { bureauError: 'TooEarly', rejectCode: -7326 });
+    const { reporter } = reporterFor(f, relay);
+    f.clock.now = OPENS_0;
+    await reporter.reportTab(f.tabId);
+    f.clock.now = OPENS_0 + 9_999n;
+    expect(await reporter.reportTab(f.tabId)).toMatchObject({ reason: 'too_early' });
+    f.clock.now = OPENS_0 + 10_000n;
+    expect(await reporter.reportTab(f.tabId)).toMatchObject({ kind: 'failed', errorCode: 'TooEarly' });
+    expect(relay.sent).toHaveLength(2);
+  });
+
+  it('stops on NoDebt: no resubmission on later ticks, until the evidence proves more', async () => {
+    // A small limit caps what cycle 0 can prove at settled_total + limit = 3 CCD.
+    const f = await unpaidCycle0();
+    f.bureau.update(f.tabId, { limit: 3n * CCD });
+    const relay = new FakeRelay();
+    relay.fail = new RelayError(422, 'dry_run_failed', 'dry run rejected: NoDebt', { bureauError: 'NoDebt', rejectCode: -7327 });
+    const { reporter } = reporterFor(f, relay);
+    f.clock.now = OPENS_0;
+    expect(await reporter.reportTab(f.tabId)).toMatchObject({ kind: 'failed', proven: 3n * CCD, errorCode: 'NoDebt' });
+    for (const later of [1n, 60_000n, 10n * 60_000n, HOUR - 1n]) {
+      f.clock.now = OPENS_0 + later;
+      expect(await reporter.reportTab(f.tabId)).toMatchObject({ kind: 'skipped', reason: 'no_debt' });
+    }
+    expect(relay.sent).toHaveLength(1);
+    // The limit is raised: the same vouchers now prove 4 CCD, more than the chain refused.
+    f.bureau.update(f.tabId, { limit: 100n * CCD });
+    relay.fail = null;
+    expect(await reporter.reportTab(f.tabId)).toMatchObject({ kind: 'submitted', cycle: 0, proven: 4n * CCD });
+    expect(relay.sent).toHaveLength(2);
+  });
+
   it('tick goes over every tracked tab and reports each outcome', async () => {
     const f = await unpaidCycle0();
     const outcomes: unknown[] = [];
