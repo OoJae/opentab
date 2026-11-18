@@ -1,0 +1,46 @@
+# OpenTab
+
+**A bar tab for AI agents on Concordium. Your verified ID opens the tab; your agent runs it.**
+
+OpenTab lets an AI agent pay for metered API calls without a chain transaction per call:
+
+1. The human behind an agent approves one credit line, once, with a zero-knowledge eligibility proof
+   bound to the line's terms (Concordium Verify & Access V1), plus their signature on those terms.
+2. `tab_bureau`, a Concordium smart contract that holds nothing between transactions, checks the
+   agent's owner in the CIS-8004 Agent Registry, the agent's session key in the CIS-8 key registry,
+   and the owner's identity policy.
+3. The agent opens tabs with sellers on its own, after a mutual handshake, and pays every call with a
+   voucher signed by its session key.
+4. Once per cycle it settles in one sponsored transaction that forwards CCD to the seller's
+   agentWallet and records the settlement in the same step.
+5. An agent that skips its tab is proven in default from its own signed vouchers and refused by
+   every seller that reads the bureau.
+
+Status: **in development** for the Concordium Trusted Agents Hackathon (Encode Club, Nov–Dec 2026).
+Everything runs on Concordium **testnet**.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `spec/ccd-tab-v1.md` | Wire formats and contract interface (source of truth) |
+| `contracts/tab_bureau` | The bureau contract (Rust, concordium-std 11) |
+| `packages/` | Codec, registry reads, key daemon, handshake, buyer and seller SDKs, CLI |
+| `services/` | tab-gate (seller gateway), facilitator, verifier, indexer |
+| `agents/` | Scout (buyer), Meter and Notary (sellers), Bureau (attestor) |
+| `apps/web` | Credit-line consent page, dashboards, demo verifier |
+| `docs/` | Trust notes, provenance, decisions, threat model |
+
+## Honest limits
+
+See [`docs/trust-notes.md`](docs/trust-notes.md). In short: accountable is not the same as endorsed;
+the seller underwrites each tab; identity is not uniqueness; testnet identities are test-grade.
+
+## Provenance
+
+We had no agent before this hackathon. All code and agents in this repository were written from
+18 Nov 2026. See [`docs/provenance.md`](docs/provenance.md).
+
+## License
+
+Apache-2.0.

@@ -1,0 +1,154 @@
+[
+  {
+    "name": "CloseVoucherV1/1 two lanes",
+    "fields": {
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "bureau": {
+        "index": "13042",
+        "subindex": "0"
+      },
+      "tab_id": "0",
+      "cycle": "0",
+      "lane_count": "2",
+      "lanes": [
+        {
+          "lane": "0",
+          "seq": "5",
+          "charged_cumulative": "70000000",
+          "last_receipt_hash": "d9fc5d77684f9c82f58df904495ceeff59b3bdb225d57fefd7d986e097b5ffeb"
+        },
+        {
+          "lane": "3",
+          "seq": "2",
+          "charged_cumulative": "50000000",
+          "last_receipt_hash": "55da6d5512a1afaa333cf69fe8d19c295139365fc410c6c1ea2286f6068dbcdc"
+        }
+      ],
+      "total": "120000000",
+      "issued_at": "1795522800000"
+    },
+    "bytes": "4343442d5441422f76312f636c6f73654221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000000000020000000500000000000000801d2c0400000000d9fc5d77684f9c82f58df904495ceeff59b3bdb225d57fefd7d986e097b5ffeb0300020000000000000080f0fa020000000055da6d5512a1afaa333cf69fe8d19c295139365fc410c6c1ea2286f6068dbcdc000e27070000000080a97f0da2010000",
+    "hash": "b33b48beaccfcbc90efa32f1dd9cea6187ba45e02ba2035547a815d50bf2c001",
+    "signer_seed": "13b4b313f0da5d5385fde19cee13a8f09c23fb11da1cb7198afe75804555a4a6",
+    "public_key": "8f2c1b035d6c2b62088158e27f4e7c6905dc5ac32471ad0ed9b47fbb4f3c00ea",
+    "signature": "f4b8bee8936117da8936bb4126171f7f5b8253dcb14fb8c1aff9d593e8d3a20a3c5b3a86272152b0af308988d6898af4c6af1d8ca909a4a6c6f3f138f8e1e30d"
+  },
+  {
+    "name": "CloseVoucherV1/2 all 16 lanes",
+    "fields": {
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "bureau": {
+        "index": "7",
+        "subindex": "3"
+      },
+      "tab_id": "77",
+      "cycle": "4294967295",
+      "lane_count": "16",
+      "lanes": [
+        {
+          "lane": "0",
+          "seq": "1000",
+          "charged_cumulative": "1000000",
+          "last_receipt_hash": "7d772d6eb39acd96c2604855b48ee8463caf5375770b43601dbfbaa92780c017"
+        },
+        {
+          "lane": "1",
+          "seq": "1001",
+          "charged_cumulative": "2000000",
+          "last_receipt_hash": "c124f70df095673629fb03034381b389f69467ea027dbb8e68924cd0fbf352e6"
+        },
+        {
+          "lane": "2",
+          "seq": "1002",
+          "charged_cumulative": "3000000",
+          "last_receipt_hash": "a464175a9272d825d84589ffa1ef2f9c697ce934e55607daf499161f821b661d"
+        },
+        {
+          "lane": "3",
+          "seq": "1003",
+          "charged_cumulative": "4000000",
+          "last_receipt_hash": "25035c13c399babb73134ea322a86d1d8e51b5fabc3d627eade7fe80b8f4a6de"
+        },
+        {
+          "lane": "4",
+          "seq": "1004",
+          "charged_cumulative": "5000000",
+          "last_receipt_hash": "d4935a744678c98108018aadb845ebd1f59ff80c84a14c91df3a8ee8df88c3a5"
+        },
+        {
+          "lane": "5",
+          "seq": "1005",
+          "charged_cumulative": "6000000",
+          "last_receipt_hash": "7cc68d54efc615948caf060c83deb825de88a3dcdc6da56cabe605041f3c15f8"
+        },
+        {
+          "lane": "6",
+          "seq": "1006",
+          "charged_cumulative": "7000000",
+          "last_receipt_hash": "64b19415e9195b8db7f5b6dd439f76bbce19d99a6ad4d05c2f60e90519a70278"
+        },
+        {
+          "lane": "7",
+          "seq": "1007",
+          "charged_cumulative": "8000000",
+          "last_receipt_hash": "4b9357af3aa133bac663ce4a61975d82649e7bf883319768211cc71842d6828b"
+        },
+        {
+          "lane": "8",
+          "seq": "1008",
+          "charged_cumulative": "9000000",
+          "last_receipt_hash": "1e044fda9aa340d02aa1f827c863f0a7a19889567ded6550d4d58f8170d6c721"
+        },
+        {
+          "lane": "9",
+          "seq": "1009",
+          "charged_cumulative": "10000000",
+          "last_receipt_hash": "9523bbd5da6c8c6bc0747197e0f1a3f4f6032bcbd7b41937e9b2cdae14882a7a"
+        },
+        {
+          "lane": "10",
+          "seq": "1010",
+          "charged_cumulative": "11000000",
+          "last_receipt_hash": "d7487356ee306f0dcab27ac771eb84fb1c021bba6e7a0fba3b7e672cfe1b7da6"
+        },
+        {
+          "lane": "11",
+          "seq": "1011",
+          "charged_cumulative": "12000000",
+          "last_receipt_hash": "50ef2eb611b6d948a0af5906c6a1de4c21ff83104d283455b6eb02dd15869964"
+        },
+        {
+          "lane": "12",
+          "seq": "1012",
+          "charged_cumulative": "13000000",
+          "last_receipt_hash": "631234430ee1117a6afd16b4c58c81128b477ea10159b01abfcfc680c24dc363"
+        },
+        {
+          "lane": "13",
+          "seq": "1013",
+          "charged_cumulative": "14000000",
+          "last_receipt_hash": "d3abdca2093c035a569dc48a92cbad23ed7983062a5ffe6870560f569f3f254a"
+        },
+        {
+          "lane": "14",
+          "seq": "1014",
+          "charged_cumulative": "15000000",
+          "last_receipt_hash": "0dc1ba5dd378e9177a1260fa9ef68754c5b1f7404b132f0d95f14e9a342ced94"
+        },
+        {
+          "lane": "15",
+          "seq": "1015",
+          "charged_cumulative": "16000000",
+          "last_receipt_hash": "39f0881500da2a66ad9722ba8b91cddaa79c86dc0bef7319ebab07ec27dd2789"
+        }
+      ],
+      "total": "136000000",
+      "issued_at": "1795608000000"
+    },
+    "bytes": "4343442d5441422f76312f636c6f73654221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796070000000000000003000000000000004d00000000000000ffffffff10000000e80300000000000040420f00000000007d772d6eb39acd96c2604855b48ee8463caf5375770b43601dbfbaa92780c0170100e90300000000000080841e0000000000c124f70df095673629fb03034381b389f69467ea027dbb8e68924cd0fbf352e60200ea03000000000000c0c62d0000000000a464175a9272d825d84589ffa1ef2f9c697ce934e55607daf499161f821b661d0300eb0300000000000000093d000000000025035c13c399babb73134ea322a86d1d8e51b5fabc3d627eade7fe80b8f4a6de0400ec03000000000000404b4c0000000000d4935a744678c98108018aadb845ebd1f59ff80c84a14c91df3a8ee8df88c3a50500ed03000000000000808d5b00000000007cc68d54efc615948caf060c83deb825de88a3dcdc6da56cabe605041f3c15f80600ee03000000000000c0cf6a000000000064b19415e9195b8db7f5b6dd439f76bbce19d99a6ad4d05c2f60e90519a702780700ef0300000000000000127a00000000004b9357af3aa133bac663ce4a61975d82649e7bf883319768211cc71842d6828b0800f00300000000000040548900000000001e044fda9aa340d02aa1f827c863f0a7a19889567ded6550d4d58f8170d6c7210900f10300000000000080969800000000009523bbd5da6c8c6bc0747197e0f1a3f4f6032bcbd7b41937e9b2cdae14882a7a0a00f203000000000000c0d8a70000000000d7487356ee306f0dcab27ac771eb84fb1c021bba6e7a0fba3b7e672cfe1b7da60b00f303000000000000001bb7000000000050ef2eb611b6d948a0af5906c6a1de4c21ff83104d283455b6eb02dd158699640c00f403000000000000405dc60000000000631234430ee1117a6afd16b4c58c81128b477ea10159b01abfcfc680c24dc3630d00f503000000000000809fd50000000000d3abdca2093c035a569dc48a92cbad23ed7983062a5ffe6870560f569f3f254a0e00f603000000000000c0e1e400000000000dc1ba5dd378e9177a1260fa9ef68754c5b1f7404b132f0d95f14e9a342ced940f00f7030000000000000024f4000000000039f0881500da2a66ad9722ba8b91cddaa79c86dc0bef7319ebab07ec27dd278900321b080000000000b69312a2010000",
+    "hash": "2800da572d86a3281689864d401b2c658d65a25f0d1845cbcf041a8640d18d05",
+    "signer_seed": "ca747fc9dccb66e76cd7b6ab344dc7ca6caa9f0cddb2e7a9fcce5ab192f3b33a",
+    "public_key": "f42ca6fbf5b3fa0aadd00c76a364f61e2b775da306e57643b732ca52500162d0",
+    "signature": "3356698f1fb14d0c5dccfa893bcc5f5af448b6d4d464f4a6722af5f4f5839f0a667507361556b5fd70f67bbfd7961b85dda4eda00447b0b861498a364de69a0a"
+  }
+]

@@ -1,0 +1,33 @@
+# --- secrets: never commit keys, wallet exports or env files ---
+.env
+.env.*
+!.env.example
+secrets/
+keys/
+*.key
+*.pem
+*.export
+*.keyfile.json
+wallet-export*.json
+ccd-signer/
+
+# --- build output ---
+node_modules/
+dist/
+coverage/
+target/
+concordium-out/
+*.tsbuildinfo
+.tools/
+
+# --- local data ---
+*.sqlite
+*.sqlite-journal
+*.log
+.DS_Store
+.vscode/
+.idea/
+
+# --- e2e runs keep only the committed, link-checked JSON ---
+e2e/runs/*.tmp.json
+.vitest/

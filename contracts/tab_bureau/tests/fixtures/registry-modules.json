@@ -1,0 +1,64 @@
+{
+  "fetchedAt": "2026-11-18T10:51:42.564Z",
+  "network": "testnet",
+  "genesisBlock": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+  "atBlock": "1d694a8830e96b9be4df5711534db14cb8d740d48c7dfdcb05970a02ab62d31d",
+  "contracts": {
+    "cis8004": {
+      "address": "<12802,0>",
+      "moduleRef": "0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb",
+      "moduleVersion": 1,
+      "contractName": "init_CIS-8004",
+      "methods": [
+        "CIS-8004.agentByExternalReference",
+        "CIS-8004.agentOf",
+        "CIS-8004.balanceOf",
+        "CIS-8004.getAdmin",
+        "CIS-8004.getAgentWallet",
+        "CIS-8004.getAgentWalletNonce",
+        "CIS-8004.getMetadata",
+        "CIS-8004.migrate",
+        "CIS-8004.operatorOf",
+        "CIS-8004.register",
+        "CIS-8004.revoke",
+        "CIS-8004.setAgentURI",
+        "CIS-8004.setAgentWallet",
+        "CIS-8004.setExternalReference",
+        "CIS-8004.setExternalRegistries",
+        "CIS-8004.setMetadata",
+        "CIS-8004.supports",
+        "CIS-8004.tokenMetadata",
+        "CIS-8004.transfer",
+        "CIS-8004.transferAdmin",
+        "CIS-8004.updateOperator",
+        "CIS-8004.upgrade"
+      ],
+      "schema": {
+        "type": "versioned",
+        "version": null
+      }
+    },
+    "cis8": {
+      "address": "<12801,0>",
+      "moduleRef": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd",
+      "moduleVersion": 1,
+      "contractName": "init_CIS-8",
+      "methods": [
+        "CIS-8.getAdmin",
+        "CIS-8.migrate",
+        "CIS-8.ownerOfKey",
+        "CIS-8.registerExternalKey",
+        "CIS-8.revoke",
+        "CIS-8.supports",
+        "CIS-8.transferAdmin",
+        "CIS-8.updateMetadata",
+        "CIS-8.upgrade",
+        "CIS-8.view"
+      ],
+      "schema": {
+        "type": "versioned",
+        "version": null
+      }
+    }
+  }
+}

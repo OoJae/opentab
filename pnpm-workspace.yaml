@@ -1,0 +1,8 @@
+packages:
+  - packages/*
+  - services/*
+  - agents/*
+  - apps/*
+allowBuilds:
+  esbuild: true
+  protobufjs: true

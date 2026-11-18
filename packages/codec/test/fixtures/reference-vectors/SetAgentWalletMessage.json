@@ -1,0 +1,22 @@
+[
+  {
+    "name": "CIS-8004 setAgentWallet message (162 bytes) (TEST-ONLY key)",
+    "fields": {
+      "token_id": 42,
+      "owner": "ccefb98b2c625dae28328786f1e13d72db045b3a84e5a58989a2d47bb2fe56c8",
+      "new_wallet": "0cbcf93d1e3317bb7fb49ea46ded0c003d31ecc27d4d1a60fbef784e0490b4bc",
+      "wallet_set_nonce": 3,
+      "deadline": 1795000000000,
+      "contract": {
+        "index": 12802,
+        "subindex": 0
+      },
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796"
+    },
+    "bytes": "4349532d383030342f76312f7365744167656e7457616c6c65742a00000000000000ccefb98b2c625dae28328786f1e13d72db045b3a84e5a58989a2d47bb2fe56c80cbcf93d1e3317bb7fb49ea46ded0c003d31ecc27d4d1a60fbef784e0490b4bc0300000000000000005e56eea1010000023200000000000000000000000000004221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+    "hash": "b8f196b50bac49884efcedc8eb2205a9fec5eaf0cc8c3c76a47f13d10d5f8812",
+    "signer_seed": "4ca041e6659075c0cb08d56261e54dcf08b40621a28ff82396c58b7258453b51",
+    "public_key": "a93fd855c81ac0f2ca86e60fb1e9ed946f6d8ef2b24e916286c11915cb514f59",
+    "signature": "e050ee95e2157254e07cc895037892ffd51eae9305f5c7d2c39cd4d728455edccd2d49d3ac7db74ccdc7f9463e77a439f1124ff086d4ec6763ce6f45c80b9a07"
+  }
+]

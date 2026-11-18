@@ -1,0 +1,40 @@
+[
+  {
+    "name": "ReportV1/1 one voucher (VoucherV1/1), cycle 0 of a tab opened at t0 with 1 h cycles",
+    "fields": {
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "bureau": {
+        "index": "13042",
+        "subindex": "0"
+      },
+      "tab_id": "0",
+      "cycle": "0",
+      "vouchers_hash": "486fc8a4bbcfc34cca727e71d36079f204285ac42abfcf106e15e401a41b22fd",
+      "issued_at": "1795525200000"
+    },
+    "bytes": "4343442d5441422f76312f7265706f72744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000000000486fc8a4bbcfc34cca727e71d36079f204285ac42abfcf106e15e401a41b22fd8048a40da2010000",
+    "hash": "265c50c945fff417496bbaf14c63c0966989907c7dad5f974edc8669a6307ba5",
+    "signer_seed": "35b2681c029b5e8e69bb158657e4f6b2c7dfb9aecb4437360ffe0386f9b26094",
+    "public_key": "b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f38",
+    "signature": "db79e7cfda4dafc547dfecc41d2bd02424de53070046afa929b79ba84cf575dc89beb90cc4e56008dd14f7599094e5005b3645897d50dbc4e7cf2e0f82e8640b"
+  },
+  {
+    "name": "ReportV1/2 empty voucher list",
+    "fields": {
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "bureau": {
+        "index": "7",
+        "subindex": "3"
+      },
+      "tab_id": "77",
+      "cycle": "12",
+      "vouchers_hash": "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7",
+      "issued_at": "1795522380000"
+    },
+    "bytes": "4343442d5441422f76312f7265706f72744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796070000000000000003000000000000004d000000000000000c00000096a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7e040790da2010000",
+    "hash": "f2a5a8d14375930c01ee0c67985fe07a48e29850d48dafe5349ad1f1c412e3b5",
+    "signer_seed": "f38af456b932cf93b9591781f4de1f4e18925b3f219bbae9ae5df0a8f0f37789",
+    "public_key": "df738f5733f7e85f8533e70345228266e452497b8bf1e194e49081f5d8a33534",
+    "signature": "1f86906dfd2f75fc2b0f969060c3c58d074ea5295a05a093df05953caf690d2185cec06c873ca2405547c6fbe0aec13f22c0eaf144b031b958715b9072617f0a"
+  }
+]

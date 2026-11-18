@@ -1,0 +1,1417 @@
+[
+  {
+    "name": "ExternalKeyId/buyer session key",
+    "type": "ExternalKeyId",
+    "fields": {
+      "namespace": "ccdtab:session-v1",
+      "key_type": "ed25519",
+      "public_key": "8f2c1b035d6c2b62088158e27f4e7c6905dc5ac32471ad0ed9b47fbb4f3c00ea"
+    },
+    "bytes": "110000006363647461623a73657373696f6e2d76310700000065643235353139200000008f2c1b035d6c2b62088158e27f4e7c6905dc5ac32471ad0ed9b47fbb4f3c00ea",
+    "hash": "f44255c67cb0172360efc543984c30be8df27788b6c9c8bf768b9e479fcce946"
+  },
+  {
+    "name": "Config/testnet",
+    "type": "Config",
+    "fields": {
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "cis8004": {
+        "index": "12802",
+        "subindex": "0"
+      },
+      "cis8004_module": "0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb",
+      "cis8": {
+        "index": "12801",
+        "subindex": "0"
+      },
+      "cis8_module": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd",
+      "admin": "93919932afb21532fb8aff52e021d99729ae6f4a257a813a05bbe1fd51e2b409",
+      "allowed_idps": [
+        "0",
+        "3",
+        "4",
+        "5"
+      ],
+      "attestors": [
+        "d82e0fa57e4fb360c5bbbbe8f612faaf74a7e4c781c7d83c90f2f8fc3dd57a01"
+      ],
+      "ci_attestors": [
+        "f57f5e3034b77281dc77b686557433225d08892e9d32816351b44f6ff7a28d76"
+      ],
+      "tier_base": [
+        "500000000",
+        "2000000000",
+        "5000000000"
+      ],
+      "max_steps": "7",
+      "min_step": "100000000",
+      "max_lanes": "16",
+      "settle_window_ms": "600000",
+      "flag_ttl_ms": "86400000",
+      "min_identity_age_ms": [
+        "0",
+        "0",
+        "0"
+      ]
+    },
+    "bytes": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796023200000000000000000000000000000e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb013200000000000000000000000000003236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd93919932afb21532fb8aff52e021d99729ae6f4a257a813a05bbe1fd51e2b4090400000000000300000004000000050000000100d82e0fa57e4fb360c5bbbbe8f612faaf74a7e4c781c7d83c90f2f8fc3dd57a010100f57f5e3034b77281dc77b686557433225d08892e9d32816351b44f6ff7a28d760065cd1d00000000009435770000000000f2052a010000000700e1f505000000001000c027090000000000005c260500000000000000000000000000000000000000000000000000000000"
+  },
+  {
+    "name": "RegisterSellerParams/1",
+    "type": "RegisterSellerParams",
+    "fields": {
+      "seller_token": "1254",
+      "session_key": {
+        "namespace": "ccdtab:session-v1",
+        "key_type": "ed25519",
+        "public_key": "b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f38"
+      },
+      "policy": {
+        "max_tab_limit": "200000000",
+        "min_buyer_tier": "0",
+        "min_buyer_k": "0",
+        "min_cycle_ms": "60000",
+        "max_cycle_ms": "604800000",
+        "max_new_tabs_per_day": "20",
+        "price_schedule_hash": "eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f20",
+        "admit_badge_invalid": "1"
+      }
+    },
+    "bytes": "08e604000000000000110000006363647461623a73657373696f6e2d7631070000006564323535313920000000b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f3800c2eb0b00000000000060ea00000000000000840c240000000014000000eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f2001"
+  },
+  {
+    "name": "SellerPolicy/1 (policy_hash preimage)",
+    "type": "SellerPolicy",
+    "fields": {
+      "max_tab_limit": "200000000",
+      "min_buyer_tier": "0",
+      "min_buyer_k": "0",
+      "min_cycle_ms": "60000",
+      "max_cycle_ms": "604800000",
+      "max_new_tabs_per_day": "20",
+      "price_schedule_hash": "eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f20",
+      "admit_badge_invalid": "1"
+    },
+    "bytes": "00c2eb0b00000000000060ea00000000000000840c240000000014000000eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f2001",
+    "hash": "65c2e9bfe819b33a93fd65a6ac57c7d7bb8f9b2cee3dd441343b5d62c6103c03"
+  },
+  {
+    "name": "OpenLineParams/1 (LineTermsV1/1 + ConsentAttestationV1/1)",
+    "type": "OpenLineParams",
+    "fields": {
+      "terms": {
+        "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+        "bureau": {
+          "index": "13042",
+          "subindex": "0"
+        },
+        "buyer_token": "1253",
+        "owner": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347",
+        "session_key_hash": "f44255c67cb0172360efc543984c30be8df27788b6c9c8bf768b9e479fcce946",
+        "line_limit": "400000000",
+        "per_seller_max": "200000000",
+        "max_cycle_ms": "86400000",
+        "valid_until": "1798113600000",
+        "nonce": "1",
+        "expiry": "1795525200000"
+      },
+      "session_key": {
+        "namespace": "ccdtab:session-v1",
+        "key_type": "ed25519",
+        "public_key": "8f2c1b035d6c2b62088158e27f4e7c6905dc5ac32471ad0ed9b47fbb4f3c00ea"
+      },
+      "attestation": {
+        "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+        "bureau": {
+          "index": "13042",
+          "subindex": "0"
+        },
+        "owner": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347",
+        "terms_hash": "849ad61b8a8a35ed9f513464698473a6a1e8776220ccc315c153d66ca303493c",
+        "vra_tx": "5a22564c8be711d1d3f028fe67263cd9bb46113498e1ff3518a7e6c9a2a99d9e",
+        "vaa_tx": "0a59e91bbe9e2c48ad2d0d0ca8bc74c549566af33b2967f7c9ef8e7b5b98603b",
+        "statements_hash": "822109f0f3c5533f4c1d549581083036adb2050b58b0b6935cc42b2171c7e07d",
+        "tier": "0",
+        "subject_key": "0000000000000000000000000000000000000000000000000000000000000000",
+        "valid_until": "1795525200000"
+      },
+      "attestor_key": "d82e0fa57e4fb360c5bbbbe8f612faaf74a7e4c781c7d83c90f2f8fc3dd57a01",
+      "attestation_sig": "eb111523fb183e09f5e034f772d5b27a33571348c4a87b58bbb5950c646e16906b046d4379f452ccdbea552f19f3a1b22501c0c2e63099a3f1d05659809a5309"
+    },
+    "bytes": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f232000000000000000000000000000008e5040000000000009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347f44255c67cb0172360efc543984c30be8df27788b6c9c8bf768b9e479fcce9460084d7170000000000c2eb0b00000000005c2605000000000022eca7a201000001000000000000008048a40da2010000110000006363647461623a73657373696f6e2d76310700000065643235353139200000008f2c1b035d6c2b62088158e27f4e7c6905dc5ac32471ad0ed9b47fbb4f3c00ea4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f23200000000000000000000000000009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347849ad61b8a8a35ed9f513464698473a6a1e8776220ccc315c153d66ca303493c5a22564c8be711d1d3f028fe67263cd9bb46113498e1ff3518a7e6c9a2a99d9e0a59e91bbe9e2c48ad2d0d0ca8bc74c549566af33b2967f7c9ef8e7b5b98603b822109f0f3c5533f4c1d549581083036adb2050b58b0b6935cc42b2171c7e07d0000000000000000000000000000000000000000000000000000000000000000008048a40da2010000d82e0fa57e4fb360c5bbbbe8f612faaf74a7e4c781c7d83c90f2f8fc3dd57a01eb111523fb183e09f5e034f772d5b27a33571348c4a87b58bbb5950c646e16906b046d4379f452ccdbea552f19f3a1b22501c0c2e63099a3f1d05659809a5309"
+  },
+  {
+    "name": "OpenTabParams/1 (TabAgreementV1/1)",
+    "type": "OpenTabParams",
+    "fields": {
+      "agreement": {
+        "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+        "bureau": {
+          "index": "13042",
+          "subindex": "0"
+        },
+        "line_id": "0",
+        "seller_token": "1254",
+        "seller_wallet": "9b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc27953819",
+        "limit": "150000000",
+        "cycle_ms": "3600000",
+        "grace_ms": "600000",
+        "max_lanes": "16",
+        "price_schedule_hash": "eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f20",
+        "terms_hash": "be472d76c414182cbe749e19fc153875e97b569a5bbc42bf8fe29e4c4404ffc6",
+        "handshake_hash": "4d4849f1cd369424a627f355c17160adaa628599fea6b956ffb59e241ce17d2f",
+        "nonce": "42",
+        "expiry": "1795522200000"
+      },
+      "buyer_sig": "b4af45763d9361bcbca67820935f81cc5ac74028a79c1e59276a7072041a12ca17fe1bd061c7837be1730db1581f2939aae745f89155d106b57b621eaa029d06",
+      "seller_sig": "40062203e4e52a253c874942f1f0071cf403ac9d4f1a227a76c124bd07b5c0837f61a0122597a918c69f2c8a80fa0489f58895dd43fe57af204ae1f956bb9b09"
+    },
+    "bytes": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000008e6040000000000009b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc2795381980d1f0080000000080ee360000000000c0270900000000001000eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f20be472d76c414182cbe749e19fc153875e97b569a5bbc42bf8fe29e4c4404ffc64d4849f1cd369424a627f355c17160adaa628599fea6b956ffb59e241ce17d2f2a00000000000000c081760da2010000b4af45763d9361bcbca67820935f81cc5ac74028a79c1e59276a7072041a12ca17fe1bd061c7837be1730db1581f2939aae745f89155d106b57b621eaa029d0640062203e4e52a253c874942f1f0071cf403ac9d4f1a227a76c124bd07b5c0837f61a0122597a918c69f2c8a80fa0489f58895dd43fe57af204ae1f956bb9b09"
+  },
+  {
+    "name": "SettleTabParams/with CloseAck (CloseVoucherV1/1)",
+    "type": "SettleTabParams",
+    "fields": {
+      "close": {
+        "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+        "bureau": {
+          "index": "13042",
+          "subindex": "0"
+        },
+        "tab_id": "0",
+        "cycle": "0",
+        "lane_count": "2",
+        "lanes": [
+          {
+            "lane": "0",
+            "seq": "5",
+            "charged_cumulative": "70000000",
+            "last_receipt_hash": "d9fc5d77684f9c82f58df904495ceeff59b3bdb225d57fefd7d986e097b5ffeb"
+          },
+          {
+            "lane": "3",
+            "seq": "2",
+            "charged_cumulative": "50000000",
+            "last_receipt_hash": "55da6d5512a1afaa333cf69fe8d19c295139365fc410c6c1ea2286f6068dbcdc"
+          }
+        ],
+        "total": "120000000",
+        "issued_at": "1795522800000"
+      },
+      "buyer_sig": "f4b8bee8936117da8936bb4126171f7f5b8253dcb14fb8c1aff9d593e8d3a20a3c5b3a86272152b0af308988d6898af4c6af1d8ca909a4a6c6f3f138f8e1e30d",
+      "ack_sig": "37355c0e9e122e7929f6d8b1e2a134278c61116e602233c2f23558c697f52b47a575819c8d575671fbaaef51e69231e1d588493bb30480c861083cdd73b62e0a"
+    },
+    "bytes": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000000000020000000500000000000000801d2c0400000000d9fc5d77684f9c82f58df904495ceeff59b3bdb225d57fefd7d986e097b5ffeb0300020000000000000080f0fa020000000055da6d5512a1afaa333cf69fe8d19c295139365fc410c6c1ea2286f6068dbcdc000e27070000000080a97f0da2010000f4b8bee8936117da8936bb4126171f7f5b8253dcb14fb8c1aff9d593e8d3a20a3c5b3a86272152b0af308988d6898af4c6af1d8ca909a4a6c6f3f138f8e1e30d0137355c0e9e122e7929f6d8b1e2a134278c61116e602233c2f23558c697f52b47a575819c8d575671fbaaef51e69231e1d588493bb30480c861083cdd73b62e0a"
+  },
+  {
+    "name": "SettleTabParams/without CloseAck (CloseVoucherV1/1)",
+    "type": "SettleTabParams",
+    "fields": {
+      "close": {
+        "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+        "bureau": {
+          "index": "13042",
+          "subindex": "0"
+        },
+        "tab_id": "0",
+        "cycle": "0",
+        "lane_count": "2",
+        "lanes": [
+          {
+            "lane": "0",
+            "seq": "5",
+            "charged_cumulative": "70000000",
+            "last_receipt_hash": "d9fc5d77684f9c82f58df904495ceeff59b3bdb225d57fefd7d986e097b5ffeb"
+          },
+          {
+            "lane": "3",
+            "seq": "2",
+            "charged_cumulative": "50000000",
+            "last_receipt_hash": "55da6d5512a1afaa333cf69fe8d19c295139365fc410c6c1ea2286f6068dbcdc"
+          }
+        ],
+        "total": "120000000",
+        "issued_at": "1795522800000"
+      },
+      "buyer_sig": "f4b8bee8936117da8936bb4126171f7f5b8253dcb14fb8c1aff9d593e8d3a20a3c5b3a86272152b0af308988d6898af4c6af1d8ca909a4a6c6f3f138f8e1e30d",
+      "ack_sig": null
+    },
+    "bytes": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000000000020000000500000000000000801d2c0400000000d9fc5d77684f9c82f58df904495ceeff59b3bdb225d57fefd7d986e097b5ffeb0300020000000000000080f0fa020000000055da6d5512a1afaa333cf69fe8d19c295139365fc410c6c1ea2286f6068dbcdc000e27070000000080a97f0da2010000f4b8bee8936117da8936bb4126171f7f5b8253dcb14fb8c1aff9d593e8d3a20a3c5b3a86272152b0af308988d6898af4c6af1d8ca909a4a6c6f3f138f8e1e30d00"
+  },
+  {
+    "name": "ReportDefaultParams/1 (signed by ReportV1/1)",
+    "type": "ReportDefaultParams",
+    "fields": {
+      "tab_id": "0",
+      "cycle": "0",
+      "vouchers": [
+        {
+          "voucher": {
+            "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+            "bureau": {
+              "index": "13042",
+              "subindex": "0"
+            },
+            "tab_id": "0",
+            "lane": "0",
+            "seq": "1",
+            "acked_cumulative": "0",
+            "max_price": "1000000",
+            "request_hash": "3fd35306eba5fece42d6a1be4d1d58abd1f46b5a7bcc09ac915f15019664a5a5",
+            "prev_receipt_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "issued_at": "1795521601000"
+          },
+          "sig": "173c80fbb6e611d962f6d62e09c8aae2250d46e84b92d44438b88695c71a3d3a8770427adcdf50568a5f91a87935ee076aef1a3db3ba86bc2713ebaab9e3b20c"
+        }
+      ],
+      "report_sig": "db79e7cfda4dafc547dfecc41d2bd02424de53070046afa929b79ba84cf575dc89beb90cc4e56008dd14f7599094e5005b3645897d50dbc4e7cf2e0f82e8640b"
+    },
+    "bytes": "00000000000000000000000001004221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000000100000000000000000000000000000040420f00000000003fd35306eba5fece42d6a1be4d1d58abd1f46b5a7bcc09ac915f15019664a5a50000000000000000000000000000000000000000000000000000000000000000e85d6d0da2010000173c80fbb6e611d962f6d62e09c8aae2250d46e84b92d44438b88695c71a3d3a8770427adcdf50568a5f91a87935ee076aef1a3db3ba86bc2713ebaab9e3b20c01db79e7cfda4dafc547dfecc41d2bd02424de53070046afa929b79ba84cf575dc89beb90cc4e56008dd14f7599094e5005b3645897d50dbc4e7cf2e0f82e8640b",
+    "vouchers_bytes": "01004221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000000100000000000000000000000000000040420f00000000003fd35306eba5fece42d6a1be4d1d58abd1f46b5a7bcc09ac915f15019664a5a50000000000000000000000000000000000000000000000000000000000000000e85d6d0da2010000173c80fbb6e611d962f6d62e09c8aae2250d46e84b92d44438b88695c71a3d3a8770427adcdf50568a5f91a87935ee076aef1a3db3ba86bc2713ebaab9e3b20c",
+    "vouchers_hash": "486fc8a4bbcfc34cca727e71d36079f204285ac42abfcf106e15e401a41b22fd"
+  },
+  {
+    "name": "ReportDefaultParams/2 (sent by the seller owner: lanes 0 and 3, no report_sig)",
+    "type": "ReportDefaultParams",
+    "fields": {
+      "tab_id": "0",
+      "cycle": "0",
+      "vouchers": [
+        {
+          "voucher": {
+            "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+            "bureau": {
+              "index": "13042",
+              "subindex": "0"
+            },
+            "tab_id": "0",
+            "lane": "0",
+            "seq": "1",
+            "acked_cumulative": "0",
+            "max_price": "1000000",
+            "request_hash": "3fd35306eba5fece42d6a1be4d1d58abd1f46b5a7bcc09ac915f15019664a5a5",
+            "prev_receipt_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "issued_at": "1795521601000"
+          },
+          "sig": "173c80fbb6e611d962f6d62e09c8aae2250d46e84b92d44438b88695c71a3d3a8770427adcdf50568a5f91a87935ee076aef1a3db3ba86bc2713ebaab9e3b20c"
+        },
+        {
+          "voucher": {
+            "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+            "bureau": {
+              "index": "13042",
+              "subindex": "0"
+            },
+            "tab_id": "0",
+            "lane": "3",
+            "seq": "2",
+            "acked_cumulative": "50000000",
+            "max_price": "1000000",
+            "request_hash": "14ea1ad4d732ad2144d99e87cbd7ba54136d8afcd043c19b5db01575ac5d6da3",
+            "prev_receipt_hash": "84f64aa1b6a3e677734bdb88a883dc81aab1cd7aab104563a56f908c2df63ad0",
+            "issued_at": "1795522700000"
+          },
+          "sig": "0d4ebbe9bf6a586307bc716d053ac97b310e413af178f112cb0a8ff21df7513cf042669da7583a9ba20b9248e07083947446e933f17be408cadcb6c122b84207"
+        }
+      ],
+      "report_sig": null
+    },
+    "bytes": "00000000000000000000000002004221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000000100000000000000000000000000000040420f00000000003fd35306eba5fece42d6a1be4d1d58abd1f46b5a7bcc09ac915f15019664a5a50000000000000000000000000000000000000000000000000000000000000000e85d6d0da2010000173c80fbb6e611d962f6d62e09c8aae2250d46e84b92d44438b88695c71a3d3a8770427adcdf50568a5f91a87935ee076aef1a3db3ba86bc2713ebaab9e3b20c4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f232000000000000000000000000000000000000000000000300020000000000000080f0fa020000000040420f000000000014ea1ad4d732ad2144d99e87cbd7ba54136d8afcd043c19b5db01575ac5d6da384f64aa1b6a3e677734bdb88a883dc81aab1cd7aab104563a56f908c2df63ad0e0227e0da20100000d4ebbe9bf6a586307bc716d053ac97b310e413af178f112cb0a8ff21df7513cf042669da7583a9ba20b9248e07083947446e933f17be408cadcb6c122b8420700",
+    "vouchers_bytes": "02004221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000000100000000000000000000000000000040420f00000000003fd35306eba5fece42d6a1be4d1d58abd1f46b5a7bcc09ac915f15019664a5a50000000000000000000000000000000000000000000000000000000000000000e85d6d0da2010000173c80fbb6e611d962f6d62e09c8aae2250d46e84b92d44438b88695c71a3d3a8770427adcdf50568a5f91a87935ee076aef1a3db3ba86bc2713ebaab9e3b20c4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f232000000000000000000000000000000000000000000000300020000000000000080f0fa020000000040420f000000000014ea1ad4d732ad2144d99e87cbd7ba54136d8afcd043c19b5db01575ac5d6da384f64aa1b6a3e677734bdb88a883dc81aab1cd7aab104563a56f908c2df63ad0e0227e0da20100000d4ebbe9bf6a586307bc716d053ac97b310e413af178f112cb0a8ff21df7513cf042669da7583a9ba20b9248e07083947446e933f17be408cadcb6c122b84207",
+    "vouchers_hash": "5c4a272a2f337dedefc4ab189286c538b223d79463666afdb46a6502f52dd3c5"
+  },
+  {
+    "name": "CheckSpendParams/1",
+    "type": "CheckSpendParams",
+    "fields": {
+      "tab_id": "0",
+      "amount_after": "120750000"
+    },
+    "bytes": "0000000000000000b07f320700000000"
+  },
+  {
+    "name": "StandingKey/Account (T0)",
+    "type": "StandingKey",
+    "fields": {
+      "variant": "Account",
+      "value": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347"
+    },
+    "bytes": "009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347"
+  },
+  {
+    "name": "StandingKey/Subject (T1, T2)",
+    "type": "StandingKey",
+    "fields": {
+      "variant": "Subject",
+      "value": "5d712e4cfb4131dad23721daa208897a73457ba8a5e4054729dcb3a108ea90c4"
+    },
+    "bytes": "015d712e4cfb4131dad23721daa208897a73457ba8a5e4054729dcb3a108ea90c4"
+  },
+  {
+    "name": "CapOfParams/1",
+    "type": "CapOfParams",
+    "fields": {
+      "key": {
+        "variant": "Account",
+        "value": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347"
+      },
+      "tier": "0"
+    },
+    "bytes": "009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e34700"
+  },
+  {
+    "name": "ClearFlagParams/1",
+    "type": "ClearFlagParams",
+    "fields": {
+      "key": {
+        "variant": "Subject",
+        "value": "5d712e4cfb4131dad23721daa208897a73457ba8a5e4054729dcb3a108ea90c4"
+      },
+      "evidence_hash": "5ab95bb7ad87ab3de9eb5eb00e8522181e666cc99c1fdb98e72fd7ca6266db1d"
+    },
+    "bytes": "015d712e4cfb4131dad23721daa208897a73457ba8a5e4054729dcb3a108ea90c45ab95bb7ad87ab3de9eb5eb00e8522181e666cc99c1fdb98e72fd7ca6266db1d"
+  },
+  {
+    "name": "ResolveDefaultParams/1",
+    "type": "ResolveDefaultParams",
+    "fields": {
+      "tab_id": "0",
+      "evidence_hash": "14229fa71c377e25d24dec2f39fec43812fe15eac92df7610275ef0123887e68"
+    },
+    "bytes": "000000000000000014229fa71c377e25d24dec2f39fec43812fe15eac92df7610275ef0123887e68"
+  },
+  {
+    "name": "PruneParams/1",
+    "type": "PruneParams",
+    "fields": {
+      "keys": [
+        {
+          "variant": "Account",
+          "value": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347"
+        },
+        {
+          "variant": "Subject",
+          "value": "5d712e4cfb4131dad23721daa208897a73457ba8a5e4054729dcb3a108ea90c4"
+        }
+      ]
+    },
+    "bytes": "0200009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347015d712e4cfb4131dad23721daa208897a73457ba8a5e4054729dcb3a108ea90c4"
+  },
+  {
+    "name": "RaiseLimitParams/1 (LimitV1/1)",
+    "type": "RaiseLimitParams",
+    "fields": {
+      "tab_id": "0",
+      "limit": {
+        "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+        "bureau": {
+          "index": "13042",
+          "subindex": "0"
+        },
+        "tab_id": "0",
+        "new_limit": "200000000",
+        "nonce": "1",
+        "expiry": "1795521660000"
+      },
+      "seller_sig": "d16118cd9200159982bc690aaf66ef5b550e8b6b82d79eeed6854b2c78cb8da95690b8f421b0b5f594194ddc0069d95cf9b8e7b41965d5afcaa795b8fd637300"
+    },
+    "bytes": "00000000000000004221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000c2eb0b00000000010000000000000060446e0da2010000d16118cd9200159982bc690aaf66ef5b550e8b6b82d79eeed6854b2c78cb8da95690b8f421b0b5f594194ddc0069d95cf9b8e7b41965d5afcaa795b8fd637300"
+  },
+  {
+    "name": "SetParamsParams/1",
+    "type": "SetParamsParams",
+    "fields": {
+      "tier_base": [
+        "500000000",
+        "2000000000",
+        "5000000000"
+      ],
+      "max_steps": "7",
+      "min_step": "100000000",
+      "max_lanes": "16",
+      "settle_window_ms": "600000",
+      "flag_ttl_ms": "86400000",
+      "min_identity_age_ms": [
+        "0",
+        "2592000000",
+        "7776000000"
+      ],
+      "admin": "93919932afb21532fb8aff52e021d99729ae6f4a257a813a05bbe1fd51e2b409"
+    },
+    "bytes": "0065cd1d00000000009435770000000000f2052a010000000700e1f505000000001000c027090000000000005c260500000000000000000000000000c87e9a0000000000587ccf0100000093919932afb21532fb8aff52e021d99729ae6f4a257a813a05bbe1fd51e2b409"
+  },
+  {
+    "name": "SetAllowListsParams/1",
+    "type": "SetAllowListsParams",
+    "fields": {
+      "allowed_idps": [
+        "0",
+        "3"
+      ],
+      "attestors": [
+        "d82e0fa57e4fb360c5bbbbe8f612faaf74a7e4c781c7d83c90f2f8fc3dd57a01"
+      ],
+      "ci_attestors": []
+    },
+    "bytes": "020000000000030000000100d82e0fa57e4fb360c5bbbbe8f612faaf74a7e4c781c7d83c90f2f8fc3dd57a010000"
+  },
+  {
+    "name": "RepinParams/1",
+    "type": "RepinParams",
+    "fields": {
+      "cis8004_module": "0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb",
+      "cis8_module": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd"
+    },
+    "bytes": "0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd"
+  },
+  {
+    "name": "UpgradeParams/1 (no migration)",
+    "type": "UpgradeParams",
+    "fields": {
+      "module": "7d5b5ce6f88e09f6cb3b26675a8a217222aed3abe04d7766626cf5226ccdb89a",
+      "migrate": null
+    },
+    "bytes": "7d5b5ce6f88e09f6cb3b26675a8a217222aed3abe04d7766626cf5226ccdb89a00"
+  },
+  {
+    "name": "UpgradeParams/2 (migrate with a u64 parameter)",
+    "type": "UpgradeParams",
+    "fields": {
+      "module": "7d5b5ce6f88e09f6cb3b26675a8a217222aed3abe04d7766626cf5226ccdb89a",
+      "migrate": {
+        "entrypoint": "migrate",
+        "parameter": "0500000000000000"
+      }
+    },
+    "bytes": "7d5b5ce6f88e09f6cb3b26675a8a217222aed3abe04d7766626cf5226ccdb89a0107006d69677261746508000500000000000000"
+  },
+  {
+    "name": "u64/tab_id 5 (lineOf, tabOf, sellerOf, closeTab, closeLine)",
+    "type": "u64",
+    "fields": "5",
+    "bytes": "0500000000000000"
+  },
+  {
+    "name": "SpendDecision/Go",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "Go"
+    },
+    "bytes": "00"
+  },
+  {
+    "name": "SpendDecision/NoGo TabNotActive",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "1"
+    },
+    "bytes": "0101",
+    "reason_name": "TabNotActive"
+  },
+  {
+    "name": "SpendDecision/NoGo LineNotActive",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "2"
+    },
+    "bytes": "0102",
+    "reason_name": "LineNotActive"
+  },
+  {
+    "name": "SpendDecision/NoGo LineExpired",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "3"
+    },
+    "bytes": "0103",
+    "reason_name": "LineExpired"
+  },
+  {
+    "name": "SpendDecision/NoGo OwnerDefaulted",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "4"
+    },
+    "bytes": "0104",
+    "reason_name": "OwnerDefaulted"
+  },
+  {
+    "name": "SpendDecision/NoGo AgentRevoked",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "5"
+    },
+    "bytes": "0105",
+    "reason_name": "AgentRevoked"
+  },
+  {
+    "name": "SpendDecision/NoGo OwnerChanged",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "6"
+    },
+    "bytes": "0106",
+    "reason_name": "OwnerChanged"
+  },
+  {
+    "name": "SpendDecision/NoGo KeyRevokedOrDisplaced",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "7"
+    },
+    "bytes": "0107",
+    "reason_name": "KeyRevokedOrDisplaced"
+  },
+  {
+    "name": "SpendDecision/NoGo SellerNotActive",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "8"
+    },
+    "bytes": "0108",
+    "reason_name": "SellerNotActive"
+  },
+  {
+    "name": "SpendDecision/NoGo OverLimit",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "9"
+    },
+    "bytes": "0109",
+    "reason_name": "OverLimit"
+  },
+  {
+    "name": "SpendDecision/NoGo PastDue",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "10"
+    },
+    "bytes": "010a",
+    "reason_name": "PastDue"
+  },
+  {
+    "name": "SpendDecision/NoGo RegistryChanged",
+    "type": "SpendDecision",
+    "fields": {
+      "variant": "NoGo",
+      "reason": "11"
+    },
+    "bytes": "010b",
+    "reason_name": "RegistryChanged"
+  },
+  {
+    "name": "Standing/1 (standingOf)",
+    "type": "Standing",
+    "fields": {
+      "k": "2",
+      "open_limits": "400000000",
+      "open_defaults": "1",
+      "flag_until": "1795608000000",
+      "defaults_total": "3",
+      "on_time_cycles": "17"
+    },
+    "bytes": "020084d71700000000010000b69312a20100000300000011000000"
+  },
+  {
+    "name": "Standing/unknown key: all zero (standingOf)",
+    "type": "Standing",
+    "fields": {
+      "k": "0",
+      "open_limits": "0",
+      "open_defaults": "0",
+      "flag_until": "0",
+      "defaults_total": "0",
+      "on_time_cycles": "0"
+    },
+    "bytes": "000000000000000000000000000000000000000000000000000000"
+  },
+  {
+    "name": "Amount/1000 CCD (capOf)",
+    "type": "Amount",
+    "fields": "1000000000",
+    "bytes": "00ca9a3b00000000"
+  },
+  {
+    "name": "Option<Seller>/Some (sellerOf)",
+    "type": "Option<Seller>",
+    "fields": {
+      "owner": "d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f603040674",
+      "wallet": "9b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc27953819",
+      "idp": "0",
+      "created_at": "1764547200000",
+      "session_key": {
+        "namespace": "ccdtab:session-v1",
+        "key_type": "ed25519",
+        "public_key": "b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f38"
+      },
+      "policy": {
+        "max_tab_limit": "200000000",
+        "min_buyer_tier": "0",
+        "min_buyer_k": "0",
+        "min_cycle_ms": "60000",
+        "max_cycle_ms": "604800000",
+        "max_new_tabs_per_day": "20",
+        "price_schedule_hash": "eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f20",
+        "admit_badge_invalid": "1"
+      },
+      "registered_at": "1795521600000",
+      "day": "20781",
+      "tabs_today": "1"
+    },
+    "bytes": "01d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f6030406749b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc2795381900000000008435d79a010000110000006363647461623a73657373696f6e2d7631070000006564323535313920000000b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f3800c2eb0b00000000000060ea00000000000000840c240000000014000000eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f2001005a6d0da20100002d5100000000000001000000"
+  },
+  {
+    "name": "Option<Seller>/None (sellerOf)",
+    "type": "Option<Seller>",
+    "fields": null,
+    "bytes": "00"
+  },
+  {
+    "name": "Option<Line>/Some (lineOf)",
+    "type": "Option<Line>",
+    "fields": {
+      "buyer_token": "1253",
+      "owner": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347",
+      "buyer_wallet": "310b1b9a0b5f142ec224ffeac11e3a97215a85369463c68641c162e26b8ce528",
+      "session_key": {
+        "namespace": "ccdtab:session-v1",
+        "key_type": "ed25519",
+        "public_key": "8f2c1b035d6c2b62088158e27f4e7c6905dc5ac32471ad0ed9b47fbb4f3c00ea"
+      },
+      "tier": "0",
+      "standing_key": {
+        "variant": "Account",
+        "value": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347"
+      },
+      "line_limit": "400000000",
+      "per_seller_max": "200000000",
+      "max_cycle_ms": "86400000",
+      "valid_until": "1798113600000",
+      "open_total": "150000000",
+      "ci": false,
+      "status": "Active",
+      "stepped_by": [
+        "d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f603040674"
+      ],
+      "open_tabs": [
+        "0"
+      ],
+      "terms_hash": "849ad61b8a8a35ed9f513464698473a6a1e8776220ccc315c153d66ca303493c",
+      "opened_at": "1795521600000"
+    },
+    "bytes": "01e5040000000000009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e34701310b1b9a0b5f142ec224ffeac11e3a97215a85369463c68641c162e26b8ce528110000006363647461623a73657373696f6e2d76310700000065643235353139200000008f2c1b035d6c2b62088158e27f4e7c6905dc5ac32471ad0ed9b47fbb4f3c00ea00009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e3470084d7170000000000c2eb0b00000000005c2605000000000022eca7a201000080d1f0080000000000000100d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f60304067401000000000000000000849ad61b8a8a35ed9f513464698473a6a1e8776220ccc315c153d66ca303493c005a6d0da2010000"
+  },
+  {
+    "name": "Option<Line>/Some T1, closed, CI, no wallet (lineOf)",
+    "type": "Option<Line>",
+    "fields": {
+      "buyer_token": "18446744073709551614",
+      "owner": "dfb2fa716528a1277d168ed49ccef1d1e2da75c4ae10eb8d79d6f1918521fa8f",
+      "buyer_wallet": null,
+      "session_key": {
+        "namespace": "ccdtab:session-v1",
+        "key_type": "ed25519",
+        "public_key": "f42ca6fbf5b3fa0aadd00c76a364f61e2b775da306e57643b732ca52500162d0"
+      },
+      "tier": "1",
+      "standing_key": {
+        "variant": "Subject",
+        "value": "5d712e4cfb4131dad23721daa208897a73457ba8a5e4054729dcb3a108ea90c4"
+      },
+      "line_limit": "5000000000123",
+      "per_seller_max": "1",
+      "max_cycle_ms": "604800000",
+      "valid_until": "18446744073709551615",
+      "open_total": "0",
+      "ci": true,
+      "status": "Closed",
+      "stepped_by": [],
+      "open_tabs": [],
+      "terms_hash": "9b1d682de663a57914d385c1b005e482aabc06628748b292f6d1554299e8042b",
+      "opened_at": "1795521660000"
+    },
+    "bytes": "01feffffffffffffffdfb2fa716528a1277d168ed49ccef1d1e2da75c4ae10eb8d79d6f1918521fa8f00110000006363647461623a73657373696f6e2d7631070000006564323535313920000000f42ca6fbf5b3fa0aadd00c76a364f61e2b775da306e57643b732ca52500162d001015d712e4cfb4131dad23721daa208897a73457ba8a5e4054729dcb3a108ea90c47b5039278c040000010000000000000000840c2400000000ffffffffffffffff00000000000000000101000000009b1d682de663a57914d385c1b005e482aabc06628748b292f6d1554299e8042b60446e0da2010000"
+  },
+  {
+    "name": "Option<Line>/None (lineOf)",
+    "type": "Option<Line>",
+    "fields": null,
+    "bytes": "00"
+  },
+  {
+    "name": "Option<Tab>/Some (tabOf)",
+    "type": "Option<Tab>",
+    "fields": {
+      "line_id": "0",
+      "seller_token": "1254",
+      "seller_owner": "d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f603040674",
+      "seller_wallet": "9b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc27953819",
+      "seller_key": "b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f38",
+      "limit": "150000000",
+      "cycle_ms": "3600000",
+      "grace_ms": "600000",
+      "settle_window_ms": "600000",
+      "max_lanes": "4",
+      "opened_at": "1795521600000",
+      "lanes": [
+        {
+          "seq": "5",
+          "charged_cumulative": "70000000"
+        },
+        {
+          "seq": "0",
+          "charged_cumulative": "0"
+        },
+        {
+          "seq": "0",
+          "charged_cumulative": "0"
+        },
+        {
+          "seq": "2",
+          "charged_cumulative": "50000000"
+        }
+      ],
+      "settled_total": "120000000",
+      "last_settled_cycle": "0",
+      "last_settled_at": "1795522800000",
+      "last_acked": true,
+      "last_on_time": true,
+      "reported_total": "0",
+      "status": "Active",
+      "close_requested_at": null,
+      "cured_at": null,
+      "agreement_hash": "dcdcb56bbe44a63738d59ba6bad3e93a69c55a4adc6601f035c11066375c0be2"
+    },
+    "bytes": "010000000000000000e604000000000000d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f6030406749b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc27953819b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f3880d1f0080000000080ee360000000000c027090000000000c0270900000000000400005a6d0da201000004000500000000000000801d2c04000000000000000000000000000000000000000000000000000000000000000000000000020000000000000080f0fa0200000000000e27070000000001000000000180a97f0da201000001010000000000000000000000dcdcb56bbe44a63738d59ba6bad3e93a69c55a4adc6601f035c11066375c0be2"
+  },
+  {
+    "name": "Option<Tab>/Some Defaulted (tabOf)",
+    "type": "Option<Tab>",
+    "fields": {
+      "line_id": "0",
+      "seller_token": "1254",
+      "seller_owner": "d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f603040674",
+      "seller_wallet": "9b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc27953819",
+      "seller_key": "b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f38",
+      "limit": "150000000",
+      "cycle_ms": "3600000",
+      "grace_ms": "600000",
+      "settle_window_ms": "600000",
+      "max_lanes": "4",
+      "opened_at": "1795521600000",
+      "lanes": [
+        {
+          "seq": "5",
+          "charged_cumulative": "70000000"
+        },
+        {
+          "seq": "0",
+          "charged_cumulative": "0"
+        },
+        {
+          "seq": "0",
+          "charged_cumulative": "0"
+        },
+        {
+          "seq": "2",
+          "charged_cumulative": "50000000"
+        }
+      ],
+      "settled_total": "120000000",
+      "last_settled_cycle": "0",
+      "last_settled_at": "1795522800000",
+      "last_acked": false,
+      "last_on_time": true,
+      "reported_total": "132000000",
+      "status": "Defaulted",
+      "close_requested_at": "1795523400000",
+      "cured_at": null,
+      "agreement_hash": "dcdcb56bbe44a63738d59ba6bad3e93a69c55a4adc6601f035c11066375c0be2"
+    },
+    "bytes": "010000000000000000e604000000000000d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f6030406749b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc27953819b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f3880d1f0080000000080ee360000000000c027090000000000c0270900000000000400005a6d0da201000004000500000000000000801d2c04000000000000000000000000000000000000000000000000000000000000000000000000020000000000000080f0fa0200000000000e27070000000001000000000180a97f0da201000000010029de0700000000010140d1880da201000000dcdcb56bbe44a63738d59ba6bad3e93a69c55a4adc6601f035c11066375c0be2"
+  },
+  {
+    "name": "Option<Tab>/Some cured, closing (tabOf)",
+    "type": "Option<Tab>",
+    "fields": {
+      "line_id": "0",
+      "seller_token": "1254",
+      "seller_owner": "d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f603040674",
+      "seller_wallet": "9b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc27953819",
+      "seller_key": "b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f38",
+      "limit": "150000000",
+      "cycle_ms": "3600000",
+      "grace_ms": "600000",
+      "settle_window_ms": "600000",
+      "max_lanes": "4",
+      "opened_at": "1795521600000",
+      "lanes": [
+        {
+          "seq": "5",
+          "charged_cumulative": "70000000"
+        },
+        {
+          "seq": "4",
+          "charged_cumulative": "12000000"
+        },
+        {
+          "seq": "0",
+          "charged_cumulative": "0"
+        },
+        {
+          "seq": "2",
+          "charged_cumulative": "50000000"
+        }
+      ],
+      "settled_total": "132000000",
+      "last_settled_cycle": "1",
+      "last_settled_at": "1795526400000",
+      "last_acked": false,
+      "last_on_time": false,
+      "reported_total": "132000000",
+      "status": "Active",
+      "close_requested_at": "1795523400000",
+      "cured_at": "1795526400000",
+      "agreement_hash": "dcdcb56bbe44a63738d59ba6bad3e93a69c55a4adc6601f035c11066375c0be2"
+    },
+    "bytes": "010000000000000000e604000000000000d22b90c6ffdaa28c9366f15a751c06220c8cbac08b7bf6ee001078f6030406749b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc27953819b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f3880d1f0080000000080ee360000000000c027090000000000c0270900000000000400005a6d0da201000004000500000000000000801d2c04000000000400000000000000001bb7000000000000000000000000000000000000000000020000000000000080f0fa02000000000029de07000000000101000000010098b60da201000000000029de0700000000000140d1880da2010000010098b60da2010000dcdcb56bbe44a63738d59ba6bad3e93a69c55a4adc6601f035c11066375c0be2"
+  },
+  {
+    "name": "Option<Tab>/Some Closed, never settled (tabOf)",
+    "type": "Option<Tab>",
+    "fields": {
+      "line_id": "1",
+      "seller_token": "0",
+      "seller_owner": "d261cca21898c0baf0ac078ade471501b3d3072cdc31963f319f89990438d63b",
+      "seller_wallet": "8673f635be2ba099973acf3b1beb0be6755a2c70aeb4fe1523afcc8775df3c86",
+      "seller_key": "df738f5733f7e85f8533e70345228266e452497b8bf1e194e49081f5d8a33534",
+      "limit": "1",
+      "cycle_ms": "60000",
+      "grace_ms": "0",
+      "settle_window_ms": "60000",
+      "max_lanes": "1",
+      "opened_at": "1795521600000",
+      "lanes": [
+        {
+          "seq": "0",
+          "charged_cumulative": "0"
+        }
+      ],
+      "settled_total": "0",
+      "last_settled_cycle": null,
+      "last_settled_at": null,
+      "last_acked": false,
+      "last_on_time": false,
+      "reported_total": "0",
+      "status": "Closed",
+      "close_requested_at": null,
+      "cured_at": null,
+      "agreement_hash": "7fc3f5c9e21aae3f5a3414b26f1cee7189d26bf21c20bea02bc26f479bf0b001"
+    },
+    "bytes": "0101000000000000000000000000000000d261cca21898c0baf0ac078ade471501b3d3072cdc31963f319f89990438d63b8673f635be2ba099973acf3b1beb0be6755a2c70aeb4fe1523afcc8775df3c86df738f5733f7e85f8533e70345228266e452497b8bf1e194e49081f5d8a33534010000000000000060ea000000000000000000000000000060ea0000000000000100005a6d0da201000001000000000000000000000000000000000000000000000000000000000000000000000000000200007fc3f5c9e21aae3f5a3414b26f1cee7189d26bf21c20bea02bc26f479bf0b001"
+  },
+  {
+    "name": "Option<Tab>/None (tabOf)",
+    "type": "Option<Tab>",
+    "fields": null,
+    "bytes": "00"
+  },
+  {
+    "name": "Event/SellerRegistered",
+    "type": "Event",
+    "fields": {
+      "variant": "SellerRegistered",
+      "tag": "1",
+      "token_id": "1254",
+      "policy_hash": "65c2e9bfe819b33a93fd65a6ac57c7d7bb8f9b2cee3dd441343b5d62c6103c03"
+    },
+    "bytes": "01e60400000000000065c2e9bfe819b33a93fd65a6ac57c7d7bb8f9b2cee3dd441343b5d62c6103c03"
+  },
+  {
+    "name": "Event/LineOpened",
+    "type": "Event",
+    "fields": {
+      "variant": "LineOpened",
+      "tag": "2",
+      "line_id": "0",
+      "commitment": "0740c7ebbe1448cd79f0cd9f5b26f19976d688d39a366f1b18e3cc9bbf653d86"
+    },
+    "bytes": "0200000000000000000740c7ebbe1448cd79f0cd9f5b26f19976d688d39a366f1b18e3cc9bbf653d86"
+  },
+  {
+    "name": "Event/TabOpened",
+    "type": "Event",
+    "fields": {
+      "variant": "TabOpened",
+      "tag": "3",
+      "tab_id": "0",
+      "line_id": "0",
+      "seller_token": "1254"
+    },
+    "bytes": "0300000000000000000000000000000000e604000000000000"
+  },
+  {
+    "name": "Event/TabSettled",
+    "type": "Event",
+    "fields": {
+      "variant": "TabSettled",
+      "tag": "4",
+      "tab_id": "0",
+      "cycle": "0",
+      "on_time": "1",
+      "acked": "1"
+    },
+    "bytes": "040000000000000000000000000101"
+  },
+  {
+    "name": "Event/CapStepped",
+    "type": "Event",
+    "fields": {
+      "variant": "CapStepped",
+      "tag": "5",
+      "line_id": "0",
+      "k": "1"
+    },
+    "bytes": "05000000000000000001"
+  },
+  {
+    "name": "Event/DefaultReported",
+    "type": "Event",
+    "fields": {
+      "variant": "DefaultReported",
+      "tag": "6",
+      "tab_id": "0",
+      "evidence_hash": "486fc8a4bbcfc34cca727e71d36079f204285ac42abfcf106e15e401a41b22fd"
+    },
+    "bytes": "060000000000000000486fc8a4bbcfc34cca727e71d36079f204285ac42abfcf106e15e401a41b22fd"
+  },
+  {
+    "name": "Event/DefaultCured",
+    "type": "Event",
+    "fields": {
+      "variant": "DefaultCured",
+      "tag": "7",
+      "tab_id": "0"
+    },
+    "bytes": "070000000000000000"
+  },
+  {
+    "name": "Event/TabClosed",
+    "type": "Event",
+    "fields": {
+      "variant": "TabClosed",
+      "tag": "8",
+      "tab_id": "0"
+    },
+    "bytes": "080000000000000000"
+  },
+  {
+    "name": "Event/LineClosed",
+    "type": "Event",
+    "fields": {
+      "variant": "LineClosed",
+      "tag": "9",
+      "line_id": "0"
+    },
+    "bytes": "090000000000000000"
+  },
+  {
+    "name": "Event/FlagCleared",
+    "type": "Event",
+    "fields": {
+      "variant": "FlagCleared",
+      "tag": "10",
+      "evidence_hash": "5ab95bb7ad87ab3de9eb5eb00e8522181e666cc99c1fdb98e72fd7ca6266db1d"
+    },
+    "bytes": "0a5ab95bb7ad87ab3de9eb5eb00e8522181e666cc99c1fdb98e72fd7ca6266db1d"
+  },
+  {
+    "name": "Event/ParamsChanged setParams",
+    "type": "Event",
+    "fields": {
+      "variant": "ParamsChanged",
+      "tag": "11",
+      "what": "1"
+    },
+    "bytes": "0b01",
+    "what_name": "setParams"
+  },
+  {
+    "name": "Event/ParamsChanged setAllowLists",
+    "type": "Event",
+    "fields": {
+      "variant": "ParamsChanged",
+      "tag": "11",
+      "what": "2"
+    },
+    "bytes": "0b02",
+    "what_name": "setAllowLists"
+  },
+  {
+    "name": "Event/ParamsChanged repinRegistry",
+    "type": "Event",
+    "fields": {
+      "variant": "ParamsChanged",
+      "tag": "11",
+      "what": "3"
+    },
+    "bytes": "0b03",
+    "what_name": "repinRegistry"
+  },
+  {
+    "name": "Event/ParamsChanged upgrade",
+    "type": "Event",
+    "fields": {
+      "variant": "ParamsChanged",
+      "tag": "11",
+      "what": "4"
+    },
+    "bytes": "0b04",
+    "what_name": "upgrade"
+  },
+  {
+    "name": "Event/ParamsChanged acceptAdmin",
+    "type": "Event",
+    "fields": {
+      "variant": "ParamsChanged",
+      "tag": "11",
+      "what": "5"
+    },
+    "bytes": "0b05",
+    "what_name": "acceptAdmin"
+  },
+  {
+    "name": "RejectCode/ParseParams",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "ParseParams",
+      "code": "-7300"
+    },
+    "bytes": "7ce3ffff"
+  },
+  {
+    "name": "RejectCode/Unauthorized",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "Unauthorized",
+      "code": "-7301"
+    },
+    "bytes": "7be3ffff"
+  },
+  {
+    "name": "RejectCode/WrongDomain",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "WrongDomain",
+      "code": "-7302"
+    },
+    "bytes": "7ae3ffff"
+  },
+  {
+    "name": "RejectCode/Expired",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "Expired",
+      "code": "-7303"
+    },
+    "bytes": "79e3ffff"
+  },
+  {
+    "name": "RejectCode/Replay",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "Replay",
+      "code": "-7304"
+    },
+    "bytes": "78e3ffff"
+  },
+  {
+    "name": "RejectCode/RegistryChanged",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "RegistryChanged",
+      "code": "-7305"
+    },
+    "bytes": "77e3ffff"
+  },
+  {
+    "name": "RejectCode/RegistryParse",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "RegistryParse",
+      "code": "-7306"
+    },
+    "bytes": "76e3ffff"
+  },
+  {
+    "name": "RejectCode/AgentNotActive",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "AgentNotActive",
+      "code": "-7307"
+    },
+    "bytes": "75e3ffff"
+  },
+  {
+    "name": "RejectCode/NotAgentOwner",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "NotAgentOwner",
+      "code": "-7308"
+    },
+    "bytes": "74e3ffff"
+  },
+  {
+    "name": "RejectCode/NoAgentWallet",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "NoAgentWallet",
+      "code": "-7309"
+    },
+    "bytes": "73e3ffff"
+  },
+  {
+    "name": "RejectCode/KeyNotBound",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "KeyNotBound",
+      "code": "-7310"
+    },
+    "bytes": "72e3ffff"
+  },
+  {
+    "name": "RejectCode/BadSignature",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "BadSignature",
+      "code": "-7311"
+    },
+    "bytes": "71e3ffff"
+  },
+  {
+    "name": "RejectCode/UnknownAttestor",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "UnknownAttestor",
+      "code": "-7312"
+    },
+    "bytes": "70e3ffff"
+  },
+  {
+    "name": "RejectCode/PolicyIdp",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "PolicyIdp",
+      "code": "-7313"
+    },
+    "bytes": "6fe3ffff"
+  },
+  {
+    "name": "RejectCode/PolicyValidity",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "PolicyValidity",
+      "code": "-7314"
+    },
+    "bytes": "6ee3ffff"
+  },
+  {
+    "name": "RejectCode/PolicyAge",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "PolicyAge",
+      "code": "-7315"
+    },
+    "bytes": "6de3ffff"
+  },
+  {
+    "name": "RejectCode/Flagged",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "Flagged",
+      "code": "-7316"
+    },
+    "bytes": "6ce3ffff"
+  },
+  {
+    "name": "RejectCode/UnknownSeller",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "UnknownSeller",
+      "code": "-7317"
+    },
+    "bytes": "6be3ffff"
+  },
+  {
+    "name": "RejectCode/SellerPolicy",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "SellerPolicy",
+      "code": "-7318"
+    },
+    "bytes": "6ae3ffff"
+  },
+  {
+    "name": "RejectCode/DailyBudget",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "DailyBudget",
+      "code": "-7319"
+    },
+    "bytes": "69e3ffff"
+  },
+  {
+    "name": "RejectCode/OverLimit",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "OverLimit",
+      "code": "-7320"
+    },
+    "bytes": "68e3ffff"
+  },
+  {
+    "name": "RejectCode/CycleOutOfRange",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "CycleOutOfRange",
+      "code": "-7321"
+    },
+    "bytes": "67e3ffff"
+  },
+  {
+    "name": "RejectCode/LaneOutOfRange",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "LaneOutOfRange",
+      "code": "-7322"
+    },
+    "bytes": "66e3ffff"
+  },
+  {
+    "name": "RejectCode/LaneRegressed",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "LaneRegressed",
+      "code": "-7323"
+    },
+    "bytes": "65e3ffff"
+  },
+  {
+    "name": "RejectCode/TotalMismatch",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "TotalMismatch",
+      "code": "-7324"
+    },
+    "bytes": "64e3ffff"
+  },
+  {
+    "name": "RejectCode/AmountMismatch",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "AmountMismatch",
+      "code": "-7325"
+    },
+    "bytes": "63e3ffff"
+  },
+  {
+    "name": "RejectCode/TooEarly",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "TooEarly",
+      "code": "-7326"
+    },
+    "bytes": "62e3ffff"
+  },
+  {
+    "name": "RejectCode/NoDebt",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "NoDebt",
+      "code": "-7327"
+    },
+    "bytes": "61e3ffff"
+  },
+  {
+    "name": "RejectCode/TabNotActive",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "TabNotActive",
+      "code": "-7328"
+    },
+    "bytes": "60e3ffff"
+  },
+  {
+    "name": "RejectCode/LineNotActive",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "LineNotActive",
+      "code": "-7329"
+    },
+    "bytes": "5fe3ffff"
+  },
+  {
+    "name": "RejectCode/NonZeroAmount",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "NonZeroAmount",
+      "code": "-7330"
+    },
+    "bytes": "5ee3ffff"
+  },
+  {
+    "name": "RejectCode/TransferFailed",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "TransferFailed",
+      "code": "-7331"
+    },
+    "bytes": "5de3ffff"
+  },
+  {
+    "name": "RejectCode/SameOwner",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "SameOwner",
+      "code": "-7332"
+    },
+    "bytes": "5ce3ffff"
+  },
+  {
+    "name": "RejectCode/NotFound",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "NotFound",
+      "code": "-7333"
+    },
+    "bytes": "5be3ffff"
+  },
+  {
+    "name": "RejectCode/Overflow",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "Overflow",
+      "code": "-7334"
+    },
+    "bytes": "5ae3ffff"
+  },
+  {
+    "name": "RejectCode/WalletChanged",
+    "type": "RejectCode",
+    "fields": {
+      "variant": "WalletChanged",
+      "code": "-7335"
+    },
+    "bytes": "59e3ffff"
+  }
+]

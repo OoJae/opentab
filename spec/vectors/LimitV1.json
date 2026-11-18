@@ -1,0 +1,40 @@
+[
+  {
+    "name": "LimitV1/1 raise to 200 CCD",
+    "fields": {
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "bureau": {
+        "index": "13042",
+        "subindex": "0"
+      },
+      "tab_id": "0",
+      "new_limit": "200000000",
+      "nonce": "1",
+      "expiry": "1795521660000"
+    },
+    "bytes": "4343442d5441422f76312f6c696d69744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000000c2eb0b00000000010000000000000060446e0da2010000",
+    "hash": "0cb750f7b0db802ee276306acfcba8df26aa16bfc5eb86576f282da7868a3c68",
+    "signer_seed": "35b2681c029b5e8e69bb158657e4f6b2c7dfb9aecb4437360ffe0386f9b26094",
+    "public_key": "b527f919534e25107201a67acc6a4a57ef432ada33ad0ce527f69a37d6706f38",
+    "signature": "d16118cd9200159982bc690aaf66ef5b550e8b6b82d79eeed6854b2c78cb8da95690b8f421b0b5f594194ddc0069d95cf9b8e7b41965d5afcaa795b8fd637300"
+  },
+  {
+    "name": "LimitV1/2 max values",
+    "fields": {
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "bureau": {
+        "index": "7",
+        "subindex": "3"
+      },
+      "tab_id": "18446744073709551615",
+      "new_limit": "18446744073709551615",
+      "nonce": "18446744073709551615",
+      "expiry": "18446744073709551615"
+    },
+    "bytes": "4343442d5441422f76312f6c696d69744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f79607000000000000000300000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "hash": "2c2709173e31ecdbb946e6a1b62cbdc6127444e75f943708037d45d35d302e09",
+    "signer_seed": "f38af456b932cf93b9591781f4de1f4e18925b3f219bbae9ae5df0a8f0f37789",
+    "public_key": "df738f5733f7e85f8533e70345228266e452497b8bf1e194e49081f5d8a33534",
+    "signature": "2463534bc30504c1a3bf77a3da5028feeb0d82059c76a9aeff488d1e2cbab75647a4ac6eab90e509101c2bda5a1ac06ce91a52a960451c21edeb5f54660ef10d"
+  }
+]

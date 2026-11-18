@@ -1,0 +1,28 @@
+{
+  "name": "@opentab/registry",
+  "version": "0.0.0",
+  "description": "Concordium Agent Registry (CIS-8004) and External Key Registry (CIS-8) reads for OpenTab",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:live": "LIVE=1 vitest run test/live.test.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "record-fixtures": "tsx scripts/record-fixtures.ts"
+  },
+  "dependencies": {
+    "@concordium/web-sdk": "12.0.2",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@noble/hashes": "2.4.0",
+    "@opentab/codec": "workspace:*",
+    "undici": "8.12.4"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

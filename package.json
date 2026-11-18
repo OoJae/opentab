@@ -1,0 +1,24 @@
+{
+  "name": "opentab-monorepo",
+  "private": true,
+  "type": "module",
+  "description": "OpenTab: identity-backed tabs for metered x402 agent payments on Concordium",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@11.1.2",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "test:contract": "cargo test -p tab_bureau",
+    "registry:fetch": "tsx scripts/fetch-registry-modules.ts"
+  },
+  "devDependencies": {
+    "@concordium/web-sdk": "12.0.2",
+    "@types/node": "26.6.6",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

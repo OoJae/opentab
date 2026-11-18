@@ -1,0 +1,25 @@
+[
+  {
+    "name": "CIS-8 canonical message for a ccdtab:session-v1 key (solana-ed25519) (TEST-ONLY key)",
+    "fields": {
+      "account": "ccefb98b2c625dae28328786f1e13d72db045b3a84e5a58989a2d47bb2fe56c8",
+      "contract": {
+        "index": 12801,
+        "subindex": 0
+      },
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "external_namespace": "ccdtab:session-v1",
+      "external_key": {
+        "namespace": "ccdtab:session-v1",
+        "key_type": "ed25519",
+        "public_key": "f2b3c74cd9c384cad85813c03eb454e99503d6c93132f71df28ceb1d33e35ef2"
+      },
+      "proof_scheme": "solana-ed25519"
+    },
+    "bytes": "4349532d382f76312f63616e6f6e6963616cccefb98b2c625dae28328786f1e13d72db045b3a84e5a58989a2d47bb2fe56c8013200000000000000000000000000004221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796110000006363647461623a73657373696f6e2d7631110000006363647461623a73657373696f6e2d7631070000006564323535313920000000f2b3c74cd9c384cad85813c03eb454e99503d6c93132f71df28ceb1d33e35ef20e000000736f6c616e612d65643235353139",
+    "hash": "91cb7a3d010677d596103b0423961401a485cd49331934eea68964fe5ac4f3c8",
+    "signer_seed": "75c36441a3fae23f2253eb3a8a893dda7b3dfac0fe13271e8966d371d8671d1b",
+    "public_key": "f2b3c74cd9c384cad85813c03eb454e99503d6c93132f71df28ceb1d33e35ef2",
+    "signature": "f6df837983907f4cd4e40b7c62da8229e997fdd3cf93ef37817268da3921211a9ed0531e991b2ecd32783d9c070cd78d8bf6c84da9dbc2210ab1286cf0d09904"
+  }
+]

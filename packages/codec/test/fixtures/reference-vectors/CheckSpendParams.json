@@ -1,0 +1,11 @@
+[
+  {
+    "name": "check_spend parameter",
+    "fields": {
+      "tab_id": 3,
+      "amount_after": 2000000
+    },
+    "bytes": "030000000000000080841e0000000000",
+    "hash": "c960add94ae6e830107480aae031220e1fb9063c8c833ee0d4cca9717d8e377e"
+  }
+]

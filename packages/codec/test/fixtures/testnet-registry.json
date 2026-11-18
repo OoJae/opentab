@@ -1,0 +1,75 @@
+{
+  "_about": "Public Concordium TESTNET data captured with read-only gRPC queries (grpc.testnet.concordium.com:20000) on 2026-11-18. Used to check the codec against the live CIS-8004 <12802,0> (module 0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb) and CIS-8 <12801,0> (module 3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd) instances.",
+  "agentOf": {
+    "0": "010800000000000000005b22021a5a27dc3a25d9cde2887e208f818b5a55dcfc6b2c3c0271634ab331c9014f00000068747470733a2f2f74697070696e67736572766963652e636f2e756b2f6167656e74732f71756965745f6c65646765725f36332f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e01e1299b4e1de23375342f4d2de6d19858d5d02217b4a87a526aa06deb539fc1fc00015b22021a5a27dc3a25d9cde2887e208f818b5a55dcfc6b2c3c0271634ab331c900c9200e679e010000000000000000",
+    "5": "010805000000000000005b22021a5a27dc3a25d9cde2887e208f818b5a55dcfc6b2c3c0271634ab331c9014f00000068747470733a2f2f74697070696e67736572766963652e636f2e756b2f6167656e74732f71756965745f6c65646765725f36332f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e01f1a0b9059a3be9606a38e7703a7ff9fba737fbee83782caede58f50be4e62498010132000000000000000000000000000000080000006569703135353a3116000000736563703235366b312d756e636f6d707265737365644100000004e7ade1eb21bdd4f9d77a231fa84befcb6969271af2c0883c60e6338fe575d630c4ee0bb55b383de7b5b88f15f2a8ff3970c5178d5d538d856b31eac269bfc3a2015b22021a5a27dc3a25d9cde2887e208f818b5a55dcfc6b2c3c0271634ab331c900e6eb596a9e010000000000000000",
+    "_about": "CIS-8004.agentOf return values (Option<AgentView>) for token ids 0 (no external reference) and 5 (Cis8 external reference to an eip155:1 key)."
+  },
+  "getAgentWalletNonce": {
+    "0": "010000000000000000",
+    "_about": "CIS-8004.getAgentWalletNonce return value (Option<u64>) for token id 0."
+  },
+  "registerExternalKey": {
+    "_about": "A finalized CIS-8.registerExternalKey transaction with an ed25519 key and the solana-ed25519 proof scheme. The proof signature inside the parameter must verify over the CIS-8 canonical message rebuilt from (sender, <12801,0>, testnet genesis, parameter).",
+    "transaction": "6cfad10b3ae12e3e85b157b6923fed9dce28ab4201954d8a4ed7e27a22308486",
+    "blockHash": "e9f980e4040968b191f9a8db277dbbb356c0fbb3a1a6b7ba56a48f9b62e5a2cf",
+    "blockHeight": 45429457,
+    "sender": "3chcjx1eXTcU4g2e8NfYyVbgCNdndxFeBT4UvPMsaHJkNmrVYH",
+    "parameter": "0a000000636f6e636f726469756d070000006564323535313920000000061552f2fbc1d9c7a843f297ffd7ecfdac9d17bb461034012766aede95b279b50e000000736f6c616e612d6564323535313940000000149a4a67cdf2bf0c74251a709e4ac4f61ba9cd42fe674725e259c0ec547c818bdcb031607d25e5a833bdbdc1a88f1a1c900d5f7a6d71523c758d4823dc2b870e02000000080000006167656e745f6964150000006f63686c6f733a636f6e636f726469756d3a303031060000006f726967696e0a000000636f6e636f726469756d"
+  },
+  "ownerOfKey": {
+    "_about": "CIS-8.ownerOfKey return values (Option<Registration>) for the key registered above, and for an unbound key.",
+    "key": {
+      "namespace": "concordium",
+      "keyType": "ed25519",
+      "publicKey": "061552f2fbc1d9c7a843f297ffd7ecfdac9d17bb461034012766aede95b279b5"
+    },
+    "result": "0158743c24fb69f6d6adcb61523049f1011769be4c73c5a93745dfb54bfa07b0150a000000636f6e636f726469756d070000006564323535313920000000061552f2fbc1d9c7a843f297ffd7ecfdac9d17bb461034012766aede95b279b50e000000736f6c616e612d6564323535313902000000060000006f726967696e0a000000636f6e636f726469756d080000006167656e745f6964150000006f63686c6f733a636f6e636f726469756d3a30303100691599599f010000",
+    "unboundResult": "00"
+  },
+  "setAgentWallet": {
+    "_about": "A finalized CIS-8004.setAgentWallet transaction. The new wallet's account signature (credential 0, key 0) must verify over the 162-byte message rebuilt from the parameter, the owner (the sender), the wallet-set nonce read at the previous block, <12802,0> and the testnet genesis. newWalletVerifyKey is the wallet's ed25519 key from getAccountInfo at that block.",
+    "transaction": "221b20df6b68f817e94e635bf62d5c67d1f24300d950eb6c7bc76630897688b3",
+    "blockHash": "295346be086e1ea9ed4f997f7f93a64e3102c62a9bd65ecb7f8416e41af1d7b3",
+    "blockHeight": 50593455,
+    "sender": "4GUEJchoC3Qs8s9NC9QEkHXTq9Kjgoc4YAcWDajCtdmHuZqUUa",
+    "parameter": "082404000000000000c99e3aee0d3d9ffce2c22dc840b0d2798e23512e6fec041c65f23e9ef6d028b3f01b60c1a1010000450000000100010000d0878fb5257cc2740b4fedd561e4d26471057744f1c2f2afdfdc16b99115c714a9617b2a1c083bed78bdde05477bd8d8051ed2ec933e7ced48907a4074871806",
+    "walletSetNonce": "0",
+    "newWalletVerifyKey": "fa79e12d9576ca5144028230420892beeb07daedf24ae04369e554b630875b04"
+  },
+  "events": {
+    "_about": "Logged events of the live registries, from finalized testnet transactions (transaction hash -> event bytes).",
+    "cis8": {
+      "ExternalKeyRegistered": {
+        "transaction": "6cfad10b3ae12e3e85b157b6923fed9dce28ab4201954d8a4ed7e27a22308486",
+        "event": "e758743c24fb69f6d6adcb61523049f1011769be4c73c5a93745dfb54bfa07b0150a000000636f6e636f726469756d070000006564323535313920000000061552f2fbc1d9c7a843f297ffd7ecfdac9d17bb461034012766aede95b279b50e000000736f6c616e612d6564323535313902000000080000006167656e745f6964150000006f63686c6f733a636f6e636f726469756d3a303031060000006f726967696e0a000000636f6e636f726469756d"
+      },
+      "ExternalKeyRevoked": {
+        "transaction": "6a7c58cc3f4a8d9a2492815c7e2dc3c843941cff95bc7c755080556cbf9f80ae",
+        "event": "e86182bb4f6ffe93d19feba982fa03369000c0f63e5d35ce9b761cd4724909723c070000006665746368616914000000736563703235366b312d636f6d707265737365642100000002218027c1fb12cba3a21a4110843b4e79ff56564458742d2a7c780de0d7c99afa"
+      }
+    },
+    "cis8004": {
+      "AgentWalletSet": {
+        "transaction": "221b20df6b68f817e94e635bf62d5c67d1f24300d950eb6c7bc76630897688b3",
+        "event": "f508240400000000000001c99e3aee0d3d9ffce2c22dc840b0d2798e23512e6fec041c65f23e9ef6d028b30f995bc1a1010000"
+      },
+      "Transfer": {
+        "transaction": "4e856163773546134c59f26aff55392fa98fcf81e564f775af176fe12c2653da",
+        "event": "ff0830000000000000000100f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec00f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec"
+      },
+      "ExternalReferenceSetCleared": {
+        "transaction": "4e856163773546134c59f26aff55392fa98fcf81e564f775af176fe12c2653da",
+        "event": "f208300000000000000000fab937b99e010000"
+      },
+      "AgentWalletSetCleared": {
+        "transaction": "4e856163773546134c59f26aff55392fa98fcf81e564f775af176fe12c2653da",
+        "event": "f508300000000000000000fab937b99e010000"
+      },
+      "Revoked": {
+        "transaction": "c3171b6245561d3fe84bf8dc351ab726a27c3db694c71c815acce884a8134050",
+        "event": "f4083100000000000000f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec010f000000746573746e657420636c65616e75700ac58fb99e010000"
+      }
+    }
+  }
+}

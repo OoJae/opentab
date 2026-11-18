@@ -1,0 +1,328 @@
+{
+  "_comment": "Read-only recording of public Concordium TESTNET data by scripts/record-fixtures.ts. Do not edit by hand.",
+  "recordedAt": "2026-11-18T11:32:39.794Z",
+  "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+  "block": "955c964896fd72a4ec2ecf66d917a064b6036c7a49550187ecfac21c858cda52",
+  "invocations": [
+    {
+      "note": "agent 1004",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.agentOf",
+      "parameter": "08ec03000000000000",
+      "outcome": "success",
+      "returnValue": "0108ec03000000000000ddff185ceb7bfd24f46e332c0cb7a187ae23486560b25c2a7c77bf0da5d12c2b014000000068747470733a2f2f6170692e7361626f6b756e2e6d792e69642f6167656e7474727573742f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e013f6144046d843b7bae1b071f279e26c4dc0c4711a30b925220c1dbf94aeab5640001ddff185ceb7bfd24f46e332c0cb7a187ae23486560b25c2a7c77bf0da5d12c2b00a44befa8a1010000000000000000"
+    },
+    {
+      "note": "agent 882",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.agentOf",
+      "parameter": "087203000000000000",
+      "outcome": "success",
+      "returnValue": "01087203000000000000d14b574be0e6266f3936aa45823e76ada06638ffb09671cbedd1a5ea8d9f0189017000000068747470733a2f2f746573746e65742e6167656e7469637269736b2e696f2f6167656e742d63617264732f363239336430303766663562306137376566646565633732356234373933353734666631343938303034666135663662353964383436323535386334323239342e6a736f6e016293d007ff5b0a77efdeec725b4793574ff1498004fa5f6b59d8462558c422940101320000000000000000000000000000000d000000736f6c616e613a6465766e657407000000656432353531392000000034857e4061edfd2199c57641842cc08e73133691a71f2f2ead12777ea215c846014358081283c72c8a1aa399e811ea10c5b28312741c80a8e0e4df0d05d1607e54006c1681daa0010000000000000000"
+    },
+    {
+      "note": "agent 44",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.agentOf",
+      "parameter": "082c00000000000000",
+      "outcome": "success",
+      "returnValue": "01082c00000000000000f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec00000001f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec016ae933b99e01000001ca288fb99e010000010f000000746573746e657420636c65616e75700200000005000000746f7069630a000000746563686e6f6c6f6779080000006167656e745f69640d00000070726f62652d746563682d3031"
+    },
+    {
+      "note": "agent 48",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.agentOf",
+      "parameter": "083000000000000000",
+      "outcome": "success",
+      "returnValue": "01083000000000000000f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec00000000011a8b37b99e01000001caa58fb99e010000010f000000746573746e657420636c65616e75700400000005000000746f7069630a000000746563686e6f6c6f6779080000006167656e745f696411000000746563682d77617463682d746573742d3108000000706c6174666f726d07000000666574636861690d00000066657463685f61646472657373190000006167656e743171746573746e6577736167656e7470726f6265"
+    },
+    {
+      "note": "agent 70",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.agentOf",
+      "parameter": "084600000000000000",
+      "outcome": "success",
+      "returnValue": "01084600000000000000a5cb779799efdf78715a87dbfdd352661c5f0034a1f52679749349765eacdb48014e00000068747470733a2f2f6169666c6565742e73706163652f6167656e74732f4a795039564431754636374c774342397a70756f4c2f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e011cbf7f4bd17caa73edbbf660772e8d7abd49da5496532e84d28e95ff75db6c12010132000000000000000000000000000000070000006169666c6565740700000065643235353139200000001feb4d804eb4045717ee26176c4f47acd0ffffafffdf48707c49cf22c32e82580000d2007ec89e01000000000600000005000000666c6565740d0000006169666c6565742e737061636504000000726f6c650b00000071612d656e67696e6565720800000063616c6c7369676e0800000041535341592d30310500000073746167650400000074657374080000006167656e745f6964160000006169666c6565743a71612d656e67696e6565723a303108000000706c6174666f726d0700000066657463686169"
+    },
+    {
+      "note": "agent 7",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.agentOf",
+      "parameter": "080700000000000000",
+      "outcome": "success",
+      "returnValue": "01080700000000000000744681397c0cf5d91798e612bd5ad65bc285dbef3794a5cb7eff018dde7a51fd014f00000068747470733a2f2f74697070696e67736572766963652e636f2e756b2f6167656e74732f71756965745f6c65646765725f36332f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e01c6fbe9c0c47ef4fb6ed44885b429738e97bec1c0e10b23ef775f90970d9c6496010132000000000000000000000000000000080000006569703135353a3116000000736563703235366b312d756e636f6d707265737365644100000004187b4f9fd2c80c64890e89ad3e7131d4e06703bb03d74561742f80916257b539862ded8b4cadbdd615fc03ce9894f29c7b7207daec24a182f0cfd62f0d8d13cb01744681397c0cf5d91798e612bd5ad65bc285dbef3794a5cb7eff018dde7a51fd00a68f786a9e010000000000000000"
+    },
+    {
+      "note": "agent 999999999",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.agentOf",
+      "parameter": "08ffc99a3b00000000",
+      "outcome": "success",
+      "returnValue": "00"
+    },
+    {
+      "note": "malformed 4-byte token id",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.agentOf",
+      "parameter": "04ec030000",
+      "outcome": "failure",
+      "rejectReason": -2147483648
+    },
+    {
+      "note": "agent 1004",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.getAgentWallet",
+      "parameter": "08ec03000000000000",
+      "outcome": "success",
+      "returnValue": "01ddff185ceb7bfd24f46e332c0cb7a187ae23486560b25c2a7c77bf0da5d12c2b"
+    },
+    {
+      "note": "agent 882",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.getAgentWallet",
+      "parameter": "087203000000000000",
+      "outcome": "success",
+      "returnValue": "014358081283c72c8a1aa399e811ea10c5b28312741c80a8e0e4df0d05d1607e54"
+    },
+    {
+      "note": "agent 48",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.getAgentWallet",
+      "parameter": "083000000000000000",
+      "outcome": "success",
+      "returnValue": "00"
+    },
+    {
+      "note": "agent 999999999",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.getAgentWallet",
+      "parameter": "08ffc99a3b00000000",
+      "outcome": "success",
+      "returnValue": "00"
+    },
+    {
+      "note": "agent 1004",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.getAgentWalletNonce",
+      "parameter": "08ec03000000000000",
+      "outcome": "success",
+      "returnValue": "010000000000000000"
+    },
+    {
+      "note": "agent 882",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.getAgentWalletNonce",
+      "parameter": "087203000000000000",
+      "outcome": "success",
+      "returnValue": "010100000000000000"
+    },
+    {
+      "note": "agent 999999999",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.getAgentWalletNonce",
+      "parameter": "08ffc99a3b00000000",
+      "outcome": "success",
+      "returnValue": "00"
+    },
+    {
+      "note": "agent 44 key topic",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.getMetadata",
+      "parameter": "082c0000000000000005000000746f706963",
+      "outcome": "success",
+      "returnValue": "010a000000746563686e6f6c6f6779"
+    },
+    {
+      "note": "agent 44 unset key",
+      "contract": "<12802,0>",
+      "method": "CIS-8004.getMetadata",
+      "parameter": "082c00000000000000070000006e6f742d736574",
+      "outcome": "success",
+      "returnValue": "00"
+    },
+    {
+      "note": "active (agent 882 external reference)",
+      "contract": "<12801,0>",
+      "method": "CIS-8.ownerOfKey",
+      "parameter": "0d000000736f6c616e613a6465766e657407000000656432353531392000000034857e4061edfd2199c57641842cc08e73133691a71f2f2ead12777ea215c846",
+      "outcome": "success",
+      "returnValue": "01d14b574be0e6266f3936aa45823e76ada06638ffb09671cbedd1a5ea8d9f01890d000000736f6c616e613a6465766e657407000000656432353531392000000034857e4061edfd2199c57641842cc08e73133691a71f2f2ead12777ea215c8460e000000736f6c616e612d656432353531390000000000cc9b7ddaa0010000"
+    },
+    {
+      "note": "revoked",
+      "contract": "<12801,0>",
+      "method": "CIS-8.ownerOfKey",
+      "parameter": "070000006665746368616914000000736563703235366b312d636f6d707265737365642100000002218027c1fb12cba3a21a4110843b4e79ff56564458742d2a7c780de0d7c99afa",
+      "outcome": "success",
+      "returnValue": "016182bb4f6ffe93d19feba982fa03369000c0f63e5d35ce9b761cd4724909723c070000006665746368616914000000736563703235366b312d636f6d707265737365642100000002218027c1fb12cba3a21a4110843b4e79ff56564458742d2a7c780de0d7c99afa10000000636f736d6f732d736563703235366b310300000004000000726f6c650c000000737065632d616e616c797374080000006167656e745f6964170000006169666c6565743a737065632d616e616c7973743a31310800000063616c6c7369676e0800000043484152542d313101f8223bdb9e010000"
+    },
+    {
+      "note": "unbound ccdtab session key",
+      "contract": "<12801,0>",
+      "method": "CIS-8.ownerOfKey",
+      "parameter": "110000006363647461623a73657373696f6e2d76310700000065643235353139200000000000000000000000000000000000000000000000000000000000000000000000",
+      "outcome": "success",
+      "returnValue": "00"
+    },
+    {
+      "note": "uncompressed secp256k1 (agent 7 reference)",
+      "contract": "<12801,0>",
+      "method": "CIS-8.ownerOfKey",
+      "parameter": "080000006569703135353a3116000000736563703235366b312d756e636f6d707265737365644100000004187b4f9fd2c80c64890e89ad3e7131d4e06703bb03d74561742f80916257b539862ded8b4cadbdd615fc03ce9894f29c7b7207daec24a182f0cfd62f0d8d13cb",
+      "outcome": "success",
+      "returnValue": "01744681397c0cf5d91798e612bd5ad65bc285dbef3794a5cb7eff018dde7a51fd080000006569703135353a3114000000736563703235366b312d636f6d707265737365642100000003187b4f9fd2c80c64890e89ad3e7131d4e06703bb03d74561742f80916257b53916000000657468657265756d2d706572736f6e616c2d7369676e010000001000000065787465726e616c5f616464726573732a00000030783132373935326639616534633339666131383961626330333339333561373266323238336336376200f658786a9e010000"
+    }
+  ],
+  "instances": [
+    {
+      "address": "<12802,0>",
+      "version": 1,
+      "sourceModule": "0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb",
+      "name": "init_CIS-8004",
+      "owner": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+      "methods": [
+        "CIS-8004.agentByExternalReference",
+        "CIS-8004.agentOf",
+        "CIS-8004.balanceOf",
+        "CIS-8004.getAdmin",
+        "CIS-8004.getAgentWallet",
+        "CIS-8004.getAgentWalletNonce",
+        "CIS-8004.getMetadata",
+        "CIS-8004.migrate",
+        "CIS-8004.operatorOf",
+        "CIS-8004.register",
+        "CIS-8004.revoke",
+        "CIS-8004.setAgentURI",
+        "CIS-8004.setAgentWallet",
+        "CIS-8004.setExternalReference",
+        "CIS-8004.setExternalRegistries",
+        "CIS-8004.setMetadata",
+        "CIS-8004.supports",
+        "CIS-8004.tokenMetadata",
+        "CIS-8004.transfer",
+        "CIS-8004.transferAdmin",
+        "CIS-8004.updateOperator",
+        "CIS-8004.upgrade"
+      ]
+    },
+    {
+      "address": "<12801,0>",
+      "version": 1,
+      "sourceModule": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd",
+      "name": "init_CIS-8",
+      "owner": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+      "methods": [
+        "CIS-8.getAdmin",
+        "CIS-8.migrate",
+        "CIS-8.ownerOfKey",
+        "CIS-8.registerExternalKey",
+        "CIS-8.revoke",
+        "CIS-8.supports",
+        "CIS-8.transferAdmin",
+        "CIS-8.updateMetadata",
+        "CIS-8.upgrade",
+        "CIS-8.view"
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "accountAddress": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+      "accountIndex": "18629",
+      "accountThreshold": 1,
+      "accountCredentials": {
+        "0": {
+          "v": 0,
+          "value": {
+            "type": "normal",
+            "contents": {
+              "ipIdentity": 0,
+              "credentialPublicKeys": {
+                "threshold": 1,
+                "keys": {
+                  "0": {
+                    "schemeId": "Ed25519",
+                    "verifyKey": "dcfb5582f42c121b4d7b5587a77acc1b935b33c35d599d94222774d7bab41b23"
+                  }
+                }
+              },
+              "policy": {
+                "validTo": "202704",
+                "createdAt": "202604",
+                "revealedAttributes": {}
+              },
+              "credId": "8d45e5dd90bc874ce253773e8f77866837f0cafe2883982c1b6f2c4c628a2816399b35b5dabfb0b3ea73fd05104d32ab",
+              "revocationThreshold": 2,
+              "arData": {
+                "1": {
+                  "encIdCredPubShare": "b619ead8d60f6abe116a579859a40cd32ffeb7644d6634d7e874d9b37eadfcd4af142caad29222a73d1ee35a8e4d29ea96f3e0d40f18e5968fcdcbfc3e666ddf9c3709e381cc3df7210f1e7ec5d3c264294d2eec8914bb22f1cd58e0d04f5965"
+                },
+                "2": {
+                  "encIdCredPubShare": "b3210a70e89e0f73d7567e5187446cf0efa1292e7a505a08d89bc2241618e8b4f6fe10d5aab9ba6dc691bd2ab42f167b8f791ac6104bc8de56bd253db838f9115c2e31776b9e2542acc8662374737d73edb7a45e54a7c396ac271c0ad3ffbee8"
+                },
+                "3": {
+                  "encIdCredPubShare": "a261d0dbcfb1b515091eb905b67d8e66afa3ee1845b33bed876061faa035bf3414fdf4334340d562a103b550547c5911b3d1bf19dbbf3a505b71d1fa99df37f73769735e03529f8788f490d32d18e5177e24f5b39eae98fe4dd1e0844907eca4"
+                }
+              },
+              "commitments": {
+                "cmmPrf": "b309ed2cea3a908a7d024b755547eaf1730a440a484c595c5abfb8b12c6fed18dec250c8029d5a551ca4f2dcaa86377e",
+                "cmmCredCounter": "a54842d1715ed7c04c4ed978109d7de253f97a32a680c34de0f9cb3dd4bfe2f3687da364cf898b2477f7c64b7184b2cb",
+                "cmmIdCredSecSharingCoeff": [
+                  "b75c83adfc29e2532abd0c5cda6b23d9cd788ff10b8682f41c36145d391053a1c6fd0deea83029f95d0515f7ea95bc5b",
+                  "8b6069f743d9559499d9c6913d572056bb67c6de672d94b9ce670da8e9de2a5e329416d9d8fc123b06a4d0d38a041894"
+                ],
+                "cmmAttributes": {
+                  "firstName": "8e1971cfe9c211261016647d6b4e6d06baf794ec31a1694c276e012aa07845871d719ab77d5ffee9fdcd6a9bba680f46",
+                  "lastName": "91fa709877ff44a8d9bc682553a64d5a605fc177def04c0400187b7ab15aba31462f847308b2422ca34d6afd260f98ce",
+                  "sex": "8dd85b14ccffdea1433eeee0039bea64c8fe85a79ee8553a49620baf64a1b7637de3fa126674527896b4ba57dd58f597",
+                  "dob": "adfdba0a44da3b4ef92f81a4760deb59ac9edbf2727c2b25e2ba278d38c3ab956e1e8a4d20ad22048392a5c351c5de5e",
+                  "countryOfResidence": "ac8ee560055e8e9eb87e7e8d0b99e0017a80f92b4fbed143ff64605bee07c47f5643f7c97a291574c913ea1d6aa89247",
+                  "nationality": "92382751a23abc0d75761c527ab06d9d9c7bcc85f1708d3bbc2aa6d0311ccb081babe64282e0624fbfb954d1659e91e3",
+                  "idDocType": "a1fed354d94a0139b2ef42ae2316394aefade3a6fc3615e2950b511e5d5adddfd53b249dee7575b4ed479ef421ccf584",
+                  "idDocNo": "b79f717d40e58921e1319a5b6b8a25368f5c0cfb95ca8409b84f0adf9ec2dd68db37e3bb15f4ba886f49141accf08a63",
+                  "idDocIssuer": "97d8468767d923bf4590c021350e2429010c401ae40b7ac06dbb994dc54c311344ac47e251a7e6d105636ebf9bac1934",
+                  "idDocIssuedAt": "a0d59bb7f5a759f9bf89afe0434e04f9c61e074abb3c6f5f8b0fa21bc9f05bdd6dad7aff4d432f6825d5bdc067fc7db8",
+                  "idDocExpiresAt": "8ac1b750b40622075efca5035f1dab92bbaa817456c981d76d53f09e28b1d85ee2b29cc3350809e02fefcc559ad3e18b",
+                  "nationalIdNo": "8477a61de3103b405221169d221b7160fe2bffc1fb1119bfcf3ea3710c7de3cabe3fad863fc706b5c60bb12e0de4421c",
+                  "taxIdNo": "b5fc5fb55a10daa22061e9e0fbcb6e0979ce48e0b155e9c66f6ed2b55bcad48eea9ec103888ef14e0bc2980440988d96"
+                },
+                "cmmMaxAccounts": "a597fc780c65fa956022a66f178803c59db4682ccfcbe572f93827777446679b3ad660441570225ee5ff80a114d8430e"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "accountAddress": "3sPayiQEQHrJUpwYUAnYCLWUTkk3JvEW5x6Vn6mD4raBgPAuSp",
+      "accountIndex": "13",
+      "accountThreshold": 1,
+      "accountCredentials": {
+        "0": {
+          "v": 0,
+          "value": {
+            "type": "initial",
+            "contents": {
+              "ipIdentity": 0,
+              "credentialPublicKeys": {
+                "threshold": 1,
+                "keys": {
+                  "0": {
+                    "schemeId": "Ed25519",
+                    "verifyKey": "45a040683c9be73c67650064c859862ba603ed23a515b92a4522e4297f274aaf"
+                  }
+                }
+              },
+              "policy": {
+                "validTo": "202306",
+                "createdAt": "202206",
+                "revealedAttributes": {}
+              },
+              "regId": "a7e8afdfae18489a2907f1e1e3075a3edc016465ecbe3c187420168773c05a1ca6e3eb96f18047e1e195a883d3d60f71"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

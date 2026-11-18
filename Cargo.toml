@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["contracts/tab_bureau"]
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = true

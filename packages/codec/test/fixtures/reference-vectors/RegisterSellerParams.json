@@ -1,0 +1,25 @@
+[
+  {
+    "name": "RegisterSellerParams",
+    "fields": {
+      "seller_token": 202,
+      "session_key": {
+        "namespace": "ccdtab:session-v1",
+        "key_type": "ed25519",
+        "public_key": "b85743e796e2150b847632570b7d0380b553b533658ea1ef8841af1ebfbb0151"
+      },
+      "policy": {
+        "max_tab_limit": 100000000,
+        "min_buyer_tier": 0,
+        "min_buyer_k": 1,
+        "min_cycle_ms": 60000,
+        "max_cycle_ms": 86400000,
+        "max_new_tabs_per_day": 20,
+        "price_schedule_hash": "52624238f3f223fffcab346fc344893a01c34b8e2ce8ea44b363df32a17e377e",
+        "admit_badge_invalid": 0
+      }
+    },
+    "bytes": "08ca00000000000000110000006363647461623a73657373696f6e2d7631070000006564323535313920000000b85743e796e2150b847632570b7d0380b553b533658ea1ef8841af1ebfbb015100e1f50500000000000160ea000000000000005c2605000000001400000052624238f3f223fffcab346fc344893a01c34b8e2ce8ea44b363df32a17e377e00",
+    "hash": "ca10da5e4e33d4a35ab8384778fabc64f509e17509648e23c46b78434bca48d4"
+  }
+]
