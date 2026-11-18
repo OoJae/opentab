@@ -1,0 +1,34 @@
+{
+  "name": "@opentab/facilitator",
+  "version": "0.0.0",
+  "description": "x402 exact facilitator, settleTab redemption, sponsor and relay for Concordium testnet",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@concordium/web-sdk": "12.0.2",
+    "@hono/node-server": "2.1.9",
+    "@opentab/codec": "workspace:*",
+    "@opentab/keyd": "workspace:*",
+    "@opentab/registry": "workspace:*",
+    "@x402/concordium": "2.31.0",
+    "@x402/core": "2.31.0",
+    "hono": "4.13.19",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  },
+  "private": true
+}

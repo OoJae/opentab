@@ -1,0 +1,211 @@
+import { promises as fsp } from 'node:fs';
+import path from 'node:path';
+import {
+  accountAddressToBase58,
+  contractAddress,
+  decodeRegisterExternalKeyParams,
+  ed25519PublicKey,
+  ed25519Verify,
+  fromHex,
+  PROOF_SCHEME_SOLANA_ED25519,
+  SESSION_KEY_NAMESPACE,
+  TESTNET_CIS8,
+  toHex,
+  VoucherV1Codec,
+  verifyCis8Canonical,
+} from '@opentab/codec';
+import { afterEach, describe, expect, it } from 'vitest';
+import { type CliIo, runCli } from '../src/cli.js';
+import { daemonConfigFromEnv, type RunningDaemon, startDaemon } from '../src/daemon.js';
+import { KeydError } from '../src/errors.js';
+import { generateKeyFile } from '../src/keys/keyfile.js';
+import { KeydClient } from '../src/rpc/client.js';
+import { StaticTabDirectory } from '../src/policy/tabs.js';
+import { BUREAU, Lane, tabTerms, tempDir, testBytes32, testSeed } from './helpers.js';
+
+function io(env: NodeJS.ProcessEnv = {}): CliIo & { out: string; err: string } {
+  const sink = {
+    out: '',
+    err: '',
+    env,
+    stdout: (t: string) => {
+      sink.out += t;
+    },
+    stderr: (t: string) => {
+      sink.err += t;
+    },
+  };
+  return sink;
+}
+
+const OWNER_ADDR = accountAddressToBase58(testBytes32('cli owner'));
+
+describe('opentab-keyd CLI', () => {
+  it('keygen prints only the public key and the CIS-8 ExternalKeyId, and writes a 0600 file', async () => {
+    const dir = path.join(await tempDir(), 'keys');
+    const t = io({ KEYD_KEY_DIR: dir });
+    expect(await runCli(['keygen', '--role', 'buyer', '--name', 'scout'], t)).toBe(0);
+    const out = JSON.parse(t.out);
+    expect(out).toMatchObject({ name: 'scout', role: 'buyer', externalKeyId: { namespace: SESSION_KEY_NAMESPACE, keyType: 'ed25519' } });
+    expect(Object.keys(out).sort()).toEqual(['externalKeyId', 'externalKeyIdHex', 'file', 'name', 'publicKey', 'role', 'sessionKeyHash']);
+    const file = JSON.parse(await fsp.readFile(path.join(dir, 'scout.key.json'), 'utf8'));
+    expect(t.out).not.toContain(file.seed);
+    expect(ed25519PublicKey(fromHex(file.seed, 32))).toEqual(fromHex(out.publicKey, 32));
+    expect((await fsp.stat(path.join(dir, 'scout.key.json'))).mode & 0o777).toBe(0o600);
+    // never overwrites
+    const again = io({ KEYD_KEY_DIR: dir });
+    expect(await runCli(['keygen', '--role', 'seller', '--name', 'scout'], again)).toBe(1);
+    expect(again.err).toMatch(/key_file_invalid/);
+  });
+
+  it('keygen validates its arguments', async () => {
+    const dir = await tempDir();
+    const t = io();
+    expect(await runCli(['keygen', '--role', 'admin', '--key-dir', dir], t)).toBe(1);
+    expect(t.err).toMatch(/invalid_params/);
+    expect(await runCli(['keygen', '--key-dir', dir], io())).toBe(1);
+    expect(await runCli(['keygen', '--role', 'buyer', '--bogus', 'x'], io())).toBe(1);
+  });
+
+  it('cis8-proof signs the CIS-8 canonical bytes (solana-ed25519) and builds the registerExternalKey parameter', async () => {
+    const dir = await tempDir();
+    const key = await generateKeyFile(dir, 'scout', 'buyer');
+    const t = io();
+    expect(await runCli(['cis8-proof', '--key', 'scout', '--account', OWNER_ADDR, '--key-dir', dir], t)).toBe(0);
+    const out = JSON.parse(t.out);
+    expect(out.proofScheme).toBe(PROOF_SCHEME_SOLANA_ED25519);
+    expect(out.contract).toBe('<12801,0>');
+    const input = { account: testBytes32('cli owner'), externalKey: key.keyId, proofScheme: PROOF_SCHEME_SOLANA_ED25519, contract: TESTNET_CIS8 };
+    expect(verifyCis8Canonical(input, fromHex(out.signature, 64))).toBe(true);
+    const params = decodeRegisterExternalKeyParams(fromHex(out.registerExternalKeyParameter));
+    expect(params.externalKey).toEqual(key.keyId);
+    expect(params.proof).toEqual({ scheme: PROOF_SCHEME_SOLANA_ED25519, signature: fromHex(out.signature, 64) });
+
+    const custom = io();
+    expect(await runCli(['cis8-proof', '--key', 'scout', '--account', OWNER_ADDR, '--key-dir', dir, '--contract', '9,0'], custom)).toBe(0);
+    const c = JSON.parse(custom.out);
+    expect(verifyCis8Canonical({ ...input, contract: contractAddress(9n) }, fromHex(c.signature, 64))).toBe(true);
+
+    expect(await runCli(['cis8-proof', '--key', 'scout', '--account', 'nope', '--key-dir', dir], io())).toBe(1);
+    expect(await runCli(['cis8-proof', '--key', 'missing', '--account', OWNER_ADDR, '--key-dir', dir], io())).toBe(1);
+  });
+
+  it('agent-wallet-proof raw-signs the 162-byte message from an exported wallet', async () => {
+    const seed = testSeed('cli wallet');
+    const address = accountAddressToBase58(testBytes32('cli wallet address'));
+    const file = path.join(await tempDir(), 'w.json');
+    const json = {
+      type: 'concordium-browser-wallet-account',
+      v: 0,
+      environment: 'testnet',
+      value: {
+        address,
+        accountKeys: { keys: { '0': { keys: { '0': { signKey: toHex(seed), verifyKey: toHex(ed25519PublicKey(seed)) } }, threshold: 1 } }, threshold: 1 },
+        credentials: { '0': 'aa' },
+      },
+    };
+    await fsp.writeFile(file, JSON.stringify(json), { mode: 0o600 });
+    const t = io();
+    const args = ['agent-wallet-proof', '--wallet', file, '--token-id', '1004', '--owner', OWNER_ADDR, '--nonce', '0', '--deadline', '1900000000000'];
+    expect(await runCli(args, t)).toBe(0);
+    const out = JSON.parse(t.out);
+    expect(out.newWallet).toBe(address);
+    expect(fromHex(out.message)).toHaveLength(162);
+    expect(ed25519Verify(fromHex(out.signature, 64), fromHex(out.message), ed25519PublicKey(seed))).toBe(true);
+    expect(t.out).not.toContain(toHex(seed));
+    expect(await runCli([...args.slice(0, -1), 'soon'], io())).toBe(1);
+  });
+
+  it('prints usage for unknown commands', async () => {
+    const t = io();
+    expect(await runCli(['sign-bytes'], t)).toBe(2);
+    expect(t.err).toMatch(/usage/);
+    expect(await runCli([], io())).toBe(2);
+  });
+});
+
+describe('daemon', () => {
+  const running: RunningDaemon[] = [];
+  afterEach(async () => {
+    for (const d of running.splice(0)) await d.close();
+  });
+
+  it('reads its configuration from the environment and refuses bad values', () => {
+    expect(() => daemonConfigFromEnv({})).toThrow(KeydError);
+    const cfg = daemonConfigFromEnv({
+      KEYD_BUREAU: '4242,0',
+      KEYD_STATE_DIR: '/s',
+      KEYD_CI_OWNERS: `${OWNER_ADDR}, ${OWNER_ADDR}`,
+      KEYD_MAX_TAB_LIMIT: '1000',
+      KEYD_RESTORED: '1',
+    });
+    expect(cfg).toMatchObject({ stateDir: '/s', auditLog: '/s/audit.jsonl', maxTabLimit: 1000n, restored: true, grpcPort: 20000 });
+    expect(cfg.ciOwners).toHaveLength(2);
+    expect(cfg.bureau).toEqual(contractAddress(4242n));
+    for (const bad of [
+      { KEYD_BUREAU: 'x' },
+      { KEYD_BUREAU: '1,0', KEYD_CI_OWNERS: 'nope' },
+      { KEYD_BUREAU: '1,0', KEYD_MAX_PRICE: '1.5' },
+      { KEYD_BUREAU: '1,0', KEYD_GENESIS: 'abcd' },
+      { KEYD_BUREAU: '1,0', KEYD_GRPC_PORT: 'http' },
+    ]) {
+      expect(() => daemonConfigFromEnv(bad)).toThrow(KeydError);
+    }
+  });
+
+  async function start(root: string): Promise<RunningDaemon> {
+    const tabs = new StaticTabDirectory();
+    tabs.set(tabTerms(7n, { openedAt: BigInt(Date.now()) - 60_000n }));
+    const cfg = daemonConfigFromEnv({
+      KEYD_BUREAU: `${BUREAU.index},${BUREAU.subindex}`,
+      KEYD_KEY_DIR: path.join(root, 'keys'),
+      KEYD_STATE_DIR: path.join(root, 'state'),
+      KEYD_SOCKET: path.join(root, 'run', 'k.sock'),
+    });
+    const d = await startDaemon(cfg, tabs);
+    running.push(d);
+    return d;
+  }
+
+  it('serves keys from the key directory, persists across restarts, and the CLI can read status and verify the audit log', async () => {
+    const root = await tempDir();
+    const noKeys = (e: unknown): boolean => e instanceof KeydError && e.code === 'key_file_invalid';
+    await expect(start(root)).rejects.toSatisfy(noKeys);
+    await fsp.mkdir(path.join(root, 'keys'), { mode: 0o700 });
+    await expect(start(root)).rejects.toSatisfy(noKeys);
+    const key = await generateKeyFile(path.join(root, 'keys'), 'scout', 'buyer');
+    let d = await start(root);
+    const socket = path.join(root, 'run', 'k.sock');
+    const client = new KeydClient({ socketPath: socket });
+    const lane = new Lane(7n, 0);
+    const v = lane.next(100n, BigInt(Date.now()));
+    const sig = await client.buyer('scout').signVoucher(v, { tabLimit: 1_000n });
+    expect(VoucherV1Codec.verify(v, sig, key.secret.publicKey)).toBe(true);
+    client.close();
+    await d.close();
+    running.splice(0);
+
+    d = await start(root);
+    const c2 = new KeydClient({ socketPath: socket });
+    await expect(c2.buyer('scout').signVoucher(v, { tabLimit: 1_000n })).rejects.toSatisfy(
+      (e: unknown) => e instanceof KeydError && e.code === 'seq_not_next',
+    );
+    c2.close();
+
+    const st = io({ KEYD_SOCKET: socket });
+    expect(await runCli(['status'], st)).toBe(0);
+    expect(JSON.parse(st.out)).toMatchObject({ restored: false, keys: [{ name: 'scout', role: 'buyer' }] });
+    await d.close();
+    running.splice(0);
+
+    const audit = io({ KEYD_STATE_DIR: path.join(root, 'state') });
+    expect(await runCli(['audit-verify'], audit)).toBe(0);
+    expect(JSON.parse(audit.out)).toMatchObject({ ok: true });
+    const log = path.join(root, 'state', 'audit.jsonl');
+    const text = await fsp.readFile(log, 'utf8');
+    await fsp.writeFile(log, text.replace('"scout"', '"other"'), { mode: 0o600 });
+    const bad = io();
+    expect(await runCli(['audit-verify', '--log', log], bad)).toBe(1);
+    expect(JSON.parse(bad.out)).toMatchObject({ ok: false });
+  });
+});

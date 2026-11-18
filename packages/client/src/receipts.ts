@@ -1,0 +1,100 @@
+/**
+ * Receipt and acknowledgement checks (spec §2.5, §2.7). The buyer signs the next voucher on a lane
+ * only after the receipt for the previous one passes {@link verifyReceipt}, so every receipt it
+ * builds on is the seller's signed statement of exactly that call.
+ */
+import {
+  bytesEqual,
+  closeAckFor,
+  type CloseVoucherV1,
+  contractAddressEqual,
+  type ContractAddress,
+  decodeReceiptV1,
+  ed25519Verify,
+  encodeCloseAckV1,
+  type ReceiptV1,
+  responseHash,
+  type VoucherV1,
+} from '@opentab/codec';
+import { ClientError } from './errors.js';
+
+/** Off-chain checks use strict RFC 8032 verification (no small-order keys). */
+const STRICT = { strict: true } as const;
+
+/** Whether `sig` over `message` verifies under one of `keys`. */
+export function signedByAny(sig: Uint8Array, message: Uint8Array, keys: readonly Uint8Array[]): boolean {
+  return keys.some((k) => ed25519Verify(sig, message, k, STRICT));
+}
+
+function fail(field: string): never {
+  throw new ClientError('bad_receipt', `the receipt does not match the voucher (${field})`, { details: { field } });
+}
+
+export interface ReceiptCheck {
+  readonly voucher: VoucherV1;
+  /** commitment_id = H(VoucherV1) of the voucher sent. */
+  readonly commitmentId: Uint8Array;
+  /** ReceiptV1 bytes and the seller's signature, as received. */
+  readonly receipt: Uint8Array;
+  readonly sig: Uint8Array;
+  /** The tab's seller session keys (its snapshot key). */
+  readonly sellerKeys: readonly Uint8Array[];
+  /** The response body exactly as received; omitted when the seller did not resend it. */
+  readonly body?: Uint8Array;
+}
+
+/**
+ * Decodes and checks a receipt for `voucher`: same domain, tab, lane and seq; it answers this
+ * commitment; it charges at most `max_price` and continues the voucher's acked cumulative; it binds
+ * the response body; and the tab's seller key signed it.
+ */
+export function verifyReceipt(c: ReceiptCheck): ReceiptV1 {
+  let r: ReceiptV1;
+  try {
+    r = decodeReceiptV1(c.receipt);
+  } catch (e) {
+    throw new ClientError('bad_receipt', `not a ReceiptV1: ${(e as Error).message}`);
+  }
+  const v = c.voucher;
+  if (!bytesEqual(r.genesis, v.genesis) || !contractAddressEqual(r.bureau, v.bureau)) fail('domain');
+  if (r.tabId !== v.tabId || r.lane !== v.lane || r.seq !== v.seq) fail('position');
+  if (!bytesEqual(r.voucherHash, c.commitmentId)) fail('voucher_hash');
+  if (r.charged > v.maxPrice) fail('charged');
+  if (r.chargedCumulative !== v.ackedCumulative + r.charged) fail('charged_cumulative');
+  if (c.body !== undefined && !bytesEqual(r.responseHash, responseHash(c.body))) fail('response_hash');
+  if (!signedByAny(c.sig, c.receipt, c.sellerKeys)) {
+    throw new ClientError('bad_receipt', "the receipt is not signed by the tab's seller key");
+  }
+  return r;
+}
+
+export interface SnapshotScope {
+  readonly genesis: Uint8Array;
+  readonly bureau: ContractAddress;
+  readonly tabId: bigint;
+  readonly maxLanes: number;
+  readonly sellerKeys: readonly Uint8Array[];
+}
+
+/** Checks one lane of a seller's lane snapshot: a receipt of this tab and lane, signed by its seller key. */
+export function verifySnapshotReceipt(scope: SnapshotScope, lane: number, receipt: Uint8Array, sig: Uint8Array): ReceiptV1 {
+  let r: ReceiptV1;
+  try {
+    r = decodeReceiptV1(receipt);
+  } catch (e) {
+    throw new ClientError('bad_receipt', `not a ReceiptV1: ${(e as Error).message}`);
+  }
+  if (!bytesEqual(r.genesis, scope.genesis) || !contractAddressEqual(r.bureau, scope.bureau)) fail('domain');
+  if (r.tabId !== scope.tabId || r.lane !== lane || lane >= scope.maxLanes || r.seq < 1n) fail('position');
+  if (r.chargedCumulative < r.charged) fail('charged_cumulative');
+  if (!signedByAny(sig, receipt, scope.sellerKeys)) throw new ClientError('bad_receipt', "the receipt is not signed by the tab's seller key");
+  return r;
+}
+
+/** Checks a CloseAckV1: exactly the ack the contract rebuilds from `close`, signed by the tab's seller key. */
+export function verifyCloseAck(close: CloseVoucherV1, ack: Uint8Array, sig: Uint8Array, sellerKeys: readonly Uint8Array[]): void {
+  if (!bytesEqual(ack, encodeCloseAckV1(closeAckFor(close)))) {
+    throw new ClientError('bad_ack', 'the close ack is not the ack of this close');
+  }
+  if (!signedByAny(sig, ack, sellerKeys)) throw new ClientError('bad_ack', "the close ack is not signed by the tab's seller key");
+}

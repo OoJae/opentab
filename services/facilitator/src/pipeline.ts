@@ -1,0 +1,317 @@
+/**
+ * What every sponsored or relayed transaction goes through: the shared checks (our sponsor, not
+ * our account as sender, expiry, nonce, sender signature, dry run, energy), the budget
+ * reservation, submission, finalization, and the ledger record that makes retries idempotent.
+ */
+import { AccountTransactionV1, type AccountInfo, type Transaction } from '@concordium/web-sdk';
+import { accountAddressFromBase58, bureauErrorName, bytesEqual, type ContractAddress } from '@opentab/codec';
+import type { ChainPort, ChainRates, DryRunRequest, TxOutcome } from './chain/port.js';
+import type { Policy } from './config.js';
+import { energyToMicroCcd, energyToMicroEur, microCcdToMicroEur, withMargin } from './cost.js';
+import { FacilitatorError, badRequest, forbidden, messageOf } from './errors.js';
+import type { Caps, Ledger, LedgerRow, Reservation, TxKind } from './ledger/ledger.js';
+import type { Logger, Metrics } from './metrics.js';
+import type { KeyedQueue } from './queue.js';
+import type { AccountTxSigner } from './signer.js';
+import type { DecodedSponsored } from './tx/wire.js';
+
+/** Everything the services share. */
+export interface Deps {
+  readonly chain: ChainPort;
+  readonly ledger: Ledger;
+  readonly sponsor: AccountTxSigner;
+  readonly relay: AccountTxSigner;
+  readonly policy: Policy;
+  readonly queue: KeyedQueue;
+  readonly metrics: Metrics;
+  readonly log: Logger;
+  /** Milliseconds since the epoch. */
+  readonly now: () => number;
+}
+
+/** An HTTP reply: what a route answers, and what the ledger replays to an idempotent retry. */
+export interface Reply {
+  readonly status: 200 | 422;
+  readonly body: Readonly<Record<string, unknown>>;
+}
+
+/** A transaction ready to submit, with its ledger reservation. */
+export interface Prepared {
+  readonly reservation: Reservation;
+  readonly caps: Caps;
+  readonly finalized: Transaction.Finalized;
+}
+
+/** A quote for a transaction's worst-case fee. */
+export interface Quote {
+  readonly microCcd: bigint;
+  readonly microEur: bigint;
+}
+
+const RATES_TTL_MS = 60_000;
+
+export class Pipeline {
+  readonly deps: Deps;
+  #rates: { at: number; value: ChainRates } | null = null;
+
+  constructor(deps: Deps) {
+    this.deps = deps;
+  }
+
+  /**
+   * The accounts this service pays from (or an alias of one): never a sender or a payee of anything
+   * it sponsors.
+   */
+  isOurAccount(address: string): boolean {
+    return sameAccount(address, this.deps.sponsor.address) || sameAccount(address, this.deps.relay.address);
+  }
+
+  /** Rejects an instance other than the allow-listed bureau. */
+  checkInstance(address: ContractAddress): void {
+    const bureau = this.deps.policy.bureau;
+    if (address.index !== bureau.index || address.subindex !== bureau.subindex) {
+      throw forbidden('wrong_instance', `contract <${address.index},${address.subindex}> is not the allow-listed bureau`);
+    }
+  }
+
+  /** Rejects an expiry in the past or further out than the policy allows. */
+  checkExpiry(expirySeconds: bigint): void {
+    const now = BigInt(Math.floor(this.deps.now() / 1000));
+    if (expirySeconds <= now) throw badRequest('transaction_expired', 'transaction expiry has passed');
+    if (expirySeconds > now + BigInt(this.deps.policy.maxExpirySeconds)) {
+      throw badRequest('expiry_too_far', `expiry may be at most ${this.deps.policy.maxExpirySeconds} s from now`);
+    }
+  }
+
+  /** Rejects a total energy limit above the cap. */
+  checkEnergyCap(totalEnergy: bigint): void {
+    if (totalEnergy > this.deps.policy.energyCap) {
+      throw forbidden('energy_over_cap', `energy ${totalEnergy} exceeds the cap of ${this.deps.policy.energyCap} NRG`);
+    }
+  }
+
+  /**
+   * Header checks every client-signed sponsored transaction must pass: our sponsor, a sender that
+   * is not one of our accounts, expiry and the energy cap.
+   */
+  checkClientHeader(tx: DecodedSponsored): void {
+    const { header } = tx.finalized;
+    if (header.sponsor?.address !== this.deps.sponsor.address) {
+      throw forbidden('not_sponsored_by_us', 'the transaction names a different sponsor');
+    }
+    if (this.isOurAccount(header.sender.address)) {
+      throw forbidden('sponsor_as_sender', 'a facilitator account cannot be the sender');
+    }
+    this.checkExpiry(header.expiry.expiryEpochSeconds);
+    this.checkEnergyCap(tx.totalEnergy);
+  }
+
+  /**
+   * Checks the transaction against the sender's account: the next nonce (409 `nonce_mismatch`, so
+   * the client rebuilds) and the sender signature. Returns the sender's account info.
+   */
+  async checkSenderState(tx: DecodedSponsored): Promise<AccountInfo> {
+    const { header } = tx.finalized;
+    const next = await this.deps.chain.getNextAccountNonce(header.sender.address);
+    if (header.nonce.value !== next) {
+      throw new FacilitatorError('nonce_mismatch', 409, `sender nonce is ${next}, transaction has ${header.nonce.value}`, {
+        expectedNonce: next.toString(),
+      });
+    }
+    const info = await this.deps.chain.getAccountInfo(header.sender.address);
+    let valid: boolean;
+    try {
+      valid = await AccountTransactionV1.verifySignature(
+        { version: 1, header, payload: tx.finalized.payload },
+        tx.finalized.signatures.sender,
+        info,
+      );
+    } catch {
+      valid = false;
+    }
+    if (!valid) throw forbidden('invalid_sender_signature', 'the sender signature does not verify');
+    return info;
+  }
+
+  /** Dry-runs a contract update; returns the execution energy it used or a 422 `dry_run_failed`. */
+  async dryRun(request: Omit<DryRunRequest, 'energy'>): Promise<bigint> {
+    const res = await this.deps.chain.dryRun({ ...request, energy: this.deps.policy.energyCap });
+    if (res.ok) return res.usedEnergy;
+    const name = res.rejectCode === null ? null : bureauErrorName(res.rejectCode);
+    throw new FacilitatorError('dry_run_failed', 422, `dry run rejected: ${name ?? res.reason}`, {
+      rejectCode: res.rejectCode,
+      reason: res.reason,
+      bureauError: name,
+    });
+  }
+
+  /**
+   * A client-built transaction's execution energy must cover the dry run and may exceed it by at
+   * most the margin plus the slack.
+   */
+  checkExecutionEnergy(executionEnergy: bigint, used: bigint): void {
+    if (executionEnergy < used) {
+      throw badRequest('energy_too_low', `execution energy ${executionEnergy} is below the dry run's ${used} NRG`);
+    }
+    const max = withMargin(used, this.deps.policy.energyMarginPct) + this.deps.policy.energySlack;
+    if (executionEnergy > max) {
+      throw forbidden('energy_over_margin', `execution energy ${executionEnergy} exceeds dry run + margin (${max} NRG)`);
+    }
+  }
+
+  /** The chain's exchange rates, cached for a minute; 503 `chain_unavailable` when unreachable. */
+  async rates(): Promise<ChainRates> {
+    const now = this.deps.now();
+    if (this.#rates !== null && now - this.#rates.at < RATES_TTL_MS) return this.#rates.value;
+    try {
+      const value = await this.deps.chain.getBlockChainParameters();
+      this.#rates = { at: now, value };
+      return value;
+    } catch (e) {
+      throw new FacilitatorError('chain_unavailable', 503, `cannot read chain parameters: ${messageOf(e)}`);
+    }
+  }
+
+  /**
+   * Worst-case fee of `totalEnergy`, after checking that `feePayer` can pay it. Updates the
+   * low-float alarm.
+   */
+  async quote(totalEnergy: bigint, feePayer: string): Promise<Quote> {
+    const rates = await this.rates();
+    const quote = { microCcd: energyToMicroCcd(totalEnergy, rates), microEur: energyToMicroEur(totalEnergy, rates) };
+    const balance = await this.checkFloat(feePayer);
+    if (balance < quote.microCcd) {
+      throw new FacilitatorError('insufficient_float', 503, `fee payer ${feePayer} cannot cover ${quote.microCcd} microCCD`);
+    }
+    return quote;
+  }
+
+  /** Reads a fee payer's available balance and sets the low-float gauge; returns the balance. */
+  async checkFloat(feePayer: string): Promise<bigint> {
+    const info = await this.deps.chain.getAccountInfo(feePayer);
+    const balance = info.accountAvailableBalance.microCcdAmount;
+    const role = feePayer === this.deps.sponsor.address ? 'sponsor' : 'relay';
+    const low = balance < this.deps.policy.lowFloatMicroCcd;
+    const was = this.deps.metrics.value('facilitator_low_float', { account: role }) === 1n;
+    this.deps.metrics.set('facilitator_balance_micro_ccd', balance, { account: role });
+    this.deps.metrics.set('facilitator_low_float', low ? 1n : 0n, { account: role });
+    if (low && !was) this.deps.log('warn', 'low float', { account: role, address: feePayer, balanceMicroCcd: balance.toString() });
+    return balance;
+  }
+
+  /** Daily caps for a fee payer. */
+  caps(feePayer: string): Caps {
+    const p = this.deps.policy;
+    return {
+      ownerMicroEur: p.ownerDailyMicroEur,
+      feePayerMicroEur: feePayer === this.deps.sponsor.address ? p.sponsorDailyMicroEur : p.relayDailyMicroEur,
+    };
+  }
+
+  /**
+   * Runs one idempotent request: replays a recorded reply, resumes waiting for a submitted
+   * transaction, or prepares, reserves, submits and waits.
+   */
+  async run(requestKey: string, requestHash: string, prepare: () => Promise<Prepared>): Promise<Reply> {
+    const { ledger } = this.deps;
+    const existing = await ledger.find(requestKey);
+    if (existing !== null) {
+      if (existing.requestHash !== requestHash) {
+        throw new FacilitatorError('request_conflict', 409, 'this request key was used for a different request');
+      }
+      if (existing.response !== null && (existing.status === 'finalized' || existing.status === 'rejected')) {
+        this.deps.metrics.inc('facilitator_idempotent_replays_total', { kind: existing.kind });
+        return JSON.parse(existing.response) as Reply;
+      }
+      if (existing.status === 'submitted' && existing.txHash !== null) return this.#await(existing, existing.txHash);
+      if (existing.status === 'reserved') await ledger.release(existing.id, 'abandoned');
+    }
+    const prepared = await prepare();
+    const id = await ledger.reserve(prepared.reservation, prepared.caps);
+    let txHash: string;
+    try {
+      txHash = await this.deps.chain.sendTransaction(prepared.finalized);
+    } catch (e) {
+      await ledger.release(id, 'submission_failed');
+      this.deps.metrics.inc('facilitator_transactions_total', { kind: prepared.reservation.kind, outcome: 'submission_failed' });
+      throw new FacilitatorError('submission_failed', 502, `the node did not accept the transaction: ${messageOf(e)}`);
+    }
+    await ledger.submitted(id, txHash);
+    const row = await ledger.find(requestKey);
+    if (row === null) throw new Error(`ledger row ${requestKey} vanished`);
+    return this.#await(row, txHash);
+  }
+
+  async #await(row: LedgerRow, txHash: string): Promise<Reply> {
+    let outcome: TxOutcome;
+    try {
+      outcome = await this.deps.chain.waitForFinalization(txHash, this.deps.policy.finalizationTimeoutMs);
+    } catch (e) {
+      throw new FacilitatorError('finalization_timeout', 504, `not finalized yet: ${messageOf(e)}; retry the same request`, {
+        txHash,
+      });
+    }
+    const reply = replyFor(row.kind, outcome, row.amountMicroCcd);
+    let costMicroEur = row.costMicroEur;
+    try {
+      costMicroEur = microCcdToMicroEur(outcome.feeMicroCcd, await this.rates());
+    } catch {
+      // Keep the estimate when the rate cannot be read; the CCD fee is exact either way.
+    }
+    await this.deps.ledger.settle(row.id, {
+      status: outcome.ok ? 'finalized' : 'rejected',
+      blockHash: outcome.blockHash,
+      energyUsed: outcome.energyUsed,
+      costMicroCcd: outcome.feeMicroCcd,
+      costMicroEur,
+      errorCode: outcome.ok ? null : 'transaction_rejected',
+      response: JSON.stringify(reply),
+    });
+    this.deps.metrics.inc('facilitator_transactions_total', { kind: row.kind, outcome: outcome.ok ? 'finalized' : 'rejected' });
+    this.deps.metrics.inc('facilitator_fees_micro_ccd_total', { payer: row.feePayer === this.deps.sponsor.address ? 'sponsor' : 'relay' }, outcome.feeMicroCcd);
+    if (outcome.ok) this.deps.metrics.inc('facilitator_paid_calls_total', { kind: row.kind }, row.paidCalls);
+    await this.checkFloat(row.feePayer).catch(() => undefined);
+    this.deps.log(outcome.ok ? 'info' : 'warn', 'transaction finalized', {
+      kind: row.kind,
+      txHash,
+      ok: outcome.ok,
+      feeMicroCcd: outcome.feeMicroCcd.toString(),
+    });
+    return reply;
+  }
+}
+
+/** Concordium account aliases share their first 29 bytes; a malformed address matches nothing. */
+export function sameAccount(a: string, b: string): boolean {
+  if (a === b) return true;
+  let x: Uint8Array;
+  let y: Uint8Array;
+  try {
+    x = accountAddressFromBase58(a);
+    y = accountAddressFromBase58(b);
+  } catch {
+    return false;
+  }
+  return bytesEqual(x.subarray(0, 29), y.subarray(0, 29));
+}
+
+/** The reply for a finalized transaction of `kind`. */
+export function replyFor(kind: TxKind, outcome: TxOutcome, amountMicroCcd: bigint): Reply {
+  if (!outcome.ok) {
+    const name = outcome.rejectCode === null ? null : bureauErrorName(outcome.rejectCode);
+    return {
+      status: 422,
+      body: {
+        error: 'transaction_rejected',
+        message: `the transaction was rejected on chain: ${name ?? outcome.rejectReason ?? 'unknown'}`,
+        txHash: outcome.txHash,
+        blockHash: outcome.blockHash,
+        rejectCode: outcome.rejectCode,
+        bureauError: name,
+      },
+    };
+  }
+  const body: Record<string, unknown> = { txHash: outcome.txHash, blockHash: outcome.blockHash };
+  if (kind === 'redeem') body['amount'] = amountMicroCcd.toString();
+  return { status: 200, body };
+}

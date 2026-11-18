@@ -62,7 +62,7 @@ for (const { label, index } of REGISTRIES) {
     moduleVersion: source.version,
     contractName: InitName.toString(info.name),
     methods: info.methods.map((m) => ReceiveName.toString(m)).sort(),
-    schema: schema ? { type: schema.type, version: schema.version ?? null } : null,
+    schema: schema ? { type: schema.type, version: schema.type === 'unversioned' ? schema.version : null } : null,
   };
   console.log(`${label}: ${InitName.toString(info.name)} module ${moduleRef} (${info.methods.length} methods)`);
 }

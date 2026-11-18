@@ -1,0 +1,127 @@
+# @opentab/handshake
+
+The ccd-agent-auth/v1-lite handshake of ccd-tab/v1 (`spec/ccd-tab-v1.md` §5). A buyer agent and a
+seller agent authenticate each other with CIS-8-bound session keys, check each other against the
+chain, and come out with a `TabAgreementV1` signed by both, ready for `openTab`. No human and no
+transaction are involved.
+
+```
+buyer                                                   seller
+  preflight: sellerOf, agentOf(seller), lineOf, standingOf,
+             seller key binding, terms vs policy
+  POST /.well-known/ccd-tab/handshake  {hello, sig} ───►  parse (JCS, strict schema)
+                                                          times, aud, signature, nonce
+                                                          lineOf, standingOf, ownerOfKey, agentOf,
+                                                          module pins, own records (cached)
+                                                          line-level check_spend, P1 checks, policy
+                                      ◄─── {accept, sig}  agreement signed, accept signed
+  verify accept + agreement against the pinned
+  seller key, transcript hash, payTo, every term
+  sign the agreement → OpenTabParams
+```
+
+## Wire format
+
+Request body `{ "hello": HandshakeHello, "sig": hex(64) }`; `200` body
+`{ "accept": HandshakeAccept, "sig": hex(64) }`. `sig` is the session key's ed25519 signature over
+`"CCD-TAB/v1/hello" ‖ JCS(hello)` or `"CCD-TAB/v1/accept" ‖ JCS(accept)`. Both bodies must be the
+RFC 8785 serialization of the envelope byte for byte; anything else is refused. Errors are
+`{ "error": "<snake_case>", "message": "...", "explain"?: "<url>" }`, with the status listed in
+`RESPONDER_ERRORS` (`src/errors.ts`), for example `401 bad_signature`, `403 wrong_audience_url`,
+`403 key_revoked_or_displaced`, `403 owner_defaulted`, `409 replayed_nonce`, `413 body_too_large`,
+`422 limit_out_of_range`, `429 rate_limited` (with `Retry-After`), `503 chain_unavailable`.
+
+The seller builds the agreement from the hello: the proposed `limit`, `cycleMs` and `maxLanes`
+exactly, `seller_wallet` = its registered snapshot wallet, `price_schedule_hash` from its on-chain
+policy, its configured `terms_hash`, `grace_ms` from its configuration, a random `nonce`, and
+`handshake_hash = H(JCS(hello) ‖ JCS({helloHash, iat}))`. The buyer refuses any other value.
+
+## API
+
+```ts
+import {
+  HandshakeInitiator, HandshakeResponder, createHandshakeHandler, handshakeRoutes, registryAdapters,
+} from '@opentab/handshake';
+
+// Default adapters over gRPC (read-only).
+const { chain, cards, badges, credentials } = registryAdapters({ client: createTestnetGrpcClient(), bureau });
+
+// Seller
+const responder = new HandshakeResponder({
+  chain, signer /* keyd SellerSigner */, genesis, bureau, sellerToken: 202n,
+  publicUrls: ['https://api.example/.well-known/ccd-tab/handshake'], termsHash,
+  perBadgeLimit: { capacity: 5, refillPerSecond: 0.1 }, badges, credentials, cards, // P1, optional
+});
+const handler = createHandshakeHandler(responder, { perSourceLimit: { capacity: 20, refillPerSecond: 2 } });
+app.route('/', handshakeRoutes(handler));          // Hono
+await handler.fetch(request, remoteAddress);       // any Fetch API server
+await handler.handle({ method, contentType, contentLength, body, source }); // node:http, Express
+
+// Buyer
+const initiator = new HandshakeInitiator({ chain, signer /* keyd BuyerSigner */, genesis, bureau, buyerToken: 101n, lineId: 7n, cards });
+const { openTab, handshakeHash, agreement } = await initiator.open({
+  url: 'https://api.example/.well-known/ccd-tab/handshake', sellerBadge, limit: 10_000_000n, cycleMs: 3_600_000n, maxLanes: 4,
+  expectedPayTo, expectedTermsHash, // optional
+});
+encodeOpenTabParams(openTab); // the openTab parameter
+```
+
+Every failure is a `HandshakeError` with a `code` (`seller_rejected` carries the seller's answer in
+`remote`). `lineSpendDecision`, `checkTerms`, `isSameOwner`, `keyBoundTo` and `isUrlDeclared` are
+exported for tab-gate and the client.
+
+The signers are the keyd interfaces (`src/signer.ts` re-exports them from `@opentab/keyd`);
+the handshake uses `keyId`, `publicKey`, `signHello` / `signAccept` and `signAgreement` only.
+
+## Configuration
+
+| Option | Side | Default | Meaning |
+|---|---|---|---|
+| `publicUrls` | seller | required | exact URLs the seller answers at; `aud.url` must be one |
+| `termsHash` | seller | required | `H(seller terms document)` |
+| `graceMs(cycleMs)` | seller | `cycleMs / 10` | clamped to `0..cycleMs` |
+| `agreementTtlMs` | seller | 10 min | agreement `expiry` |
+| `maxClockSkewSec` | both | 10 | tolerance on `iat` / `exp` |
+| `maxLanes` | both | 16 | the bureau's `max_lanes` |
+| `localPolicy` | seller | none | limits stricter than the on-chain `SellerPolicy` |
+| `replay` | seller | in memory, 100 000 | nonce store; share one across instances |
+| `selfCacheTtlMs` | seller | 30 s | cache of the seller's own `sellerOf`/`agentOf`/`ownerOfKey` |
+| `perBadgeLimit`, `perSourceLimit` | seller | off | P1 token buckets |
+| `badges`, `credentials`, `cards` | seller | off | P1 badge recomputation, owner credential expiry, `aud.url` in own card |
+| `explainUrl(lineId)` | seller | none | link sent with `owner_defaulted` |
+| `cards` | buyer | off | P1: the dialled URL must be declared in the seller's registered card |
+| `checkSellerKeyBinding` | buyer | true | read `ownerOfKey` for the seller key |
+| `helloTtlSec` | buyer | 30 | `exp - iat`, at most 60 |
+| `minOpenWindowMs` | buyer | 60 s | the agreement must leave this long to land `openTab` |
+| `transport` | buyer | `fetchTransport()` | https only, no redirects, 10 s, 16 KiB |
+
+## Run
+
+```
+rtk proxy pnpm --dir packages/handshake exec vitest run
+pnpm --dir packages/handshake typecheck
+pnpm --dir packages/handshake bench                      # fake reads, warm/cold p50/p95
+READ_LATENCY_MS=25 pnpm --dir packages/handshake bench   # with simulated read latency
+LIVE=1 BUREAU='<i,0>' LINE_ID=… SELLER_TOKEN=… pnpm --dir packages/handshake bench   # live read set
+```
+
+The bench reports in-process numbers with fake reads. They measure this package's own work and
+the round structure of its reads (two sequential read rounds per side), not network latency.
+
+## Mocked and live
+
+- Tests use an in-memory chain, seed-backed signers and the in-process transport. Nothing in the
+  test suite touches the network.
+- `adapters/registry.ts` is the live implementation: gRPC `InvokeInstance` for CIS-8004, CIS-8 and
+  `tab_bureau` views parsed by `@opentab/codec`, the module-ref check of `@opentab/registry`, card
+  fetches through its SSRF-safe fetch, its local badge recomputation and `getAccountInfo`. It is
+  unit-tested against a fake gRPC client.
+- `fetchTransport` refuses http, redirects and private or loopback IP literals, but does not pin
+  DNS answers. Use a pinning transport when dialling untrusted names from a privileged network.
+
+## Needs funded testnet accounts
+
+An end-to-end handshake against testnet needs a deployed `tab_bureau`, a seller registered with
+`registerSeller`, a line opened with `openLine`, and both session keys bound in CIS-8 under
+`ccdtab:session-v1`. Until then the live path is covered by the adapter tests and the `LIVE=1`
+read-set bench only.

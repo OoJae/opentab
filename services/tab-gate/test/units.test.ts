@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { loadEnv, maxPrice, parsePrices, priceOf, upstreamUrl } from '../src/index.js';
+import { PRICES } from './helpers.js';
+
+describe('price table', () => {
+  const rules = parsePrices(PRICES);
+
+  it('matches the first rule by method and exact path or prefix', () => {
+    expect(priceOf(rules, 'GET', '/v1/quote')).toBe(1_000n);
+    expect(priceOf(rules, 'get', '/v1/quote')).toBe(1_000n);
+    expect(priceOf(rules, 'POST', '/v1/anything/deeper')).toBe(5_000n);
+    expect(priceOf(rules, 'GET', '/v1/quote/x')).toBeNull();
+    expect(priceOf(rules, 'PUT', '/v1/x')).toBeNull();
+    expect(priceOf(parsePrices('{"/x": "7"}'), 'DELETE', '/x')).toBe(7n);
+    expect(maxPrice(rules)).toBe(5_000n);
+  });
+
+  it.each([
+    ['not JSON', '{'],
+    ['an empty table', '{}'],
+    ['a number price', '{"/x": 1}'],
+    ['a zero price', '{"/x": "0"}'],
+    ['a price above u64', '{"/x": "18446744073709551616"}'],
+    ['a relative path', '{"x": "1"}'],
+    ['a lowercase method', '{"get /x": "1"}'],
+    ['a star inside the path', '{"/a*/b": "1"}'],
+  ])('refuses %s', (_name, json) => {
+    expect(() => parsePrices(json)).toThrow();
+  });
+});
+
+describe('upstream URL', () => {
+  it('appends the request path and query to the upstream base path', () => {
+    expect(upstreamUrl(new URL('https://u.example/base/'), '/v1/a?x=1&y=2').toString()).toBe('https://u.example/base/v1/a?x=1&y=2');
+    expect(upstreamUrl(new URL('http://127.0.0.1:9000'), '/v1/a').toString()).toBe('http://127.0.0.1:9000/v1/a');
+  });
+});
+
+describe('environment', () => {
+  const BASE = {
+    PUBLIC_URL: 'https://api.seller.example/ignored',
+    UPSTREAM_URL: 'http://upstream:8080',
+    SELLER_TOKEN: '77',
+    BUREAU: '<5150,0>',
+    PRICES,
+    FACILITATOR_URL: 'https://fac.example',
+  };
+
+  it('applies defaults', () => {
+    const env = loadEnv(BASE);
+    expect(env).toMatchObject({
+      host: '0.0.0.0',
+      port: 8403,
+      publicUrl: 'https://api.seller.example',
+      sellerToken: 77n,
+      bureau: { index: 5150n, subindex: 0n },
+      mode: 'full',
+      keydSocket: null,
+      keydSellerKey: 'seller',
+      storePath: '/data/tab-gate.sqlite',
+      payTo: null,
+      exactPriceMicroCcd: null,
+      reportIntervalMs: 30_000,
+    });
+    expect(env.prices).toHaveLength(2);
+    expect(loadEnv({ ...BASE, EXACT_PRICE_MICROCCD: '19000000', KEYD_SOCKET: '' }).exactPriceMicroCcd).toBe(19_000_000n);
+  });
+
+  it.each([
+    [{ PUBLIC_URL: undefined }],
+    [{ UPSTREAM_URL: 'ftp://x' }],
+    [{ SELLER_TOKEN: '-1' }],
+    [{ BUREAU: 'nope' }],
+    [{ PRICES: '{"x":"1"}' }],
+    [{ MODE: 'proxy' }],
+    [{ MODE: 'passthrough' }],
+    [{ MODE: 'passthrough', PASSTHROUGH_SECRET_FILE: '/s', EXACT_PRICE_MICROCCD: '1' }],
+    [{ PAY_TO: 'not-an-address' }],
+    [{ KEYD_SELLER_KEY: 'Bad Key' }],
+  ])('refuses %j', (over) => {
+    expect(() => loadEnv({ ...BASE, ...over })).toThrow();
+  });
+
+  it('accepts passthrough mode with a secret file', () => {
+    expect(loadEnv({ ...BASE, MODE: 'passthrough', PASSTHROUGH_SECRET_FILE: '/run/secret' })).toMatchObject({ mode: 'passthrough', passthroughSecretFile: '/run/secret' });
+  });
+});

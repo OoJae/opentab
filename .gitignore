@@ -31,3 +31,4 @@ concordium-out/
 # --- e2e runs keep only the committed, link-checked JSON ---
 e2e/runs/*.tmp.json
 .vitest/
+.playwright-mcp/

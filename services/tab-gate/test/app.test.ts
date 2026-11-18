@@ -1,0 +1,300 @@
+import { decodeReceiptV1, ed25519PublicKey, ReceiptV1Codec, sha256, toHex } from '@opentab/codec';
+import { afterEach, describe, expect, it } from 'vitest';
+import { INTERNAL_PAID_HEADER, termsDocument } from '../src/index.js';
+import { BUREAU, decodeB64, type Fixture, fixture, NETWORK, PAY_TO, PUBLIC, SECRET, SELLER_SEED, SELLER_TOKEN, voucherHeader } from './helpers.js';
+
+let f: Fixture | undefined;
+
+afterEach(async () => {
+  await f?.close();
+  f = undefined;
+});
+
+/** The current fixture (set by the test). */
+function fx(): Fixture {
+  if (f === undefined) throw new Error('no fixture');
+  return f;
+}
+
+const req = (path: string, init: RequestInit = {}) => fx().gate.app.request(`${PUBLIC}${path}`, init);
+
+describe('control routes', () => {
+  it('serves health, metrics and the canonical terms document whose hash the handshake signs into agreements', async () => {
+    f = await fixture();
+    expect(await (await req('/healthz')).json()).toEqual({ status: 'ok', mode: 'full', sellerToken: SELLER_TOKEN.toString() });
+    expect(await (await req('/metrics')).text()).toContain('tabgate_check_spend_reads');
+    const terms = new Uint8Array(await (await req('/.well-known/ccd-tab/terms')).arrayBuffer());
+    expect(toHex(sha256(terms))).toBe(toHex(fx().gate.termsHash));
+    expect(JSON.parse(new TextDecoder().decode(terms))).toMatchObject({ binding: 'ccd-tab/v1', network: NETWORK, sellerToken: '77', publicUrl: PUBLIC });
+  });
+
+  it('mounts the handshake, close and status routes', async () => {
+    f = await fixture();
+    const hs = await req('/.well-known/ccd-tab/handshake', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' });
+    expect(hs.status).toBe(400);
+    expect((await hs.json()) as object).toHaveProperty('error');
+    const close = await req('/tab/4/close', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    expect(close.status).toBe(400);
+    expect((await close.json()) as object).toMatchObject({ error: 'malformed_close' });
+    expect((await req('/tab/4')).status).toBe(200);
+    expect((await req('/tab/5')).status).toBe(404);
+  });
+});
+
+describe('paid routes in full mode', () => {
+  it('answers unpriced routes 404 and unpaid priced routes 402 with the batch-settlement offer', async () => {
+    f = await fixture();
+    expect((await req('/admin')).status).toBe(404);
+    const res = await req('/v1/quote');
+    expect(res.status).toBe(402);
+    const pr = decodeB64<{ accepts: { scheme: string; payTo: string; amount: string; extra: Record<string, unknown> }[] }>(res.headers.get('PAYMENT-REQUIRED'));
+    expect(pr.accepts).toHaveLength(1);
+    expect(pr.accepts[0]).toMatchObject({
+      scheme: 'batch-settlement',
+      payTo: PAY_TO,
+      amount: '1000',
+      extra: { binding: 'ccd-tab/v1', bureau: { index: BUREAU.index.toString(), subindex: '0' }, sellerToken: '77', termsUrl: `${PUBLIC}/.well-known/ccd-tab/terms`, maxPricePerCall: '1000' },
+    });
+    expect(fx().upstream.calls).toHaveLength(0);
+    expect(fx().gate.metrics.get('tabgate_refusals_total', { status: '402' })).toBe(1n);
+  });
+
+  it('serves a voucher-paid call from the upstream and returns a seller-signed receipt over the exact body', async () => {
+    f = await fixture();
+    const { header, voucher } = voucherHeader('GET', '/v1/quote?i=3');
+    const res = await req('/v1/quote?i=3', { headers: { 'PAYMENT-SIGNATURE': header, [INTERNAL_PAID_HEADER]: 'forged', 'accept-encoding': 'gzip' } });
+    expect(res.status).toBe(200);
+    const body = new Uint8Array(await res.arrayBuffer());
+    const paid = decodeB64<{ receipt: string; sig: string; charged: string }>(res.headers.get('PAYMENT-RESPONSE'));
+    const receipt = decodeReceiptV1(Buffer.from(paid.receipt, 'hex'));
+    expect(receipt).toMatchObject({ tabId: voucher.tabId, lane: 0, seq: 1n, charged: 1_000n });
+    expect(toHex(receipt.responseHash)).toBe(toHex(sha256(body)));
+    expect(ReceiptV1Codec.verify(receipt, Buffer.from(paid.sig, 'hex'), ed25519PublicKey(SELLER_SEED))).toBe(true);
+    // The upstream got the request without payment or internal headers, uncompressed, under its base path.
+    const call = fx().upstream.calls[0]!;
+    expect(call.url).toBe('https://upstream.internal/base/v1/quote?i=3');
+    expect(call.headers.get('payment-signature')).toBeNull();
+    expect(call.headers.get(INTERNAL_PAID_HEADER)).toBeNull();
+    expect(call.headers.get('accept-encoding')).toBe('identity');
+    expect(fx().gate.metrics.get('tabgate_paid_calls_total')).toBe(1n);
+  });
+
+  it('refuses with 403 when check_spend says NoGo, without reaching the upstream', async () => {
+    f = await fixture();
+    fx().bureau.decision = { go: false, code: 4, reason: 'OwnerDefaulted' };
+    const res = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': voucherHeader('GET', '/v1/quote').header } });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: 'owner_defaulted' });
+    expect(fx().upstream.calls).toHaveLength(0);
+  });
+
+  it('charges nothing when the upstream fails, and still receipts the call', async () => {
+    f = await fixture();
+    fx().upstream.respond = () => new Response('boom', { status: 500 });
+    const res = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': voucherHeader('GET', '/v1/quote').header } });
+    expect(res.status).toBe(500);
+    expect(decodeB64<{ charged: string }>(res.headers.get('PAYMENT-RESPONSE')).charged).toBe('0');
+  });
+
+  it('turns an unreachable upstream into a 502 charged nothing, and drops content-encoding it cannot keep', async () => {
+    f = await fixture();
+    fx().upstream.respond = () => {
+      throw new TypeError('connect ECONNREFUSED');
+    };
+    const down = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': voucherHeader('GET', '/v1/quote').header } });
+    expect(down.status).toBe(502);
+    expect(decodeB64<{ charged: string }>(down.headers.get('PAYMENT-RESPONSE')).charged).toBe('0');
+    fx().upstream.respond = () => new Response('plain', { status: 200, headers: { 'content-encoding': 'gzip', connection: 'close' } });
+    const res = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': voucherHeader('GET', '/v1/quote', { lane: 1 }).header } });
+    expect(res.headers.get('content-encoding')).toBeNull();
+    expect(await res.text()).toBe('plain');
+  });
+
+  it('binds the request body and prices POST routes by prefix', async () => {
+    f = await fixture();
+    const { header } = voucherHeader('POST', '/v1/run', { body: '{"q":1}' });
+    const res = await req('/v1/run', { method: 'POST', body: '{"q":1}', headers: { 'PAYMENT-SIGNATURE': header, 'content-type': 'application/json' } });
+    expect(res.status).toBe(200);
+    expect(decodeB64<{ charged: string }>(res.headers.get('PAYMENT-RESPONSE')).charged).toBe('5000');
+    expect(fx().upstream.calls[0]?.body).toBe('{"q":1}');
+    const tampered = await req('/v1/run', { method: 'POST', body: '{"q":2}', headers: { 'PAYMENT-SIGNATURE': voucherHeader('POST', '/v1/run', { body: '{"q":1}', lane: 1 }).header } });
+    expect(tampered.status).toBe(402);
+    expect(await tampered.json()).toMatchObject({ error: 'request_hash_mismatch' });
+  });
+});
+
+describe('passthrough mode', () => {
+  it('needs a long secret', async () => {
+    await expect(fixture({ mode: 'passthrough' })).rejects.toThrow(/passthroughSecret/);
+  });
+
+  it('forwards unpaid calls untouched to the upstream x402 path and marks tab-paid calls with the secret', async () => {
+    f = await fixture({ mode: 'passthrough', passthroughSecret: SECRET });
+    const exact = Buffer.from(JSON.stringify({ x402Version: 2, accepted: { scheme: 'exact', network: NETWORK }, payload: {} })).toString('base64');
+    expect((await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exact, [INTERNAL_PAID_HEADER]: SECRET } })).status).toBe(200);
+    const unpaid = fx().upstream.calls[0]!;
+    expect(unpaid.headers.get('payment-signature')).toBe(exact);
+    expect(unpaid.headers.get(INTERNAL_PAID_HEADER)).toBeNull();
+    expect((await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': voucherHeader('GET', '/v1/quote').header } })).status).toBe(200);
+    const paid = fx().upstream.calls[1]!;
+    expect(paid.headers.get(INTERNAL_PAID_HEADER)).toBe(SECRET);
+    expect(paid.headers.get('payment-signature')).toBeNull();
+  });
+
+  it('bounds the body of an unpaid call before buffering it for the upstream', async () => {
+    f = await fixture({ mode: 'passthrough', passthroughSecret: SECRET });
+    let pulled = 0;
+    const chunk = new Uint8Array(64 * 1024);
+    // 64 MiB offered without a content-length; the gate must stop reading long before the end.
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= 1024) controller.close();
+        else {
+          pulled++;
+          controller.enqueue(chunk);
+        }
+      },
+    });
+    const res = await req('/v1/run', { method: 'POST', body, duplex: 'half' } as RequestInit);
+    expect(res.status).toBe(413);
+    expect(fx().upstream.calls).toHaveLength(0);
+    expect(pulled).toBeLessThan(1024);
+    const declared = await req('/v1/run', { method: 'POST', body: 'x', headers: { 'content-length': String(64 << 20) } });
+    expect(declared.status).toBe(413);
+  });
+});
+
+describe('x402 exact in full mode', () => {
+  const exactHeader = Buffer.from(JSON.stringify({ x402Version: 2, accepted: { scheme: 'exact', network: NETWORK }, payload: { signedTransaction: {} } })).toString('base64');
+
+  async function withFacilitator(verify: unknown, settle: unknown): Promise<string[]> {
+    const posted: string[] = [];
+    f = await fixture(
+      {},
+      {
+        exact: {
+          priceMicroCcd: 19_000_000n,
+          feePayer: PAY_TO,
+          facilitatorUrl: 'https://fac.example',
+          fetch: async (input, init) => {
+            const r = new Request(input, init);
+            posted.push(`${new URL(r.url).pathname} ${JSON.stringify((await r.json()) as unknown).length > 0}`);
+            const body = new URL(r.url).pathname === '/verify' ? verify : settle;
+            return new Response(JSON.stringify(body), { status: 200 });
+          },
+        },
+      },
+    );
+    return posted;
+  }
+
+  it('offers exact first and batch-settlement second', async () => {
+    await withFacilitator({ isValid: true }, { success: true });
+    const res = await req('/v1/quote');
+    const pr = decodeB64<{ accepts: { scheme: string; amount: string; extra: Record<string, unknown> }[] }>(res.headers.get('PAYMENT-REQUIRED'));
+    expect(pr.accepts.map((a) => a.scheme)).toEqual(['exact', 'batch-settlement']);
+    expect(pr.accepts[0]).toMatchObject({ amount: '19000000', extra: { feePayer: PAY_TO, sellerToken: '77' } });
+  });
+
+  it('verifies, serves, settles and returns the settle response', async () => {
+    const posted = await withFacilitator({ isValid: true }, { success: true, transaction: 'ab'.repeat(32), network: NETWORK, payer: PAY_TO });
+    const res = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(res.status).toBe(200);
+    expect(decodeB64<{ success: boolean }>(res.headers.get('PAYMENT-RESPONSE')).success).toBe(true);
+    expect(posted.map((p) => p.split(' ')[0])).toEqual(['/verify', '/settle']);
+  });
+
+  it('refuses an invalid payment before the upstream, and withholds the body when settlement fails', async () => {
+    await withFacilitator({ isValid: false, invalidReason: 'payto_not_agent_wallet' }, { success: true });
+    const invalid = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(invalid.status).toBe(402);
+    expect(await invalid.json()).toMatchObject({ error: 'exact_payment_refused', message: 'payto_not_agent_wallet' });
+    expect(fx().upstream.calls).toHaveLength(0);
+    await fx().close();
+    await withFacilitator({ isValid: true }, { success: false, errorReason: 'insufficient_float' });
+    const unsettled = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(unsettled.status).toBe(402);
+    expect(await unsettled.json()).toMatchObject({ message: 'insufficient_float' });
+  });
+
+  /**
+   * A facilitator that behaves as services/facilitator/API.md says: settling a payment again
+   * replays the recorded SettleResponse, and /verify of a settled payment answers
+   * `{ isValid: true, extra: { settled: true } }`.
+   */
+  async function withIdempotentFacilitator(): Promise<{ settles: () => number }> {
+    const settled = new Map<string, unknown>();
+    let settles = 0;
+    f = await fixture(
+      {},
+      {
+        exact: {
+          priceMicroCcd: 19_000_000n,
+          feePayer: PAY_TO,
+          facilitatorUrl: 'https://fac.example',
+          fetch: async (input, init) => {
+            const r = new Request(input, init);
+            const body = (await r.json()) as { paymentPayload: { payload: unknown } };
+            const key = JSON.stringify(body.paymentPayload.payload);
+            const tx = 'ab'.repeat(32);
+            if (new URL(r.url).pathname === '/verify') {
+              const known = settled.has(key);
+              return Response.json(known ? { isValid: true, payer: PAY_TO, extra: { settled: true, transaction: tx } } : { isValid: true, payer: PAY_TO });
+            }
+            settles++;
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            if (!settled.has(key)) settled.set(key, { success: true, transaction: tx, network: NETWORK, payer: PAY_TO });
+            return Response.json(settled.get(key));
+          },
+        },
+      },
+    );
+    return { settles: () => settles };
+  }
+
+  it('serves one exact payment once: a replay of a settled payment is refused', async () => {
+    await withIdempotentFacilitator();
+    const first = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(first.status).toBe(200);
+    const replay = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(replay.status).toBe(402);
+    expect(await replay.json()).toMatchObject({ error: 'exact_payment_refused', message: 'payment_already_used' });
+    expect(fx().upstream.calls).toHaveLength(1);
+  });
+
+  it('serves one exact payment once when the same payment arrives twice at the same time', async () => {
+    await withIdempotentFacilitator();
+    const answers = await Promise.all([
+      req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } }),
+      req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } }),
+    ]);
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 402]);
+    expect(fx().upstream.calls).toHaveLength(1);
+  });
+
+  it('lets a payment be retried after the upstream failed and nothing was settled', async () => {
+    const { settles } = await withIdempotentFacilitator();
+    fx().upstream.respond = () => new Response('down', { status: 503 });
+    expect((await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } })).status).toBe(503);
+    expect(settles()).toBe(0);
+    fx().upstream.respond = () => new Response('ok', { status: 200 });
+    expect((await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } })).status).toBe(200);
+  });
+});
+
+describe('lifecycle', () => {
+  it('subscribes to chain events once and runs the reporter', async () => {
+    f = await fixture();
+    fx().gate.watch();
+    fx().gate.start(60_000);
+    expect(fx().events.subscriptions).toBe(1);
+    fx().gate.stop();
+    expect(fx().events.handlers.size).toBe(0);
+  });
+
+  it('builds the same terms document for the same configuration', () => {
+    const input = { network: NETWORK, bureau: BUREAU, sellerToken: 1n, publicUrl: PUBLIC, prices: [] };
+    expect(termsDocument(input).bytes).toEqual(termsDocument(input).bytes);
+    expect(toHex(termsDocument({ ...input, sellerToken: 2n }).hash)).not.toBe(toHex(termsDocument(input).hash));
+  });
+});

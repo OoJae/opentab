@@ -1,0 +1,78 @@
+/**
+ * The signing interfaces shared by every OpenTab package.
+ *
+ * Every signature is a 64-byte raw ed25519 signature over the codec's domain-tagged signing
+ * preimage for that message (or `helloSigningBytes` / `acceptSigningBytes` for the handshake).
+ * No signer ever signs caller-supplied raw bytes.
+ */
+import type { AccountTransactionSignature, Transaction } from '@concordium/web-sdk';
+import type {
+  CloseAckV1,
+  CloseVoucherV1,
+  ConsentAttestationV1,
+  ExternalKeyId,
+  HandshakeAccept,
+  HandshakeHello,
+  ReceiptV1,
+  ReportV1,
+  TabAgreementV1,
+  VoucherV1,
+} from '@opentab/codec';
+
+export interface KeyIdentity {
+  /** The CIS-8 ExternalKeyId this key is bound under. */
+  keyId(): Promise<ExternalKeyId>;
+  /** 32 bytes. */
+  publicKey(): Promise<Uint8Array>;
+}
+
+export interface VoucherPolicy {
+  /** microCCD; cumulative charged across all lanes of the tab must stay <= this. */
+  tabLimit: bigint;
+  /** Optional buyer-side cap per cycle, microCCD. */
+  cycleBudget?: bigint;
+}
+
+export interface BuyerSigner extends KeyIdentity {
+  signHello(hello: HandshakeHello): Promise<Uint8Array>;
+  signAgreement(agreement: TabAgreementV1): Promise<Uint8Array>;
+  /**
+   * Enforces per-lane strictly increasing seq, non-decreasing cumulative, tabLimit and
+   * cycleBudget, and durably persists the lane high-water mark before returning.
+   */
+  signVoucher(voucher: VoucherV1, policy: VoucherPolicy): Promise<Uint8Array>;
+  signClose(close: CloseVoucherV1): Promise<Uint8Array>;
+}
+
+export interface SellerSigner extends KeyIdentity {
+  signAccept(accept: HandshakeAccept): Promise<Uint8Array>;
+  signAgreement(agreement: TabAgreementV1): Promise<Uint8Array>;
+  signReceipt(receipt: ReceiptV1): Promise<Uint8Array>;
+  signCloseAck(ack: CloseAckV1): Promise<Uint8Array>;
+  signReport(report: ReportV1): Promise<Uint8Array>;
+}
+
+export interface AttestorSigner extends KeyIdentity {
+  signAttestation(attestation: ConsentAttestationV1): Promise<Uint8Array>;
+}
+
+/** A web-sdk 12 transaction at the signable stage (`Transaction.Builder.build()` output). */
+export type SignableTransaction = Transaction.Signable;
+
+/** A Protocol 10 sponsored AccountTransactionV1 at the signable stage (built after `addSponsor`). */
+export type SponsoredTransaction = Extract<Transaction.Signable, { version: 1 }>;
+
+/**
+ * Concordium account-transaction signing (agent wallet as sender, sponsor as co-signer), with
+ * web-sdk 12.0.2's own types. The returned signature is detached: attach it with
+ * `Transaction.addSignature` or `Transaction.addSponsorSignature`. Implementations never mutate
+ * the transaction they are given.
+ */
+export interface AccountTxSigner {
+  /** Base58check account address. */
+  readonly address: string;
+  /** Signs as `header.sender`; refuses a transaction whose sender is another account. */
+  signAsSender(tx: SignableTransaction): Promise<AccountTransactionSignature>;
+  /** Signs as `header.sponsor`; refuses a transaction sponsored by another account. */
+  signAsSponsor(tx: SponsoredTransaction): Promise<AccountTransactionSignature>;
+}

@@ -1,0 +1,59 @@
+/** spec/cis8-namespace-ccdtab.md §9: the example bytes must be what the codec produces. */
+import { readFileSync } from 'node:fs';
+import {
+  ATTESTOR_KEY_NAMESPACE,
+  cis8CanonicalMessage,
+  ed25519KeyId,
+  ed25519PublicKey,
+  encodeExternalKeyId,
+  KEY_TYPE_ED25519,
+  PROOF_SCHEME_SOLANA_ED25519,
+  SESSION_KEY_NAMESPACE,
+  sessionKeyHash,
+  sha256,
+  signCis8Canonical,
+  toHex,
+  utf8,
+} from '@opentab/codec';
+import { describe, expect, it } from 'vitest';
+
+const doc = readFileSync(new URL('../../../spec/cis8-namespace-ccdtab.md', import.meta.url), 'utf8');
+
+/** The hex after `label` in the example block, joined across continuation lines. */
+function field(label: string): string {
+  const lines = doc.split('\n');
+  const start = lines.findIndex((l) => l.startsWith(label));
+  if (start < 0) throw new Error(`no ${label} in the spec example`);
+  const parts = [lines[start]!.slice(label.length)];
+  for (let i = start + 1; i < lines.length && /^ {18}[0-9a-f]/.test(lines[i]!); i++) parts.push(lines[i]!);
+  return parts.join('').replace(/\s+/g, '');
+}
+
+describe('spec/cis8-namespace-ccdtab.md', () => {
+  const seed = sha256(utf8('opentab TEST-ONLY seed: buyer session key'));
+  const key = ed25519KeyId(ed25519PublicKey(seed));
+  const account = sha256(utf8('opentab test bytes: buyer owner account'));
+  const input = { account, externalKey: key, proofScheme: PROOF_SCHEME_SOLANA_ED25519 };
+
+  it('uses the codec constants', () => {
+    for (const s of [SESSION_KEY_NAMESPACE, ATTESTOR_KEY_NAMESPACE, KEY_TYPE_ED25519, PROOF_SCHEME_SOLANA_ED25519]) {
+      expect(doc).toContain(`\`${s}\``);
+    }
+  });
+
+  it('example bytes match the codec', () => {
+    expect(field('public_key        ')).toBe(toHex(key.publicKey));
+    expect(field('ExternalKeyId     ')).toBe(toHex(encodeExternalKeyId(key)));
+    expect(field('session_key_hash  ')).toBe(toHex(sessionKeyHash(key)));
+    expect(field('owner account     ')).toBe(toHex(account));
+    expect(field('canonical (205 B) ')).toBe(toHex(cis8CanonicalMessage(input)));
+    expect(field('proof signature   ')).toBe(toHex(signCis8Canonical(input, seed)));
+  });
+
+  it('states the key id sizes', () => {
+    expect(encodeExternalKeyId(key)).toHaveLength(68);
+    expect(encodeExternalKeyId(ed25519KeyId(key.publicKey, ATTESTOR_KEY_NAMESPACE))).toHaveLength(69);
+    expect(cis8CanonicalMessage(input)).toHaveLength(205);
+    expect(doc).toContain('68 bytes, an attestor key id to 69');
+  });
+});

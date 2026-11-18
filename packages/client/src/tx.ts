@@ -1,0 +1,72 @@
+/**
+ * Client-signed sponsored transactions (services/facilitator/API.md "Transactions"): a web-sdk 12
+ * version 1 `UpdateContract` to the bureau, naming the facilitator's sponsor with one signature,
+ * signed by the buyer wallet as sender, serialized with `AccountTransactionV1.serialize` (the
+ * sponsor slot stays empty; the facilitator co-signs).
+ */
+import {
+  AccountAddress,
+  AccountTransactionV1,
+  CcdAmount,
+  ContractAddress as SdkContractAddress,
+  Energy,
+  Parameter,
+  ReceiveName,
+  SequenceNumber,
+  Transaction,
+  TransactionExpiry,
+} from '@concordium/web-sdk';
+import { BUREAU_CONTRACT_NAME, type ContractAddress, toHex } from '@opentab/codec';
+import type { AccountTxSigner } from '@opentab/keyd';
+
+export interface SponsoredUpdate {
+  /** The buyer wallet (or line owner) that sends and signs it. */
+  readonly sender: AccountTxSigner;
+  /** The facilitator's sponsor account (`GET /supported` → extra.sponsor). */
+  readonly sponsor: string;
+  readonly bureau: ContractAddress;
+  /** Entrypoint name, e.g. `settleTab`. */
+  readonly entrypoint: string;
+  readonly parameter: Uint8Array;
+  /** Attached microCCD (the amount due for settleTab, else 0). */
+  readonly amount: bigint;
+  readonly executionEnergy: bigint;
+  readonly nonce: bigint;
+  /** Unix seconds. */
+  readonly expiry: bigint;
+}
+
+function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+/** Builds and sender-signs a sponsored UpdateContract; returns its hex wire form. */
+export async function signSponsoredUpdate(u: SponsoredUpdate): Promise<string> {
+  const signable = Transaction.updateContract(
+    {
+      amount: CcdAmount.fromMicroCcd(u.amount),
+      address: SdkContractAddress.create(u.bureau.index, u.bureau.subindex),
+      receiveName: ReceiveName.fromString(`${BUREAU_CONTRACT_NAME}.${u.entrypoint}`),
+      message: Parameter.fromBuffer(arrayBuffer(u.parameter)),
+    },
+    Energy.create(u.executionEnergy),
+  )
+    .addMetadata({
+      sender: AccountAddress.fromBase58(u.sender.address),
+      nonce: SequenceNumber.create(u.nonce),
+      expiry: TransactionExpiry.fromEpochSeconds(u.expiry),
+    })
+    .addSponsor(AccountAddress.fromBase58(u.sponsor))
+    .build();
+  const signature = await u.sender.signAsSender(signable);
+  const finalized = Transaction.finalize(Transaction.addSignature(signable, signature)) as AccountTransactionV1.Type;
+  return toHex(AccountTransactionV1.serialize(finalized));
+}
+
+/** Execution energy for a dry run's usage: `ceil(used × (100 + marginPct) / 100)`. */
+export function energyWithMargin(used: bigint, marginPct: number): bigint {
+  const pct = BigInt(100 + marginPct);
+  return (used * pct + 99n) / 100n;
+}

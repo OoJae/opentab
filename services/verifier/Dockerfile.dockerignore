@@ -1,0 +1,23 @@
+# Build-context exclusions for services/verifier/Dockerfile (BuildKit reads <Dockerfile>.dockerignore).
+# Secrets
+**/.env
+**/.env.*
+**/keys
+**/secrets
+**/*.key
+**/*.seed
+**/*.pem
+**/*.export
+**/*.keyfile.json
+**/wallet-export*.json
+**/ccd-signer
+# Not needed to run the attestor
+.git
+**/node_modules
+**/target
+**/dist
+**/coverage
+**/*.sqlite
+**/*.sqlite-*
+**/*.log
+contracts

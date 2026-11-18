@@ -1,0 +1,30 @@
+# Public HTTPS front of the verifier (automatic TLS for VERIFIER_DOMAIN).
+# Only the attestor's public endpoints are routed. The verification service and /metrics are never
+# exposed: every anchor the service writes spends CCD from the ANCHOR account.
+
+{$VERIFIER_DOMAIN} {
+	encode zstd gzip
+
+	request_body {
+		max_size 1MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	@api path /verifiable-presentations/create-verification-request /verifiable-presentations/verify /consent/attest /config /healthz
+	handle @api {
+		reverse_proxy attestor:8080 {
+			# One client address, set here; the attestor rate-limits on it (TRUST_PROXY=1).
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	handle {
+		respond "not found" 404
+	}
+}

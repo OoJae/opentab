@@ -1,0 +1,340 @@
+# Facilitator HTTP API
+
+This file is the authoritative contract of `@opentab/facilitator` (x402 `exact`, `settleTab`
+redemption, sponsorship and relay on Concordium testnet). Byte formats of ccd-tab/v1 messages are
+fixed by `spec/ccd-tab-v1.md`; build every parameter with `@opentab/codec`.
+
+## Conventions
+
+- Requests and responses are JSON. Send `Content-Type: application/json` (else `415
+  unsupported_media_type`). Bodies above `BODY_LIMIT_BYTES` (default 32 768) get `413
+  body_too_large`.
+- Request schemas are strict: unknown fields, wrong types and out-of-range values get `400
+  invalid_request`; text that is not JSON gets `400 invalid_json`.
+- Values that are `u64` on chain (tab ids, amounts, nonces, contract indices) are decimal strings
+  without leading zeros. Amounts are microCCD. Hex is lowercase without `0x`.
+- Account addresses are base58check strings.
+- Every error is `{ "error": "<snake_case_code>", "message": "<text>", ...details }` with the HTTP
+  status listed per route. x402 `/verify` and `/settle` follow the x402 facilitator protocol
+  instead: a payment that fails a check is a `200` with `isValid: false` or `success: false`.
+- The service runs as a single replica: budgets, the per-payer queue and idempotency are enforced
+  in-process and in Postgres.
+
+## Transactions (wire format of `/redeem` and `/sponsor/submit`)
+
+`transaction` is the lowercase hex of web-sdk 12.0.2
+`AccountTransactionV1.serialize(tx)` for a **finalized version 1 account transaction** that:
+
+- names our sponsor in its header (`GET /supported` → `kinds[0].extra.sponsor`), reserving **one**
+  sponsor signature;
+- carries the sender's signature(s) and **no** sponsor signature (the sponsor slot is the single
+  byte `0x00`);
+- is an `UpdateContract` to the bureau instance in `kinds[0].extra.bureau`.
+
+Build it like this (web-sdk 12.0.2):
+
+```ts
+import { AccountAddress, AccountTransactionV1, CcdAmount, ContractAddress, Energy, Parameter,
+  ReceiveName, SequenceNumber, Transaction, TransactionExpiry } from '@concordium/web-sdk';
+
+const signable = Transaction.updateContract(
+  {
+    amount: CcdAmount.fromMicroCcd(due),                       // settleTab: the amount due; else 0
+    address: ContractAddress.create(bureauIndex, 0n),
+    receiveName: ReceiveName.fromString('tab_bureau.settleTab'),
+    message: Parameter.fromBuffer(parameterBytes),             // encodeSettleTabParams(...) etc.
+  },
+  Energy.create(executionEnergy),                              // ceil(dryRunUsedEnergy * 1.2)
+)
+  .addMetadata({ sender: AccountAddress.fromBase58(wallet), nonce: SequenceNumber.create(nextNonce),
+                 expiry: TransactionExpiry.fromEpochSeconds(nowSeconds + 300) })
+  .addSponsor(AccountAddress.fromBase58(sponsor))              // 1 sponsor signature (the default)
+  .build();
+const signed = await Transaction.sign(signable, walletSigner);  // sender signature only
+const finalized = Transaction.finalize(signed) as AccountTransactionV1.Type;
+const transaction = Buffer.from(AccountTransactionV1.serialize(finalized)).toString('hex');
+```
+
+Byte layout (all integers big-endian, as Concordium serializes transactions):
+
+```
+sender signatures  u8 credential count, then per credential: u8 index, u8 key count,
+                   per key: u8 index, u16 length (64), signature
+sponsor signatures 0x00
+header             u16 bitmap 0x0001 (sponsor present) ‖ sender (32) ‖ nonce u64 ‖
+                   energy u64 ‖ payload size u32 ‖ expiry u64 (Unix seconds) ‖ sponsor (32)
+payload            0x02 (Update) ‖ amount u64 ‖ index u64 ‖ subindex u64 ‖
+                   u16 name length ‖ "tab_bureau.<entrypoint>" ‖ u16 parameter length ‖ parameter
+```
+
+The facilitator re-serializes what it decodes and rejects anything that does not round-trip byte
+for byte (`400 invalid_transaction`), at most 8 KiB.
+
+Energy rules:
+
+- The header `energy` is the total limit: execution energy plus `100 × (sender signatures + 1)` plus
+  the header and payload size. It must be at most `ENERGY_CAP` (default 25 000) → `403
+  energy_over_cap`.
+- The facilitator dry-runs the call (`invokeContract` with the sender as invoker and the attached
+  amount). The execution energy must be at least what the dry run used (`400 energy_too_low`) and at
+  most `ceil(used × (100 + ENERGY_MARGIN_PCT) / 100) + ENERGY_SLACK` (defaults 20 % and 1 000 NRG;
+  `403 energy_over_margin`). Set it to `ceil(used × 1.2)` from your own dry run.
+- Expiry: after now and at most `MAX_EXPIRY_SECONDS` (default 600) ahead (`400 transaction_expired`,
+  `400 expiry_too_far`).
+- The nonce must be the sender's next nonce (`409 nonce_mismatch` with `expectedNonce`); rebuild and
+  re-sign on a mismatch.
+
+Idempotency: the request key is the hash of the transaction as received (the sender-signed form).
+Repeating the same request returns the recorded response (or resumes waiting for a submitted
+transaction) without a second submission. The response `txHash` is the hash of the co-signed
+transaction on chain.
+
+## `GET /supported`
+
+```json
+{
+  "kinds": [
+    {
+      "x402Version": 2,
+      "scheme": "exact",
+      "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+      "extra": {
+        "feePayer": "<sponsor address>",
+        "sponsor": "<sponsor address>",
+        "relay": "<relay account R>",
+        "bureau": { "index": "<u64>", "subindex": "0" }
+      }
+    }
+  ],
+  "extensions": ["payment-identifier"],
+  "signers": { "ccd:*": ["<sponsor address>"] }
+}
+```
+
+## `POST /verify` and `POST /settle` (x402 `exact`)
+
+Request: the x402 v2 `VerifyRequest` / `SettleRequest` of `@x402/core` 2.31.0:
+
+```json
+{
+  "x402Version": 2,
+  "paymentPayload": {
+    "x402Version": 2,
+    "resource": { "url": "https://seller.example/api" },
+    "accepted": { "...": "identical to paymentRequirements" },
+    "payload": { "signedTransaction": { "version": 1, "header": { "...": "" }, "payload": { "...": "" },
+                 "signatures": { "sender": { "0": { "0": "<hex>" } } } } },
+    "extensions": { "payment-identifier": { "info": { "required": true, "id": "pay_7d5d747be160e280504c" } } }
+  },
+  "paymentRequirements": {
+    "scheme": "exact",
+    "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "asset": "CCD",
+    "amount": "50000",
+    "payTo": "<seller agentWallet>",
+    "maxTimeoutSeconds": 300,
+    "extra": { "feePayer": "<sponsor address>", "sellerToken": "<CIS-8004 token id of the paid agent>" }
+  }
+}
+```
+
+- `payload.signedTransaction` is what `@x402/concordium` 2.31.0's client `ExactConcordiumScheme`
+  produces: `Transaction.toJSON(await Transaction.sign(signable, signer))` of a sponsored version 1
+  `transfer` (CCD) or `tokenUpdate` (allow-listed PLT), with bigints as numbers (decimal strings
+  above 2^53). The sponsor is `extra.feePayer` with one signature.
+- `extra.sellerToken` is an OpenTab addition: the facilitator requires
+  `payTo == getAgentWallet(sellerToken)` on CIS-8004.
+- `extensions["payment-identifier"].info.id` (16–128 characters of `[A-Za-z0-9_-]`) is required
+  unless `REQUIRE_PAYMENT_ID=false`.
+
+Responses (always `200` for a well-formed request):
+
+```json
+{ "isValid": true, "payer": "<sender>" }
+{ "isValid": false, "invalidReason": "payto_not_agent_wallet", "invalidMessage": "...", "payer": "" }
+{ "success": true, "transaction": "<tx hash>", "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27", "payer": "<sender>" }
+{ "success": false, "errorReason": "owner_budget_exceeded", "errorMessage": "...", "transaction": "", "network": "...", "payer": "" }
+```
+
+Policy reasons (checked before the official rules): `unsupported_scheme`, `unsupported_network`,
+`accepted_mismatch`, `fee_payer_mismatch`, `sponsor_as_payee` (payTo or the transfer recipient is
+the sponsor or relay), `missing_seller_token`, `invalid_seller_token`, `missing_payment_identifier`,
+`invalid_payment_identifier`, `invalid_transaction_format`, `invalid_transaction_version`,
+`not_sponsored_by_us`, `invalid_sponsor_signature_count`, `sponsor_as_sender`, `recipient_mismatch`,
+`asset_type_mismatch`, `asset_not_allowed`, `unknown_token`, `token_paused`, `account_denied`,
+`account_not_allowed`, `invalid_token_operations`, `unexpected_token_operations_count`,
+`unexpected_token_operation`, `unexpected_transaction_type`, `agent_has_no_wallet`,
+`payto_not_agent_wallet`, `energy_over_cap`, `payment_id_conflict`, `payment_in_flight`,
+`owner_budget_exceeded`, `global_cap_exceeded`, `insufficient_float`, `chain_unavailable`,
+`payer_queue_full`. Then the official `@x402/concordium` reasons apply (for example
+`transaction_expired`, `expiry_too_far_in_future: ...`, `invalid_sender_signature`,
+`preflight_nonce_mismatch`, `preflight_insufficient_funds`, `finalization_failed: ...`).
+
+Idempotency: settling the same payment id with the same payload again returns the recorded
+`SettleResponse`; `/verify` of a settled payment answers
+`{ "isValid": true, "payer", "extra": { "settled": true, "transaction": "<tx hash>" } }`. The
+replay happens before any chain state is read again. The same id with another payload is
+`payment_id_conflict`, unless the earlier attempt never reached the chain (for example a stale
+nonce): a rebuilt payment may reuse the id. Settlements from one payer run one at a time.
+
+## `POST /redeem`
+
+Request:
+
+```json
+{ "tabId": "1", "transaction": "<hex, see Transactions>" }
+```
+
+The transaction must be a sponsored `tab_bureau.settleTab` whose parameter is
+`encodeSettleTabParams({ close, buyerSig, ackSig })`, sent by the tab's buyer wallet
+(`lineOf(tab.line_id).buyer_wallet`, or the line owner when the line has none), attaching exactly the
+amount due: `Σ over all lanes max(recorded, stated charged_cumulative) − tab.settled_total`.
+
+`200`:
+
+```json
+{ "txHash": "<64 hex>", "blockHash": "<64 hex>", "amount": "<microCCD>" }
+```
+
+Errors:
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `invalid_request`, `invalid_json`, `invalid_transaction`, `missing_sender_signature`, `sponsor_signature_present`, `energy_too_low`, `transaction_expired`, `expiry_too_far`, `invalid_parameter`, `tab_id_mismatch` | malformed request or transaction |
+| 403 | `not_sponsored_by_us`, `sponsor_as_sender`, `energy_over_cap`, `energy_over_margin`, `wrong_instance`, `entrypoint_not_allowed`, `wrong_domain`, `sender_not_buyer`, `sponsor_as_payee`, `amount_mismatch` (with `due`), `invalid_sender_signature` | policy |
+| 404 | `tab_not_found`, `line_not_found` | |
+| 409 | `tab_closed`, `nonce_mismatch` (with `expectedNonce`), `request_conflict`, `duplicate_request` | |
+| 413 | `body_too_large` | |
+| 422 | `nothing_due`, `total_mismatch`, `lane_regressed`, `lane_out_of_range`, `lanes_not_increasing`, `dry_run_failed` (with `rejectCode`, `reason`, `bureauError`), `transaction_rejected` (with `txHash`, `blockHash`, `rejectCode`, `bureauError`) | the contract would or did reject it |
+| 429 | `owner_budget_exceeded`, `global_cap_exceeded`, `payer_queue_full` | budgets |
+| 502 | `submission_failed` | the node refused the transaction |
+| 503 | `insufficient_float`, `chain_unavailable` | the sponsor cannot pay, or the node is unreachable |
+| 504 | `finalization_timeout` (with `txHash`) | submitted, not yet finalized: retry the same request |
+
+`bureauError` is the spec §3.11 name of `rejectCode` (for example `-7325` → `AmountMismatch`).
+
+## `POST /sponsor/submit`
+
+Request:
+
+```json
+{ "transaction": "<hex, see Transactions>" }
+```
+
+Allow-listed: `tab_bureau.openTab` (parameter `encodeOpenTabParams`; sender = the line owner or its
+buyer wallet) and `tab_bureau.closeTab` (parameter `encodeCloseTabParams(tabId)`; sender = the line
+owner, buyer wallet, seller owner or seller wallet), on the configured bureau, with no attached CCD.
+
+`200`: `{ "txHash": "<64 hex>", "blockHash": "<64 hex>" }`.
+
+Errors: as `/redeem`, plus `403 nonzero_amount`, `403 sender_not_party`; without the settleTab-only
+codes (`amount_mismatch`, `nothing_due`, lane and total codes, `sender_not_buyer`,
+`tab_id_mismatch`).
+
+## `POST /sponsor/build`
+
+A sponsor-first transaction for Browser Wallet `sendSponsoredTransaction`. Request:
+
+```json
+{
+  "sender": "<owner account>",
+  "contract": { "index": "<bureau index>", "subindex": "0" },
+  "entrypoint": "openLine" | "registerSeller" | "closeLine",
+  "parameter": "<hex: encodeOpenLineParams / encodeRegisterSellerParams / encodeCloseLineParams>"
+}
+```
+
+The facilitator checks the pair is allow-listed, decodes the parameter strictly (`openLine`: the
+terms name `sender` as owner and our genesis and bureau; `closeLine`: the line belongs to `sender`),
+dry-runs it with `sender` as invoker, and builds a sponsored `UpdateContract` with execution energy
+`ceil(used × 1.2)`, the sender's next nonce and an expiry `BUILD_EXPIRY_SECONDS` (default 300) ahead.
+
+`200`:
+
+```json
+{
+  "sponsoredTransaction": { "version": 1, "header": { "...": "" }, "payload": { "...": "" },
+                            "signatures": { "sender": {}, "sponsor": { "0": { "0": "<hex>" } } } },
+  "transaction": "<hex of the unsigned body>",
+  "sponsorSignature": { "0": { "0": "<hex>" } },
+  "expiry": 1795000000,
+  "nonce": "7",
+  "energy": "3790",
+  "sponsor": "<sponsor address>"
+}
+```
+
+- Browser Wallet: `provider.sendSponsoredTransaction(AccountAddress.fromBase58(sender),
+  Transaction.signableFromJSON(sponsoredTransaction))` (JSON with bigints as numbers).
+- Other signers: `transaction` is hex of `AccountTransactionV1.serializeHeader(header) ‖
+  Payload.serialize(payload)`. Sender and sponsor both sign `SHA-256(31 zero bytes ‖ 0x01 ‖ these
+  bytes)`; submit the block item with both signature maps.
+
+Repeating the same request for the same nonce while the build has at least 60 s left returns the same
+build. A new build for the same `(sender, nonce)` replaces the old reservation (only one can
+execute).
+
+Errors: `400 invalid_request`, `400 invalid_parameter`; `403 sponsor_as_sender`, `403 wrong_instance`,
+`403 entrypoint_not_allowed`, `403 wrong_domain`, `403 sender_not_owner`, `403 energy_over_cap`;
+`404 line_not_found`; `422 dry_run_failed`; `429` budget codes; `503 insufficient_float`,
+`503 chain_unavailable`.
+
+## `POST /relay`
+
+Sends an allow-listed bureau call from the relay account R, which pays its own fee. Request:
+
+```json
+{ "entrypoint": "reportDefault" | "pruneExpired", "parameter": "<hex>" }
+```
+
+- `reportDefault`: `encodeReportDefaultParams` with `reportSig` set (a seller-signed `ReportV1`,
+  spec §2.8); the tab must exist and not be Closed. Budgeted to the tab's seller owner.
+- `pruneExpired`: `encodePruneExpiredParams(keys)` with 1–64 keys.
+
+`200`: `{ "txHash": "<64 hex>", "blockHash": "<64 hex>" }`. The same `(entrypoint, parameter)` again
+returns the recorded response. Errors: `400 invalid_request`, `400 invalid_parameter`,
+`400 missing_report_sig`, `403 entrypoint_not_allowed`, `404 tab_not_found`, `409 tab_closed`,
+`422 dry_run_failed`, `422 transaction_rejected`, `429 owner_budget_exceeded`,
+`429 global_cap_exceeded` (the relay's daily cap), `502`, `503`, `504` as above.
+
+## `POST /ledger/paid-calls`
+
+For tab-gate: adds calls it served to a finalized sponsored transaction's paid-calls counter.
+Enabled only when `REPORT_TOKEN` is set; send `Authorization: Bearer <REPORT_TOKEN>`.
+
+```json
+{ "txHash": "<64 hex>", "calls": "12" }
+```
+
+`200 { "txHash", "added": "12" }`; `401 unauthorized`; `404 unknown_transaction`; `404 not_found`
+when disabled.
+
+## `GET /healthz`
+
+`200 { "status": "ok" | "degraded", "alarms": ["sponsor_low_float", ...], "database": "ok",
+"sponsor": { "address", "balanceMicroCcd", "lowFloat" }, "relay": { ... } }`, or `503` with
+`"status": "down"` when the database or the node is unreachable.
+
+## `GET /metrics`
+
+Prometheus text: `facilitator_http_requests_total{route,status}`,
+`facilitator_transactions_total{kind,outcome}`, `facilitator_fees_micro_ccd_total{payer}`,
+`facilitator_paid_calls_total{kind}`, `facilitator_idempotent_replays_total{kind}`,
+`facilitator_balance_micro_ccd{account}`, `facilitator_low_float{account}`, and ledger gauges
+`facilitator_ledger_onchain_transactions`, `facilitator_ledger_rejected_transactions`,
+`facilitator_ledger_fees_micro_ccd`, `facilitator_ledger_fees_micro_eur`,
+`facilitator_ledger_paid_calls`, `facilitator_ledger_today_micro_eur`,
+`facilitator_paid_calls_per_tx_milli` (paid calls per on-chain transaction × 1000).
+
+## Budgets
+
+Costs are estimated before submission from the transaction's energy limit at the chain's
+`euroPerEnergy` and `microGTUPerEuro`, and replaced by the fee the chain charged once finalized.
+Per UTC day:
+
+- `OWNER_DAILY_BUDGET_EUR` per owner: the line owner for `/redeem` and `openTab`, the closing party's
+  owner for `closeTab`, the sender for `/sponsor/build`, the payer account for `exact`, the seller
+  owner for a relayed report;
+- `SPONSOR_DAILY_CAP_EUR` on everything the sponsor pays, `RELAY_DAILY_CAP_EUR` on everything R pays;
+- a fee payer whose available balance cannot cover the estimate gets `503 insufficient_float`;
+  below `LOW_FLOAT_CCD` the low-float alarm is raised.

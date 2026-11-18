@@ -1,0 +1,17 @@
+# Build context is the repository root; keep secrets and build output out of the image.
+**/node_modules
+**/.env
+**/.env.*
+!**/.env.example
+**/*.export
+**/*.key
+**/*.pem
+**/*.keyfile.json
+**/wallet-export*.json
+keys/
+secrets/
+.git/
+target/
+**/dist/
+**/coverage/
+**/*.log

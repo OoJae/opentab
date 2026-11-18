@@ -1,0 +1,30 @@
+{
+  "name": "@opentab/e2e-local",
+  "version": "0.0.0",
+  "description": "Local end-to-end loop: keyd, tab-gate, facilitator and the buyer client over real HTTP against a fake tab_bureau",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@concordium/web-sdk": "12.0.2",
+    "@hono/node-server": "2.1.9",
+    "@opentab/client": "workspace:*",
+    "@opentab/codec": "workspace:*",
+    "@opentab/facilitator": "workspace:*",
+    "@opentab/handshake": "workspace:*",
+    "@opentab/keyd": "workspace:*",
+    "@opentab/seller": "workspace:*",
+    "@opentab/tab-gate": "workspace:*",
+    "hono": "4.13.19"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

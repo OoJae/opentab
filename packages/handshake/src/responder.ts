@@ -1,0 +1,442 @@
+/**
+ * The seller side of ccd-agent-auth/v1-lite (spec §5): verify a buyer's hello, check the line and
+ * the buyer against the chain, and answer with a signed accept that carries a seller-signed
+ * TabAgreementV1.
+ *
+ * Check order (the first failure decides the error code):
+ *  1. body: UTF-8 JSON, JCS-canonical, strict schema, buyer badge in the registry;
+ *  2. times: `0 < exp - iat <= 60`, `iat <= now + skew`, `now <= exp + skew`;
+ *  3. audience: `aud.badge` is this seller, `aud.url` is one of its exact public URLs;
+ *  4. the hello signature, by the exact presented session key id (strict ed25519);
+ *  5. the nonce, once per session key until the hello expires;
+ *  6. chain reads, in parallel; then the registry module pins;
+ *  7. this seller: registered, its signer key is the pinned one, agent Active with the registered
+ *     owner and wallet, key still bound in CIS-8;
+ *  8. the line: exists, pins the presented key, belongs to the presented badge; then the line-level
+ *     `check_spend` (line Active and unexpired, owner not flagged, buyer agent Active with the line
+ *     owner, the displacement check on the session key);
+ *  9. per-badge rate limit (the badge is authenticated by now);
+ * 10. P1 options: local badge recomputation, owner credential validity, aud.url in this seller's
+ *     registered card;
+ * 11. `SameOwner` and the proposed terms against the on-chain SellerPolicy and the line.
+ */
+import {
+  type AgentView,
+  agentTokenAddress,
+  bytesEqual,
+  type ContractAddress,
+  ed25519KeyId,
+  encodeTabAgreementV1,
+  type ExternalKeyId,
+  externalKeyIdEqual,
+  fromHex,
+  type HandshakeAccept,
+  type HandshakeHello,
+  handshakeHash,
+  helloHash,
+  jcsString,
+  type Registration,
+  type SellerView,
+  SESSION_KEY_NAMESPACE,
+  type TabAgreementV1,
+  TESTNET_CIS8004,
+  toHex,
+  verifyHello,
+} from '@opentab/codec';
+import { isUrlDeclared } from './card.js';
+import {
+  checkHelloTimes,
+  checkTerms,
+  isSameOwner,
+  keyBoundTo,
+  type LineNoGoReason,
+  lineSpendDecision,
+  linkedStandingKey,
+  type LocalPolicy,
+  type ProposedTerms,
+  sessionPublicKey,
+} from './checks.js';
+import { memoize } from './cache.js';
+import { HandshakeError, type ResponderErrorCode } from './errors.js';
+import type { BadgeVerifier, CardSource, CredentialSource, HandshakeChain, ReplayStore, VerifiedCard } from './ports.js';
+import { RateLimiter, type RateLimitOptions } from './rateLimit.js';
+import { MemoryReplayStore } from './replay.js';
+import type { HandshakeSellerSigner } from './signer.js';
+import {
+  describeIssues,
+  helloEnvelopeSchema,
+  isCanonicalHttpUrl,
+  parseAgentBadge,
+  parseCanonicalJson,
+} from './wire.js';
+
+export interface ResponderConfig {
+  readonly chain: HandshakeChain;
+  readonly signer: HandshakeSellerSigner;
+  /** Genesis hash (32 bytes) and bureau instance the agreements name. */
+  readonly genesis: Uint8Array;
+  readonly bureau: ContractAddress;
+  /** This seller agent's CIS-8004 token id. */
+  readonly sellerToken: bigint;
+  /** The exact handshake URLs this seller answers at, in WHATWG canonical form. */
+  readonly publicUrls: readonly string[];
+  /** `H(seller terms document)`, the agreement's `terms_hash`. */
+  readonly termsHash: Uint8Array;
+  /** Grace period for a cycle length, clamped to `0..cycleMs`. Default: a tenth of the cycle. */
+  readonly graceMs?: (cycleMs: bigint) => bigint;
+  /** How long the buyer has to land `openTab`. Default 10 minutes. */
+  readonly agreementTtlMs?: number;
+  /** Clock skew tolerated on `iat` and `exp`. Default 10 s, at most 300 s. */
+  readonly maxClockSkewSec?: number;
+  /** The bureau's `Config.max_lanes`. Default 16. */
+  readonly maxLanes?: number;
+  /** Limits stricter than the on-chain SellerPolicy. */
+  readonly localPolicy?: LocalPolicy;
+  /** Nonce store. Default: an in-memory store of 100 000 entries. */
+  readonly replay?: ReplayStore;
+  /** P1: accepted handshakes per buyer badge. */
+  readonly perBadgeLimit?: RateLimitOptions;
+  /** How long this seller's own registry records are cached. Default 30 s. */
+  readonly selfCacheTtlMs?: number;
+  /** P1: recompute the buyer's badge locally; an invalid badge is refused unless the policy admits it. */
+  readonly badges?: BadgeVerifier;
+  /** P1: require every credential of the line owner to stay valid through the line's `valid_until`. */
+  readonly credentials?: CredentialSource;
+  /** P1: require `aud.url` to be declared in this seller's own registered card. */
+  readonly cards?: CardSource;
+  /** Link added to `owner_defaulted` answers. */
+  readonly explainUrl?: (lineId: bigint) => string;
+  /** CIS-8004 registry the badges belong to. Default testnet `<12802,0>`. */
+  readonly registry?: ContractAddress;
+  readonly now?: () => number;
+  readonly randomBytes?: (length: number) => Uint8Array;
+}
+
+/** A hello this seller accepted, and the response body to send. */
+export interface AcceptedHandshake {
+  readonly hello: HandshakeHello;
+  readonly accept: HandshakeAccept;
+  readonly acceptSig: Uint8Array;
+  readonly agreement: TabAgreementV1;
+  readonly handshakeHash: Uint8Array;
+  /** The JCS-serialized `{ accept, sig }` envelope. */
+  readonly body: string;
+}
+
+export type ResponderOutcome =
+  | { readonly ok: true; readonly accepted: AcceptedHandshake }
+  | { readonly ok: false; readonly error: HandshakeError };
+
+interface ParsedHello {
+  readonly hello: HandshakeHello;
+  readonly sig: Uint8Array;
+  readonly buyerToken: bigint;
+  readonly lineId: bigint;
+  readonly presentedKey: ExternalKeyId;
+  readonly terms: ProposedTerms;
+}
+
+interface SelfRecords {
+  readonly keyId: ExternalKeyId;
+  readonly publicKey: Uint8Array;
+  readonly seller: SellerView | null;
+  readonly agent: AgentView | null;
+  readonly keyRegistration: Registration | null;
+}
+
+const NO_GO: Readonly<Record<LineNoGoReason, readonly [ResponderErrorCode, string]>> = {
+  LineNotActive: ['line_not_active', 'the line is closed'],
+  LineExpired: ['line_expired', 'the line has expired'],
+  OwnerDefaulted: ['owner_defaulted', 'the line owner has an unpaid tab reported on chain'],
+  RegistryChanged: ['registry_changed', 'a registry no longer runs its pinned module'],
+  AgentRevoked: ['agent_revoked', 'the buyer agent is revoked or missing'],
+  OwnerChanged: ['owner_changed', 'the buyer agent changed owner since the line opened'],
+  KeyRevokedOrDisplaced: ['key_revoked_or_displaced', 'the session key is revoked or bound to another account in CIS-8'],
+  SellerNotActive: ['seller_not_active', 'this seller agent is not active'],
+};
+
+const TIME_MESSAGES = {
+  invalid_window: 'exp must be after iat and at most 60 s later',
+  iat_in_future: 'iat is in the future',
+  expired: 'the hello has expired',
+} as const;
+
+/** Maps a rejected read to a fail-closed handshake error. */
+function guard<T>(p: Promise<T>, code: ResponderErrorCode, what: string): Promise<T> {
+  return p.catch((e: unknown) => {
+    throw e instanceof HandshakeError ? e : new HandshakeError(code, `${what} failed`, { cause: e });
+  });
+}
+
+/** Parses and strictly validates a request body into a hello. Throws {@link HandshakeError}. */
+function parseHelloBody(body: Uint8Array, registry: ContractAddress): ParsedHello {
+  const json = parseCanonicalJson(body);
+  if (!json.ok) throw new HandshakeError(json.reason, json.message);
+  const parsed = helloEnvelopeSchema.safeParse(json.value);
+  if (!parsed.success) throw new HandshakeError('invalid_hello', describeIssues(parsed.error));
+  const hello: HandshakeHello = parsed.data.hello;
+  const buyerToken = parseAgentBadge(hello.iss.badge, registry);
+  if (buyerToken === null) throw new HandshakeError('invalid_hello', 'iss.badge: not an agent badge of the registry');
+  return {
+    hello,
+    sig: fromHex(parsed.data.sig, 64),
+    buyerToken,
+    lineId: BigInt(hello.iss.lineId),
+    presentedKey: ed25519KeyId(fromHex(hello.iss.sessionKey, 32), SESSION_KEY_NAMESPACE),
+    terms: { limit: BigInt(hello.terms.limit), cycleMs: BigInt(hello.terms.cycleMs), maxLanes: hello.terms.maxLanes },
+  };
+}
+
+function randomU64(randomBytes: (n: number) => Uint8Array): bigint {
+  const b = randomBytes(8);
+  return new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0, true);
+}
+
+function check64(sig: Uint8Array, what: string): Uint8Array {
+  if (!(sig instanceof Uint8Array) || sig.length !== 64) throw new HandshakeError('internal_error', `${what} is not 64 bytes`);
+  return sig;
+}
+
+export class HandshakeResponder {
+  readonly #c: ResponderConfig;
+  readonly #registry: ContractAddress;
+  readonly #sellerBadge: string;
+  readonly #publicUrls: ReadonlySet<string>;
+  readonly #skewSec: number;
+  readonly #agreementTtlMs: bigint;
+  readonly #now: () => number;
+  readonly #randomBytes: (n: number) => Uint8Array;
+  readonly #replay: ReplayStore;
+  readonly #perBadge: RateLimiter | undefined;
+  readonly #self: () => Promise<SelfRecords>;
+  readonly #ownCard: (() => Promise<VerifiedCard | null>) | undefined;
+
+  constructor(config: ResponderConfig) {
+    if (config.genesis.length !== 32) throw new RangeError('genesis must be 32 bytes');
+    if (config.termsHash.length !== 32) throw new RangeError('termsHash must be 32 bytes');
+    if (config.publicUrls.length === 0 || !config.publicUrls.every(isCanonicalHttpUrl)) {
+      throw new RangeError('publicUrls must be non-empty canonical http(s) URLs');
+    }
+    const skew = config.maxClockSkewSec ?? 10;
+    if (!Number.isInteger(skew) || skew < 0 || skew > 300) throw new RangeError('maxClockSkewSec must be 0..300');
+    const ttl = config.agreementTtlMs ?? 600_000;
+    if (!Number.isSafeInteger(ttl) || ttl < 1) throw new RangeError('agreementTtlMs must be a positive integer');
+
+    this.#c = config;
+    this.#registry = config.registry ?? TESTNET_CIS8004;
+    this.#sellerBadge = agentTokenAddress(this.#registry, config.sellerToken);
+    this.#publicUrls = new Set(config.publicUrls);
+    this.#skewSec = skew;
+    this.#agreementTtlMs = BigInt(ttl);
+    this.#now = config.now ?? Date.now;
+    this.#randomBytes = config.randomBytes ?? ((n) => crypto.getRandomValues(new Uint8Array(n)));
+    this.#replay = config.replay ?? new MemoryReplayStore({ now: this.#now });
+    this.#perBadge = config.perBadgeLimit === undefined ? undefined : new RateLimiter(config.perBadgeLimit, this.#now);
+    const selfTtl = config.selfCacheTtlMs ?? 30_000;
+    this.#self = memoize(() => this.#readSelf(), selfTtl, this.#now);
+    const cards = config.cards;
+    this.#ownCard =
+      cards === undefined
+        ? undefined
+        : memoize(() => guard(cards.verifiedCard(config.sellerToken), 'card_unavailable', 'own card fetch'), selfTtl, this.#now);
+  }
+
+  /** This seller's badge, the `aud.badge` a hello must carry. */
+  get sellerBadge(): string {
+    return this.#sellerBadge;
+  }
+
+  /** Handles one request body. Never throws: every failure is a {@link HandshakeError} outcome. */
+  async handleBody(body: Uint8Array): Promise<ResponderOutcome> {
+    try {
+      return { ok: true, accepted: await this.#respond(parseHelloBody(body, this.#registry)) };
+    } catch (e) {
+      const error = e instanceof HandshakeError ? e : new HandshakeError('internal_error', 'internal error', { cause: e });
+      return { ok: false, error };
+    }
+  }
+
+  async #readSelf(): Promise<SelfRecords> {
+    const { chain, signer, sellerToken } = this.#c;
+    const keyId = guard(signer.keyId(), 'internal_error', 'signer keyId');
+    const [id, publicKey, seller, agent, keyRegistration] = await Promise.all([
+      keyId,
+      guard(signer.publicKey(), 'internal_error', 'signer publicKey'),
+      guard(chain.sellerOf(sellerToken), 'chain_unavailable', 'sellerOf'),
+      guard(chain.agentOf(sellerToken), 'chain_unavailable', 'agentOf(seller)'),
+      keyId.then((k) => guard(chain.ownerOfKey(k), 'chain_unavailable', 'ownerOfKey(seller key)')),
+    ]);
+    return { keyId: id, publicKey, seller, agent, keyRegistration };
+  }
+
+  async #respond(p: ParsedHello): Promise<AcceptedHandshake> {
+    const { hello } = p;
+    const { chain } = this.#c;
+    const nowMs = this.#now();
+
+    const timeProblem = checkHelloTimes(hello.iat, hello.exp, Math.floor(nowMs / 1000), this.#skewSec);
+    if (timeProblem !== null) throw new HandshakeError(timeProblem, TIME_MESSAGES[timeProblem]);
+    if (hello.aud.badge !== this.#sellerBadge) throw new HandshakeError('wrong_audience_badge', 'aud.badge is not this seller');
+    if (!this.#publicUrls.has(hello.aud.url)) {
+      throw new HandshakeError('wrong_audience_url', 'aud.url is not a URL this seller answers at');
+    }
+    // Strict RFC 8032 verification: it refuses small-order keys, under which ZIP-215 accepts a
+    // forged signature for any message. Honest signatures pass both rule sets.
+    if (!verifyHello(hello, p.sig, p.presentedKey.publicKey, { strict: true })) {
+      throw new HandshakeError('bad_signature', 'the hello signature does not verify under iss.sessionKey');
+    }
+    const replay = await guard(
+      Promise.resolve().then(() =>
+        this.#replay.checkAndSet(`${hello.iss.sessionKey}:${hello.nonce}`, (hello.exp + this.#skewSec + 1) * 1000),
+      ),
+      'replay_store_unavailable',
+      'replay store',
+    );
+    if (replay === 'replay') throw new HandshakeError('replayed_nonce', 'this nonce was already used by this session key');
+    if (replay === 'full') throw new HandshakeError('replay_cache_full', 'too many handshakes in flight');
+
+    const lineP = guard(chain.lineOf(p.lineId), 'chain_unavailable', 'lineOf');
+    const standingsP = lineP.then(async (line) => {
+      if (line === null) return null;
+      const linked = linkedStandingKey(line);
+      const [own, link] = await Promise.all([
+        guard(chain.standingOf(line.standingKey), 'chain_unavailable', 'standingOf'),
+        linked === null ? null : guard(chain.standingOf(linked), 'chain_unavailable', 'standingOf(linked)'),
+      ]);
+      return { own, linked: link };
+    });
+    const credentials = this.#c.credentials;
+    const [line, standings, buyerKey, buyerAgent, registryOk, self, badge, credentialExpiries, ownCard] = await Promise.all([
+      lineP,
+      standingsP,
+      guard(chain.ownerOfKey(p.presentedKey), 'chain_unavailable', 'ownerOfKey'),
+      guard(chain.agentOf(p.buyerToken), 'chain_unavailable', 'agentOf(buyer)'),
+      guard(chain.registryModulesOk(), 'chain_unavailable', 'registry module check'),
+      this.#self(),
+      this.#c.badges === undefined ? undefined : guard(this.#c.badges.verifyBadge(p.buyerToken), 'chain_unavailable', 'badge check'),
+      credentials === undefined
+        ? undefined
+        : lineP.then((l) => (l === null ? undefined : guard(credentials.credentialExpiries(l.owner), 'chain_unavailable', 'account info'))),
+      this.#ownCard === undefined ? undefined : this.#ownCard(),
+    ]);
+
+    if (!registryOk) throw new HandshakeError(...NO_GO.RegistryChanged);
+    const { seller, sellerAgent } = this.#checkSelf(self);
+
+    if (line === null || standings === null) throw new HandshakeError('line_not_found', `line ${p.lineId} does not exist`);
+    if (!externalKeyIdEqual(line.sessionKey, p.presentedKey)) {
+      throw new HandshakeError('key_mismatch', 'iss.sessionKey is not the session key the line pins');
+    }
+    if (line.buyerToken !== p.buyerToken) throw new HandshakeError('badge_line_mismatch', 'iss.badge is not the line\'s buyer agent');
+    const decision = lineSpendDecision({
+      line,
+      nowMs: BigInt(nowMs),
+      lineStanding: standings.own,
+      linkedStanding: standings.linked,
+      registryOk,
+      buyerAgent,
+      buyerKey,
+      sellerAgent,
+    });
+    if (!decision.go) {
+      const [code, message] = NO_GO[decision.reason];
+      const explain = code === 'owner_defaulted' ? this.#c.explainUrl?.(p.lineId) : undefined;
+      throw new HandshakeError(code, message, explain === undefined ? {} : { explain });
+    }
+
+    if (this.#perBadge !== undefined) {
+      const rate = this.#perBadge.take(hello.iss.badge);
+      if (!rate.ok) {
+        throw new HandshakeError('rate_limited', 'too many handshakes for this badge', { retryAfterSec: rate.retryAfterSec });
+      }
+    }
+    if (badge !== undefined && !badge.valid && !seller.policy.admitBadgeInvalid) {
+      throw new HandshakeError('badge_invalid', `the buyer badge does not verify: ${badge.issues.slice(0, 3).join('; ')}`);
+    }
+    if (credentialExpiries !== undefined && (credentialExpiries.length === 0 || credentialExpiries.some((e) => e <= line.validUntil))) {
+      throw new HandshakeError('owner_credential_expired', 'a credential of the line owner expires before the line does');
+    }
+    if (ownCard === null) {
+      throw new HandshakeError('card_unavailable', 'this seller\'s card is missing or does not match its on-chain hash');
+    }
+    if (ownCard !== undefined && !isUrlDeclared(hello.aud.url, ownCard.json)) {
+      throw new HandshakeError('url_not_in_card', 'aud.url is not declared in this seller\'s registered card');
+    }
+
+    if (isSameOwner(line, seller, sellerAgent.ownerAccount)) {
+      throw new HandshakeError('same_owner', 'a tab may not pay the buyer\'s own accounts');
+    }
+    const problem = checkTerms({
+      terms: p.terms,
+      line,
+      lineStanding: standings.own,
+      seller,
+      nowMs: BigInt(nowMs),
+      ...(this.#c.maxLanes === undefined ? {} : { maxLanes: this.#c.maxLanes }),
+      ...(this.#c.localPolicy === undefined ? {} : { local: this.#c.localPolicy }),
+    });
+    if (problem !== null) throw new HandshakeError(problem.code, problem.message);
+
+    return this.#accept(p, seller);
+  }
+
+  /** Step 7: this seller's own records. */
+  #checkSelf(self: SelfRecords): { seller: SellerView; sellerAgent: AgentView } {
+    const { seller, agent } = self;
+    if (seller === null) throw new HandshakeError('seller_not_registered', 'this seller is not registered in the bureau');
+    if (
+      sessionPublicKey(self.keyId) === null ||
+      !bytesEqual(self.publicKey, self.keyId.publicKey) ||
+      !externalKeyIdEqual(seller.sessionKey, self.keyId)
+    ) {
+      throw new HandshakeError('seller_key_mismatch', 'the signer key is not the session key this seller registered');
+    }
+    if (agent === null || agent.status !== 'Active') throw new HandshakeError(...NO_GO.SellerNotActive);
+    if (!bytesEqual(agent.ownerAccount, seller.owner)) {
+      throw new HandshakeError('seller_owner_changed', 'this seller agent changed owner; register it again');
+    }
+    if (agent.agentWallet === null || !bytesEqual(agent.agentWallet, seller.wallet)) {
+      throw new HandshakeError('seller_wallet_changed', 'this seller agent\'s wallet differs from its registered snapshot');
+    }
+    if (!keyBoundTo(self.keyRegistration, seller.owner, seller.sessionKey)) {
+      throw new HandshakeError('seller_key_not_bound', 'this seller\'s session key is no longer bound in CIS-8');
+    }
+    return { seller, sellerAgent: agent };
+  }
+
+  /** Build the agreement, sign it, then sign the accept. */
+  async #accept(p: ParsedHello, seller: SellerView): Promise<AcceptedHandshake> {
+    const { signer } = this.#c;
+    const nowMs = this.#now();
+    const partial = { helloHash: toHex(helloHash(p.hello)), iat: Math.floor(nowMs / 1000) };
+    const transcript = handshakeHash(p.hello, partial);
+    const grace = (this.#c.graceMs ?? ((c: bigint) => c / 10n))(p.terms.cycleMs);
+    const agreement: TabAgreementV1 = {
+      genesis: this.#c.genesis,
+      bureau: this.#c.bureau,
+      lineId: p.lineId,
+      sellerToken: this.#c.sellerToken,
+      sellerWallet: seller.wallet,
+      limit: p.terms.limit,
+      cycleMs: p.terms.cycleMs,
+      graceMs: grace < 0n ? 0n : grace > p.terms.cycleMs ? p.terms.cycleMs : grace,
+      maxLanes: p.terms.maxLanes,
+      priceScheduleHash: seller.policy.priceScheduleHash,
+      termsHash: this.#c.termsHash,
+      handshakeHash: transcript,
+      nonce: randomU64(this.#randomBytes),
+      expiry: BigInt(nowMs) + this.#agreementTtlMs,
+    };
+    const sellerSig = check64(await guard(signer.signAgreement(agreement), 'internal_error', 'signAgreement'), 'sellerSig');
+    const accept: HandshakeAccept = { ...partial, agreement: toHex(encodeTabAgreementV1(agreement)), sellerSig: toHex(sellerSig) };
+    const acceptSig = check64(await guard(signer.signAccept(accept), 'internal_error', 'signAccept'), 'accept signature');
+    return {
+      hello: p.hello,
+      accept,
+      acceptSig,
+      agreement,
+      handshakeHash: transcript,
+      body: jcsString({ accept, sig: toHex(acceptSig) }),
+    };
+  }
+}

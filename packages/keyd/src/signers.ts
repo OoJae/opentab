@@ -1,0 +1,96 @@
+/**
+ * Signer objects bound to one key name on a keyd backend: the in-process core (LocalKeyring) or
+ * the daemon over its socket (KeydClient). Both implement {@link KeydBackend}.
+ */
+import {
+  type CloseAckV1,
+  type CloseVoucherV1,
+  type ConsentAttestationV1,
+  type ExternalKeyId,
+  fromHex,
+  type HandshakeAccept,
+  type HandshakeHello,
+  type ReceiptV1,
+  type ReportV1,
+  type TabAgreementV1,
+  type VoucherV1,
+} from '@opentab/codec';
+import type { KeydStatus } from './core.js';
+import type { KeyInfo } from './keys/key.js';
+import type { LaneSyncResult } from './policy/engine.js';
+import type { AttestorSigner, BuyerSigner, SellerSigner, VoucherPolicy } from './signer.js';
+
+/** keyd's typed API addressed by key name. */
+export interface KeydBackend {
+  identity(name: string): Promise<KeyInfo>;
+  status(): Promise<KeydStatus>;
+  signHello(name: string, hello: HandshakeHello): Promise<Uint8Array>;
+  signAccept(name: string, accept: HandshakeAccept): Promise<Uint8Array>;
+  signAgreement(name: string, agreement: TabAgreementV1): Promise<Uint8Array>;
+  signVoucher(name: string, voucher: VoucherV1, policy: VoucherPolicy): Promise<Uint8Array>;
+  signClose(name: string, close: CloseVoucherV1): Promise<Uint8Array>;
+  signReceipt(name: string, receipt: ReceiptV1): Promise<Uint8Array>;
+  signCloseAck(name: string, ack: CloseAckV1): Promise<Uint8Array>;
+  signReport(name: string, report: ReportV1): Promise<Uint8Array>;
+  signAttestation(name: string, attestation: ConsentAttestationV1): Promise<Uint8Array>;
+  resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
+}
+
+export interface LaneResyncer {
+  /**
+   * Resyncs a lane from the seller-signed ReceiptV1 of a corrective 402. keyd checks the signature
+   * against the tab's pinned seller key and sets the lane high-water mark from the receipt.
+   */
+  resyncLane(receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
+}
+
+/** A buyer signer that can also resync lanes. */
+export type KeydBuyerSigner = BuyerSigner & LaneResyncer;
+
+export function keyIdFromInfo(info: KeyInfo): ExternalKeyId {
+  return { namespace: info.keyId.namespace, keyType: info.keyId.keyType, publicKey: fromHex(info.keyId.publicKey, 32) };
+}
+
+function identityOf(backend: KeydBackend, name: string) {
+  let cached: Promise<KeyInfo> | undefined;
+  const info = (): Promise<KeyInfo> => {
+    cached ??= backend.identity(name).catch((err: unknown) => {
+      cached = undefined;
+      throw err;
+    });
+    return cached;
+  };
+  return {
+    keyId: async (): Promise<ExternalKeyId> => keyIdFromInfo(await info()),
+    publicKey: async (): Promise<Uint8Array> => fromHex((await info()).publicKey, 32),
+  };
+}
+
+export function bindBuyer(backend: KeydBackend, name: string): KeydBuyerSigner {
+  return {
+    ...identityOf(backend, name),
+    signHello: (hello) => backend.signHello(name, hello),
+    signAgreement: (agreement) => backend.signAgreement(name, agreement),
+    signVoucher: (voucher, policy) => backend.signVoucher(name, voucher, policy),
+    signClose: (close) => backend.signClose(name, close),
+    resyncLane: (receipt, signature) => backend.resyncLane(name, receipt, signature),
+  };
+}
+
+export function bindSeller(backend: KeydBackend, name: string): SellerSigner {
+  return {
+    ...identityOf(backend, name),
+    signAccept: (accept) => backend.signAccept(name, accept),
+    signAgreement: (agreement) => backend.signAgreement(name, agreement),
+    signReceipt: (receipt) => backend.signReceipt(name, receipt),
+    signCloseAck: (ack) => backend.signCloseAck(name, ack),
+    signReport: (report) => backend.signReport(name, report),
+  };
+}
+
+export function bindAttestor(backend: KeydBackend, name: string): AttestorSigner {
+  return {
+    ...identityOf(backend, name),
+    signAttestation: (attestation) => backend.signAttestation(name, attestation),
+  };
+}

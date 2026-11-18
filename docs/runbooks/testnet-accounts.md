@@ -3,68 +3,62 @@
 OpenTab needs separate owners (so the contract can tell buyers from sellers) and separate
 operational accounts (sponsor, verifier anchors, deployer). Everything is on **testnet**.
 
-## Golden rule: faucet first
+## Scripted bootstrap (what we use)
 
-The testnet faucet gives **20,000 CCD once per account, and only if the account has never received a
-transfer.** For every account below, press **Request CCD** in Browser Wallet *before* anything sends
-CCD to it. Do not move CCD between accounts until every account has its faucet drop.
+`scripts/testnet/accounts.ts` creates our own identities and accounts with `@concordium/web-sdk`,
+the same way a wallet does, without clicking through a browser wallet:
 
-## 1. Browser Wallet
+```bash
+pnpm exec tsx scripts/testnet/accounts.ts seed                         # once: the project wallet
+pnpm exec tsx scripts/testnet/accounts.ts identity <idx> <profile>     # seller | buyer | lapse | ops
+pnpm exec tsx scripts/testnet/accounts.ts account <idx> <cred> <name>  # deploy, write key file, faucet
+pnpm exec tsx scripts/testnet/accounts.ts status                       # addresses and balances
+```
 
-1. Install the Concordium Browser Wallet (Chrome) and create a wallet. **Keep the seed phrase
-   yourself; never paste it anywhere, and nobody on the team will ever ask for it.**
-2. Switch the network to **Testnet**.
+- **Identities** come from IdP 0, "Concordium testnet IP", which issues test identities from typed
+  attributes. The script posts the test profile to the provider's form. The profiles are adult, EEA
+  residents with documents valid until 2034, and identity expiry 2030-12, so the eligibility proof
+  and `ctx.policies()` checks pass. These are V1 (seed-based) identities, so there is no "initial
+  account": every account is an ordinary credential.
+- **Accounts** are deployed with a credential deployment transaction and then receive their one
+  faucet drop (20,000 CCD) before anything else. The faucet pays only once per account, and only
+  to an account that has never received a transfer.
+- **Secrets** live only in `~/opentab-keys/` (directory 0700, files 0600) and are never printed:
+  - `project-wallet.json`: the 24-word recovery phrase of the project wallet;
+  - `identities/<idx>.json`: the issued identity objects;
+  - `<NAME>.export`: each account's signing key in the Browser Wallet export format, which
+    `@concordium/web-sdk`'s `parseWallet` / `buildAccountSigner` and our tooling read directly. No
+    manual key export is needed.
+  - `accounts.json`: the address book (name, address, identity index, credential number, transaction hashes).
 
-## 2. Identities (IdP 0 "Concordium testnet IP")
+Never copy anything from `~/opentab-keys/` into the repository, a chat, or an issue.
 
-Testnet IdP 0 issues test identities without documents; you type the attributes. Use plausible,
-adult, EEA values (date of birth 18+ years ago, document expiry well in the future, an EEA country of
-residence), because the eligibility proof checks them.
+## Layout
 
-| Identity | Represents | Notes |
+| Identity (index, profile) | Credential: account | Role |
 |---|---|---|
-| **Seller** | the person who owns Meter and Notary | |
-| **Buyer** | the person who owns Scout | |
-| **Lapse** | the staged defaulter (labelled STAGED in the demo) | needs **two** owner accounts (O3 and O3′) under the same identity |
-| **Ops** | the team's operator | owns infrastructure accounts and the Bureau agent |
+| 0 seller | 0 `O1`, 1 `W_meter`, 2 `W_notary` | owner of Meter and Notary; their agentWallets |
+| 1 buyer | 0 `O2`, 1 `W_scout` | owner of Scout; Scout's agentWallet |
+| 2 lapse | 0 `O3`, 1 `O3p`, 2 `W_lapse1`, 3 `W_lapse2` | the staged defaulter (labelled STAGED); `O3p` is the same person's fresh account |
+| 3 ops | 0 `O4`, 1 `SPONSOR`, 2 `SPONSOR2`, 3 `ANCHOR`, 4 `DEPLOYER`, 5 `CI_OWNER`, 6 `CI_WALLET` | Bureau owner; sponsor and spare; verifier anchor account; contract deployer and admin; nightly E2E owner and wallet |
 
-Optional: try a **Global FinReg (IdP 4)** company identity for the business tier (T2). If it isn't
-available to hackathon teams, skip it.
+Addresses are recorded in `docs/provenance.md` so external usage can be counted separately.
 
-## 3. Accounts
+## Seeing the accounts in Concordium Wallet
 
-Create these accounts (Browser Wallet → Add account under the identity), then press **Request CCD** on
-each one. Use names exactly as below so tooling and docs match.
+The owner steps that need a person (the eligibility proof and signing `openLine` or
+`registerSeller`) run in **Concordium Wallet** for Chrome or Edge (Chrome Web Store id
+`mnnkpffndmickbiakofclnpoiajlegmg`). To get the project identities and accounts into it:
 
-| Account | Identity | Role | Key exported for tooling? |
-|---|---|---|---|
-| `O1` | Seller | owner of Meter and Notary | no (signs in Browser Wallet) |
-| `W_meter` | Seller | Meter's agentWallet (gets paid) | **yes** |
-| `W_notary` | Seller | Notary's agentWallet (gets paid) | **yes** |
-| `O2` | Buyer | owner of Scout | no |
-| `W_scout` | Buyer | Scout's agentWallet (pays tabs) | **yes** |
-| `O3` | Lapse | owner of Lapse-1 | no |
-| `O3p` | Lapse | the same person's fresh account (refused after the default) | no |
-| `W_lapse1` | Lapse | Lapse-1's agentWallet | **yes** |
-| `W_lapse2` | Lapse | Lapse-2's agentWallet | **yes** |
-| `O4` | Ops | owner of the Bureau agent | no |
-| `SPONSOR` | Ops | sponsors transactions (facilitator, Browser Wallet flows, relay) | **yes** |
-| `SPONSOR2` | Ops | spare sponsor | **yes** |
-| `ANCHOR` | Ops | the verifier's anchor account (CCDVRA/CCDVAA) | **yes** |
-| `DEPLOYER` | Ops | deploys and administers `tab_bureau` on testnet | **yes** |
-| `CI_OWNER` | Ops | owner used by the nightly E2E run | **yes** |
-| `CI_WALLET` | Ops | wallet used by the nightly E2E run | **yes** |
+1. Switch the wallet to **Testnet**.
+2. Choose restore from a recovery phrase and enter the 24 words from
+   `~/opentab-keys/project-wallet.json`. Open that file yourself; never paste the phrase anywhere
+   except the wallet.
+3. The wallet recovers the four identities from IdP 0 and finds their accounts.
 
-Use the second or later account under each identity for owners, not the identity's initial account.
+Restoring replaces the wallet's current recovery phrase, so back up anything already in it first.
 
-## 4. Exporting keys (only the accounts marked "yes")
+## Optional: business identity (T2)
 
-Browser Wallet → account → settings → **Export private key**. Save each file into
-`~/opentab-keys/` (outside the repo), then run `chmod 700 ~/opentab-keys && chmod 600 ~/opentab-keys/*`.
-The tooling imports them into `ccd-signer` and never commits or prints them. **Never export the
-wallet seed phrase**, and never put key files inside the repository.
-
-## 5. Record the addresses
-
-Add every account address (not keys) to `docs/provenance.md`, so external usage can be counted
-separately from ours.
+"Global FinReg Testnet" (IdP 4) issues company identities on testnet. If it is available to
+hackathon teams, create a company identity in Concordium Wallet for the business tier.

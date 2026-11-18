@@ -1,0 +1,248 @@
+/**
+ * tab-gate: puts any HTTP API on OpenTab tabs. One Hono app over ports:
+ *
+ * - `POST /.well-known/ccd-tab/handshake`: the seller side of the handshake (@opentab/handshake);
+ * - `GET /.well-known/ccd-tab/terms`: the terms document whose hash every agreement carries;
+ * - `POST /tab/:id/close`, `GET /tab/:id`: CloseAckV1 or a corrective snapshot, and the tab's
+ *   receipted / settled / due amounts (the "settlement due" signal);
+ * - every other route: priced by the price table, paid by a voucher (@opentab/seller middleware:
+ *   voucher checks, check_spend, PastDue, ReceiptV1) or by x402 `exact` through the facilitator,
+ *   then proxied to the upstream API;
+ * - `GET /healthz`, `GET /metrics`.
+ *
+ * The reporter submits reportDefault through the facilitator relay once a cycle's report window
+ * opens; a chain event source (finalized-block watcher) invalidates the check_spend cache.
+ */
+import { caip2FromGenesis, type ContractAddress } from '@opentab/codec';
+import {
+  createHandshakeHandler,
+  HANDSHAKE_PATH,
+  type HandshakeChain,
+  handshakeHonoHandler,
+  HandshakeResponder,
+  type HandshakeObservation,
+  type LocalPolicy,
+  type ReplayStore,
+} from '@opentab/handshake';
+import {
+  type BureauPort,
+  type ChainEventSource,
+  type Clock,
+  DefaultReporter,
+  PAYMENT_SIGNATURE_HEADER,
+  type ReportOutcome,
+  type RelayPort,
+  SellerEngine,
+  sellerConfig,
+  type SellerSigner,
+  type SellerStore,
+  SpendGate,
+  systemClock,
+  tabCloseHandler,
+  tabPayment,
+  type TabPaymentEnv,
+  tabStatusHandler,
+} from '@opentab/seller';
+import { type Context, Hono } from 'hono';
+import type { PaymentRequirements } from '@x402/core/types';
+import { exactPayload, exactPayment, type ExactOffer, exactRequirement } from './exact.js';
+import { Metrics } from './metrics.js';
+import { maxPrice, type PriceRule, priceOf } from './prices.js';
+import { forward } from './proxy.js';
+import { TERMS_PATH, termsDocument } from './terms.js';
+
+export type TabGateMode = 'full' | 'passthrough';
+
+export interface TabGateConfig {
+  readonly genesis: Uint8Array;
+  readonly bureau: ContractAddress;
+  readonly sellerToken: bigint;
+  /** Public origin buyers dial, e.g. `https://api.example`; the handshake URL is under it. */
+  readonly publicUrl: string;
+  /** The seller's registry agentWallet (Base58Check): the 402's `payTo`. */
+  readonly payTo: string;
+  readonly upstream: URL;
+  readonly prices: readonly PriceRule[];
+  /** `full`: every priced route needs a payment here. `passthrough`: unpaid calls go to the upstream's own x402. */
+  readonly mode: TabGateMode;
+  /** Passthrough only: the secret tab-paid calls carry to the upstream. */
+  readonly passthroughSecret?: string;
+  /** Upstream timeout. Default 30 s. */
+  readonly upstreamTimeoutMs?: number;
+  /** Largest request body read and forwarded, paid or not. Default 1 MiB. */
+  readonly maxRequestBytes?: number;
+  readonly maxClockSkewMs?: number;
+  readonly termsConditions?: string;
+}
+
+export interface TabGateDeps {
+  readonly config: TabGateConfig;
+  readonly signer: SellerSigner;
+  /** tab_bureau views for the engine and the reporter. */
+  readonly bureau: BureauPort;
+  readonly store: SellerStore;
+  /** The facilitator relay that submits reportDefault. */
+  readonly relay: RelayPort;
+  /** Chain reads of the handshake responder. */
+  readonly handshakeChain: HandshakeChain;
+  /** Finalized-block events that invalidate the check_spend cache. */
+  readonly events?: ChainEventSource;
+  /** Offer and accept x402 `exact` (full mode). */
+  readonly exact?: ExactOffer;
+  /** Stricter limits than the on-chain SellerPolicy for new tabs. */
+  readonly localPolicy?: LocalPolicy;
+  readonly replay?: ReplayStore;
+  /** Upstream fetch. Default the global fetch. */
+  readonly fetch?: typeof fetch;
+  readonly clock?: Clock;
+  /** Clock of the check_spend cache TTL, ms. Default Date.now. */
+  readonly cacheNow?: () => number;
+  readonly onReport?: (outcome: ReportOutcome) => void;
+}
+
+export interface TabGate {
+  readonly app: Hono<TabPaymentEnv>;
+  readonly engine: SellerEngine;
+  readonly gate: SpendGate;
+  readonly reporter: DefaultReporter;
+  readonly metrics: Metrics;
+  /** The terms document hash every agreement of this gate carries. */
+  readonly termsHash: Uint8Array;
+  /** Subscribes the check_spend cache to the chain event source (idempotent). */
+  watch(): void;
+  /** Watches chain events and starts the default reporter. */
+  start(reportIntervalMs: number, onError?: (e: unknown) => void): void;
+  /** Stops the reporter and the event subscription. */
+  stop(): void;
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+export function createTabGate(deps: TabGateDeps): TabGate {
+  const cfg = deps.config;
+  if (cfg.mode === 'passthrough' && (cfg.passthroughSecret === undefined || cfg.passthroughSecret.length < 32)) {
+    throw new Error('passthrough mode needs a passthroughSecret of at least 32 characters');
+  }
+  const publicUrl = new URL(cfg.publicUrl).origin;
+  const clock = deps.clock ?? systemClock;
+  const network = caip2FromGenesis(cfg.genesis);
+  const metrics = new Metrics();
+  const seller = sellerConfig({
+    genesis: cfg.genesis,
+    bureau: cfg.bureau,
+    sellerToken: cfg.sellerToken,
+    ...(cfg.maxClockSkewMs === undefined ? {} : { maxClockSkewMs: cfg.maxClockSkewMs }),
+  });
+  const gate = new SpendGate(deps.bureau, deps.cacheNow === undefined ? {} : { now: deps.cacheNow });
+  const engine = new SellerEngine({ config: seller, gate, store: deps.store, signer: deps.signer, clock });
+  const reporter = new DefaultReporter({
+    config: seller,
+    bureau: deps.bureau,
+    store: deps.store,
+    signer: deps.signer,
+    relay: deps.relay,
+    clock,
+    onOutcome: (o) => {
+      metrics.inc('tabgate_reports_total', { outcome: o.kind });
+      deps.onReport?.(o);
+    },
+  });
+  const terms = termsDocument({
+    network,
+    bureau: cfg.bureau,
+    sellerToken: cfg.sellerToken,
+    publicUrl,
+    prices: cfg.prices,
+    ...(cfg.termsConditions === undefined ? {} : { conditions: cfg.termsConditions }),
+  });
+  const responder = new HandshakeResponder({
+    chain: deps.handshakeChain,
+    signer: deps.signer,
+    genesis: cfg.genesis,
+    bureau: cfg.bureau,
+    sellerToken: cfg.sellerToken,
+    publicUrls: [`${publicUrl}${HANDSHAKE_PATH}`],
+    termsHash: terms.hash,
+    now: () => Number(clock()),
+    ...(deps.localPolicy === undefined ? {} : { localPolicy: deps.localPolicy }),
+    ...(deps.replay === undefined ? {} : { replay: deps.replay }),
+  });
+  const handshake = createHandshakeHandler(responder, {
+    observe: (o: HandshakeObservation) => metrics.inc('tabgate_handshakes_total', { code: o.code ?? 'accepted' }),
+  });
+  metrics.gauge('tabgate_check_spend_reads', () => gate.stats.chainReads);
+  metrics.gauge('tabgate_check_spend_invalidations', () => gate.stats.invalidations);
+
+  const routePrice = (c: Context): bigint | null => priceOf(cfg.prices, c.req.method, new URL(c.req.url).pathname);
+  const exact = cfg.mode === 'full' ? deps.exact : undefined;
+  const exactAccept = (): PaymentRequirements | undefined =>
+    exact === undefined ? undefined : exactRequirement(exact, network, cfg.payTo, cfg.sellerToken);
+  const proxy = {
+    upstream: cfg.upstream,
+    fetch: deps.fetch ?? fetch,
+    timeoutMs: cfg.upstreamTimeoutMs ?? 30_000,
+    passthroughSecret: cfg.mode === 'passthrough' ? (cfg.passthroughSecret ?? null) : null,
+    ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
+  };
+
+  const app = new Hono<TabPaymentEnv>();
+  app.get('/healthz', (c) => c.json({ status: 'ok', mode: cfg.mode, sellerToken: cfg.sellerToken.toString() }));
+  app.get('/metrics', (c) => c.text(metrics.render(), 200, { 'content-type': 'text/plain; version=0.0.4' }));
+  app.get(TERMS_PATH, () => new Response(terms.bytes, { status: 200, headers: { 'content-type': 'application/json' } }));
+  app.all(HANDSHAKE_PATH, handshakeHonoHandler(handshake));
+  app.post('/tab/:id/close', tabCloseHandler(engine));
+  app.get('/tab/:id', tabStatusHandler(engine));
+
+  app.use('*', async (c, next) => {
+    await next();
+    if (c.get('opentab') !== undefined) metrics.inc('tabgate_paid_calls_total');
+    else if (c.res.status === 402 || c.res.status === 403) metrics.inc('tabgate_refusals_total', { status: String(c.res.status) });
+  });
+  // Unpriced routes are not part of the paid API.
+  app.use('*', async (c, next) => {
+    if (routePrice(c) === null) return json(404, { error: 'no_such_route', message: 'this route is not served' });
+    return next();
+  });
+  const tab = tabPayment({
+    engine,
+    price: (c) => routePrice(c) ?? maxPrice(cfg.prices),
+    offer: {
+      payTo: cfg.payTo,
+      termsUrl: `${publicUrl}${TERMS_PATH}`,
+      ...(exact === undefined ? {} : { exact: () => exactAccept() }),
+    },
+    unpaid: cfg.mode === 'passthrough' ? 'next' : 'reject',
+    ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
+  });
+  const exactMw = exact === undefined ? undefined : exactPayment(exact, () => exactAccept() ?? null);
+  // An exact payment goes to the facilitator; anything else (a voucher, or no payment) to the tab middleware.
+  app.use('*', (c, next) =>
+    exactMw !== undefined && exactPayload(c.req.header(PAYMENT_SIGNATURE_HEADER)) !== null ? exactMw(c, next) : tab(c, next),
+  );
+  app.all('*', async (c) => forward(c, proxy, c.get('opentab') !== undefined));
+
+  let detach: (() => void) | undefined;
+  const watch = (): void => {
+    if (deps.events !== undefined) detach ??= gate.attach(deps.events);
+  };
+  return {
+    app,
+    engine,
+    gate,
+    reporter,
+    metrics,
+    termsHash: terms.hash,
+    watch,
+    start(reportIntervalMs, onError) {
+      watch();
+      reporter.start(reportIntervalMs, onError);
+    },
+    stop() {
+      reporter.stop();
+      detach?.();
+      detach = undefined;
+    },
+  };
+}

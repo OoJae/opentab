@@ -1,0 +1,104 @@
+/**
+ * Environment configuration of tab-gate. Everything is validated at startup; a bad value stops the
+ * process. Secrets are never in the environment, only paths to owner-only files.
+ */
+import { type ContractAddress, isAccountAddress, parseContractAddress } from '@opentab/codec';
+import { z } from 'zod';
+import type { TabGateMode } from './app.js';
+import { parsePrices, type PriceRule } from './prices.js';
+
+export interface TabGateEnv {
+  readonly host: string;
+  readonly port: number;
+  readonly publicUrl: string;
+  readonly upstream: URL;
+  readonly sellerToken: bigint;
+  readonly bureau: ContractAddress;
+  readonly prices: readonly PriceRule[];
+  readonly facilitatorUrl: string;
+  readonly keydSocket: string | null;
+  readonly keydSellerKey: string;
+  readonly mode: TabGateMode;
+  readonly passthroughSecretFile: string | null;
+  readonly storePath: string;
+  /** Override of the 402 `payTo`; default: the seller's registered snapshot wallet. */
+  readonly payTo: string | null;
+  /** Offer x402 `exact` at this price per call (microCCD); null to offer tabs only. */
+  readonly exactPriceMicroCcd: bigint | null;
+  readonly grpc: { readonly host: string; readonly port: number; readonly timeoutMs: number };
+  readonly reportIntervalMs: number;
+  readonly upstreamTimeoutMs: number;
+  /** Largest request body read and forwarded, in bytes. */
+  readonly maxRequestBytes: number;
+}
+
+const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
+const u64 = z.string().regex(/^(0|[1-9][0-9]{0,19})$/).transform(BigInt).refine((v) => v < 1n << 64n, 'out of u64 range');
+const httpUrl = z.url({ protocol: /^https?$/ });
+
+const schema = z.object({
+  HOST: z.string().min(1).default('0.0.0.0'),
+  PORT: int(1, 65535).default(8403),
+  PUBLIC_URL: httpUrl,
+  UPSTREAM_URL: httpUrl,
+  SELLER_TOKEN: u64,
+  BUREAU: z.string().min(3),
+  PRICES: z.string().min(2).max(64 * 1024),
+  FACILITATOR_URL: httpUrl,
+  KEYD_SOCKET: z.string().min(1).optional(),
+  KEYD_SELLER_KEY: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).default('seller'),
+  MODE: z.enum(['full', 'passthrough']).default('full'),
+  PASSTHROUGH_SECRET_FILE: z.string().min(1).optional(),
+  STORE_PATH: z.string().min(1).default('/data/tab-gate.sqlite'),
+  PAY_TO: z.string().refine(isAccountAddress, 'not an account address').optional(),
+  EXACT_PRICE_MICROCCD: u64.optional(),
+  GRPC_HOST: z.string().min(1).default('grpc.testnet.concordium.com'),
+  GRPC_PORT: int(1, 65535).default(20000),
+  GRPC_TIMEOUT_MS: int(1_000, 120_000).default(15_000),
+  REPORT_INTERVAL_MS: int(1_000, 3_600_000).default(30_000),
+  UPSTREAM_TIMEOUT_MS: int(100, 600_000).default(30_000),
+  MAX_REQUEST_BYTES: int(1, 64 * 1024 * 1024).default(1024 * 1024),
+});
+
+/** Reads the configuration; an empty variable counts as unset. */
+export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabGateEnv {
+  const set = Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined && v.trim() !== ''));
+  const parsed = schema.safeParse(set);
+  if (!parsed.success) {
+    throw new Error(`invalid configuration: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+  }
+  const e = parsed.data;
+  let bureau: ContractAddress;
+  try {
+    bureau = parseContractAddress(e.BUREAU);
+  } catch {
+    throw new Error('BUREAU: expected <index,subindex>');
+  }
+  if (e.MODE === 'passthrough' && e.PASSTHROUGH_SECRET_FILE === undefined) {
+    throw new Error('MODE=passthrough needs PASSTHROUGH_SECRET_FILE');
+  }
+  if (e.MODE === 'passthrough' && e.EXACT_PRICE_MICROCCD !== undefined) {
+    throw new Error('in passthrough mode the upstream keeps its own x402 exact path; unset EXACT_PRICE_MICROCCD');
+  }
+  return {
+    host: e.HOST,
+    port: e.PORT,
+    publicUrl: new URL(e.PUBLIC_URL).origin,
+    upstream: new URL(e.UPSTREAM_URL),
+    sellerToken: e.SELLER_TOKEN,
+    bureau,
+    prices: parsePrices(e.PRICES),
+    facilitatorUrl: e.FACILITATOR_URL,
+    keydSocket: e.KEYD_SOCKET ?? null,
+    keydSellerKey: e.KEYD_SELLER_KEY,
+    mode: e.MODE,
+    passthroughSecretFile: e.PASSTHROUGH_SECRET_FILE ?? null,
+    storePath: e.STORE_PATH,
+    payTo: e.PAY_TO ?? null,
+    exactPriceMicroCcd: e.EXACT_PRICE_MICROCCD ?? null,
+    grpc: { host: e.GRPC_HOST, port: e.GRPC_PORT, timeoutMs: e.GRPC_TIMEOUT_MS },
+    reportIntervalMs: e.REPORT_INTERVAL_MS,
+    upstreamTimeoutMs: e.UPSTREAM_TIMEOUT_MS,
+    maxRequestBytes: e.MAX_REQUEST_BYTES,
+  };
+}

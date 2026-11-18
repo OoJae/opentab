@@ -1,0 +1,65 @@
+/**
+ * The tab directory port: the on-chain facts keyd needs about a tab to apply its voucher policy
+ * (lane count, cycle clock) and to verify a seller's corrective receipt (pinned seller keys).
+ * The real adapter reads tab_bureau `tabOf`/`sellerOf` (chain/bureauTabDirectory.ts).
+ */
+import { MAX_LANES } from '@opentab/codec';
+import { KeydError } from '../errors.js';
+
+export interface TabTerms {
+  tabId: bigint;
+  /** The tab's `max_lanes` (1..=16). */
+  maxLanes: number;
+  /** Block time of openTab, ms. */
+  openedAt: bigint;
+  /** Cycle length, ms (> 0). */
+  cycleMs: bigint;
+  /**
+   * Seller session public keys (32 bytes each) whose receipts keyd accepts for this tab: the
+   * tab's seller key snapshot, plus the seller's current pinned key while the seller record still
+   * belongs to the tab's seller owner.
+   */
+  sellerKeys: readonly Uint8Array[];
+}
+
+export interface TabLookupOptions {
+  /** Bypass any cache (used when a receipt fails against cached seller keys). */
+  fresh?: boolean;
+}
+
+export interface TabDirectory {
+  /** The tab's terms, or null when the tab does not exist. */
+  tabTerms(tabId: bigint, opts?: TabLookupOptions): Promise<TabTerms | null>;
+}
+
+/** Fails closed on terms that cannot come from a well-formed tab. */
+export function assertTabTerms(terms: TabTerms, tabId: bigint): void {
+  const ok =
+    terms.tabId === tabId &&
+    Number.isInteger(terms.maxLanes) &&
+    terms.maxLanes >= 1 &&
+    terms.maxLanes <= MAX_LANES &&
+    terms.cycleMs > 0n &&
+    terms.openedAt >= 0n &&
+    terms.sellerKeys.length > 0 &&
+    terms.sellerKeys.every((k) => k instanceof Uint8Array && k.length === 32);
+  if (!ok) throw new KeydError('tab_unknown', `tab ${tabId}: the tab directory returned malformed terms`);
+}
+
+/** An in-memory directory: tests, CI, and callers that already hold the tab's view. */
+export class StaticTabDirectory implements TabDirectory {
+  readonly #tabs = new Map<bigint, TabTerms>();
+
+  set(terms: TabTerms): void {
+    assertTabTerms(terms, terms.tabId);
+    this.#tabs.set(terms.tabId, { ...terms, sellerKeys: terms.sellerKeys.map((k) => Uint8Array.from(k)) });
+  }
+
+  delete(tabId: bigint): void {
+    this.#tabs.delete(tabId);
+  }
+
+  async tabTerms(tabId: bigint): Promise<TabTerms | null> {
+    return this.#tabs.get(tabId) ?? null;
+  }
+}

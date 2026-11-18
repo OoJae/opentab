@@ -1,0 +1,271 @@
+import { decodeCloseAckV1, decodeReceiptV1, fromHex, ReceiptV1Codec, responseHash, toHex, utf8 } from '@opentab/codec';
+import type { PaymentRequirements } from '@x402/core/types';
+import { Hono } from 'hono';
+import { describe, expect, it } from 'vitest';
+import { tabCloseHandler, tabPayment, type TabPaymentEnv, type TabPaymentOptions, tabStatusHandler } from '../src/index.js';
+import { CCD, type Fixture, HOUR, SELLER_PUB, setup, T0 } from './helpers.js';
+
+const PAY_TO = '3TQPM3BmXjumRmj27ZFAApWJzfqJojrL2jUzX86EtjBcbggRta';
+
+function app(f: Fixture, over: Partial<TabPaymentOptions> = {}) {
+  const a = new Hono<TabPaymentEnv>();
+  a.post('/tab/:id/close', tabCloseHandler(f.engine));
+  a.get('/tab/:id', tabStatusHandler(f.engine));
+  a.use('/data/*', tabPayment({ engine: f.engine, price: CCD, offer: { payTo: PAY_TO, termsUrl: 'https://seller/terms' }, ...over }));
+  a.get('/data/x', (c) => c.json({ ok: true, seq: c.var.opentab.seq.toString() }));
+  a.post('/data/echo', async (c) => c.json({ got: await c.req.json() }));
+  a.get('/data/missing', (c) => c.json({ error: 'nope' }, 404));
+  a.get('/data/boom', () => {
+    throw new Error('upstream failed');
+  });
+  a.get('/data/big', (c) => c.text('x'.repeat(2048)));
+  a.get('/data/free', (c) => c.text('free'));
+  return a;
+}
+
+function decodeHeader(value: string | null): Record<string, unknown> {
+  if (value === null) throw new Error('missing header');
+  return JSON.parse(Buffer.from(value, 'base64').toString('utf8')) as Record<string, unknown>;
+}
+
+async function call(f: Fixture, a: Hono<TabPaymentEnv>, path: string, opts: { method?: string; body?: string; lane?: number } = {}) {
+  const method = opts.method ?? 'GET';
+  const { payment } = f.buyer.voucher({ method, path, ...(opts.body === undefined ? {} : { body: opts.body }), ...(opts.lane === undefined ? {} : { lane: opts.lane }) });
+  const header = f.buyer.header(payment);
+  const init: RequestInit = { method, headers: { 'PAYMENT-SIGNATURE': header, 'content-type': 'application/json' } };
+  if (opts.body !== undefined) init.body = opts.body;
+  const res = await a.request(path, init);
+  return { res, header, payment, init };
+}
+
+function acceptReceipt(f: Fixture, res: Response) {
+  const pr = decodeHeader(res.headers.get('PAYMENT-RESPONSE'));
+  const bytes = fromHex(pr['receipt'] as string);
+  const receipt = f.buyer.accept(bytes, fromHex(pr['sig'] as string));
+  return { pr, receipt };
+}
+
+describe('tabPayment middleware', () => {
+  it('answers an unpaid request with 402 and both accepts', async () => {
+    const f = setup();
+    const exact: PaymentRequirements = { scheme: 'exact', network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27', asset: 'CCD', amount: '19000000', payTo: PAY_TO, maxTimeoutSeconds: 60, extra: {} };
+    const res = await app(f, { offer: { payTo: PAY_TO, termsUrl: 'https://seller/terms', exact: () => exact } }).request('/data/x');
+    expect(res.status).toBe(402);
+    expect(await res.json()).toMatchObject({ error: 'payment_required' });
+    const pr = decodeHeader(res.headers.get('PAYMENT-REQUIRED'));
+    expect(pr['x402Version']).toBe(2);
+    expect(pr['resource']).toEqual({ url: 'http://localhost/data/x' });
+    const accepts = pr['accepts'] as Record<string, unknown>[];
+    expect(accepts.map((x) => x['scheme'])).toEqual(['exact', 'batch-settlement']);
+    expect(accepts[1]).toMatchObject({ amount: '1000000', payTo: PAY_TO, extra: { binding: 'ccd-tab/v1', sellerToken: '77', maxPricePerCall: '1000000' } });
+  });
+
+  it('serves a paid call with PAYMENT-RESPONSE carrying a verifiable receipt', async () => {
+    const f = setup();
+    const a = app(f);
+    const { res, payment } = await call(f, a, '/data/x');
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(JSON.parse(body)).toEqual({ ok: true, seq: '1' });
+    const { pr, receipt } = acceptReceipt(f, res);
+    expect(pr['commitmentId']).toBe(toHex(receipt.voucherHash));
+    expect(pr['charged']).toBe('1000000');
+    expect(toHex(receipt.responseHash)).toBe(toHex(responseHash(body)));
+    expect(receipt.seq).toBe(payment.voucher.seq);
+    // The lane continues.
+    const second = await call(f, a, '/data/x');
+    expect(second.res.status).toBe(200);
+    expect(acceptReceipt(f, second.res).receipt.chargedCumulative).toBe(2n * CCD);
+  });
+
+  it('binds and forwards a request body; the route can still read it', async () => {
+    const f = setup();
+    const a = app(f);
+    const { res } = await call(f, a, '/data/echo', { method: 'POST', body: '{"q":"hi"}' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ got: { q: 'hi' } });
+    // The same voucher with another body does not bind.
+    const { payment } = f.buyer.voucher({ method: 'POST', path: '/data/echo', body: '{"q":"a"}' });
+    const res2 = await a.request('/data/echo', { method: 'POST', body: '{"q":"b"}', headers: { 'PAYMENT-SIGNATURE': f.buyer.header(payment) } });
+    expect(res2.status).toBe(402);
+    expect(await res2.json()).toMatchObject({ error: 'request_hash_mismatch' });
+  });
+
+  it('replays the stored response and receipt for a duplicate voucher', async () => {
+    const f = setup();
+    const a = app(f);
+    const { res, init } = await call(f, a, '/data/x');
+    const first = await res.text();
+    const again = await a.request('/data/x', init);
+    expect(again.status).toBe(200);
+    expect(await again.text()).toBe(first);
+    expect(again.headers.get('PAYMENT-RESPONSE')).toBe(res.headers.get('PAYMENT-RESPONSE'));
+    expect((await f.engine.laneSnapshot(f.tabId))[0]?.receipt.chargedCumulative).toBe(CCD);
+  });
+
+  it('replays a response that was too large to keep as 409 with the receipt', async () => {
+    const f = setup();
+    const a = app(f, { maxRetainedResponseBytes: 1024 });
+    const { res, init } = await call(f, a, '/data/big');
+    expect(res.status).toBe(200);
+    const again = await a.request('/data/big', init);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ error: 'response_not_retained' });
+    expect(again.headers.get('PAYMENT-RESPONSE')).toBe(res.headers.get('PAYMENT-RESPONSE'));
+  });
+
+  it('receipts failed calls with charge 0 so the lane moves on', async () => {
+    const f = setup();
+    const a = app(f);
+    const boom = await call(f, a, '/data/boom');
+    expect(boom.res.status).toBe(500);
+    expect(acceptReceipt(f, boom.res).receipt.charged).toBe(0n);
+    const missing = await call(f, a, '/data/missing');
+    expect(missing.res.status).toBe(404);
+    expect(acceptReceipt(f, missing.res).receipt.charged).toBe(0n);
+    const ok = await call(f, a, '/data/x');
+    expect(acceptReceipt(f, ok.res).receipt).toMatchObject({ seq: 3n, chargedCumulative: CCD });
+  });
+
+  it('uses a dynamic price and a custom charge, clamped to the price', async () => {
+    const f = setup();
+    const a = app(f, { price: () => 2n * CCD, charge: ({ body }) => BigInt(body.byteLength) * 1000n });
+    const { payment } = f.buyer.voucher({ path: '/data/x', maxPrice: 2n * CCD });
+    const res = await a.request('/data/x', { headers: { 'PAYMENT-SIGNATURE': f.buyer.header(payment) } });
+    const body = await res.text();
+    expect(acceptReceipt(f, res).receipt.charged).toBe(BigInt(utf8(body).byteLength) * 1000n);
+    const low = await call(f, a, '/data/x');
+    expect(low.res.status).toBe(402);
+    expect(await low.res.json()).toMatchObject({ error: 'max_price_too_low', price: '2000000' });
+  });
+
+  it('replaces an over-limit response with a 502 charged 0', async () => {
+    const f = setup();
+    const a = app(f, { maxResponseBytes: 1000 });
+    const { res } = await call(f, a, '/data/big');
+    expect(res.status).toBe(502);
+    const text = await res.text();
+    expect(JSON.parse(text)).toMatchObject({ error: 'response_too_large' });
+    const { receipt } = acceptReceipt(f, res);
+    expect(receipt.charged).toBe(0n);
+    expect(toHex(receipt.responseHash)).toBe(toHex(responseHash(text)));
+  });
+
+  it('sends a corrective 402: all lanes in the body, the voucher lane in PAYMENT-REQUIRED', async () => {
+    const f = setup();
+    const a = app(f);
+    await call(f, a, '/data/x', { lane: 0 }).then(({ res }) => acceptReceipt(f, res));
+    await call(f, a, '/data/x', { lane: 1 }).then(({ res }) => acceptReceipt(f, res));
+    f.buyer.lanes.delete(1); // the buyer lost lane 1
+    f.clock.advance(1000n); // a new seq-1 voucher (an identical one would just be replayed)
+    const { res } = await call(f, a, '/data/x', { lane: 1 });
+    expect(res.status).toBe(402);
+    const body = (await res.json()) as { error: string; lanes: { lane: number; receipt: string; sig: string }[] };
+    expect(body.error).toBe('lane_out_of_sync');
+    expect(body.lanes.map((l) => l.lane)).toEqual([0, 1]);
+    const pr = decodeHeader(res.headers.get('PAYMENT-REQUIRED'));
+    expect(pr['error']).toBe('lane_out_of_sync');
+    const corrective = (pr['extensions'] as Record<string, { corrective: { tabId: string; lanes: { lane: number; receipt: string; sig: string }[] } }>)['ccd-tab/v1']!.corrective;
+    expect(corrective.tabId).toBe('7');
+    expect(corrective.lanes.map((l) => l.lane)).toEqual([1]);
+    const snap = decodeReceiptV1(fromHex(corrective.lanes[0]!.receipt));
+    expect(ReceiptV1Codec.verify(snap, fromHex(corrective.lanes[0]!.sig), SELLER_PUB)).toBe(true);
+    // Resync from the snapshot and continue.
+    f.buyer.accept(fromHex(corrective.lanes[0]!.receipt), fromHex(corrective.lanes[0]!.sig));
+    expect((await call(f, a, '/data/x', { lane: 1 })).res.status).toBe(200);
+  });
+
+  it('refuses a NoGo tab with 403 and the reason', async () => {
+    const f = setup();
+    f.bureau.noGo.set(f.tabId, 'OwnerDefaulted');
+    const { res } = await call(f, app(f), '/data/x');
+    expect(res.status).toBe(403);
+    expect(res.headers.get('PAYMENT-REQUIRED')).toBeNull();
+    expect(await res.json()).toMatchObject({ error: 'owner_defaulted', reason: 'OwnerDefaulted', reasonCode: 4 });
+  });
+
+  it('refuses malformed headers (400), other schemes and networks (402) and oversized bodies (413)', async () => {
+    const f = setup();
+    const a = app(f, { maxRequestBytes: 16 });
+    expect((await a.request('/data/x', { headers: { 'PAYMENT-SIGNATURE': 'garbage!' } })).status).toBe(400);
+    const { payment } = f.buyer.voucher({ path: '/data/x' });
+    const exact = await a.request('/data/x', { headers: { 'PAYMENT-SIGNATURE': f.buyer.header(payment, 'exact') } });
+    expect([exact.status, ((await exact.json()) as { error: string }).error]).toEqual([402, 'unsupported_scheme']);
+    const net = await a.request('/data/x', { headers: { 'PAYMENT-SIGNATURE': f.buyer.header(payment, 'batch-settlement', 'ccd:9dd9ca4d19e9393877d2c44b70f89acb') } });
+    expect([net.status, ((await net.json()) as { error: string }).error]).toEqual([402, 'wrong_network']);
+    const big = f.buyer.voucher({ method: 'POST', path: '/data/echo', body: 'x'.repeat(17) });
+    const tooLarge = await a.request('/data/echo', { method: 'POST', body: 'x'.repeat(17), headers: { 'PAYMENT-SIGNATURE': f.buyer.header(big.payment) } });
+    expect(tooLarge.status).toBe(413);
+    const declared = await a.request('/data/echo', {
+      method: 'POST',
+      body: 'x',
+      headers: { 'PAYMENT-SIGNATURE': f.buyer.header(big.payment), 'content-length': '999999' },
+    });
+    expect(declared.status).toBe(413);
+  });
+
+  it("passes unpaid and other-scheme requests on with unpaid: 'next'", async () => {
+    const f = setup();
+    const a = app(f, { unpaid: 'next' });
+    const free = await a.request('/data/free');
+    expect([free.status, await free.text()]).toEqual([200, 'free']);
+    const { payment } = f.buyer.voucher({ path: '/data/free' });
+    const exact = await a.request('/data/free', { headers: { 'PAYMENT-SIGNATURE': f.buyer.header(payment, 'exact') } });
+    expect(exact.status).toBe(200);
+    expect(exact.headers.get('PAYMENT-RESPONSE')).toBeNull();
+  });
+
+  it('answers 500 price_unavailable when the price cannot be computed', async () => {
+    const f = setup();
+    const a = app(f, {
+      price: () => {
+        throw new Error('no quote');
+      },
+    });
+    const res = await a.request('/data/x');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ error: 'price_unavailable' });
+  });
+});
+
+describe('close and status routes', () => {
+  it('POST /tab/:id/close answers { ack, sig } for a matching close and 409 with a snapshot otherwise', async () => {
+    const f = setup({ now: T0 + 60_000n });
+    const a = app(f);
+    acceptReceipt(f, (await call(f, a, '/data/x')).res);
+    const c = f.buyer.closeFromMemory(0, f.clock.now);
+    const ok = await a.request('/tab/7/close', { method: 'POST', body: JSON.stringify({ close: toHex(c.bytes), sig: toHex(c.sig) }) });
+    expect(ok.status).toBe(200);
+    const okBody = (await ok.json()) as { ack: string; sig: string };
+    expect(decodeCloseAckV1(fromHex(okBody.ack)).issuedAt).toBe(f.clock.now);
+
+    const bad = f.buyer.close(0, [], 0n, f.clock.now);
+    const res = await a.request('/tab/7/close', { method: 'POST', body: JSON.stringify({ close: toHex(bad.bytes), sig: toHex(bad.sig) }) });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'close_mismatch', cycle: 0, mismatches: [{ lane: 0, field: 'omitted_lane' }], lanes: [{ lane: 0, seq: '1' }] });
+
+    expect((await a.request('/tab/7/close', { method: 'POST', body: 'not json' })).status).toBe(400);
+    expect((await a.request('/tab/x/close', { method: 'POST', body: '{}' })).status).toBe(400);
+    expect((await a.request('/tab/7/close', { method: 'POST', body: 'x'.repeat(9000) })).status).toBe(413);
+  });
+
+  it('GET /tab/:id reports the tab in decimal strings', async () => {
+    const f = setup({ now: T0 + 60_000n });
+    const a = app(f);
+    acceptReceipt(f, (await call(f, a, '/data/x')).res);
+    f.clock.now = T0 + HOUR + 60_000n;
+    const res = await a.request('/tab/7');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      tabId: '7',
+      status: 'Active',
+      currentCycle: '1',
+      receiptedTotal: '1000000',
+      settledTotal: '0',
+      outstanding: '1000000',
+      settlementDue: { cycle: '0', amount: '1000000' },
+      pastDue: null,
+    });
+    expect((await a.request('/tab/99')).status).toBe(404);
+  });
+});

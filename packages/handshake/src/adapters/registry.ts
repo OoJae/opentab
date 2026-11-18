@@ -1,0 +1,227 @@
+/**
+ * Default adapters over the live chain: gRPC `InvokeInstance` reads of CIS-8004, CIS-8 and
+ * tab_bureau (parsed strictly with @opentab/codec), the pinned-module check, card fetches through
+ * the SSRF-safe fetch of @opentab/registry, local badge recomputation and account credentials.
+ * Read-only: nothing here sends a transaction.
+ */
+import {
+  ContractAddress as SdkContractAddress,
+  Energy,
+  isKnown,
+  Parameter,
+  ReceiveName,
+  RejectReasonTag,
+  ReturnValue,
+} from '@concordium/web-sdk';
+import {
+  BUREAU_CONTRACT_NAME,
+  bytesEqual,
+  type ContractAddress,
+  decodeAgentOfResult,
+  decodeLineOfResult,
+  decodeOwnerOfKeyResult,
+  decodeSellerOfResult,
+  decodeStandingOfResult,
+  encodeAgentOfParams,
+  encodeLineOfParams,
+  encodeOwnerOfKeyParams,
+  encodeSellerOfParams,
+  encodeStandingOfParams,
+  fromUtf8,
+  sha256,
+  toHex,
+} from '@opentab/codec';
+import {
+  accountToBase58,
+  checkRegistryModules,
+  fetchAgentCard,
+  PINNED_REGISTRIES,
+  type PinnedRegistries,
+  recomputeBadge,
+  RegistryReader,
+  type RegistryGrpcClient,
+  type SafeFetchOptions,
+} from '@opentab/registry';
+import { memoizeByKey } from '../cache.js';
+import type { BadgeVerifier, CardSource, CredentialSource, HandshakeChain, VerifiedCard } from '../ports.js';
+
+/** CIS-8004 `AgentNotFound` (cis-8004.rst). The live module answers None instead; both mean "no agent". */
+const AGENT_NOT_FOUND = -7200;
+
+/** A contract rejected a view call. */
+export class ViewRejectedError extends Error {
+  override readonly name = 'ViewRejectedError';
+  readonly rejectCode: number | undefined;
+
+  constructor(method: string, rejectCode?: number) {
+    super(`${method} was rejected${rejectCode === undefined ? '' : ` with code ${rejectCode}`}`);
+    this.rejectCode = rejectCode;
+  }
+}
+
+export interface RegistryChainOptions {
+  readonly client: RegistryGrpcClient;
+  /** The tab_bureau instance. */
+  readonly bureau: ContractAddress;
+  /** Registry instances and pinned module refs. Default: testnet. */
+  readonly registries?: PinnedRegistries;
+  /** Energy ceiling per view call. Default 100 000 NRG. */
+  readonly energy?: bigint;
+  /** How long a passed module check is trusted. Default 60 s; a failure is never cached. */
+  readonly moduleCheckTtlMs?: number;
+  readonly now?: () => number;
+}
+
+/** Invokes `<contractName>.<entrypoint>` on the last finalized block and returns the raw return value. */
+async function invokeView(
+  client: RegistryGrpcClient,
+  address: { readonly index: bigint; readonly subindex: bigint },
+  contractName: string,
+  entrypoint: string,
+  parameter: Uint8Array,
+  energy: bigint,
+): Promise<Uint8Array> {
+  const method = `${contractName}.${entrypoint}`;
+  const res = await client.invokeContract({
+    contract: SdkContractAddress.create(address.index, address.subindex),
+    method: ReceiveName.fromString(method),
+    parameter: Parameter.fromHexString(toHex(parameter)),
+    energy: Energy.create(energy),
+  });
+  if (res.tag === 'failure') {
+    const reason = res.reason;
+    throw new ViewRejectedError(method, isKnown(reason) && reason.tag === RejectReasonTag.RejectedReceive ? reason.rejectReason : undefined);
+  }
+  if (res.returnValue === undefined) throw new Error(`${method}: no return value`);
+  return Uint8Array.from(ReturnValue.toBuffer(res.returnValue));
+}
+
+/** {@link HandshakeChain} over gRPC. Every read is live except the module check (see `moduleCheckTtlMs`). */
+export function registryChain(options: RegistryChainOptions): HandshakeChain {
+  const { client, bureau } = options;
+  const pins = options.registries ?? PINNED_REGISTRIES;
+  const energy = options.energy ?? 100_000n;
+  const ttl = options.moduleCheckTtlMs ?? 60_000;
+  const now = options.now ?? Date.now;
+  const view = (address: { index: bigint; subindex: bigint }, name: string, entrypoint: string, param: Uint8Array) =>
+    invokeView(client, address, name, entrypoint, param, energy);
+  const bureauView = (entrypoint: string, param: Uint8Array) => view(bureau, BUREAU_CONTRACT_NAME, entrypoint, param);
+  let modulesOkUntil = 0;
+
+  return {
+    async agentOf(tokenId) {
+      try {
+        return decodeAgentOfResult(await view(pins.cis8004.address, pins.cis8004.contractName, 'agentOf', encodeAgentOfParams(tokenId)), tokenId);
+      } catch (e) {
+        if (e instanceof ViewRejectedError && e.rejectCode === AGENT_NOT_FOUND) return null;
+        throw e;
+      }
+    },
+    async ownerOfKey(key) {
+      return decodeOwnerOfKeyResult(await view(pins.cis8.address, pins.cis8.contractName, 'ownerOfKey', encodeOwnerOfKeyParams(key)));
+    },
+    async lineOf(lineId) {
+      return decodeLineOfResult(await bureauView('lineOf', encodeLineOfParams(lineId)));
+    },
+    async sellerOf(tokenId) {
+      return decodeSellerOfResult(await bureauView('sellerOf', encodeSellerOfParams(tokenId)));
+    },
+    async standingOf(key) {
+      return decodeStandingOfResult(await bureauView('standingOf', encodeStandingOfParams(key)));
+    },
+    async registryModulesOk() {
+      if (now() < modulesOkUntil) return true;
+      const report = await checkRegistryModules(client, pins);
+      if (report.ok) modulesOkUntil = now() + ttl;
+      return report.ok;
+    },
+  };
+}
+
+export interface CacheOptions {
+  /** Default 5 minutes. */
+  readonly ttlMs?: number;
+  /** Default 1 000 entries. */
+  readonly maxEntries?: number;
+  readonly now?: () => number;
+}
+
+export interface CardSourceOptions extends CacheOptions {
+  /** SSRF-safe fetch options (size cap, deadline; test-only allow-list). */
+  readonly fetch?: SafeFetchOptions;
+}
+
+/**
+ * Reads `agent_uri` and `metadata_hash` from the chain, fetches the card with the SSRF-safe fetch
+ * and returns it only when SHA-256 of its bytes equals `metadata_hash`. Results are cached.
+ */
+export function registryCardSource(chain: Pick<HandshakeChain, 'agentOf'>, options: CardSourceOptions = {}): CardSource {
+  const load = async (tokenId: bigint): Promise<VerifiedCard | null> => {
+    const agent = await chain.agentOf(tokenId);
+    if (agent === null || agent.agentUri === null || agent.metadataHash === null) return null;
+    const card = await fetchAgentCard(agent.agentUri, options.fetch);
+    if (!card.ok || card.body === undefined) throw new Error(`card fetch failed: ${card.error ?? 'unknown error'}`);
+    if (!bytesEqual(sha256(card.body), agent.metadataHash)) return null;
+    try {
+      return { tokenId, json: JSON.parse(fromUtf8(card.body)) as unknown };
+    } catch {
+      return null;
+    }
+  };
+  return { verifiedCard: memoizeByKey(load, String, options.ttlMs ?? 300_000, options.maxEntries ?? 1_000, options.now) };
+}
+
+/** Local badge recomputation with @opentab/registry (`badgeValid` of its verdict). Results are cached. */
+export function registryBadgeVerifier(
+  reader: Pick<RegistryReader, 'agentOf'>,
+  options: CardSourceOptions = {},
+): BadgeVerifier {
+  const load = async (tokenId: bigint) => {
+    const verdict = await recomputeBadge(reader, tokenId, options.fetch === undefined ? {} : { fetch: options.fetch });
+    return { valid: verdict.badgeValid, issues: verdict.issues };
+  };
+  return { verifyBadge: memoizeByKey(load, String, options.ttlMs ?? 300_000, options.maxEntries ?? 1_000, options.now) };
+}
+
+/** First millisecond after a credential's `validTo` month (`YYYYMM`, UTC). */
+export function yearMonthExpiryMs(yearMonth: string): bigint {
+  const m = /^([0-9]{4})(0[1-9]|1[0-2])$/.exec(yearMonth);
+  if (m === null) throw new RangeError(`not a YYYYMM value: ${yearMonth}`);
+  return BigInt(Date.UTC(Number(m[1]), Number(m[2]), 1));
+}
+
+/** Credential expiries from `getAccountInfo`, read live. */
+export function registryCredentialSource(reader: Pick<RegistryReader, 'accountEvidence'>): CredentialSource {
+  return {
+    async credentialExpiries(account) {
+      const evidence = await reader.accountEvidence(accountToBase58(account));
+      return evidence.credentials.map((c) => yearMonthExpiryMs(c.policy.validTo));
+    },
+  };
+}
+
+export interface RegistryAdapters {
+  readonly chain: HandshakeChain;
+  readonly cards: CardSource;
+  readonly badges: BadgeVerifier;
+  readonly credentials: CredentialSource;
+}
+
+/** All default adapters over one gRPC client. */
+export function registryAdapters(options: RegistryChainOptions & { readonly cache?: CardSourceOptions }): RegistryAdapters {
+  const chain = registryChain(options);
+  const pins = options.registries ?? PINNED_REGISTRIES;
+  const reader = new RegistryReader(options.client, {
+    cis8004: pins.cis8004,
+    cis8: pins.cis8,
+    moduleCheck: 'off',
+    ...(options.energy === undefined ? {} : { energy: options.energy }),
+  });
+  const cache = options.cache ?? {};
+  return {
+    chain,
+    cards: registryCardSource(chain, cache),
+    badges: registryBadgeVerifier(reader, cache),
+    credentials: registryCredentialSource(reader),
+  };
+}

@@ -1,0 +1,93 @@
+# @opentab/facilitator
+
+The OpenTab facilitator, sponsor and relay for Concordium testnet:
+
+- **x402 `exact`**: `@x402/core` 2.31.0 `x402Facilitator` with `@x402/concordium` 2.31.0's
+  `ExactConcordiumScheme` registered for `ccd:4221332d34e1694168c2a0c0b3fd0f27`, behind a policy
+  layer (no facilitator account as sender *or* recipient, `payTo` = the paid agent's CIS-8004
+  agentWallet, CCD only unless a PLT is allow-listed with a pause / allow / deny preflight, an energy
+  cap, payment-identifier idempotency, one payment in flight per payer, EUR budgets).
+- **`/redeem`**: co-signs a buyer-signed, sponsored `tab_bureau.settleTab` after recomputing the
+  amount due from `tabOf` and the CloseVoucherV1, checking the sender is the tab's buyer wallet, and a
+  dry run; waits for finalization; idempotent on the transaction.
+- **`/sponsor/submit`**, **`/sponsor/build`**, **`/relay`**: allow-listed (bureau, entrypoint) pairs
+  only, each after a dry run.
+- **Postgres EUR ledger**: every transaction's fee in NRG, microCCD and microEUR (chain exchange
+  rates), daily budgets per owner and per fee payer, and the paid calls each transaction settled.
+
+[API.md](API.md) is the authoritative HTTP contract, including the exact transaction hex format.
+
+## Layout
+
+```
+src/
+  main.ts              process entry (tsx src/main.ts)
+  config.ts            environment (zod, fail closed) and the Policy
+  facilitator.ts       composition: ports -> services -> Hono app
+  http/app.ts          routes, body limit, error mapping;  http/schemas.ts  strict request schemas
+  pipeline.ts          shared checks, dry run, quote, reserve, submit, wait, idempotent replay
+  exact/               x402 exact: policy layer, FacilitatorConcordiumSigner adapter, service
+  services/            redeem (+ settlement maths), sponsorSubmit, sponsorBuild, relay
+  tx/wire.ts           transaction hex wire format (web-sdk 12 AccountTransactionV1)
+  chain/port.ts        ChainPort;  chain/grpc.ts  web-sdk 12 + @opentab/registry adapter
+  ledger/              Ledger, SqlClient (pg), migration runner;  migrations/001_ledger.sql
+  signer.ts            AccountTxSigner (from @opentab/keyd);  keyFileSigner.ts  keyd's key-file signer loader
+  cost.ts, queue.ts, hash.ts, metrics.ts, errors.ts
+test/                  vitest: fake chain, PGlite ledger, every route and rejection path
+```
+
+## API (TypeScript)
+
+```ts
+import { createFacilitator, GrpcChain, Ledger, loadKeyFileSigner, defaultPolicy } from '@opentab/facilitator';
+const { app } = createFacilitator({ chain, ledger, sponsor, relay, policy });   // app.fetch is a Hono handler
+```
+
+`ChainPort`, `AccountTxSigner`, `SqlClient` are the three ports; tests swap in fakes.
+
+## Configuration
+
+All configuration is environment variables; [.env.example](.env.example) lists them with defaults.
+Required: `DATABASE_URL`, `BUREAU_INDEX`, `SPONSOR_KEY_FILE`, `RELAY_KEY_FILE`. The key files are
+Browser Wallet key exports of two different single-key **testnet** accounts, stored outside the
+repository with mode 600; the service refuses relative paths, group/other-readable files, other
+networks and multi-key accounts, and checks at start that the node's genesis is testnet.
+
+## Run
+
+```sh
+pnpm --dir services/facilitator start          # tsx src/main.ts, reads the environment
+docker build -f services/facilitator/Dockerfile -t opentab-facilitator .   # from the repo root
+```
+
+In Docker, mount the key directory read-only and make the files readable by the container user
+(`node`, uid 1000), for example with `--user "$(id -u)"`.
+
+## Test
+
+```sh
+pnpm --dir services/facilitator exec vitest run
+pnpm --dir services/facilitator typecheck
+```
+
+## Mocked vs live
+
+| Part | In tests | Live |
+|---|---|---|
+| Chain (submit, dry run, finalization, account info, nonces, chain rates, tabOf / lineOf, agentWallet, PLT state) | `FakeChain`: checks nonces and every sender and sponsor signature, charges fees, records concurrency | `GrpcChain` over `ConcordiumGRPCNodeClient` and `RegistryReader` |
+| Ledger | PGlite (in-process Postgres) with the real migration | Postgres via `pg` |
+| Signing | keyd's `KeyFileAccountSigner` with TEST-ONLY keys | keyd's `KeyFileAccountSigner` from key files (dev, CI, testnet); keyd's ccd-signer-backed `CcdSignerAccountSigner` has the same shape |
+| x402 `exact` checks | the real `@x402/concordium` 2.31.0 scheme, against the fake chain | same, against testnet |
+
+## Needs funded testnet accounts
+
+Every path is unit-tested against the fake chain; these need a funded sponsor S and relay R, a
+deployed `tab_bureau`, and real agents before they are proven on chain:
+
+- a sponsored `settleTab` with a non-zero attached amount through `/redeem` (Protocol 10
+  `AccountTransactionV1`, dry-run energy, forwarding to the seller wallet);
+- a sponsored `openTab` / `closeTab` through `/sponsor/submit`;
+- a `/sponsor/build` transaction signed and submitted by Browser Wallet `sendSponsoredTransaction`;
+- an x402 `exact` CCD payment end to end (client `ExactConcordiumScheme` → `/verify` → `/settle`);
+- a relayed `reportDefault` with a seller-signed `ReportV1`;
+- the EUR figures against real `euroPerEnergy` / `microGTUPerEuro` and real sponsor fees.

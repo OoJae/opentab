@@ -1,0 +1,288 @@
+import {
+  AccountAddress,
+  CcdAmount,
+  type ContractAddress,
+  type ContractContext,
+  Energy,
+  InitName,
+  type InstanceInfo,
+  type InvokeContractResult,
+  ModuleReference,
+  Parameter,
+  ReceiveName,
+  RejectReasonTag,
+  ReturnValue,
+} from '@concordium/web-sdk';
+import {
+  accountAddressToBase58,
+  encodeAgentOfParams,
+  encodeAgentOfResult,
+  encodeExternalKeyId,
+  encodeLineOfParams,
+  encodeLineOfResult,
+  encodeOwnerOfKeyResult,
+  encodeSellerOfResult,
+  encodeStanding,
+  encodeStandingOfParams,
+  sha256,
+  toHex,
+} from '@opentab/codec';
+import { CIS8, CIS8004, type AgentView as RegistryAgentView, type RegistryGrpcClient } from '@opentab/registry';
+import { describe, expect, it } from 'vitest';
+import {
+  registryAdapters,
+  registryBadgeVerifier,
+  registryCardSource,
+  registryChain,
+  registryCredentialSource,
+  ViewRejectedError,
+  yearMonthExpiryMs,
+} from '../src/index.js';
+import {
+  agent,
+  BUREAU,
+  BUYER_KEY,
+  BUYER_OWNER,
+  BUYER_TOKEN,
+  BUYER_WALLET,
+  lineRecord,
+  LINE_ID,
+  registration,
+  SELLER_KEY,
+  SELLER_OWNER,
+  SELLER_TOKEN,
+  SELLER_WALLET,
+  sellerRecord,
+  SUBJECT_KEY,
+} from './fakes.js';
+
+type Answer = { returnValue: Uint8Array } | { reject: number } | { fail: true };
+
+/** Answers `invokeContract` from a table keyed by `<index>|<method>|<parameter hex>`. */
+class FakeGrpc implements RegistryGrpcClient {
+  readonly answers = new Map<string, Answer>();
+  readonly modules = new Map<string, string>([
+    [`${CIS8004.address.index}`, CIS8004.moduleRef],
+    [`${CIS8.address.index}`, CIS8.moduleRef],
+  ]);
+  readonly calls: string[] = [];
+
+  answer(index: bigint, method: string, parameter: Uint8Array, answer: Answer): void {
+    this.answers.set(`${index}|${method}|${toHex(parameter)}`, answer);
+  }
+
+  async invokeContract(context: ContractContext): Promise<InvokeContractResult> {
+    const method = ReceiveName.toString(context.method);
+    const key = `${context.contract.index}|${method}|${context.parameter === undefined ? '' : Parameter.toHexString(context.parameter)}`;
+    this.calls.push(key);
+    const a = this.answers.get(key);
+    if (a === undefined) throw new Error(`no answer for ${key}`);
+    if ('returnValue' in a) {
+      return { tag: 'success', usedEnergy: Energy.create(500n), events: [], returnValue: ReturnValue.fromHexString(toHex(a.returnValue)) };
+    }
+    if ('reject' in a) {
+      return {
+        tag: 'failure',
+        usedEnergy: Energy.create(500n),
+        reason: { tag: RejectReasonTag.RejectedReceive, contractAddress: context.contract, receiveName: context.method, rejectReason: a.reject, parameter: Parameter.empty() },
+      } as InvokeContractResult;
+    }
+    return { tag: 'failure', usedEnergy: Energy.create(500n), reason: { tag: RejectReasonTag.OutOfEnergy } } as InvokeContractResult;
+  }
+
+  async getInstanceInfo(address: ContractAddress.Type): Promise<InstanceInfo> {
+    this.calls.push(`instance|${address.index}`);
+    const ref = this.modules.get(`${address.index}`);
+    if (ref === undefined) throw new Error('unknown instance');
+    const name = address.index === CIS8004.address.index ? CIS8004.contractName : CIS8.contractName;
+    return {
+      version: 1,
+      amount: CcdAmount.zero(),
+      sourceModule: ModuleReference.fromHexString(ref),
+      owner: AccountAddress.fromBase58(accountAddressToBase58(SELLER_OWNER)),
+      methods: [],
+      name: InitName.fromString(`init_${name}`),
+    };
+  }
+
+  getAccountInfo(): never {
+    throw new Error('not used');
+  }
+  getConsensusStatus(): never {
+    throw new Error('not used');
+  }
+}
+
+/** The AgentTokenId wire form (`0x08` then the u64) and a plain u64, as the views take them. */
+const tokenParam = encodeAgentOfParams;
+const u64Param = encodeLineOfParams;
+
+describe('registryChain', () => {
+  function setup() {
+    const grpc = new FakeGrpc();
+    let now = 0;
+    const chain = registryChain({ client: grpc, bureau: BUREAU, now: () => now, moduleCheckTtlMs: 1_000 });
+    return { grpc, chain, tick: (ms: number) => (now += ms) };
+  }
+
+  it('reads agentOf, ownerOfKey and the bureau views with the right parameters', async () => {
+    const { grpc, chain } = setup();
+    const buyer = agent(BUYER_TOKEN, BUYER_OWNER, BUYER_WALLET);
+    grpc.answer(12802n, 'CIS-8004.agentOf', tokenParam(BUYER_TOKEN), { returnValue: encodeAgentOfResult(buyer) });
+    grpc.answer(12801n, 'CIS-8.ownerOfKey', encodeExternalKeyId(BUYER_KEY), { returnValue: encodeOwnerOfKeyResult(registration(BUYER_OWNER, BUYER_KEY)) });
+    grpc.answer(9000n, 'tab_bureau.lineOf', u64Param(LINE_ID), { returnValue: encodeLineOfResult(lineRecord()) });
+    const seller = sellerRecord(SELLER_OWNER, SELLER_WALLET, SELLER_KEY);
+    grpc.answer(9000n, 'tab_bureau.sellerOf', u64Param(SELLER_TOKEN), { returnValue: encodeSellerOfResult(seller) });
+    const key = { kind: 'subject', subjectKey: SUBJECT_KEY } as const;
+    const standing = { k: 3, openLimits: 5n, openDefaults: 0, flagUntil: 0n, defaultsTotal: 1, onTimeCycles: 9 };
+    grpc.answer(9000n, 'tab_bureau.standingOf', encodeStandingOfParams(key), { returnValue: encodeStanding(standing) });
+
+    expect(await chain.agentOf(BUYER_TOKEN)).toEqual(buyer);
+    expect(await chain.ownerOfKey(BUYER_KEY)).toEqual(registration(BUYER_OWNER, BUYER_KEY));
+    expect(await chain.lineOf(LINE_ID)).toEqual(lineRecord());
+    expect(await chain.sellerOf(SELLER_TOKEN)).toEqual(seller);
+    expect(await chain.standingOf(key)).toEqual(standing);
+  });
+
+  it('maps missing records to null', async () => {
+    const { grpc, chain } = setup();
+    grpc.answer(12802n, 'CIS-8004.agentOf', tokenParam(5n), { returnValue: Uint8Array.of(0) });
+    grpc.answer(12802n, 'CIS-8004.agentOf', tokenParam(6n), { reject: -7200 });
+    grpc.answer(9000n, 'tab_bureau.lineOf', u64Param(9n), { returnValue: Uint8Array.of(0) });
+    expect(await chain.agentOf(5n)).toBeNull();
+    expect(await chain.agentOf(6n)).toBeNull();
+    expect(await chain.lineOf(9n)).toBeNull();
+  });
+
+  it('fails closed on rejections, node failures, wrong tokens and trailing bytes', async () => {
+    const { grpc, chain } = setup();
+    grpc.answer(12802n, 'CIS-8004.agentOf', tokenParam(7n), { reject: -1 });
+    grpc.answer(12802n, 'CIS-8004.agentOf', tokenParam(8n), { fail: true });
+    grpc.answer(12802n, 'CIS-8004.agentOf', tokenParam(9n), { returnValue: encodeAgentOfResult(agent(10n, BUYER_OWNER, null)) });
+    grpc.answer(9000n, 'tab_bureau.lineOf', u64Param(1n), { returnValue: Uint8Array.of(...encodeLineOfResult(lineRecord()), 0) });
+    await expect(chain.agentOf(7n)).rejects.toBeInstanceOf(ViewRejectedError);
+    await expect(chain.agentOf(7n)).rejects.toMatchObject({ rejectCode: -1 });
+    await expect(chain.agentOf(8n)).rejects.toMatchObject({ rejectCode: undefined });
+    await expect(chain.agentOf(9n)).rejects.toThrow(/token 10/);
+    await expect(chain.lineOf(1n)).rejects.toThrow();
+  });
+
+  it('caches a passed module check for the TTL and never caches a failure', async () => {
+    const { grpc, chain, tick } = setup();
+    expect(await chain.registryModulesOk()).toBe(true);
+    expect(await chain.registryModulesOk()).toBe(true);
+    expect(grpc.calls.filter((c) => c.startsWith('instance'))).toHaveLength(2);
+    tick(1_000);
+    grpc.modules.set(`${CIS8.address.index}`, 'ff'.repeat(32));
+    expect(await chain.registryModulesOk()).toBe(false);
+    expect(await chain.registryModulesOk()).toBe(false);
+    expect(grpc.calls.filter((c) => c.startsWith('instance'))).toHaveLength(6);
+  });
+});
+
+describe('registryCardSource', () => {
+  const card = { name: 'Meter', url: 'https://seller.example/a2a' };
+  const bytes = new TextEncoder().encode(JSON.stringify(card));
+  const dataUri = `data:application/json;base64,${Buffer.from(bytes).toString('base64')}`;
+
+  function chainWith(view: ReturnType<typeof agent> | null) {
+    let reads = 0;
+    return { reads: () => reads, chain: { agentOf: async () => (reads++, view) } };
+  }
+
+  it('returns the card only when its bytes hash to metadata_hash, and caches it', async () => {
+    const ok = chainWith({ ...agent(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, dataUri), metadataHash: sha256(bytes) });
+    const source = registryCardSource(ok.chain);
+    expect(await source.verifiedCard(SELLER_TOKEN)).toEqual({ tokenId: SELLER_TOKEN, json: card });
+    await source.verifiedCard(SELLER_TOKEN);
+    expect(ok.reads()).toBe(1);
+
+    const tampered = chainWith({ ...agent(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, dataUri), metadataHash: sha256(Uint8Array.of(1)) });
+    expect(await registryCardSource(tampered.chain).verifiedCard(SELLER_TOKEN)).toBeNull();
+  });
+
+  it('returns null without a card and throws when the fetch fails', async () => {
+    expect(await registryCardSource(chainWith(null).chain).verifiedCard(1n)).toBeNull();
+    expect(await registryCardSource(chainWith(agent(1n, SELLER_OWNER, null)).chain).verifiedCard(1n)).toBeNull();
+    const notJson = new TextEncoder().encode('not json');
+    const nj = chainWith({ ...agent(1n, SELLER_OWNER, null, `data:,not%20json`), metadataHash: sha256(notJson) });
+    expect(await registryCardSource(nj.chain).verifiedCard(1n)).toBeNull();
+    const broken = chainWith({ ...agent(1n, SELLER_OWNER, null, 'data:;base64,%%%'), metadataHash: sha256(bytes) });
+    await expect(registryCardSource(broken.chain).verifiedCard(1n)).rejects.toThrow(/card fetch failed/);
+    const ftp = chainWith({ ...agent(1n, SELLER_OWNER, null, 'ftp://seller.example/card.json'), metadataHash: sha256(bytes) });
+    await expect(registryCardSource(ftp.chain).verifiedCard(1n)).rejects.toThrow(/card fetch failed/);
+  });
+});
+
+describe('registryBadgeVerifier', () => {
+  function registryAgent(uri: string | null, metadataHash: string | null): RegistryAgentView {
+    return {
+      tokenId: BUYER_TOKEN,
+      ownerAccount: accountAddressToBase58(BUYER_OWNER),
+      agentUri: uri,
+      metadataHash,
+      externalReference: null,
+      agentWallet: accountAddressToBase58(BUYER_WALLET),
+      status: 'Active',
+      registeredAt: 0n,
+      revokedAt: null,
+      revocationReason: null,
+      onChainMetadata: [],
+    };
+  }
+
+  it('reports the local verdict, and caches it', async () => {
+    let reads = 0;
+    const missing = registryBadgeVerifier({ agentOf: async () => (reads++, null) });
+    expect(await missing.verifyBadge(BUYER_TOKEN)).toEqual({ valid: false, issues: ['agent not found on chain'] });
+    await missing.verifyBadge(BUYER_TOKEN);
+    expect(reads).toBe(1);
+
+    const cardBytes = new TextEncoder().encode('{}');
+    const uri = `data:application/json;base64,${Buffer.from(cardBytes).toString('base64')}`;
+    const noBadge = registryBadgeVerifier({ agentOf: async () => registryAgent(uri, toHex(sha256(cardBytes))) });
+    const verdict = await noBadge.verifyBadge(BUYER_TOKEN);
+    expect(verdict.valid).toBe(false);
+    expect(verdict.issues).toContain('card has no Concordium badge');
+  });
+});
+
+describe('registryCredentialSource', () => {
+  it('turns validTo months into expiry instants', async () => {
+    const seen: string[] = [];
+    const source = registryCredentialSource({
+      accountEvidence: async (address: string) => {
+        seen.push(address);
+        return {
+          address,
+          accountIndex: 1n,
+          accountThreshold: 1,
+          isInitialAccount: false,
+          credentials: [
+            { index: 0, type: 'normal', credId: '00'.repeat(48), ipIdentity: 0, policy: { createdAt: '202501', validTo: '202712' }, revocationThreshold: 1, arData: [] },
+            { index: 1, type: 'normal', credId: '11'.repeat(48), ipIdentity: 0, policy: { createdAt: '202501', validTo: '202803' }, revocationThreshold: 1, arData: [] },
+          ],
+        };
+      },
+    });
+    expect(await source.credentialExpiries(BUYER_OWNER)).toEqual([BigInt(Date.UTC(2028, 0, 1)), BigInt(Date.UTC(2028, 3, 1))]);
+    expect(seen).toEqual([accountAddressToBase58(BUYER_OWNER)]);
+  });
+
+  it('yearMonthExpiryMs validates its input', () => {
+    expect(yearMonthExpiryMs('202611')).toBe(BigInt(Date.UTC(2026, 11, 1)));
+    for (const bad of ['202613', '2026-11', '20261', '']) expect(() => yearMonthExpiryMs(bad)).toThrow(RangeError);
+  });
+});
+
+describe('registryAdapters', () => {
+  it('wires every port over one client', async () => {
+    const grpc = new FakeGrpc();
+    grpc.answer(12802n, 'CIS-8004.agentOf', tokenParam(1n), { returnValue: Uint8Array.of(0) });
+    const adapters = registryAdapters({ client: grpc, bureau: BUREAU, energy: 50_000n });
+    expect(await adapters.chain.agentOf(1n)).toBeNull();
+    expect(await adapters.cards.verifiedCard(1n)).toBeNull();
+    expect(await adapters.badges.verifyBadge(1n)).toMatchObject({ valid: false });
+    expect(typeof adapters.credentials.credentialExpiries).toBe('function');
+  });
+});

@@ -1,0 +1,98 @@
+# OpenTab verifier stack on Concordium TESTNET. Deployment steps: docs/runbooks/verifier.md.
+#
+#   caddy     public HTTPS (ports 80/443); routes only the attestor's public endpoints
+#   attestor  the Bureau consent attestor (this package), the only public API
+#   cvs       concordium/credential-verification-service 0.3.1, reachable only from the attestor;
+#             it anchors CCDVRA/CCDVAA records from the ANCHOR account
+#
+# Every secret is a file outside the repository, mounted read-only. Both app containers run as the
+# owner of those files (OPENTAB_UID/OPENTAB_GID), so the files can stay chmod 600.
+# Copy .env.example to .env (it is git-ignored) and fill it in.
+
+name: opentab-verifier
+
+x-run-as: &run-as
+  user: "${OPENTAB_UID:?set OPENTAB_UID to the owner of the key files (id -u)}:${OPENTAB_GID:?set OPENTAB_GID (id -g)}"
+
+services:
+  cvs:
+    image: concordium/credential-verification-service:0.3.1
+    platform: linux/amd64
+    restart: unless-stopped
+    <<: *run-as
+    environment:
+      CREDENTIAL_VERIFICATION_SERVICE_NODE_GRPC_ENDPOINT: https://grpc.testnet.concordium.com:20000
+      CREDENTIAL_VERIFICATION_SERVICE_API_ADDRESS: 0.0.0.0:8000
+      CREDENTIAL_VERIFICATION_SERVICE_MONITORING_ADDRESS: 0.0.0.0:8001
+      CREDENTIAL_VERIFICATION_SERVICE_ACCOUNT: /keys/anchor.export
+      CREDENTIAL_VERIFICATION_SERVICE_LOG_LEVEL: info
+      # Raised for testnet; the service defaults are in brackets.
+      CREDENTIAL_VERIFICATION_SERVICE_TRANSACTION_EXPIRY: "300"              # [15] s an anchor transaction stays valid
+      CREDENTIAL_VERIFICATION_ANCHOR_WAIT_FOR_FINALIZATION_TIMEOUT: "60000"  # [6000] ms verify waits for the VRA to finalize
+      CREDENTIAL_VERIFICATION_SERVICE_REQUEST_TIMEOUT: "90000"               # [15000] ms per API request
+      CREDENTIAL_VERIFICATION_GRPC_NODE_REQUEST_TIMEOUT: "15000"             # [5000] ms per node call
+      CREDENTIAL_VERIFICATION_ACQUIRE_ACCOUNT_SEQUENCE_LOCK_TIMEOUT: "15000" # [5000] ms to take the anchor nonce lock
+    volumes:
+      - ${ANCHOR_KEY_FILE:?path to the ANCHOR account key export, outside the repo}:/keys/anchor.export:ro
+    expose: ["8000", "8001"]
+    networks: [backend]
+
+  attestor:
+    build:
+      context: ../..
+      dockerfile: services/verifier/Dockerfile
+    restart: unless-stopped
+    <<: *run-as
+    depends_on: [cvs]
+    environment:
+      CVS_URL: http://cvs:8000
+      CVS_TIMEOUT_MS: "100000" # must exceed the service's request timeout above
+      GRPC_HOST: grpc.testnet.concordium.com
+      GRPC_PORT: "20000"
+      BUREAU_CONTRACT: ${BUREAU_CONTRACT:?the tab_bureau address, e.g. <13000,0>}
+      ANCHOR_ACCOUNT: ${ANCHOR_ACCOUNT:?base58 address of the ANCHOR account}
+      DB_PATH: /data/verifier.sqlite
+      ATTESTOR_SEED_FILE: /run/keys/attestor.seed
+      CI_ATTESTOR_SEED_FILE: ${CI_ATTESTOR_SEED_FILE:-}
+      SUBJECT_HMAC_KEY_FILE: /run/keys/subject-hmac.key
+      AUDIT_KEY_FILE: /run/keys/audit.key
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
+      CI_TOKEN_SHA256: ${CI_TOKEN_SHA256:-}
+      CI_OWNERS: ${CI_OWNERS:-}
+      REOWN_PROJECT_ID: ${REOWN_PROJECT_ID:?the Reown (WalletConnect) project id of the consent page}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      TRUST_PROXY: "1" # only Caddy reaches this container
+      ANCHORS_PER_DAY: ${ANCHORS_PER_DAY:-500}
+    volumes:
+      - ${VERIFIER_KEYS_DIR:?directory with attestor.seed, subject-hmac.key, audit.key (outside the repo)}:/run/keys:ro
+      - ${VERIFIER_DATA_DIR:?writable directory for the attestor database}:/data
+    expose: ["8080"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    depends_on: [attestor]
+    environment:
+      VERIFIER_DOMAIN: ${VERIFIER_DOMAIN:?public DNS name of the verifier, e.g. verifier.example.org}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [backend]
+
+networks:
+  backend: {}
+
+volumes:
+  caddy-data: {}
+  caddy-config: {}

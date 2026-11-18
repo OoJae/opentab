@@ -1,0 +1,165 @@
+/**
+ * Context checks keyd applies before signing any message, the same for in-process signers and
+ * the daemon: the message is for this network and bureau, its times are sane, and it is the kind
+ * of message the key's role may sign.
+ */
+import {
+  bytesEqual,
+  CodecError,
+  type ConsentAttestationV1,
+  type ContractAddress,
+  contractAddressEqual,
+  decodeTabAgreementV1,
+  ed25519Verify,
+  fromHex,
+  type HandshakeAccept,
+  type HandshakeHello,
+  MAX_LANES,
+  type ReceiptV1,
+  type TabAgreementV1,
+  toHex,
+  zeroHash,
+} from '@opentab/codec';
+import { z } from 'zod';
+import { ensure, KeydError } from './errors.js';
+
+export interface MessageContext {
+  genesis: Uint8Array;
+  bureau: ContractAddress;
+  /** keyd's clock, ms. */
+  now: number;
+  maxSkewMs: number;
+}
+
+/** Longest a hello may live (spec §5: exp - iat <= 60 s). */
+export const MAX_HELLO_TTL_S = 60;
+
+const u64Decimal = z
+  .string()
+  .regex(/^(0|[1-9][0-9]{0,19})$/)
+  .refine((s) => BigInt(s) < 1n << 64n, 'out of u64 range');
+const hexOf = (bytes: number) => z.string().regex(new RegExp(`^[0-9a-f]{${bytes * 2}}$`));
+const unixSeconds = z.number().int().min(0).max(2 ** 40);
+
+/** Strict shape of a handshake hello (spec §5); extra fields are refused because they would be signed. */
+export const helloSchema = z.strictObject({
+  iss: z.strictObject({ badge: z.string().min(1).max(256), lineId: u64Decimal, sessionKey: hexOf(32) }),
+  aud: z.strictObject({ badge: z.string().min(1).max(256), url: z.string().min(1).max(2048) }),
+  terms: z.strictObject({
+    limit: u64Decimal,
+    cycleMs: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    maxLanes: z.number().int().min(1).max(MAX_LANES),
+  }),
+  nonce: z.string().min(8).max(128),
+  iat: unixSeconds,
+  exp: unixSeconds,
+}) satisfies z.ZodType<HandshakeHello>;
+
+/** Strict shape of a handshake accept (spec §5). */
+export const acceptSchema = z.strictObject({
+  helloHash: hexOf(32),
+  agreement: z.string().regex(/^(?:[0-9a-f]{2}){1,1024}$/),
+  sellerSig: hexOf(64),
+  iat: unixSeconds,
+}) satisfies z.ZodType<HandshakeAccept>;
+
+/** genesis and bureau of any §2 message. */
+export function checkDomain(msg: { genesis: Uint8Array; bureau: ContractAddress }, ctx: MessageContext, what: string): void {
+  ensure(bytesEqual(msg.genesis, ctx.genesis), 'wrong_network', `${what} is for another network (genesis)`);
+  ensure(contractAddressEqual(msg.bureau, ctx.bureau), 'wrong_bureau', `${what} names another bureau`);
+}
+
+function checkSkewMs(t: bigint, ctx: MessageContext, what: string): void {
+  const d = t - BigInt(ctx.now);
+  const skew = BigInt(ctx.maxSkewMs);
+  ensure(d <= skew && d >= -skew, 'clock_skew', `${what} is more than ${ctx.maxSkewMs} ms from keyd's clock`);
+}
+
+function checkSkewSeconds(seconds: number, ctx: MessageContext, what: string): void {
+  checkSkewMs(BigInt(seconds) * 1000n, ctx, what);
+}
+
+/** A hello names this key as its issuer, lives at most 60 s, and is current. Returns the parsed copy to sign. */
+export function checkHello(hello: HandshakeHello, publicKey: Uint8Array, ctx: MessageContext): HandshakeHello {
+  const parsed = helloSchema.safeParse(hello);
+  if (!parsed.success) throw new KeydError('invalid_message', `hello: ${parsed.error.issues[0]?.message ?? 'malformed'}`);
+  const h = parsed.data;
+  ensure(h.iss.sessionKey === toHex(publicKey), 'invalid_message', 'hello.iss.sessionKey is not this key');
+  let url: URL;
+  try {
+    url = new URL(h.aud.url);
+  } catch {
+    throw new KeydError('invalid_message', 'hello.aud.url is not an absolute URL');
+  }
+  ensure(url.protocol === 'https:' || url.protocol === 'http:', 'invalid_message', 'hello.aud.url must be http(s)');
+  ensure(h.exp > h.iat && h.exp - h.iat <= MAX_HELLO_TTL_S, 'invalid_message', `hello must expire within ${MAX_HELLO_TTL_S} s of iat`);
+  checkSkewSeconds(h.iat, ctx, 'hello.iat');
+  ensure(BigInt(h.exp) * 1000n > BigInt(ctx.now), 'expired', 'hello has expired');
+  return h;
+}
+
+/** An agreement is for this network and bureau, has 1..=16 lanes, a positive limit, sane cycles, and has not expired. */
+export function checkAgreement(a: TabAgreementV1, ctx: MessageContext, maxTabLimit: bigint | undefined): void {
+  checkDomain(a, ctx, 'agreement');
+  ensure(a.maxLanes >= 1 && a.maxLanes <= MAX_LANES, 'invalid_message', `agreement max_lanes must be 1..${MAX_LANES}`);
+  ensure(a.limit > 0n, 'invalid_message', 'agreement limit must be positive');
+  ensure(maxTabLimit === undefined || a.limit <= maxTabLimit, 'over_limit_cap', `agreement limit exceeds keyd's cap ${maxTabLimit}`);
+  ensure(a.cycleMs > 0n && a.graceMs <= a.cycleMs, 'invalid_message', 'agreement cycle_ms must be positive and grace_ms <= cycle_ms');
+  ensure(a.expiry > BigInt(ctx.now), 'expired', 'agreement has expired');
+}
+
+/** An accept embeds a valid agreement this seller key already signed, and is current. Returns the parsed copy to sign. */
+export function checkAccept(
+  accept: HandshakeAccept,
+  publicKey: Uint8Array,
+  ctx: MessageContext,
+  maxTabLimit: bigint | undefined,
+): HandshakeAccept {
+  const parsed = acceptSchema.safeParse(accept);
+  if (!parsed.success) throw new KeydError('invalid_message', `accept: ${parsed.error.issues[0]?.message ?? 'malformed'}`);
+  const bytes = fromHex(parsed.data.agreement);
+  let agreement: TabAgreementV1;
+  try {
+    agreement = decodeTabAgreementV1(bytes);
+  } catch (err) {
+    if (err instanceof CodecError) throw new KeydError('invalid_message', `accept.agreement: ${err.message}`);
+    throw err;
+  }
+  checkAgreement(agreement, ctx, maxTabLimit);
+  ensure(
+    ed25519Verify(fromHex(parsed.data.sellerSig, 64), bytes, publicKey),
+    'invalid_message',
+    "accept.sellerSig must be this key's signature over the agreement",
+  );
+  checkSkewSeconds(parsed.data.iat, ctx, 'accept.iat');
+  return parsed.data;
+}
+
+/** A receipt is for this network and bureau, charges no more than its cumulative, and is current. */
+export function checkReceipt(r: ReceiptV1, ctx: MessageContext): void {
+  checkDomain(r, ctx, 'receipt');
+  ensure(r.seq >= 1n, 'invalid_message', 'receipt seq starts at 1');
+  ensure(r.charged <= r.chargedCumulative, 'invalid_message', 'receipt charged exceeds charged_cumulative');
+  checkSkewMs(r.issuedAt, ctx, 'receipt issued_at');
+}
+
+/**
+ * An attestation is for this network and bureau, has a valid tier and subject key, and is still
+ * valid. The CI attestor key signs only for CI owners, and the production attestor never does,
+ * so CI lines always carry the flagged attestor.
+ */
+export function checkAttestation(
+  a: ConsentAttestationV1,
+  ctx: MessageContext,
+  isCiKey: boolean,
+  ciOwners: readonly Uint8Array[],
+): void {
+  checkDomain(a, ctx, 'attestation');
+  ensure(a.tier <= 2, 'invalid_message', 'attestation tier must be 0, 1 or 2');
+  const zero = bytesEqual(a.subjectKey, zeroHash());
+  ensure(a.tier === 0 ? zero : !zero, 'invalid_message', 'T0 needs a zero subject_key and T1/T2 a non-zero one');
+  ensure(a.validUntil > BigInt(ctx.now), 'expired', 'attestation valid_until has passed');
+  const ciOwner = ciOwners.some((o) => bytesEqual(o, a.owner));
+  if (isCiKey) ensure(ciOwner, 'ci_key_misuse', 'the CI attestor key signs only for configured CI owners');
+  else ensure(!ciOwner, 'ci_key_misuse', 'CI owners must be attested by the CI attestor key');
+}

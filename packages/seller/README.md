@@ -1,0 +1,109 @@
+# @opentab/seller
+
+The seller side of ccd-tab/v1 ([`spec/ccd-tab-v1.md`](../../spec/ccd-tab-v1.md) §2 and §4): it
+puts an HTTP route on tabs. It checks each buyer voucher against the line's pinned session key and
+the seller's own receipts, signs a `ReceiptV1` for every admitted call, acks closes that match the
+receipts, keeps a `check_spend` cache that finalized-block events invalidate, refuses past-due tabs,
+and reports defaults on its own through the facilitator relay. `services/tab-gate` is built on it.
+
+## What it does
+
+| Concern | Where | Rule |
+|---|---|---|
+| Voucher checks | `engine.ts` | domain; `request_hash` = H(method ‖ " " ‖ path-and-query ‖ "\n" ‖ body); \|now − issued_at\| ≤ 120 s and issued_at ≥ the tab's opened_at; the tab is this seller's and `lane < max_lanes`; the signature verifies against `lineOf(tab.line_id).session_key` (a `ccdtab:session-v1` ed25519 key); `max_price` ≥ the route price; `check_spend`; then `seq` = last receipted + 1, `acked_cumulative` = the last receipt's `charged_cumulative`, `prev_receipt_hash` = H(last receipt) |
+| Dynamic pricing | `engine.ts` | the buyer authorizes its acked cumulative plus this call's maximum; the seller charges `0 ≤ charged ≤ price ≤ max_price`, and `charged_cumulative = acked_cumulative + charged` |
+| Limit | `engine.ts`, `spendGate.ts` | `amount_after` = receipted totals of all lanes + live in-flight reservations on other lanes + this price; refused when `amount_after − settled_total > limit` |
+| Idempotency | `store/` | calls are unique by commitmentId (= H(VoucherV1)) and by (tab, lane, seq); a replayed voucher gets the stored receipt (and response), never a second charge |
+| Receipts | `engine.ts` | `ReceiptV1` with `charged` and `response_hash` = H(response body), signed by `SellerSigner.signReceipt` |
+| Close | `close.ts` | `CloseAckV1` (codec `closeAckFor`, `issued_at` echoed) only when the close states exactly the last receipt of each lane issued before the end of the named cycle, omitted lanes already match their on-chain record, `total` adds up, and `settleTab` would accept the cycle; otherwise a corrective snapshot (the last receipt per lane as of that cycle end) |
+| check_spend cache | `spendGate.ts` | 30 s TTL; OverLimit decided locally from the cached tab; dropped early by tab_bureau events, CIS-8 `ExternalKeyRevoked` (232) and `ExternalKeyRegistered` (231), CIS-8004 `Revoked` (244), CIS-2 `Transfer` (255) and `Burn` (253), and a resync on stream restarts, undecodable events or registry upgrades; concurrent reads are shared only between requests made after the same invalidation, so a request after an event never gets the answer of a read that started before it |
+| PastDue (spec §4) | `engine.ts`, `cycles.ts` | refused with 403 when the latest cycle whose grace has passed (`now > end + grace`) has receipted charges `settled_total` does not cover |
+| Default reports | `reporter.ts` | once `now ≥ end(c) + grace + settle_window`, the latest such cycle is reported with the highest voucher per lane issued in `[opened_at, end(c)]` (≤ 16), if the proven total (as the contract computes it, capped at `settled_total + limit`) exceeds both `settled_total` and `reported_total`; ReportV1 via codec `reportFor`, signed by `SellerSigner.signReport`, parameter via `encodeReportDefaultParams`, sent with `POST /relay`; later cycles are reported while the tab stays Defaulted |
+
+Every admitted call gets a receipt, also when the route fails (charged 0 by default), so the buyer's
+lane moves on. A call in flight longer than `pendingTimeoutMs` (120 s) is stale: a replay of the
+same voucher is served again, a different voucher on that lane closes it with a zero-charge
+receipt first, and it stops counting against the limit.
+
+## API
+
+```ts
+import { Hono } from 'hono';
+import { createTestnetGrpcClient } from '@opentab/registry';
+import { createSellerRuntime, tabPayment, tabCloseHandler, tabStatusHandler, type TabPaymentEnv } from '@opentab/seller';
+
+const rt = createSellerRuntime({
+  config: { genesis, bureau: { index: 13042n, subindex: 0n }, sellerToken: 77n },
+  signer,                       // a SellerSigner (from @opentab/keyd)
+  grpc: createTestnetGrpcClient(),
+  storePath: '/var/lib/tab-gate/seller.db',
+  facilitatorUrl: 'https://facilitator.example',
+});
+rt.start();                     // finalized-block watcher + reporter (every 30 s)
+
+const app = new Hono<TabPaymentEnv>();
+app.post('/tab/:id/close', tabCloseHandler(rt.engine));
+app.get('/tab/:id', tabStatusHandler(rt.engine));
+app.use('/api/*', tabPayment({
+  engine: rt.engine,
+  price: 1_000_000n,                                   // microCCD; or (c) => bigint
+  offer: { payTo: sellerAgentWallet, termsUrl: 'https://seller/.well-known/ccd-tab/terms', exact: (c, price) => exactAccept },
+  unpaid: 'reject',                                    // or 'next' to fall through to an x402 exact middleware
+}));
+```
+
+- `SellerEngine`: `begin(payment, request, price)` → a ticket or a replay; `complete(ticket, { charge, response, retain })`
+  → the signed receipt; `close(tabId, closeBytes, sig)` → ack or corrective; `laneSnapshot`; `tabStatus`.
+- `SpendGate`: `tab`, `line`, `decision(tabId, amountAfter)`, `apply(event)`, `attach(source)`.
+- `DefaultReporter`: `reportTab(tabId)`, `tick()`, `start(ms)`, `stop()`; `buildReportDefault`, `provenTotal`.
+- Wire helpers: `decodePaymentHeader`, `parseTabPayment`, `encodePaymentResponse`, `batchSettlementRequirement`,
+  `paymentRequired`, `encodePaymentRequired`, `parseCloseRequest`.
+- Ports and adapters: `BureauPort` (`GrpcBureauReader`), `ChainEventSource` (`FinalizedBlockWatcher`),
+  `RelayPort` (`HttpRelayClient`), `SellerStore` (`SqliteSellerStore`; a Postgres store implements the same interface).
+- `SellerSigner` / `KeyIdentity`: re-exported from `@opentab/keyd`.
+
+## HTTP
+
+- No `PAYMENT-SIGNATURE`: `402` with `PAYMENT-REQUIRED` (x402 v2) listing the optional `exact` accept and the
+  `batch-settlement` accept with `extra: { binding: "ccd-tab/v1", bureau, sellerToken, termsUrl, maxPricePerCall }`.
+- A tab call: `PAYMENT-SIGNATURE` = base64 JSON `{ x402Version: 2, scheme: "batch-settlement", network, payload: { tabId, lane, voucher, sig } }`
+  (the x402 v2 form with `accepted.scheme` / `accepted.network` is also accepted). The answer carries
+  `PAYMENT-RESPONSE` = base64 JSON `{ commitmentId, charged, receipt, sig }`.
+- Refusals are JSON `{ error, message, ... }`: `400` malformed, `402` payment problems (with `PAYMENT-REQUIRED`),
+  `403` check_spend NoGo (`error` = the snake_case reason, plus `reason` and `reasonCode`) or `past_due`,
+  `409` in flight / conflicts / `response_not_retained`, `413` too large, `503` the chain cannot be read.
+- Corrective `402` (`lane_out_of_sync`): the body lists the last receipt of every lane
+  (`lanes: [{ lane, seq, receipt, sig }]`); `PAYMENT-REQUIRED.extensions["ccd-tab/v1"].corrective` carries the
+  voucher's lane.
+- `POST /tab/:id/close` `{ close, sig }` → `200 { ack, sig }`, or `409 { error: "close_mismatch", cycle, lanes, mismatches }`.
+- `GET /tab/:id` → receipted, settled and outstanding totals, `settlementDue`, `pastDue` and the lane snapshot.
+
+`response_hash` covers the response bytes exactly as sent (no content decoding). Responses are
+buffered to hash them (`maxResponseBytes`, 8 MiB; larger ones become a `502` charged 0); bodies up
+to `maxRetainedResponseBytes` (256 KiB) are kept for replays. The request body is read with
+`maxRequestBytes` (1 MiB) and stays readable by the route.
+
+## Configuration
+
+`sellerConfig({ genesis, bureau, sellerToken, maxClockSkewMs = 120_000, pendingTimeoutMs = 120_000 })`.
+`SpendGate` takes `ttlMs` (30 000) and `maxEntries`; `DefaultReporter` takes `retryAfterMs` (60 000);
+`HttpRelayClient` takes `timeoutMs` (120 000, the relay waits for finalization) and `maxResponseBytes`.
+
+## Run
+
+```sh
+rtk proxy pnpm --dir packages/seller exec vitest run
+pnpm --dir packages/seller typecheck
+```
+
+## Mocked vs live
+
+The tests run against in-memory fakes of the bureau views, the event stream and the relay, an
+in-memory SQLite store and TEST-ONLY keys derived from public labels. The gRPC adapters are tested
+with recorded `tab_bureau` return values from `spec/vectors/contract-types.json`, and the report
+encoding is checked byte for byte against the contract's `ReportDefaultParams` and `ReportV1` golden
+vectors. Nothing here sends a transaction; `reportDefault` goes through the facilitator.
+
+Needs funded testnet accounts to prove live: a deployed `tab_bureau` with an open line and tab, the
+view reads against it, a `reportDefault` relayed by the facilitator's relay account, and the
+watcher seeing a real `DefaultReported`, CIS-8 revocation or CIS-2 transfer.

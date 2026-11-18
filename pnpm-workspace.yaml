@@ -3,6 +3,7 @@ packages:
   - services/*
   - agents/*
   - apps/*
+  - e2e/*
 allowBuilds:
   esbuild: true
   protobufjs: true
