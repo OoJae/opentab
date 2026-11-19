@@ -2,8 +2,9 @@
 .env
 .env.*
 !.env.example
-secrets/
-keys/
+# Root-level only: packages/keyd/src/keys/ is source code.
+/secrets/
+/keys/
 *.key
 *.pem
 *.export
