@@ -26,6 +26,8 @@ export interface FacilitatorPorts {
   readonly now?: () => number;
   readonly bodyLimitBytes?: number;
   readonly reportToken?: string | null;
+  /** Browser origins allowed on the routes the web app calls (CORS); default none. */
+  readonly corsOrigins?: readonly string[];
 }
 
 export interface Facilitator {
@@ -60,6 +62,6 @@ export function createFacilitator(ports: FacilitatorPorts): Facilitator {
     build: new SponsorBuildService(pipeline),
     relay: new RelayService(pipeline),
   };
-  const app = createApp(services, { bodyLimitBytes: ports.bodyLimitBytes ?? 32_768, reportToken: ports.reportToken ?? null });
+  const app = createApp(services, { bodyLimitBytes: ports.bodyLimitBytes ?? 32_768, reportToken: ports.reportToken ?? null, corsOrigins: ports.corsOrigins ?? [] });
   return { app, services, metrics };
 }

@@ -1,0 +1,32 @@
+# gitleaks configuration (CI: .github/workflows/ci.yml). The default rules, plus OpenTab's own key
+# formats; public test vectors, recorded testnet fixtures and documentation hashes are not secrets.
+title = "opentab"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "opentab-keyd-seed"
+description = "A keyd key file (opentab-keyd-key/v1) with its ed25519 seed"
+regex = '''"seed"\s*:\s*"[0-9a-f]{64}"'''
+keywords = ["seed"]
+
+[[rules]]
+id = "concordium-wallet-export-sign-key"
+description = "A Concordium Browser Wallet export with an account signing key"
+regex = '''"signKey"\s*:\s*"[0-9a-f]{64}"'''
+keywords = ["signkey"]
+
+[[allowlists]]
+description = "Public test vectors, recorded testnet fixtures, deployment records and build output"
+paths = [
+  '''^spec/vectors/''',
+  '''(^|/)test/fixtures/''',
+  '''^docs/deployments/''',
+  '''^services/indexer/API\.md$''',
+  '''^packages/registry/test/live\.test\.ts$''',
+  '''^services/indexer/test/backfill\.test\.ts$''',
+  '''(^|/)node_modules/''',
+  '''^target/''',
+  '''(^|/)dist/''',
+]

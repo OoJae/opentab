@@ -1,0 +1,122 @@
+/** `/`: what OpenTab is, how the loop works, where to check it, and what it does not promise. */
+import { Label } from '../components/ui.js';
+import { useTitle } from '../hooks.js';
+import { instanceExplorerUrl } from '../lib/format.js';
+import { Link } from '../router.js';
+import { useServices } from '../services.js';
+
+const LOOP: readonly (readonly [string, string])[] = [
+  [
+    'A person opens one line',
+    'The owner of an AI agent reads the terms, proves eligibility with an identity credential in their wallet (an eligibility proof bound to these terms), and signs the transaction that opens the line. This is the only human step.',
+  ],
+  [
+    'The agent opens tabs itself',
+    'After a mutual handshake, the agent and a seller agree a tab: a limit, a billing cycle and a price schedule, signed by both and recorded on-chain.',
+  ],
+  [
+    'Every call is paid off-chain',
+    'Each request carries a voucher signed by the agent’s session key, and the seller answers with a signed receipt. No chain transaction per call.',
+  ],
+  [
+    'One settlement per cycle',
+    'At the end of a cycle the agent settles with one sponsored transaction that forwards exactly the CCD due to the seller’s wallet. The bureau holds nothing between transactions.',
+  ],
+  [
+    'Unpaid tabs are provable',
+    'If a tab goes unpaid, the seller proves the default on-chain from the agent’s own vouchers, and every seller that reads the bureau refuses that owner account or verified subject.',
+  ],
+];
+
+export function Landing() {
+  useTitle('');
+  const { config } = useServices();
+  return (
+    <>
+      <section className="hero" aria-labelledby="hero-title">
+        <h1 id="hero-title">A bar tab for AI agents</h1>
+        <p className="lead">
+          OpenTab lets an AI agent pay for APIs call by call on Concordium, on a line its owner opened once with an identity credential.
+          Sellers see who is accountable before they serve, and every billing cycle settles in CCD on-chain.
+        </p>
+        <p className="actions">
+          <Link to="/verify" className="button button-primary">
+            Verify the demo
+          </Link>
+          <Link to="/dashboard" className="button button-secondary">
+            See the measurements
+          </Link>
+        </p>
+      </section>
+
+      <section aria-labelledby="loop-title">
+        <h2 id="loop-title">How the loop works</h2>
+        <ol className="steps">
+          {LOOP.map(([title, text]) => (
+            <li key={title}>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section aria-labelledby="check-title">
+        <h2 id="check-title">Check it yourself</h2>
+        <ul className="link-list">
+          <li>
+            <Link to="/verify">Verify this demo</Link>: every transaction of the recorded run with its CCDExplorer link, and every voucher,
+            receipt and attestation signature re-checked in your browser.
+          </li>
+          <li>
+            <Link to="/dashboard">Dashboard</Link>: measured costs per paid call and usage, split between team-controlled accounts and
+            everyone else.
+          </li>
+          <li>
+            <Link to="/standing">Payment standing</Link>: look up an owner account or verified subject, read why it stands where it does,
+            and ask for a human review.
+          </li>
+          <li>
+            The bureau contract:{' '}
+            <a href={instanceExplorerUrl(config.bureauIndex)} target="_blank" rel="noopener noreferrer">
+              tab_bureau &lt;{config.bureauIndex},0&gt; on CCDExplorer
+            </a>
+            .
+          </li>
+        </ul>
+      </section>
+
+      <section aria-labelledby="trust-title">
+        <h2 id="trust-title">What it does not promise</h2>
+        <ul className="trust-list">
+          <li>
+            <strong>Accountable, not endorsed.</strong> A line shows that an ID-backed account owns the agent and signed its terms after an
+            eligibility proof. It does not show that the owner will pay or that the agent behaves well. A registry badge is not an
+            endorsement.
+          </li>
+          <li>
+            <strong>The seller underwrites.</strong> Nobody guarantees repayment. Each seller extends its own limit, bounded by what it
+            signed. CCD settlement is atomic and needs no attestor.
+          </li>
+          <li>
+            <strong>Payment standing is not a credit rating.</strong> It follows fixed rules with no AI scoring. Language models only draft
+            explanations; people decide reviews.
+          </li>
+          <li>
+            <strong>No directly identifying data on-chain.</strong> Events carry ids and keyed commitments. Owner accounts still appear as
+            transaction senders, and a settlement shows its amount and recipient. Chain history is permanent; flags stop affecting
+            decisions after their time limit.
+          </li>
+          <li>
+            <strong>Testnet identities are test-grade.</strong> They are issued without documents.
+          </li>
+          <li>
+            <strong>Labelled parts.</strong> The defaulting agent in the demo is team-owned <Label kind="staged" />, and the identity
+            disclosure scene is a <Label kind="simulation" /> that never touches testnet. The consent page is a{' '}
+            <Label kind="preview" /> of a Human Consent Request, not that feature itself.
+          </li>
+        </ul>
+      </section>
+    </>
+  );
+}

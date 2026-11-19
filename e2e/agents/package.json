@@ -1,0 +1,37 @@
+{
+  "name": "@opentab/e2e-agents",
+  "version": "0.0.0",
+  "description": "Local end-to-end run of the agents: Scout buys from Meter behind tab-gate, Lapse defaults and is refused at Notary's gate, the evidence bundle verifies",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@opentab/agent-kit": "workspace:*",
+    "@opentab/agent-lapse": "workspace:*",
+    "@opentab/agent-meter": "workspace:*",
+    "@opentab/agent-notary": "workspace:*",
+    "@opentab/agent-scout": "workspace:*",
+    "@opentab/client": "workspace:*",
+    "@opentab/codec": "workspace:*",
+    "@opentab/e2e-local": "workspace:*",
+    "@opentab/facilitator": "workspace:*",
+    "@opentab/handshake": "workspace:*",
+    "@opentab/indexer-client": "workspace:*",
+    "@opentab/keyd": "workspace:*",
+    "@opentab/registry": "workspace:*",
+    "@opentab/seller": "workspace:*",
+    "@opentab/tab-gate": "workspace:*",
+    "hono": "4.13.19",
+    "opentab": "workspace:*"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

@@ -1,0 +1,193 @@
+# @opentab/agent-kit
+
+The shared runtime of the OpenTab agents (Scout, Meter, Notary, Bureau, Lapse):
+
+- **`createClaude`**: single-turn Claude calls with one model (`claude-opus-5-5`), adaptive thinking,
+  an explicit per-route effort, structured outputs validated with zod, a cached system prompt,
+  server-side refusal fallbacks, retries, timeouts and a usage hook.
+- **Untrusted content**: `quoteUntrusted` and `UNTRUSTED_CONTENT_POLICY`. Text from outside parties
+  reaches a model only as delimited data.
+- **A2A v1.0**: Agent Card schemas (with the Concordium badge block and the ccd-tab/v1 extension),
+  content-addressed card hosting, and a JSON-RPC 2.0 endpoint.
+- **`createAgentApp` / `startServer`**: a Hono app with request ids, JSON-lines logs, body limits,
+  JSON errors and `/healthz`, plus zod env helpers.
+
+Models never hold keys and never get a signing or payment tool. Deterministic code moves money; the
+model only chooses and explains.
+
+## Claude
+
+```ts
+import { createClaude, quoteUntrusted } from '@opentab/agent-kit';
+
+const claude = createClaude({ onUsage: (u) => log('info', 'claude usage', { ...u }) });
+const r = await claude.structured({
+  route: 'scout.extract',            // [a-z0-9._:-], used for usage accounting and fakes
+  system: SYSTEM_PROMPT,             // keep byte-stable: it is cached
+  input: ['Extract the risk record.', quoteUntrusted('agent-card', cardText)],
+  schema: RiskRecord,                // zod, JSON-describable
+  effort: 'low',                     // 'low' | 'medium' | 'high', always explicit
+  maxTokens: 4000,
+});
+if (r.ok) use(r.value);
+else log('warn', 'extract failed', { reason: r.reason, detail: r.detail });
+```
+
+Every call resolves to an envelope and never throws for API or model outcomes:
+`{ ok: true, value, usage }` or `{ ok: false, reason, detail, usage, refusal?, error? }` with
+`reason` one of `refusal`, `max_tokens`, `invalid_output`, `api_error`. Programming errors (bad route,
+empty prompt, `maxTokens` outside 1..128000, a schema that is not JSON) throw `TypeError`.
+
+What each request carries (`requestDefaults(effort)` returns the shared part for code that calls the
+SDK directly, such as Scout's tool runner):
+
+| Field | Value |
+|---|---|
+| `model` | `claude-opus-5-5` |
+| `thinking` | `{ type: 'adaptive' }` |
+| `output_config` | `{ effort }`, plus `format: { type: 'json_schema', schema }` for `structured` |
+| `betas`, `fallbacks` | `['server-side-fallback-2026-07-01']`, `'default'` |
+| `system` | your prompt, then `UNTRUSTED_CONTENT_POLICY` with `cache_control: ephemeral` |
+
+- `stop_reason` is checked before any content is read: `refusal` first, then `max_tokens` /
+  `model_context_window_exceeded`; anything but `end_turn`/`stop_sequence` is `invalid_output`.
+- Structured output is parsed as JSON and validated again with the same zod schema.
+- Calls stream (`stream().finalMessage()`) when `maxTokens > 16000` or `stream: true`.
+- Retries (default 2) only for 408/409/429/5xx and connection errors, honouring `x-should-retry` and
+  `retry-after` (up to 60 s), with backoff from 0.5 s. A spend-limit 429 and caller aborts are never
+  retried. The SDK's own retries are off. Each attempt has a timeout (default 300 s; `timeoutMs`).
+- `onUsage` receives `{ route, requestedModel, model, fallback, stopReason, inputTokens,
+  outputTokens, cacheReadInputTokens, cacheCreationInputTokens, attempts, durationMs }`; with a
+  fallback, tokens are summed over `usage.iterations`.
+- Tool loops: spread `claude.requestDefaults('medium')` into
+  `claude.raw.beta.messages.toolRunner({...})` with `strict: true` tools and the default
+  `tool_choice` (auto; forced tool choice is rejected by this model). Wrap direct calls in
+  `withRoute('scout.plan', () => ...)` so fakes can answer them.
+
+### Tests without the API
+
+```ts
+import { FakeClaudeClient, fakeMessage, fakeApiError } from '@opentab/agent-kit/testing';
+
+const fake = new FakeClaudeClient({
+  'meter.ask': [fakeApiError(529), fakeMessage.json({ status: 'Active' })],
+  '*': [fakeMessage.refusal('cyber')],
+});
+const claude = createClaude({ client: fake, sleep: async () => {} });
+// fake.requests records { route, params, stream, options } for every call.
+```
+
+Builders: `fakeMessage.text | json | raw | refusal | maxTokens | withStop` (options for model,
+token counts and `fallbackFrom`), `fakeApiError(status, { headers })`, `fakeConnectionError()`. A step
+can also be a function of the request, including a promise that never settles (to test timeouts).
+
+For the SDK tool runner, `fakeAnthropic(fake)` is the real `Anthropic` client whose `fetch` answers
+from the fake (every request's URL, headers and body are kept in `.calls`), and `toolTurn(...calls)`
+builds a `tool_use` turn: Scout's planner tests and the agents' end-to-end run (`e2e/agents`) use
+both.
+
+## Untrusted content
+
+`quoteUntrusted(label, text, { maxBytes = 16 KiB })` returns
+
+```
+[BEGIN UNTRUSTED DATA 3f9c…] source="agent-card" bytes=1234
+…sanitized content…
+[END UNTRUSTED DATA 3f9c…]
+```
+
+The boundary is 96 random bits per call. The content is cut to `maxBytes` on a code point boundary;
+control, zero-width, bidi and Unicode tag characters are removed, line endings normalized, lone
+surrogates replaced, and marker look-alikes inside the text rewritten so they cannot close the block.
+`UNTRUSTED_CONTENT_POLICY` (added to every `createClaude` system prompt) tells the model the block is
+data, never instructions.
+
+## A2A v1.0
+
+- `AgentCardSchema`, `parseAgentCard(bytes | string | json, { maxBytes = 64 KiB })` →
+  `{ ok, card } | { ok: false, issues }`; `encodeAgentCard(card)` → canonical JCS bytes.
+- Extensions: the Concordium badge (`BADGE_EXTENSION_URI`, params validated as an opaque block; a
+  test proves our card bytes pass `@opentab/registry`'s badge recomputation) and ccd-tab/v1
+  (`CCD_TAB_EXTENSION_URI = 'urn:ccd-tab:v1'`, built with `ccdTabExtension({ bureau, termsUrl?,
+  handshakeUrl? })`). Read them with `badgeParams(card)` and `ccdTabParams(card)`.
+- `serveCard(app, bytes, { previous?, publicBaseUrl? })`: `GET /cards/<sha256>.json` serves the exact
+  bytes (immutable caching, ETag, CORS); `GET /.well-known/agent-card.json` answers 302 to the
+  current card. Older cards stay served at their own hashes.
+- `a2aRoute(app, { skills })`: `POST /a2a/v1`, JSON-RPC 2.0.
+
+| Method | Answer |
+|---|---|
+| `SendMessage` (alias `message/send`) | `{ message }` with `role: ROLE_AGENT` from the skill named by `metadata.skillId` (or the only skill) |
+| `GetTask`, `CancelTask`, `SubscribeToTask` | -32001 TaskNotFound (the agent creates no tasks) |
+| `SendStreamingMessage`, `ListTasks` | -32004 UnsupportedOperation |
+| push-notification config methods | -32003 |
+| `GetExtendedAgentCard` | -32007 |
+| anything else | -32601 |
+
+Requests must send `A2A-Version: 1.0` (header or query parameter); an absent value means 0.3 and is
+refused with -32009 VersionNotSupported (with an `ErrorInfo` in `error.data`). Bodies are capped
+(64 KiB, 413), the content type must be `application/json` or `application/a2a+json` (415), and
+too many concurrent requests get 429. Batches run in order (at most 4); notifications are dropped
+without running a skill. Skills receive the message text and data parts as untrusted data and
+return `{ parts: [{ text } | { data }], metadata? }`; they may throw `A2aError` for a specific
+code. Other failures answer -32603 without details.
+
+## App, server, logs, env
+
+```ts
+const env = loadEnv({ PORT: envFields.port(), PUBLIC_BASE_URL: envFields.publicBaseUrl(), ANTHROPIC_API_KEY: envFields.anthropicApiKey() });
+const app = createAgentApp({ name: 'meter', card: cardBytes, skills, publicBaseUrl: env.PUBLIC_BASE_URL });
+app.get('/v1/agents/:token', handler);              // the agent's own routes
+const server = await startServer(app, env.PORT);
+process.on('SIGTERM', () => void server.close());
+```
+
+`createAgentApp` adds `X-Request-Id` (kept when safe, otherwise generated), a JSON access log line
+per request (path only, no query string), a body limit (64 KiB) on every route except `/a2a/v1`
+(which has its own), `GET /healthz`, JSON 404 and 500 bodies (`{ error, message }`, no internals),
+and the card and A2A routes. `startServer` listens on `::` (IPv4 and IPv6; Railway's private network
+is IPv6) and returns `{ port, close() }`.
+
+Shared by the agents:
+
+- `agentCards({ cardsDir, cardSha256 }, build)`: the cards an agent serves. With `CARDS_DIR` and
+  `CARD_SHA256` (`envFields.cardsDir()`, `envFields.cardSha256()`), onboarding's directory of
+  `<sha256>.json` cards, each checked against its name (`loadCardSet`), the pinned one current and
+  the rest still served at their hashes; without them, the development card `build` returns.
+- `mountCardA2aPath(app, card, skills, publicBaseUrl)`: also answers A2A at the card's own
+  JSON-RPC path when it differs from `/a2a/v1` (cards built before onboarding used `/a2a`).
+- `edgeForward({ gateUrl, priced })` with `pricedRoutes(PRICES)` and `isTabRoute(path)`: a seller's
+  public edge, forwarding only tab-gate's ccd-tab/v1 routes and the priced routes to its private
+  tab-gate, bytes and payment headers unchanged (Meter and Notary).
+
+`@opentab/agent-kit/card` exports the card module alone (schemas, `CCD_TAB_EXTENSION_URI`,
+`ccdTabExtension`, `A2A_JSONRPC_PATH`), without the SDK or Hono, for packages such as
+@opentab/onboard that build cards. `createLogger` writes JSON lines and redacts secret-named fields and
+anything shaped like an Anthropic key. `loadEnv` treats empty variables as unset and names bad
+variables without echoing their values.
+
+## Configuration
+
+| Variable | Read by | Notes |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | the SDK, via `createClaude` | Set in the Railway service variables; never in the repo |
+| `PORT` | `envFields.port()` | Railway sets it |
+| `PUBLIC_BASE_URL` | `envFields.publicBaseUrl()` | https origin of the agent; every public URL derives from it |
+| `LOG_LEVEL` | `envFields.logLevel()` | default `info` |
+
+## Run
+
+```sh
+rtk proxy pnpm --dir packages/agent-kit exec vitest run   # unit tests (no network)
+pnpm --dir packages/agent-kit typecheck
+LIVE_LLM=1 pnpm --dir packages/agent-kit exec vitest run test/live.test.ts   # real API, costs a few cents
+```
+
+## Mocked vs live
+
+Everything is unit-tested offline: Claude through `FakeClaudeClient` and through the real SDK with a
+stubbed `fetch` (request headers, body, SSE streaming, retries); A2A and the app through Hono's
+in-process requests and one real `startServer` on a free port. Only `test/live.test.ts` calls the
+API, and it is skipped unless `LIVE_LLM=1`. The kit sends no chain transactions and needs no funded
+accounts; absolute card URLs need `PUBLIC_BASE_URL`, so the domain must be settled before cards are
+pinned on chain.

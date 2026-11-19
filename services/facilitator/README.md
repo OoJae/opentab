@@ -48,6 +48,10 @@ const { app } = createFacilitator({ chain, ledger, sponsor, relay, policy });   
 ## Configuration
 
 All configuration is environment variables; [.env.example](.env.example) lists them with defaults.
+`CORS_ORIGINS` (comma-separated bare origins) lets the web app's consent and onboarding pages call
+`POST /sponsor/build` and `POST /sponsor/submit` from the browser; no other route sends CORS
+headers. Transaction hashes are SHA-256 of the block item, kind byte included, as the node computes
+them (`transactionHash`); web-sdk 12.0.2's `getAccountTransactionHash` omits that byte.
 Required: `DATABASE_URL`, `BUREAU_INDEX`, `SPONSOR_KEY_FILE`, `RELAY_KEY_FILE`. The key files are
 Browser Wallet key exports of two different single-key **testnet** accounts, stored outside the
 repository with mode 600; the service refuses relative paths, group/other-readable files, other

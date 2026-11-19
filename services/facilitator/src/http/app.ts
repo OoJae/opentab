@@ -6,6 +6,7 @@ import { fromHex, utf8 } from '@opentab/codec';
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import { cors } from 'hono/cors';
 import type { z } from 'zod';
 import { badRequest, FacilitatorError, messageOf } from '../errors.js';
 import type { ExactService } from '../exact/service.js';
@@ -38,7 +39,12 @@ export interface AppOptions {
   readonly bodyLimitBytes: number;
   /** Bearer token for POST /ledger/paid-calls; null turns the route off. */
   readonly reportToken: string | null;
+  /** Browser origins (the web app) allowed to call the routes a page uses; empty sends no CORS headers. */
+  readonly corsOrigins?: readonly string[];
 }
+
+/** The routes the web app's pages call from the browser (consent and onboarding pages). */
+const BROWSER_ROUTES = ['/sponsor/build', '/sponsor/submit'] as const;
 
 async function parseBody<S extends z.ZodType>(c: Context, schema: S): Promise<z.output<S>> {
   const type = c.req.header('content-type') ?? '';
@@ -83,6 +89,21 @@ export function createApp(services: Services, opts: AppOptions): Hono {
       onError: (c) => c.json({ error: 'body_too_large', message: `the body exceeds ${opts.bodyLimitBytes} bytes` }, 413),
     }),
   );
+
+  const corsOrigins = new Set(opts.corsOrigins ?? []);
+  if (corsOrigins.size > 0) {
+    for (const route of BROWSER_ROUTES) {
+      app.use(
+        route,
+        cors({
+          origin: (origin) => (corsOrigins.has(origin) ? origin : null),
+          allowMethods: ['POST', 'OPTIONS'],
+          allowHeaders: ['content-type'],
+          maxAge: 600,
+        }),
+      );
+    }
+  }
 
   app.get('/supported', (c) => c.json(services.exact.supported()));
 

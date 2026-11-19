@@ -138,6 +138,7 @@ export interface Harness {
 export interface HarnessOptions {
   readonly policy?: Partial<Policy>;
   readonly now?: () => number;
+  readonly corsOrigins?: readonly string[];
 }
 
 /** A fresh facilitator, fake chain and an emptied ledger. */
@@ -173,6 +174,7 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     log: silentLogger,
     now,
     reportToken: REPORT_TOKEN,
+    ...(opts.corsOrigins === undefined ? {} : { corsOrigins: opts.corsOrigins }),
   });
   return {
     chain,

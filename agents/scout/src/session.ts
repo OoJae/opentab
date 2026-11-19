@@ -1,0 +1,391 @@
+/**
+ * One report run's state and the actions behind the planner's tools. Every action validates its
+ * (model-written) input, decides deterministically, and returns a JSON text for the model; anything
+ * that came from outside parties is wrapped by `quoteUntrusted`. Money moves only in
+ * {@link RunSession.meterQuery}, after an accepted {@link RunSession.choosePayment}, one reserved
+ * call at a time.
+ */
+import { createHash } from 'node:crypto';
+import { type Logger, parseAgentCard, quoteUntrusted, sanitizeUntrusted } from '@opentab/agent-kit';
+import type { AgentDetail, Cis8Key, WalletHistory } from '@opentab/indexer-client';
+import type { AgentView, CardFetch } from '@opentab/registry';
+import type { RunConfig, SellerConfig } from './config.js';
+import { describeOffer, type SellerOffer } from './money/offers.js';
+import { MAX_PAID_RESPONSE_BYTES, type PaymentsPort } from './money/payments.js';
+import { type Decision, decidePayment, type PaymentAction, type PaymentMethod, type RequestedMethod, SpendLedger, type VetResult } from './money/policy.js';
+import { runPool } from './money/pool.js';
+import { vetSeller } from './money/vetting.js';
+import type { CardFetcher, ChainReader, IndexerPort, NotaryLint, NotaryPort } from './ports.js';
+import { METER_QUERY_KINDS, type MeterQueryKind, meterPath, parseMeterBody, summarizeMeterData } from './sellers/meter.js';
+
+const DAY_MS = 86_400_000;
+const CARD_EXCERPT_BYTES = 4096;
+const MAX_REASON_CHARS = 300;
+
+/** An agent the report covers in detail. */
+export interface InScopeAgent {
+  readonly token: bigint;
+  readonly owner: string;
+  readonly uri: string | null;
+}
+
+/** What the run learned about one agent. */
+export interface AgentEvidence {
+  agent?: AgentView | null | 'unavailable';
+  card?: CardFetch | null;
+  detail?: AgentDetail;
+  walletHistory?: WalletHistory;
+  ownerKeys?: readonly Cis8Key[];
+  notary?: NotaryLint;
+}
+
+/** A logged payment decision (the visible "why" of every payment). */
+export interface DecisionRecord {
+  readonly at: string;
+  readonly sellerId: string;
+  readonly requested: RequestedMethod;
+  readonly outcome: 'accepted' | 'refused';
+  readonly action: PaymentAction | null;
+  /** The deterministic rule that decided. */
+  readonly policy: string;
+  /** The model's stated reason (sanitized, truncated). */
+  readonly reason: string;
+  readonly offer: { readonly tabMaxPerCall: string | null; readonly exactAmount: string | null } | null;
+  /** The openTab transaction, when this decision opened a tab. */
+  readonly txHash: string | null;
+}
+
+/** One paid (or attempted) call. */
+export interface PurchaseRecord {
+  readonly sellerId: string;
+  readonly kind: MeterQueryKind;
+  readonly token: string;
+  readonly method: PaymentMethod;
+  readonly status: number | null;
+  readonly charged: bigint;
+  readonly ok: boolean;
+  readonly error: string | null;
+}
+
+export interface PlannerNotes {
+  readonly highlights: readonly string[];
+  readonly scopeNote: string;
+}
+
+export interface SessionDeps {
+  readonly config: RunConfig;
+  readonly payments: PaymentsPort;
+  readonly chain: ChainReader;
+  readonly indexer: IndexerPort;
+  readonly cards: CardFetcher;
+  readonly notary: NotaryPort | null;
+  readonly log: Logger;
+  readonly now: () => number;
+}
+
+export interface ChoosePaymentInput {
+  readonly seller: string;
+  readonly method: RequestedMethod;
+  readonly reason: string;
+}
+
+export interface MeterQueryInput {
+  readonly seller: string;
+  readonly queries: readonly { readonly kind: MeterQueryKind; readonly token: string }[];
+}
+
+const ERROR_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
+function cleanText(s: string, max: number): string {
+  const one = sanitizeUntrusted(s).replace(/\s+/g, ' ').trim();
+  return one.length <= max ? one : `${one.slice(0, max - 1)}…`;
+}
+
+function cleanId(s: string): string {
+  const id = s.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 32);
+  return id === '' ? '(invalid)' : id;
+}
+
+function errorCode(e: unknown): string {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && ERROR_CODE_RE.test(code) ? code : 'call_failed';
+}
+
+export class RunSession {
+  readonly runId: string;
+  readonly dryRun: boolean;
+  readonly agents: ReadonlyMap<string, InScopeAgent>;
+  readonly evidence = new Map<string, AgentEvidence>();
+  readonly decisions: DecisionRecord[] = [];
+  readonly purchases: PurchaseRecord[] = [];
+  readonly ledger: SpendLedger;
+  readonly openTxs: string[] = [];
+  notes: PlannerNotes | null = null;
+  readonly #d: SessionDeps;
+  readonly #offers = new Map<string, SellerOffer>();
+  readonly #vets = new Map<string, VetResult>();
+  readonly #choices = new Map<string, Decision>();
+  /** Queries bought or being bought (`kind:token`), so concurrent tool calls never buy twice. */
+  readonly #claimed = new Set<string>();
+  /** choose_payment calls run one at a time (the tool runner runs a turn's calls concurrently). */
+  #serial: Promise<unknown> = Promise.resolve();
+
+  constructor(runId: string, agents: readonly InScopeAgent[], deps: SessionDeps, opts: { readonly dryRun: boolean }) {
+    this.runId = runId;
+    this.dryRun = opts.dryRun;
+    this.agents = new Map(agents.map((a) => [a.token.toString(), a]));
+    this.ledger = new SpendLedger(deps.config.policy);
+    this.#d = deps;
+  }
+
+  #seller(id: string): SellerConfig | undefined {
+    return this.#d.config.sellers.find((s) => s.id === id);
+  }
+
+  #ev(token: string): AgentEvidence {
+    let e = this.evidence.get(token);
+    if (e === undefined) {
+      e = {};
+      this.evidence.set(token, e);
+    }
+    return e;
+  }
+
+  async #offer(seller: SellerConfig): Promise<SellerOffer> {
+    const cached = this.#offers.get(seller.id);
+    if (cached !== undefined && cached.error === null) return cached;
+    let offer: SellerOffer;
+    try {
+      offer = await this.#d.payments.probe(seller);
+    } catch {
+      offer = { sellerId: seller.id, status: 0, schemes: [], tab: null, exact: null, error: 'the seller could not be reached' };
+    }
+    this.#offers.set(seller.id, offer);
+    return offer;
+  }
+
+  async #vet(seller: SellerConfig, offer: SellerOffer): Promise<VetResult> {
+    const cached = this.#vets.get(seller.id);
+    if (cached !== undefined) return cached;
+    const vet = await vetSeller(seller, offer, this.#d);
+    this.#vets.set(seller.id, vet);
+    return vet;
+  }
+
+  /** The agent on chain (cached per run); 'unavailable' when the chain cannot be read. */
+  async agentOf(token: string): Promise<AgentView | null | 'unavailable'> {
+    const ev = this.#ev(token);
+    if (ev.agent !== undefined) return ev.agent;
+    try {
+      ev.agent = await this.#d.chain.agentOf(BigInt(token));
+    } catch {
+      ev.agent = 'unavailable';
+    }
+    return ev.agent;
+  }
+
+  /** The agent's card (cached per run); null when it has no agent_uri or cannot be read. */
+  async card(token: string): Promise<CardFetch | null> {
+    const ev = this.#ev(token);
+    if (ev.card !== undefined) return ev.card;
+    const agent = await this.agentOf(token);
+    ev.card = agent === null || agent === 'unavailable' || agent.agentUri === null ? null : await this.#d.cards(agent.agentUri);
+    return ev.card;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Tool actions
+
+  /** `meter_catalog`: sellers, both accepts of each 402, vetting, held tabs and the budget left. */
+  async catalog(): Promise<string> {
+    const sellers = [];
+    for (const s of this.#d.config.sellers) {
+      const offer = await this.#offer(s);
+      const vet = offer.tab === null && offer.exact === null ? null : await this.#vet(s, offer);
+      const held = this.#d.payments.held(s);
+      const choice = this.#choices.get(s.id);
+      sellers.push({
+        seller: s.id,
+        offer: describeOffer(offer),
+        vetting: vet === null ? 'not vetted (no usable offer)' : vet.ok ? 'passed' : `failed: ${vet.reasons.join(', ')}`,
+        tabHeld: held === null ? null : { tabId: held.tabId.toString(), maxPricePerCallMicroCcd: held.maxPricePerCall.toString() },
+        chosen: choice === undefined || choice.outcome !== 'accepted' ? null : choice.method,
+        remainingMicroCcd: this.ledger.remaining(s.id).toString(),
+        queryKinds: METER_QUERY_KINDS,
+      });
+    }
+    const body = {
+      dryRun: this.dryRun,
+      sellers,
+      budget: { paidCallsLeft: Math.max(0, this.#d.config.policy.maxCalls - this.ledger.calls), reservedMicroCcd: this.ledger.reserved.toString() },
+      notaryAvailable: this.#d.notary !== null,
+    };
+    return quoteUntrusted('seller-offers', JSON.stringify(body), { maxBytes: 32 * 1024 });
+  }
+
+  /**
+   * `choose_payment`: validates the requested method; may open a tab (one chain transaction). A
+   * refused request leaves the method already in effect for the seller unchanged.
+   */
+  choosePayment(input: ChoosePaymentInput): Promise<string> {
+    const run = this.#serial.then(() => this.#choosePayment(input));
+    this.#serial = run.catch(() => undefined);
+    return run;
+  }
+
+  async #choosePayment(input: ChoosePaymentInput): Promise<string> {
+    const policy = this.#d.config.policy;
+    const seller = this.#seller(input.seller);
+    const offer = seller === undefined ? null : await this.#offer(seller);
+    const vet = seller === undefined || offer === null || (offer.tab === null && offer.exact === null) ? null : await this.#vet(seller, offer);
+    const held = seller === undefined ? null : this.#d.payments.held(seller);
+    let decision = decidePayment({ seller, requested: input.method, offer, vet, held, policy, ledger: this.ledger });
+    let txHash: string | null = null;
+    if (seller !== undefined && decision.outcome === 'accepted') {
+      if (decision.action === 'open_tab' && offer !== null && offer.tab !== null && !this.dryRun) {
+        try {
+          const opened = await this.#d.payments.openTab(seller, offer.tab, policy.tab);
+          txHash = opened.txHash;
+          this.openTxs.push(opened.txHash);
+        } catch (e) {
+          decision = { outcome: 'refused', policy: `open_tab_failed: ${errorCode(e)}` };
+        }
+      } else if (decision.action === 'pay_exact' && vet !== null && vet.wallet !== null) {
+        this.#d.payments.pinExact(seller, { payTo: vet.wallet, maxAmount: policy.maxExactPerCall });
+      }
+    }
+    if (seller !== undefined && decision.outcome === 'accepted') this.#choices.set(seller.id, decision);
+    const inEffect = seller === undefined ? undefined : this.#choices.get(seller.id);
+    const record: DecisionRecord = {
+      at: new Date(this.#d.now()).toISOString(),
+      sellerId: seller?.id ?? cleanId(input.seller),
+      requested: input.method,
+      outcome: decision.outcome,
+      action: decision.outcome === 'accepted' ? decision.action : null,
+      policy: decision.policy,
+      reason: cleanText(input.reason, MAX_REASON_CHARS),
+      offer: offer === null ? null : { tabMaxPerCall: offer.tab?.maxPricePerCall.toString() ?? null, exactAmount: offer.exact?.amount.toString() ?? null },
+      txHash,
+    };
+    this.decisions.push(record);
+    this.#d.log('info', 'payment decision', { runId: this.runId, ...record });
+    return JSON.stringify({
+      seller: record.sellerId,
+      requested: record.requested,
+      outcome: record.outcome,
+      action: record.action,
+      policy: record.policy,
+      perCallMicroCcd: decision.outcome === 'accepted' ? decision.perCall.toString() : null,
+      openTabTx: txHash,
+      methodInEffect: inEffect?.outcome === 'accepted' ? inEffect.method : null,
+      dryRun: this.dryRun,
+    });
+  }
+
+  /** `meter_query`: buys registry data with the accepted method, through the worker pool. */
+  async meterQuery(input: MeterQueryInput): Promise<string> {
+    const seller = this.#seller(input.seller);
+    if (seller === undefined) return JSON.stringify({ error: 'unknown_seller', message: 'use a seller id from meter_catalog' });
+    const choice = this.#choices.get(seller.id);
+    if (choice === undefined || choice.outcome !== 'accepted' || choice.method === 'refuse') {
+      return JSON.stringify({ error: 'no_payment_method', message: 'call choose_payment for this seller first' });
+    }
+    const method = choice.method;
+    const results: Record<string, unknown>[] = [];
+    const jobs: { kind: MeterQueryKind; token: string; owner: string }[] = [];
+    for (const q of input.queries) {
+      const key = `${q.kind}:${q.token}`;
+      const agent = this.agents.get(q.token);
+      if (agent === undefined) results.push({ kind: q.kind, token: q.token, ok: false, error: 'not_in_scope' });
+      else if (this.#claimed.has(key)) results.push({ kind: q.kind, token: q.token, ok: false, error: 'already_bought' });
+      else if (this.dryRun) results.push({ kind: q.kind, token: q.token, ok: false, error: 'dry_run_not_purchased' });
+      else if (!this.ledger.reserve(seller.id, choice.perCall)) results.push({ kind: q.kind, token: q.token, ok: false, error: 'budget_exhausted' });
+      else {
+        this.#claimed.add(key);
+        jobs.push({ kind: q.kind, token: q.token, owner: agent.owner });
+      }
+    }
+    const concurrency = method === 'tab' ? this.#d.config.policy.tab.lanes : 1;
+    const done = await runPool(jobs, concurrency, (job) => this.#buy(seller, method, job));
+    for (const { record, summary } of done) {
+      this.purchases.push(record);
+      if (!record.ok) this.#claimed.delete(`${record.kind}:${record.token}`);
+      results.push({ kind: record.kind, token: record.token, ok: record.ok, status: record.status, chargedMicroCcd: record.charged.toString(), ...(record.ok ? { summary } : { error: record.error }) });
+    }
+    const body = {
+      seller: seller.id,
+      method,
+      recentWindowDays: this.#d.config.scope.recentDays,
+      results,
+      remainingMicroCcd: this.ledger.remaining(seller.id).toString(),
+      paidCallsLeft: Math.max(0, this.#d.config.policy.maxCalls - this.ledger.calls),
+    };
+    return quoteUntrusted('meter-response', JSON.stringify(body), { maxBytes: 64 * 1024 });
+  }
+
+  async #buy(seller: SellerConfig, method: PaymentMethod, job: { kind: MeterQueryKind; token: string; owner: string }): Promise<{ record: PurchaseRecord; summary: Record<string, number> | null }> {
+    const base = { sellerId: seller.id, kind: job.kind, token: job.token, method };
+    let paid;
+    try {
+      paid = await this.#d.payments.pay(seller, method, meterPath(job.kind, BigInt(job.token), job.owner));
+    } catch (e) {
+      return { record: { ...base, status: null, charged: 0n, ok: false, error: errorCode(e) }, summary: null };
+    }
+    this.ledger.charge(seller.id, paid.charged);
+    if (paid.status !== 200 || paid.body === null) {
+      const error = paid.body === null ? `response_over_${MAX_PAID_RESPONSE_BYTES}_bytes` : `http_${paid.status}`;
+      return { record: { ...base, status: paid.status, charged: paid.charged, ok: false, error }, summary: null };
+    }
+    const parsed = parseMeterBody(job.kind, BigInt(job.token), job.owner, paid.body);
+    if (!parsed.ok) return { record: { ...base, status: paid.status, charged: paid.charged, ok: false, error: parsed.error }, summary: null };
+    const ev = this.#ev(job.token);
+    if (parsed.data.kind === 'agent_detail') ev.detail = parsed.data.value;
+    else if (parsed.data.kind === 'wallet_history') ev.walletHistory = parsed.data.value;
+    else ev.ownerKeys = parsed.data.value.items;
+    const since = this.#d.now() - this.#d.config.scope.recentDays * DAY_MS;
+    return { record: { ...base, status: paid.status, charged: paid.charged, ok: true, error: null }, summary: summarizeMeterData(parsed.data, since) };
+  }
+
+  /** `fetch_card_safe`: the agent's card through the SSRF-safe fetch, with deterministic facts. */
+  async fetchCard(input: { readonly token: string }): Promise<string> {
+    if (!this.agents.has(input.token)) return JSON.stringify({ error: 'not_in_scope' });
+    const agent = await this.agentOf(input.token);
+    if (agent === 'unavailable') return JSON.stringify({ token: input.token, error: 'chain_unavailable' });
+    if (agent === null) return JSON.stringify({ token: input.token, error: 'agent_not_found' });
+    const card = await this.card(input.token);
+    if (card === null) return JSON.stringify({ token: input.token, fetched: false, error: 'no_agent_uri' });
+    if (!card.ok || card.body === undefined) return JSON.stringify({ token: input.token, fetched: false, status: card.status ?? null, error: 'fetch_failed' });
+    const sha = createHash('sha256').update(card.body).digest('hex');
+    const parse = parseAgentCard(card.body);
+    const facts = {
+      token: input.token,
+      fetched: true,
+      bytes: card.body.length,
+      hashMatchesChain: agent.metadataHash !== null && sha === agent.metadataHash.toLowerCase(),
+      a2aV1: parse.ok,
+      a2aIssues: parse.ok ? 0 : parse.issues.length,
+    };
+    const excerpt = new TextDecoder('utf-8', { fatal: false }).decode(card.body);
+    return `${JSON.stringify(facts)}\n${quoteUntrusted('agent-card', excerpt, { maxBytes: CARD_EXCERPT_BYTES })}`;
+  }
+
+  /** `notary_lint`: Notary's free pass/fail lint. */
+  async notaryLint(input: { readonly token: string }): Promise<string> {
+    if (!this.agents.has(input.token)) return JSON.stringify({ error: 'not_in_scope' });
+    if (this.#d.notary === null) return JSON.stringify({ error: 'notary_unavailable' });
+    let lint: NotaryLint;
+    try {
+      lint = await this.#d.notary.lint(BigInt(input.token));
+    } catch {
+      return JSON.stringify({ token: input.token, error: 'notary_failed' });
+    }
+    this.#ev(input.token).notary = lint;
+    return `${JSON.stringify({ token: input.token, pass: lint.pass, issues: lint.issues.length })}\n${quoteUntrusted('notary-lint', lint.issues.join('\n'), { maxBytes: 8192 })}`;
+  }
+
+  /** `write_report`: records the planner's notes; the report itself is rendered deterministically. */
+  writeReport(input: { readonly highlights: readonly string[]; readonly scopeNote: string }): string {
+    this.notes = { highlights: input.highlights.slice(0, 5).map((h) => cleanText(h, MAX_REASON_CHARS)), scopeNote: cleanText(input.scopeNote, MAX_REASON_CHARS) };
+    return JSON.stringify({ ok: true, message: 'Notes recorded. The report is written from the evidence gathered; stop now.' });
+  }
+}

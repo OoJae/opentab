@@ -1,0 +1,138 @@
+/**
+ * The evidence bundle (`opentab-evidence/v1`) and the receipt log (`opentab-receipts/v1`): the JSON
+ * an end-to-end run publishes so anyone can re-check it with `opentab verify demo` and
+ * `opentab verify receipts`. Documented in docs/verify-kit.md. Both are parsed strictly with size
+ * limits; everything they claim is re-derived from public chain data and the signed bytes.
+ */
+import { TESTNET_GENESIS_HEX } from '@opentab/codec';
+import { z } from 'zod';
+import { CliError } from './errors.js';
+
+/** Largest bundle or receipt log accepted, bytes. */
+export const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
+
+const hex32 = z.string().regex(/^[0-9a-f]{64}$/, '32 bytes of lowercase hex');
+const hex64 = z.string().regex(/^[0-9a-f]{128}$/, '64 bytes of lowercase hex');
+const hexBytes = (max: number) => z.string().regex(/^([0-9a-f]{2})*$/, 'lowercase hex').max(max * 2);
+const u64 = z.string().regex(/^(0|[1-9][0-9]{0,19})$/, 'a u64 decimal string').refine((s) => BigInt(s) < 1n << 64n, 'u64 out of range');
+const contract = z.string().regex(/^<?\d{1,20},\d{1,20}>?$/, '`<index,subindex>`');
+const address = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{50}$/, 'a base58 account address');
+
+/** What a transaction in a bundle is supposed to be; the verifier checks the entrypoint or type. */
+export const TX_KINDS = [
+  'deployModule',
+  'initContract',
+  'registerAgent',
+  'setAgentWallet',
+  'setAgentURI',
+  'registerExternalKey',
+  'registerSeller',
+  'openLine',
+  'openTab',
+  'settleTab',
+  'reportDefault',
+  'closeTab',
+  'closeLine',
+  'anchorVRA',
+  'anchorVAA',
+  'exactPayment',
+  'other',
+] as const;
+export type TxKind = (typeof TX_KINDS)[number];
+
+/** One metered call: the signed voucher and the seller's signed receipt, with optional raw HTTP data. */
+export const receiptCallSchema = z
+  .object({
+    /** VoucherV1 signed bytes (tag ‖ body), hex. */
+    voucher: hexBytes(512),
+    voucherSig: hex64,
+    /** ReceiptV1 signed bytes (tag ‖ body), hex. */
+    receipt: hexBytes(512),
+    receiptSig: hex64,
+    /** The request, to recompute `request_hash`. */
+    request: z
+      .object({ method: z.string().min(1).max(16), pathAndQuery: z.string().min(1).max(4096), bodyHex: hexBytes(1 << 20) })
+      .strict()
+      .optional(),
+    /** SHA-256 of the response body, to compare with `response_hash`. */
+    responseSha256: hex32.optional(),
+  })
+  .strict();
+export type ReceiptCall = z.infer<typeof receiptCallSchema>;
+
+export const RECEIPT_LOG_FORMAT = 'opentab-receipts/v1';
+
+/** Every voucher and receipt of one tab, as one side kept them. */
+export const receiptLogSchema = z
+  .object({
+    format: z.literal(RECEIPT_LOG_FORMAT),
+    genesis: hex32,
+    bureau: contract,
+    tabId: u64,
+    /** The line's session public key (vouchers). */
+    buyerKey: hex32,
+    /** The seller's session public key (receipts). */
+    sellerKey: hex32,
+    calls: z.array(receiptCallSchema).max(100_000),
+  })
+  .strict();
+export type ReceiptLog = z.infer<typeof receiptLogSchema>;
+
+export const bundleTxSchema = z
+  .object({
+    hash: hex32,
+    kind: z.enum(TX_KINDS),
+    label: z.string().max(256).optional(),
+    expect: z
+      .object({ sender: address.optional(), tabId: u64.optional(), lineId: u64.optional(), amountMicroCcd: u64.optional() })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type BundleTx = z.infer<typeof bundleTxSchema>;
+
+export const EVIDENCE_FORMAT = 'opentab-evidence/v1';
+
+export const evidenceBundleSchema = z
+  .object({
+    format: z.literal(EVIDENCE_FORMAT),
+    network: z.literal('testnet'),
+    genesis: hex32,
+    bureau: contract,
+    generatedAt: z.string().max(64),
+    run: z.object({ id: z.string().min(1).max(128), label: z.string().max(256).optional(), ci: z.boolean().optional() }).strict(),
+    transactions: z.array(bundleTxSchema).max(5000),
+    lines: z.array(z.object({ lineId: u64, openTx: hex32 }).strict()).max(256),
+    tabs: z.array(z.object({ tabId: u64, openTx: hex32, settlements: z.array(hex32).max(1024) }).strict()).max(1024),
+    receipts: z.array(receiptLogSchema).max(256),
+  })
+  .strict();
+export type EvidenceBundle = z.infer<typeof evidenceBundleSchema>;
+
+function parseWith<T>(schema: z.ZodType<T>, bytes: Uint8Array, what: string): T {
+  if (bytes.length > MAX_BUNDLE_BYTES) throw new CliError('bad_bundle', `${what} is larger than ${MAX_BUNDLE_BYTES} bytes`);
+  let json: unknown;
+  try {
+    json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    throw new CliError('bad_bundle', `${what} is not UTF-8 JSON`);
+  }
+  const r = schema.safeParse(json);
+  if (!r.success) {
+    const issue = r.error.issues[0];
+    throw new CliError('bad_bundle', `${what}: ${issue?.path.join('.') ?? ''} ${issue?.message ?? ''}`.trim());
+  }
+  return r.data;
+}
+
+/** Parses an evidence bundle strictly; refuses any other network. */
+export function parseEvidenceBundle(bytes: Uint8Array): EvidenceBundle {
+  const b = parseWith(evidenceBundleSchema, bytes, 'evidence bundle');
+  if (b.genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', 'the bundle is not for testnet');
+  return b;
+}
+
+/** Parses a receipt log strictly. */
+export function parseReceiptLog(bytes: Uint8Array): ReceiptLog {
+  return parseWith(receiptLogSchema, bytes, 'receipt log');
+}

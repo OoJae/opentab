@@ -1,0 +1,50 @@
+/**
+ * LIVE=1 only (read-only testnet reads, no transactions):
+ * - the live tab_bureau <13064,0> `config` view equals docs/deployments/testnet.json;
+ * - `verify tx` passes the S1/S2 spike transactions recorded in docs/deployments/testnet-spikes.json.
+ */
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { contractAddress, fromHex, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
+import { createTestnetGrpcClient } from '@opentab/registry';
+import { describe, expect, it } from 'vitest';
+import { TESTNET_ANCHOR_ACCOUNT } from '../src/config.js';
+import { bureauConfig, type VerifyContext } from '../src/verify/common.js';
+import { GrpcVerifyChain } from '../src/verify/grpc.js';
+import { verifyTx } from '../src/verify/tx.js';
+
+const live = process.env.LIVE === '1';
+const docs = (name: string): unknown => JSON.parse(readFileSync(fileURLToPath(new URL(`../../../docs/deployments/${name}`, import.meta.url)), 'utf8'));
+
+describe.skipIf(!live)('live testnet (read-only)', () => {
+  const deployment = docs('testnet.json') as { instance: { index: string; subindex: string }; config: { initParameterHex: string; attestors: string[] } };
+  const bureau = contractAddress(BigInt(deployment.instance.index), BigInt(deployment.instance.subindex));
+  const chain = new GrpcVerifyChain(createTestnetGrpcClient({ timeoutMs: 30_000 }), bureau);
+  const ctx: VerifyContext = { chain, bureau, anchorAccount: TESTNET_ANCHOR_ACCOUNT, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
+
+  it('reads the deployed config view of <13064,0>', async () => {
+    expect(await chain.genesis()).toBe(TESTNET_GENESIS_HEX);
+    const raw = await chain.bureauView('config', new Uint8Array());
+    expect(toHex(raw)).toBe(deployment.config.initParameterHex);
+    const config = await bureauConfig(ctx);
+    expect(config.attestors.map(toHex)).toEqual(deployment.config.attestors);
+    expect(config.maxLanes).toBe(16);
+  }, 60_000);
+
+  it('verifies the S1/S2 spike transactions', async () => {
+    const spikes = docs('testnet-spikes.json') as {
+      S1: { register: { txHash: string }; setAgentWallet: { txHash: string } };
+      S2: { registerExternalKey: { txHash: string } };
+    };
+    const cases = [
+      [spikes.S1.register.txHash, 'registerAgent'],
+      [spikes.S1.setAgentWallet.txHash, 'setAgentWallet'],
+      [spikes.S2.registerExternalKey.txHash, 'registerExternalKey'],
+    ] as const;
+    for (const [hash, kind] of cases) {
+      const r = await verifyTx(ctx, hash);
+      expect(r.facts.kind).toBe(kind);
+      expect(r.checks.filter((c) => !c.ok)).toEqual([]);
+    }
+  }, 120_000);
+});

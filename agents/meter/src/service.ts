@@ -1,0 +1,68 @@
+/**
+ * Meter's read operations, shared by the HTTP routes and `ask`. Each returns the HTTP answer: 200
+ * with the data (and its source), or 404. Source failures throw `DataError` (503, uncharged).
+ */
+import type { BadgeCache } from './badges.js';
+import { checkPayment } from './check.js';
+import type { KeyRef, MeterData } from './data/port.js';
+import type { AgentListQuery, KeyListQuery } from './params.js';
+
+export type Answer =
+  | { readonly status: 200; readonly body: Readonly<Record<string, unknown>> }
+  | { readonly status: 404; readonly body: { readonly error: 'not_found'; readonly message: string } };
+
+export interface MeterServiceDeps {
+  readonly data: MeterData;
+  readonly badges: BadgeCache;
+  readonly now?: () => number;
+}
+
+const notFound = (message: string): Answer => ({ status: 404, body: { error: 'not_found', message } });
+
+/** Drops keys whose value is undefined (zod optionals → exact optional properties). */
+function defined<T extends object>(o: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
+}
+
+export class MeterService {
+  readonly #deps: MeterServiceDeps;
+
+  constructor(deps: MeterServiceDeps) {
+    this.#deps = deps;
+  }
+
+  async listAgents(q: AgentListQuery): Promise<Answer> {
+    const page = await this.#deps.data.agents(defined(q));
+    return { status: 200, body: { source: 'indexer', items: page.items, next: page.next } };
+  }
+
+  async agent(token: bigint): Promise<Answer> {
+    const rec = await this.#deps.data.agent(token);
+    return rec === null ? notFound(`no agent ${token}`) : { status: 200, body: { source: rec.source, agent: rec.agent } };
+  }
+
+  async walletHistory(token: bigint): Promise<Answer> {
+    const history = await this.#deps.data.walletHistory(token);
+    return history === null ? notFound(`no agent ${token}`) : { status: 200, body: { source: 'indexer', token: token.toString(), items: history.items } };
+  }
+
+  async badge(token: bigint): Promise<Answer> {
+    const cached = await this.#deps.badges.get(token);
+    return cached === null ? notFound(`no agent ${token}`) : { status: 200, body: { ...cached } };
+  }
+
+  async listKeys(q: KeyListQuery): Promise<Answer> {
+    const page = await this.#deps.data.cis8Keys(defined(q));
+    return { status: 200, body: { source: 'indexer', items: page.items, next: page.next } };
+  }
+
+  async key(ref: KeyRef): Promise<Answer> {
+    const rec = await this.#deps.data.cis8Key(ref);
+    return rec === null ? notFound('no such external key') : { status: 200, body: { source: rec.source, key: rec.key } };
+  }
+
+  async check(token: bigint, payTo: string): Promise<Answer> {
+    const result = await checkPayment({ data: this.#deps.data, badges: this.#deps.badges, ...(this.#deps.now === undefined ? {} : { now: this.#deps.now }) }, token, payTo);
+    return { status: 200, body: { ...result } };
+  }
+}

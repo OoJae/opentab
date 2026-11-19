@@ -1,0 +1,163 @@
+# Scout
+
+Scout is OpenTab's buyer agent. It produces the **Counterparty Readiness Report** about agents in
+the Concordium testnet Agent Registry, and it pays for the registry data it uses with ccd-tab/v1
+tabs: one agent-sent `openTab`, then every call paid by an off-chain voucher, then one sponsored
+`settleTab` per cycle.
+
+The model chooses what to buy and which accept to use. It never signs and holds no keys:
+deterministic code checks every choice against hard limits, keyd signs the vouchers, and the
+wallet signer signs the transactions.
+
+## What a run does
+
+1. **Population (free).** Reads every Active agent from the indexer and computes owner-level
+   aggregates: agents per owner, valid badges, shares of the largest 1, 3 and 10 owners, and
+   team-controlled ("ours") versus external accounts.
+2. **Planner** (`client.beta.messages.toolRunner`, `claude-opus-5-5`, adaptive thinking, effort
+   `medium`, strict tools with `tool_choice` auto, `fallbacks: "default"` under
+   `server-side-fallback-2026-07-01`, cached system prompt and tool list). Each turn's
+   `stop_reason` is checked before its tools run; a refusal or a cut-off turn ends the loop. Tools:
+
+   | Tool | What it does |
+   |---|---|
+   | `meter_catalog` | Probes each allow-listed seller unpaid and lists both accepts of its 402 (tab and exact), the vetting result, any held tab and the budget left. |
+   | `choose_payment` | `tab`, `exact` or `refuse` for one seller, with a reason. `decidePayment` accepts or refuses it; `tab` opens a tab when none is held. Every decision is logged with its rule and reason. |
+   | `meter_query` | Buys `agent_detail`, `wallet_history` or `owner_keys` for in-scope agents, through the worker pool (one worker per lane). Paths are built by Scout, never by the model; answers are Meter's answer envelopes (`{source, agent}`, `{source, token, items}`, `{source, items, next}`) validated with @opentab/indexer-client's schemas, and a registry-fallback answer (`source: "registry"`, no history) is reported as `registry_fallback`. |
+   | `fetch_card_safe` | Fetches an agent's card with the SSRF-safe fetch and returns facts plus a quoted excerpt. |
+   | `notary_lint` | Notary's free lint, when `NOTARY_URL` is set. |
+   | `write_report` | Records up to five highlights and a scope note, then ends the research. |
+
+3. **Checks** (deterministic, for every in-scope agent):
+
+   | Check | Source |
+   |---|---|
+   | `badge_valid` | local recomputation (`evaluateBadge`) and the hosted check-badge; disagreement is a warning |
+   | `pay_to_wallet` | the card's badge `agentWallet` equals the registry `agentWallet`, which is not the owner |
+   | `cis8_binding` | the agent's CIS-8 reference is Active and owned by the agent owner (`ownerOfKey`) |
+   | `recent_changes` | token transfers and wallet changes in the last `RECENT_DAYS`, from bought data |
+   | `agent_uri_safety` | https on a public host name; no credentials, private addresses, plain http |
+   | `a2a_conformance` | the card parses as an A2A v1.0 Agent Card with a 1.x interface |
+   | `credential_valid_to` | the owner's credential `validTo` from `getAccountInfo` |
+
+4. **Extraction** (effort `low`, structured output): one `RiskRecord` per fetched card. Three of
+   its fields are also derived deterministically; the report shows how often they agree.
+5. **Synthesis** (effort `high`, streamed, structured output): the four prose sections. A
+   deterministic wording check replaces any section that drifts into ratings, guarantees or
+   endorsements. Every call checks `stop_reason` (refusal first); a failed call falls back to fixed
+   text and the report is still produced.
+6. **Files.** `report.json` (canonical RFC 8785 JSON; its SHA-256 is the report hash) and
+   `report.md` hold aggregates only. Per-agent detail goes to `private/<owner>.json|.md`, one per
+   owner, in a 0700 directory with 0600 files; Scout never serves or publishes them. The hash is
+   anchored with a RegisterData transaction carrying `"OTRPT1" ‖ sha256(report.json)` when
+   `ANCHOR_REPORTS=1`.
+
+Settlement is separate: paid calls make no chain transactions. The CLI settles after a paid run
+(`--settle previous` by default) and the service checks held tabs every `SETTLE_EVERY_MS`.
+
+## Money rules
+
+`decidePayment` (`src/money/policy.ts`) and `SpendLedger` enforce, in code:
+
+- sellers come only from the `SELLERS` allow-list;
+- a seller must pass vetting (`src/money/vetting.ts`): registry agent Active, `agentWallet` set and
+  not the owner, every accept's `payTo` equal to that wallet, the tab accept naming this seller's
+  token, the bureau seller record on the same wallet, and the owner's standing not flagged
+  (unreadable standing fails closed);
+- tab calls at most `MAX_PRICE_PER_CALL_MICROCCD` each; exact payments at most
+  `MAX_EXACT_MICROCCD`; no exact payment while a tab is held with the seller;
+- every call reserves its worst case against `SELLER_BUDGET_MICROCCD`, `RUN_BUDGET_MICROCCD` and
+  `MAX_PAID_CALLS` before it is made;
+- an exact payment is only made for a 402 whose CCD accepts all pay the vetted wallet within the
+  cap (`ExactGuard`); a seller that changes `payTo` after vetting gets a local `409 offer_changed`;
+- keyd also enforces the per-seller budget as each tab's cycle budget (`over_cycle_budget`), and the
+  client caps exact payments.
+
+Untrusted text (cards, seller answers, lint results, the agent list) reaches a model only through
+agent-kit's `quoteUntrusted`. Seller answers are validated with the indexer-client schemas and the
+planner sees counts, not seller text.
+
+## Service and CLI
+
+```sh
+pnpm --dir agents/scout run report --dry-run           # probe sellers, run the LLM steps, buy nothing
+pnpm --dir agents/scout run report                     # paid run, then settle finished cycles
+pnpm --dir agents/scout run report --settle current    # paid run, then settle everything receipted
+pnpm --dir agents/scout start                          # the service
+```
+
+The CLI prints one JSON line (run id, report hash, file paths, paid calls, settlements). Exit codes:
+0 ok, 1 run failed, 2 usage or configuration error.
+
+The service (agent-kit `createAgentApp`) serves:
+
+| Route | |
+|---|---|
+| `GET /healthz` | status and card hash |
+| `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` | Scout's A2A v1.0 card (badge and ccd-tab/v1 extensions); the well-known path redirects |
+| `POST /a2a/v1` | JSON-RPC; skill `readiness-report` returns the latest public report (Markdown and JSON). No model call, no payment. |
+| `GET /v1/report`, `GET /v1/report.md` | the latest public report, with `x-report-hash` |
+
+With `RUN_EVERY_MS` set, the service also runs paid reports on that interval and checks
+settlements every `SETTLE_EVERY_MS`.
+
+## Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | | read by the SDK at runtime; set it in the Railway service variables |
+| `INDEXER_URL` | required | the indexer / standing API |
+| `SELLERS` | `[]` | JSON: `[{ "id": "meter", "origin": "https://…", "token": "1253", "probePath": "/v1/agents?limit=1" }]` (https, or http on localhost) |
+| `NOTARY_URL` | unset | Notary's public origin; the free lint is `POST /v1/lint {token}` → `{ pass, mode, failed, warnings }` |
+| `SCOPE_OWNERS` | every Active agent | comma-separated owner accounts checked in detail |
+| `MAX_AGENTS`, `RECENT_DAYS` | 200, 30 | |
+| `MAX_PRICE_PER_CALL_MICROCCD`, `MAX_EXACT_MICROCCD` | 1 CCD, 25 CCD | |
+| `SELLER_BUDGET_MICROCCD`, `RUN_BUDGET_MICROCCD`, `MAX_PAID_CALLS` | 500 CCD, 600 CCD, 600 | |
+| `TAB_LIMIT_MICROCCD`, `TAB_CYCLE_MS`, `TAB_LANES` | 500 CCD, 1 day, 16 | terms Scout proposes |
+| `PLANNER_MAX_TURNS` | 40 | |
+| `OUTPUT_DIR` | `./var/scout` | reports and `tabs.json` (the held tabs, 0600) |
+| `BUREAU`, `GRPC_HOST`, `GRPC_PORT` | `13064,0`, testnet node, 20000 | |
+| `FACILITATOR_URL` | required for paid runs | |
+| `KEYD_SOCKET`, `KEYD_BUYER_KEY` | keyd's default socket, `scout` | the line's session key |
+| `SCOUT_TOKEN`, `LINE_ID`, `SCOUT_WALLET` | required for paid runs | |
+| `WALLET_SIGNER`, `WALLET_KEY_FILE` | `keyfile` | `keyfile` loads W_scout's exported key from a path outside the repo; `ccd-signer` uses ccd-signer for `SCOUT_WALLET` |
+| `ANCHOR_REPORTS` | `0` | `1`: anchor each report hash from the wallet |
+| `PORT`, `PUBLIC_BASE_URL`, `LOG_LEVEL` | 8080, required for the service, `info` | every public URL derives from `PUBLIC_BASE_URL` |
+| `SCOUT_OWNER` | required for the service | the card's badge owner |
+| `RUN_EVERY_MS`, `SETTLE_EVERY_MS` | unset, 60 000 | service schedules |
+
+Logs are JSON lines (agent-kit `createLogger`): payment decisions, planner turns, Claude usage,
+settlements. No keys, no prompts, no seller bodies.
+
+## Tests
+
+```sh
+rtk proxy pnpm --dir agents/scout exec vitest run
+pnpm --dir agents/scout typecheck
+LIVE_LLM=1 pnpm --dir agents/scout exec vitest run test/live.test.ts   # real API, a few cents
+```
+
+- `test/world.test.ts` runs Scout end to end against the real buyer client, keyd core (in-process
+  signers), facilitator (PGlite) and a fake Meter that is the real tab-gate in front of an upstream
+  answering in Meter's envelopes, over e2e/local's FakeBureau/FakeNode: one `openTab`, 42 paid calls with zero chain
+  transactions and an unchanged wallet nonce, one `settleTab` forwarding exactly the charged CCD,
+  re-attaching the saved tab after a restart, and the CLI path.
+- `test/injection.test.ts` holds the prompt-injection evals: a hostile card, a seller that changes
+  `payTo`, and a seller answer with instructions, against a scripted model that obeys them.
+- The planner always runs the real SDK tool runner; its HTTP layer is agent-kit's
+  `FakeClaudeClient` (`fakeAnthropic` from `@opentab/agent-kit/testing`). No test calls the API
+  unless `LIVE_LLM=1`.
+- `e2e/agents` runs Scout against the real Meter (its paid API behind tab-gate behind its edge) and
+  Notary's real free lint.
+
+## Mocked vs live
+
+Mocked in tests: Claude, the chain (FakeNode for payments, a fake reader for report subjects), the
+indexer, card hosts, the hosted badge check, Notary, the anchor transaction.
+
+Needs live testnet (funded accounts and the deployed bureau): the line and session key for Scout,
+`openTab`/`settleTab` through the live facilitator, a registered Meter behind tab-gate, the
+RegisterData anchor from W_scout, gRPC chain reads and the hosted check-badge.
+
+Needs the domain: `PUBLIC_BASE_URL` (the card's interface URL, and so the card bytes and the
+`metadata_hash` pinned with `setAgentURI`).

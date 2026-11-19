@@ -1,0 +1,152 @@
+# @opentab/onboard
+
+Wallet-first agent onboarding for OpenTab on Concordium **testnet**. It is used by our own
+registration script (`scripts/testnet/register-agents.ts`), the registry spike
+(`scripts/testnet/spike-registry.ts`), `opentab init` for external teams, and the Notary (card
+building).
+
+An agent ends up with:
+
+- a CIS-8004 token owned by the human's account (the owner);
+- an `agentWallet` that is a **different** account (refused when it equals the owner), set with the
+  wallet's raw ed25519 proof over the 162-byte `setAgentWallet` message;
+- a keyd session key (or the Bureau's attestor key) bound to the owner in CIS-8 under
+  `ccdtab:session-v1` (`ccdtab:attestor-v1`), proof scheme `solana-ed25519`;
+- an A2A v1.0 Agent Card with the Concordium badge and the ccd-tab/v1 extension, served
+  content-addressed at `<publicBaseUrl>/cards/<sha256>.json` and pinned with `setAgentURI`;
+- for sellers, a `tab_bureau.registerSeller` record with its policy; for buyers, the web consent URL
+  where the owner opens the credit line (the one human step).
+
+## API
+
+```ts
+import {
+  buildAgentCard, cardUrl, localBadge, badgeFromMcpCard, badgeIssues,     // cards and badges
+  encodeRegisterAgentParams, encodeSetAgentUriParams,                     // CIS-8004 parameters
+  createPlan, FilePlanStore, MemoryPlanStore, parsePlan,                  // the plan
+  Onboarder,                                                              // the state machine
+  GrpcOnboardChain, HostedRegistryMcp, KeyFileOwnerSigner, KeyFileWalletProver,
+  KeydSessionKeys, DirCardStore, SafeCardFetcher,                         // adapters
+  checkFunding, planSummary, consentUrl, submitUpdate, priceScheduleHash,
+} from '@opentab/onboard';
+```
+
+### Cards
+
+`buildAgentCard({ name, description, skills, publicBaseUrl, agentWallet, badge?, ccdTab?, ... })`
+returns `{ card, bytes, sha256, url }`:
+
+- `card` follows a2a.proto v1.0.0 (JSON names): `supportedInterfaces` (default one JSON-RPC
+  interface at `<publicBaseUrl>/a2a/v1`, where agent-kit serves A2A, protocol version `1.0`), `capabilities.extensions`, skills,
+  input/output modes, optional provider, documentation and icon URLs, and ERC-8004 `services`;
+- `bytes` are RFC 8785 (JCS) canonical JSON, at most 64 KiB; `sha256` is the CIS-8004
+  `metadata_hash`; `url` is `<publicBaseUrl>/cards/<sha256>.json`;
+- the ccd-tab/v1 extension is agent-kit's (`CCD_TAB_EXTENSION_URI = urn:ccd-tab:v1`, params
+  `binding`, `network`, `bureau {index, subindex}`, `sessionKeyNamespace`, `assets` and, for
+  sellers, `handshakeUrl` and `termsUrl`), plus the agent's `role`, its agent wallet (CAIP-10) and
+  `staged`. A staged agent must say `STAGED` in its description;
+- a badge must name the agent wallet: a badge that names the owner (the MCP default) is refused.
+
+`localBadge({ tokenId, owner, agentWallet })` builds the badge block exactly as the hosted MCP
+`build_agent_badge` does (a test checks it against a recorded MCP answer), `badgeFromMcpCard` parses
+the MCP answer strictly, and `badgeIssues` lists what would fail the registry's badge checks.
+
+### The onboarding plan and state machine
+
+`createPlan(spec, { bureau })` makes a plan; `FilePlanStore` keeps it as one JSON file, replaced
+atomically. The plan holds **no secrets**: the spec, the token id, the session public key, card
+hashes and URLs, and per step its status, transaction hash, CCDExplorer link, block hash, notes,
+and the signed transaction while it is in flight.
+
+`new Onboarder(deps).run(plan, { external? })` runs the steps in order:
+
+| Step | What | Done when |
+|---|---|---|
+| `register` | CIS-8004 `register` from the owner, with the pre-badge card URL and hash (or the spec's override) | the `Registered` event names the owner; the token id is recorded |
+| `setAgentWallet` | nonce from the chain, the 162-byte message from the codec, the wallet's raw proof, sent by the owner | `AgentWalletSet` names W and `agentOf` shows W ≠ owner |
+| `sessionKey` | keyd key for the role (generated unless it must exist), the CIS-8 canonical bytes, its signature, `registerExternalKey` from the owner | `ExternalKeyRegistered` and `ownerOfKey` Active for the owner |
+| `badge` | `build_agent_badge` with `agent_wallet` = W (cross-checked with `localBadge`), the badged card stored, `setAgentURI` | the served bytes hash to the pinned hash, the local badge recomputation passes with wallet = registry wallet, and hosted check-badge says `badge_valid` (`pending_hosting` until then) |
+| `role` | sellers: `registerSeller` with the policy; buyers: the consent URL | `SellerRegistered` with the policy hash; buyers stop at `awaiting_owner` |
+
+Every transaction is dry-run first (`invokeContract` with the owner as invoker), sent with
+execution energy = used + 20 %, recorded in the plan **before** it is sent (hash and signed bytes),
+followed to finalization and checked against the events it must log. The plan is saved after every
+change, so a run that fails or dies mid-way resumes: a transaction whose outcome is unknown is
+followed (and re-sent as the same bytes if it never reached the node and has not expired) instead of
+being built again; an expired one is rebuilt. A step builds at most `maxAttempts` (3) transactions,
+then refuses (`too_many_attempts`) until `Onboarder.resetStep` after a human checked the chain.
+Each step is idempotent against the chain: a wallet already set, a key already bound to the owner,
+or a seller already registered with the same key, wallet and policy is recorded as done without a
+transaction.
+
+Every parameter and signed message comes from `@opentab/codec`, and is compared byte for byte with
+the hosted MCP builders when the MCP answers (`build_register`, `set_agent_wallet_canonical_bytes`,
+`build_set_agent_wallet`, `build_cis8_canonical_bytes`, `build_cis8_register`,
+`build_set_agent_uri`, `build_agent_badge`). A different answer fails the step (`mcp_mismatch`) and
+nothing is sent; an unreachable MCP is noted and skipped.
+
+**Signers.** Key-file mode: `KeyFileOwnerSigner` (owner transactions) and `KeyFileWalletProver`
+(the one-time wallet proof), both over keyd's key-file code, loaded by path and wiped with
+`destroy()`. Unsigned mode (`signer: null`): a step stops at `awaiting_signature` with the payload a
+Browser Wallet companion page sends (`{ kind: 'UpdateContract', sender, contract, receiveName,
+amountMicroCcd, parameterHex, maxContractExecutionEnergy }`), and the next run takes the sent
+transaction's hash (`external: { step, txHash }`) and checks it (sender, events). Without a wallet
+prover, `setAgentWallet` stops with the 162-byte message for the wallet to sign and takes the
+signature back (`external: { step: 'setAgentWallet', walletSignatureHex }`).
+
+Note on transaction hashes: `@concordium/web-sdk` 12.0.2's `AccountTransactionV0.getAccountTransactionHash`
+leaves out the block-item kind byte and never matches the node's hash. `v0TransactionHash` is
+SHA-256 of `serializeBlockItem` (checked against a live testnet transaction in the tests).
+
+### Other helpers
+
+- `checkFunding(chain, plan)`: the owner's available balance against what onboarding needs (the
+  CLI's faucet prompt runs it before any transaction).
+- `planSummary(plan)`: one line per step with status, transaction and link.
+- `consentUrl(webBaseUrl, { tokenId, owner, sessionKeyHex, bureau, terms? }, now?)`: the web app's
+  consent page, `<web>/line/<token>#p=<base64url LineProposalV1>` with the session key and the
+  proposed terms (`DEFAULT_LINE_TERMS`: 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days).
+- `submitUpdate(update, { chain, signer })`: one owner transaction outside a plan (dry run, +20 %,
+  key file or unsigned payload).
+- `priceScheduleHash(prices)`: the seller policy's `price_schedule_hash`, SHA-256 of the JCS price map.
+
+## Configuration
+
+The library reads no environment itself. Its callers use:
+
+| Variable | Used by | Default |
+|---|---|---|
+| `KEYD_KEY_DIR` | `KeydSessionKeys` | `~/.opentab/keyd` (0700) |
+| `OPENTAB_KEYS_DIR` | the scripts (key exports) | `~/opentab-keys` |
+
+## Run
+
+```sh
+rtk proxy pnpm --dir packages/onboard exec vitest run
+pnpm --dir packages/onboard typecheck
+```
+
+## Mocked vs live
+
+The tests run every step against a fake node that executes the CIS-8004, CIS-8 and tab_bureau
+onboarding entrypoints from **real signed V0 transactions** (it checks the wallet proof and the CIS-8
+proof like the contracts do), a fake MCP whose builders serialize with the live modules' embedded
+schemas (`contracts/tab_bureau/tests/fixtures/*.schema.bin`, independent of the codec), real
+Browser Wallet key exports and real keyd key files in temp directories, and in-memory card hosting.
+They cover a full seller and buyer run, the operator (attestor key) run, resuming after a lost
+finalization read, a send that never reached the node, an expired transaction, a crash right after
+recording a transaction, on-chain rejections and the attempt limit, unsigned and wallet-proof
+modes, MCP mismatches and outages, already-on-chain idempotency, wrong key files, hosting and badge
+failures, and wallet = owner refusals.
+
+Proven live on testnet (spikes S1 and S2, `docs/deployments/testnet-spikes.json`): register,
+setAgentWallet with the raw proof and registerExternalKey under `ccdtab:session-v1`, with every MCP
+builder matching the codec byte for byte.
+
+## Needs funded testnet accounts or the domain
+
+- The badge step needs the cards served at the agent's public URL, i.e. the custom domain, before
+  it can finish (`pending_hosting` until then). `register-agents.ts --execute` refuses
+  `.example`/`.invalid` hosts for that reason.
+- `registerSeller` needs the owner's credential to pass the bureau's IdP and validity policy.
+- Owners pay their own fees in key-file mode (the facilitator does not sponsor registry calls).

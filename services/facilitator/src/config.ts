@@ -75,6 +75,8 @@ export interface ServiceConfig {
   readonly bodyLimitBytes: number;
   /** Bearer token tab-gate uses for POST /ledger/paid-calls; the route is off when null. */
   readonly reportToken: string | null;
+  /** Web app origins allowed to call /sponsor/build and /sponsor/submit from the browser. */
+  readonly corsOrigins: readonly string[];
   readonly policy: Policy;
 }
 
@@ -122,6 +124,11 @@ const envSchema = z.object({
   MAX_QUEUE_DEPTH: int(1, 64).default(8),
   BODY_LIMIT_BYTES: int(1024, 1_048_576).default(32_768),
   REPORT_TOKEN: z.string().min(32).optional(),
+  CORS_ORIGINS: z
+    .string()
+    .default('')
+    .transform((v) => v.split(',').map((s) => s.trim()).filter((s) => s.length > 0))
+    .pipe(z.array(z.string().regex(/^https?:\/\/[^/\s]+$/, 'must be a bare origin such as https://app.opentab.example'))),
 });
 
 /** Parses the environment; throws with every invalid variable listed. */
@@ -142,6 +149,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServiceConfig {
     relayKeyFile: e.RELAY_KEY_FILE,
     bodyLimitBytes: e.BODY_LIMIT_BYTES,
     reportToken: e.REPORT_TOKEN ?? null,
+    corsOrigins: e.CORS_ORIGINS,
     policy: {
       ...defaultPolicy(bureau),
       energyCap: e.ENERGY_CAP,

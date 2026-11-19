@@ -1,0 +1,117 @@
+/**
+ * Meter's prices and catalog.
+ *
+ * {@link METER_PRICES} is the table tab-gate serves (`PRICES`: `"[METHOD ]PATH"` → microCCD, a
+ * trailing `*` is a prefix). It is the same table the seller policy's `price_schedule_hash` was
+ * computed from at registration, so it must not change without re-registering the policy.
+ */
+
+/** microCCD in one CCD. */
+export const CCD = 1_000_000n;
+
+/** tab-gate's `PRICES` for Meter. Every GET under /v1 is 1 CCD; `ask` is 3 CCD. */
+export const METER_PRICES: Readonly<Record<string, string>> = Object.freeze({
+  'GET /v1/*': (1n * CCD).toString(),
+  'POST /v1/ask': (3n * CCD).toString(),
+});
+
+/** {@link METER_PRICES} as the JSON value of tab-gate's `PRICES` variable. */
+export function meterPricesJson(): string {
+  return JSON.stringify(METER_PRICES);
+}
+
+export interface CatalogEndpoint {
+  readonly method: 'GET' | 'POST';
+  /** Path template; `:name` marks a path parameter. */
+  readonly path: string;
+  /** microCCD per call as a decimal string; null for free routes. */
+  readonly priceMicroCcd: string | null;
+  /** `tab`: paid by a ccd-tab/v1 voucher (or tab-gate's x402 exact fallback); `free`: no payment. */
+  readonly payment: 'tab' | 'free';
+  readonly query?: readonly string[];
+  readonly description: string;
+}
+
+/** Every route Meter serves, with its price. */
+export const METER_ENDPOINTS: readonly CatalogEndpoint[] = Object.freeze([
+  { method: 'GET', path: '/v1/catalog', priceMicroCcd: null, payment: 'free', description: 'This catalog.' },
+  {
+    method: 'GET',
+    path: '/v1/agents',
+    priceMicroCcd: '1000000',
+    payment: 'tab',
+    query: ['status', 'owner', 'limit', 'cursor'],
+    description: 'CIS-8004 agents, newest first: Active lists and lists by owner, with cached badge results.',
+  },
+  {
+    method: 'GET',
+    path: '/v1/agents/:token',
+    priceMicroCcd: '1000000',
+    payment: 'tab',
+    description: 'One agent with its decoded CIS-8004 and CIS-2 history and its CIS-8 keys.',
+  },
+  { method: 'GET', path: '/v1/agents/:token/wallet-history', priceMicroCcd: '1000000', payment: 'tab', description: 'Every agentWallet the agent has had.' },
+  {
+    method: 'GET',
+    path: '/v1/agents/:token/badge',
+    priceMicroCcd: '1000000',
+    payment: 'tab',
+    description: 'The cached badge result: local recomputation from the chain and the card, and the last hosted check-badge.',
+  },
+  {
+    method: 'GET',
+    path: '/v1/cis8/keys',
+    priceMicroCcd: '1000000',
+    payment: 'tab',
+    query: ['owner', 'namespace', 'status', 'limit', 'cursor'],
+    description: 'CIS-8 external keys by owner and namespace.',
+  },
+  {
+    method: 'GET',
+    path: '/v1/cis8/keys/:namespace/:keyId',
+    priceMicroCcd: '1000000',
+    payment: 'tab',
+    query: ['keyType'],
+    description: 'One exact ExternalKeyId (keyType defaults to ed25519).',
+  },
+  {
+    method: 'GET',
+    path: '/v1/check',
+    priceMicroCcd: '1000000',
+    payment: 'tab',
+    query: ['token', 'payTo'],
+    description: 'Per-payment check: the agent is Active, payTo is its agentWallet and not its owner, its badge is valid, and its owner account is not flagged in the bureau.',
+  },
+  {
+    method: 'POST',
+    path: '/v1/ask',
+    priceMicroCcd: '3000000',
+    payment: 'tab',
+    description: 'A question in plain language, turned into one of the queries above and answered from the index. Refused or unanswerable questions are not charged.',
+  },
+] satisfies CatalogEndpoint[]);
+
+export interface Catalog {
+  readonly name: 'Meter';
+  readonly asset: 'CCD';
+  readonly unit: 'microCCD';
+  /** Where the paid routes, the terms and the handshake are served. */
+  readonly baseUrl: string;
+  readonly termsUrl: string;
+  readonly handshakeUrl: string;
+  readonly endpoints: readonly CatalogEndpoint[];
+}
+
+/** The free catalog for buyers and agents choosing what to buy. */
+export function meterCatalog(publicBaseUrl: string): Catalog {
+  const base = publicBaseUrl.replace(/\/+$/, '');
+  return {
+    name: 'Meter',
+    asset: 'CCD',
+    unit: 'microCCD',
+    baseUrl: base,
+    termsUrl: `${base}/.well-known/ccd-tab/terms`,
+    handshakeUrl: `${base}/.well-known/ccd-tab/handshake`,
+    endpoints: METER_ENDPOINTS,
+  };
+}

@@ -42,6 +42,7 @@ async function main(): Promise<void> {
     log: jsonLogger,
     bodyLimitBytes: config.bodyLimitBytes,
     reportToken: config.reportToken,
+    corsOrigins: config.corsOrigins,
   });
 
   const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) =>

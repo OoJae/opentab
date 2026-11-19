@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fireEvent, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { matchRoute } from '../src/router.js';
+import { fakeServices } from './fakes.js';
+import { renderAt } from './render.js';
+
+describe('matchRoute', () => {
+  it.each([
+    ['/', { name: 'home' }],
+    ['/line/7', { name: 'line', agent: '7' }],
+    ['/line/7/', { name: 'line', agent: '7' }],
+    ['/init', { name: 'init' }],
+    ['/dashboard', { name: 'dashboard' }],
+    ['/standing', { name: 'standing', key: null }],
+    ['/standing/abc', { name: 'standing', key: 'abc' }],
+    ['/verify', { name: 'verify' }],
+    ['/line', { name: 'notFound' }],
+    ['/line/7/extra', { name: 'notFound' }],
+    ['/init/x', { name: 'notFound' }],
+    ['/admin', { name: 'notFound' }],
+    ['/standing/%E0%A4%A', { name: 'standing', key: '' }],
+  ])('%s', (path, route) => {
+    expect(matchRoute(path)).toEqual(route);
+  });
+});
+
+describe('app shell', () => {
+  it('renders the landing page with its trust notes and labels', async () => {
+    renderAt('/', fakeServices());
+    await screen.findByRole('heading', { level: 1, name: 'A bar tab for AI agents' });
+    expect(screen.getByText('STAGED')).toBeTruthy();
+    expect(screen.getByText('LOCAL SIMULATION')).toBeTruthy();
+    expect(screen.getByText(/Accountable, not endorsed\./)).toBeTruthy();
+    expect(screen.getByRole('link', { name: /tab_bureau <13064,0>/ }).getAttribute('href')).toBe('https://ccdexplorer.io/testnet/instance/13064/0');
+    expect(document.title).toBe('OpenTab');
+  });
+
+  it('navigates without reloading and marks the current page', async () => {
+    renderAt('/', fakeServices());
+    fireEvent.click(await screen.findByRole('link', { name: 'Verify' }));
+    await screen.findByRole('heading', { level: 1, name: 'Verify this demo' });
+    expect(window.location.pathname).toBe('/verify');
+    expect(screen.getByRole('link', { name: 'Verify' }).getAttribute('aria-current')).toBe('page');
+    expect(document.activeElement?.id).toBe('main');
+  });
+
+  it('shows a not-found page for unknown paths', async () => {
+    renderAt('/nowhere', fakeServices());
+    await screen.findByRole('heading', { name: 'Page not found' });
+  });
+
+  it('switches the colour theme and remembers it', async () => {
+    renderAt('/', fakeServices());
+    const toggle = await screen.findByRole('button', { name: /Colour theme: system/ });
+    fireEvent.click(toggle);
+    expect(document.documentElement.dataset['theme']).toBe('light');
+    fireEvent.click(screen.getByRole('button', { name: /Colour theme: light/ }));
+    expect(document.documentElement.dataset['theme']).toBe('dark');
+    expect(window.localStorage.getItem('opentab-theme')).toBe('dark');
+    fireEvent.click(screen.getByRole('button', { name: /Colour theme: dark/ }));
+    expect(document.documentElement.dataset['theme']).toBeUndefined();
+  });
+});
+
+/** Every user-facing string lives in src/; none may make a claim the project avoids. */
+describe('copy guard', () => {
+  const files = (dir: string): string[] =>
+    readdirSync(dir).flatMap((f) => {
+      const p = join(dir, f);
+      return statSync(p).isDirectory() ? files(p) : /\.(tsx?|html)$/.test(f) ? [p] : [];
+    });
+  const root = join(import.meta.dirname, '..');
+  const text = [...files(join(root, 'src')), join(root, 'index.html')].map((f) => readFileSync(f, 'utf8')).join('\n');
+
+  it.each([
+    /EU AI Act compliant/i,
+    /credit score/i,
+    /creditworth/i,
+    /collateral/i,
+    /is the deposit/i,
+    /escrow/i,
+    /sybil[- ]proof/i,
+    /unique human/i,
+    /one person, one account/i,
+    /guaranteed payment/i,
+    /risk-free/i,
+    /trustless/i,
+    /zero fees?/i,
+    /\bfor free\b|\bfree of charge\b/i,
+    /endorsed by/i,
+    /approved by/i,
+    /partnered with/i,
+    /\bofficial\b/i,
+    /\bKYC/i,
+    /verified human/i,
+    /we are a lender|we extend credit/i,
+    /frozen everywhere/i,
+    /badge means trustworthy/i,
+    /Human Consent Request implemented/i,
+    /\b400x\b/i,
+    /no personal data on-chain/i,
+    /unmask/i,
+    /strategy|judge|competitor/i,
+  ])('never says %s', (pattern) => {
+    expect(text).not.toMatch(pattern);
+  });
+});

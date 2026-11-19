@@ -27,8 +27,11 @@ Everything runs on Concordium **testnet**.
 | `contracts/tab_bureau` | The bureau contract (Rust, concordium-std 11) |
 | `packages/` | Codec, registry reads, key daemon, handshake, buyer and seller SDKs, CLI |
 | `services/` | tab-gate (seller gateway), facilitator, verifier, indexer |
-| `agents/` | Scout (buyer), Meter and Notary (sellers), Bureau (attestor) |
+| `agents/` | Scout (buyer), Meter and Notary (sellers), Bureau (operator), Lapse (STAGED defaulter) |
 | `apps/web` | Credit-line consent page, dashboards, demo verifier |
+| `e2e/` | `local`: the payment loop on a fake chain; `agents`: the agents end to end; `runs`: testnet run records |
+| `infra/` | Railway deployment (topology, Dockerfiles, container entrypoint); see `infra/railway/README.md` |
+| `.github/workflows/` | CI (typecheck, tests, web build, contract tests, secret scan) and the nightly testnet run |
 | `docs/` | Trust notes, provenance, decisions, threat model |
 
 ## Honest limits

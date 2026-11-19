@@ -1,0 +1,251 @@
+/**
+ * The published evidence bundle and its in-browser re-verification.
+ *
+ * The bundle format is the CLI's `opentab-evidence/v1` (`opentab/bundle`, docs/verify-kit.md), the
+ * same file `opentab verify demo` checks. The page reads it into a small view: the run's labels,
+ * each transaction with the bureau event it must have logged and the values the bundle expects of
+ * it, each receipt log with the problems the CLI's offline receipt rules find in it, and each
+ * signed message of every receipt log (the buyer's VoucherV1 and the seller's ReceiptV1 per call).
+ * Every signed message is re-checked with @opentab/codec: it must decode as its kind (domain tag and
+ * length), name this network and bureau, and carry a valid ed25519 signature by the log's key.
+ *
+ * A signature only shows that the log's own key signed the bytes. That the receipts follow the
+ * protocol (each answers its voucher, charges at most its `max_price`, and the lanes chain) comes
+ * from the receipt rules; that the log's keys are the line's and the tab's comes from
+ * {@link checkLogKeys} against the indexer's decoded views.
+ */
+import { bytesEqual, contractAddressEqual, ed25519Verify, formatContractAddress, fromHex, MESSAGE_CODECS, parseContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
+import { EVIDENCE_FORMAT, evidenceBundleSchema, MAX_BUNDLE_BYTES, type TxKind } from 'opentab/bundle';
+import { checkReceiptLog } from 'opentab/receipts';
+import type { LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
+import { describeFields } from './fields.js';
+
+/** Message kinds the page verifies (the receipt logs carry vouchers and receipts). */
+export const SIGNED_KINDS = ['VoucherV1', 'ReceiptV1'] as const;
+export type SignedKind = (typeof SIGNED_KINDS)[number];
+
+/** Largest bundle file accepted (characters of JSON; the CLI's byte limit). */
+export const MAX_BUNDLE_CHARS = MAX_BUNDLE_BYTES;
+/** Signed messages checked in the browser; the rest are counted and left to `opentab verify receipts`. */
+export const MAX_BROWSER_SIGNATURES = 2_000;
+
+/** Values a bundle says a transaction must show (`expect` of opentab-evidence/v1). */
+export interface TxExpectation {
+  readonly sender?: string | undefined;
+  readonly amountMicroCcd?: string | undefined;
+  readonly tabId?: string | undefined;
+  readonly lineId?: string | undefined;
+}
+
+export interface BundleTransaction {
+  readonly hash: string;
+  readonly label: string;
+  readonly kind: TxKind;
+  /** Bureau events the transaction must have logged, matched against the indexer's decoding. */
+  readonly expectEvents: readonly { readonly contract: string; readonly kind: string }[];
+  /** The bundle's expected values, or null when it states none. */
+  readonly expect: TxExpectation | null;
+}
+
+/** One receipt log of the bundle and what the offline receipt rules found in it. */
+export interface ReceiptLogView {
+  readonly tabId: string;
+  /** The log's buyer (session) and seller public keys, lowercase hex. */
+  readonly buyerKey: string;
+  readonly sellerKey: string;
+  readonly calls: number;
+  /** `call <n>: <why>` per broken rule (signatures are checked separately); empty when it follows them all. */
+  readonly problems: readonly string[];
+}
+
+export interface BundleSignature {
+  readonly label: string;
+  readonly kind: SignedKind;
+  /** The exact signed bytes (domain tag ‖ body), lowercase hex. */
+  readonly message: string;
+  readonly signature: string;
+  readonly publicKey: string;
+}
+
+/** The view of one bundle the verify page renders. */
+export interface EvidenceBundle {
+  readonly format: typeof EVIDENCE_FORMAT;
+  readonly network: 'testnet';
+  readonly genesis: string;
+  readonly bureau: { readonly index: string; readonly subindex: string };
+  readonly generatedAt: string;
+  /** The run's label, and a CI marker for runs that used the flagged CI attestor. */
+  readonly labels: readonly string[];
+  readonly transactions: readonly BundleTransaction[];
+  readonly receiptLogs: readonly ReceiptLogView[];
+  readonly signatures: readonly BundleSignature[];
+  /** Signed messages in the bundle beyond {@link MAX_BROWSER_SIGNATURES}. */
+  readonly omittedSignatures: number;
+}
+
+export class BundleError extends Error {
+  override readonly name = 'BundleError';
+}
+
+/** The bureau event each transaction kind logs; other kinds are checked by `opentab verify demo`. */
+const BUREAU_EVENT_OF: Partial<Record<TxKind, string>> = {
+  registerSeller: 'SellerRegistered',
+  openLine: 'LineOpened',
+  openTab: 'TabOpened',
+  settleTab: 'TabSettled',
+  reportDefault: 'DefaultReported',
+  closeTab: 'TabClosed',
+  closeLine: 'LineClosed',
+};
+
+/** Parses bundle JSON text (opentab-evidence/v1, testnet only). Throws BundleError with a plain reason. */
+export function parseBundle(textValue: string): EvidenceBundle {
+  if (textValue.length > MAX_BUNDLE_CHARS) throw new BundleError('The evidence bundle is too large.');
+  let json: unknown;
+  try {
+    json = JSON.parse(textValue);
+  } catch {
+    throw new BundleError('The evidence bundle is not JSON.');
+  }
+  const parsed = evidenceBundleSchema.safeParse(json);
+  if (!parsed.success) {
+    const where = parsed.error.issues[0]?.path.join('.') ?? '';
+    throw new BundleError(`The evidence bundle does not match ${EVIDENCE_FORMAT}${where === '' ? '' : ` (at ${where})`}.`);
+  }
+  const b = parsed.data;
+  if (b.genesis !== TESTNET_GENESIS_HEX) throw new BundleError('The evidence bundle is not for testnet.');
+  const bureau = parseContractAddress(b.bureau);
+  const bureauText = formatContractAddress(bureau);
+
+  const labels: string[] = [];
+  if (b.run.label !== undefined) labels.push(b.run.label);
+  if (b.run.ci === true) labels.push('CI run: lines opened with the flagged CI attestor (excluded from metrics)');
+
+  const transactions = b.transactions.map((t): BundleTransaction => {
+    const event = BUREAU_EVENT_OF[t.kind];
+    return {
+      hash: t.hash,
+      label: t.label ?? t.kind,
+      kind: t.kind,
+      expectEvents: event === undefined ? [] : [{ contract: bureauText, kind: event }],
+      expect: t.expect === undefined ? null : t.expect,
+    };
+  });
+
+  const genesis = fromHex(b.genesis, 32);
+  const receiptLogs = b.receipts.map(
+    (log): ReceiptLogView => ({
+      tabId: log.tabId,
+      buyerKey: log.buyerKey,
+      sellerKey: log.sellerKey,
+      calls: log.calls.length,
+      problems: [
+        ...(log.genesis === b.genesis ? [] : ['the log names another network']),
+        ...(contractAddressEqual(parseContractAddress(log.bureau), bureau) ? [] : ['the log names another bureau']),
+        // Signatures are verified one by one in the signature table (up to the browser limit).
+        ...checkReceiptLog(log, genesis, { signatures: false }).failures,
+      ],
+    }),
+  );
+
+  const signatures: BundleSignature[] = [];
+  let total = 0;
+  for (const log of b.receipts) {
+    log.calls.forEach((call, i) => {
+      total += 2;
+      if (signatures.length >= MAX_BROWSER_SIGNATURES) return;
+      const at = `tab ${log.tabId}, call ${i + 1}`;
+      signatures.push({ label: `${at}: voucher`, kind: 'VoucherV1', message: call.voucher, signature: call.voucherSig, publicKey: log.buyerKey });
+      signatures.push({ label: `${at}: receipt`, kind: 'ReceiptV1', message: call.receipt, signature: call.receiptSig, publicKey: log.sellerKey });
+    });
+  }
+
+  return {
+    format: b.format,
+    network: b.network,
+    genesis: b.genesis,
+    bureau: { index: bureau.index.toString(), subindex: bureau.subindex.toString() },
+    generatedAt: b.generatedAt,
+    labels,
+    transactions,
+    receiptLogs,
+    signatures,
+    omittedSignatures: total - signatures.length,
+  };
+}
+
+export type SignatureStatus = 'valid' | 'invalid' | 'malformed' | 'wrong_domain';
+
+export interface SignatureCheck {
+  readonly status: SignatureStatus;
+  /** Plain-language result. */
+  readonly reason: string;
+  /** Decoded fields, for display (empty when the message does not decode). */
+  readonly fields: readonly (readonly [string, string])[];
+}
+
+/** Re-verifies one signed message from the bundle. */
+export function verifySignature(item: BundleSignature, bundle: Pick<EvidenceBundle, 'genesis' | 'bureau'>): SignatureCheck {
+  const bytes = fromHex(item.message);
+  let decoded: { genesis: Uint8Array; bureau: { index: bigint; subindex: bigint } };
+  try {
+    decoded = MESSAGE_CODECS[item.kind].decode(bytes) as typeof decoded;
+  } catch {
+    return { status: 'malformed', reason: `The bytes do not decode as ${item.kind}.`, fields: [] };
+  }
+  const fields = describeFields(decoded);
+  const bureau = { index: BigInt(bundle.bureau.index), subindex: BigInt(bundle.bureau.subindex) };
+  if (!bytesEqual(decoded.genesis, fromHex(bundle.genesis, 32)) || !contractAddressEqual(decoded.bureau, bureau)) {
+    return { status: 'wrong_domain', reason: 'The message names another network or bureau.', fields };
+  }
+  const ok = ed25519Verify(fromHex(item.signature, 64), bytes, fromHex(item.publicKey, 32));
+  return ok
+    ? { status: 'valid', reason: 'The signature verifies over these exact bytes.', fields }
+    : { status: 'invalid', reason: 'The signature does not verify: the bytes, the signature or the key were changed.', fields };
+}
+
+export interface EventCheck {
+  readonly matched: boolean;
+  /** Expected events the indexer did not report, as `contract kind`. */
+  readonly missing: readonly string[];
+}
+
+/** Compares a transaction's expected events with the indexer's decoding. */
+export function checkExpectedEvents(expected: BundleTransaction['expectEvents'], tx: TxDetail): EventCheck {
+  const missing = expected.filter((e) => !tx.events.some((got) => got.contract === e.contract && got.kind === e.kind)).map((e) => `${e.contract} ${e.kind}`);
+  return { matched: missing.length === 0, missing };
+}
+
+/**
+ * Compares a transaction with everything the bundle expects of it: its bureau events, and its
+ * `expect` values (sender; the CCD it moved, summed over its transfers; a tab or line one of its
+ * events names), as `opentab verify tx` does against the node.
+ */
+export function checkTransaction(item: Pick<BundleTransaction, 'expectEvents' | 'expect'>, tx: TxDetail): EventCheck {
+  const missing = [...checkExpectedEvents(item.expectEvents, tx).missing];
+  const e = item.expect;
+  if (e !== null) {
+    if (e.sender !== undefined && tx.sender !== e.sender) missing.push(`sender ${e.sender}`);
+    if (e.amountMicroCcd !== undefined) {
+      const moved = tx.transfers.reduce((sum, t) => sum + BigInt(t.amountMicroCcd), 0n);
+      if (moved.toString() !== e.amountMicroCcd) missing.push(`amount ${e.amountMicroCcd} microCCD (moved ${moved})`);
+    }
+    if (e.tabId !== undefined && !tx.events.some((ev) => ev.data['tabId'] === e.tabId)) missing.push(`tab ${e.tabId}`);
+    if (e.lineId !== undefined && !tx.events.some((ev) => ev.data['lineId'] === e.lineId)) missing.push(`line ${e.lineId}`);
+  }
+  return { matched: missing.length === 0, missing };
+}
+
+/**
+ * Whether a receipt log's keys are the ones on chain: the buyer key must be the pinned session key
+ * of the tab's line and the seller key the tab's seller key, as the indexer decodes them. Returns
+ * the mismatches in plain words (empty when both keys match).
+ */
+export function checkLogKeys(log: Pick<ReceiptLogView, 'tabId' | 'buyerKey' | 'sellerKey'>, tab: TabRecord, line: LineRecord): string[] {
+  const problems: string[] = [];
+  if (tab.view.tabId !== log.tabId) problems.push(`the indexer answered for tab ${tab.view.tabId}`);
+  if (line.view.lineId !== tab.view.lineId) problems.push(`the indexer answered for line ${line.view.lineId}`);
+  if (line.view.sessionKey.publicKey !== log.buyerKey) problems.push(`the buyer key is not line ${tab.view.lineId}’s session key`);
+  if (tab.view.sellerKey !== log.sellerKey) problems.push(`the seller key is not tab ${log.tabId}’s seller key`);
+  return problems;
+}

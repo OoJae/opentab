@@ -4,6 +4,7 @@ packages:
   - agents/*
   - apps/*
   - e2e/*
+  - infra
 allowBuilds:
   esbuild: true
   protobufjs: true

@@ -62,6 +62,14 @@ describe('loadConfig', () => {
     expect(c.reportToken).toBe('x'.repeat(32));
   });
 
+  it('parses CORS_ORIGINS as a list of bare origins (none by default)', () => {
+    expect(loadConfig(base).corsOrigins).toEqual([]);
+    expect(loadConfig({ ...base, CORS_ORIGINS: 'https://app.opentab.example, http://localhost:5173' }).corsOrigins).toEqual([
+      'https://app.opentab.example',
+      'http://localhost:5173',
+    ]);
+  });
+
   it.each([
     [{ DATABASE_URL: undefined }, 'DATABASE_URL'],
     [{ DATABASE_URL: 'mysql://x' }, 'DATABASE_URL'],
@@ -75,6 +83,8 @@ describe('loadConfig', () => {
     [{ MAX_EXPIRY_SECONDS: '3600' }, 'MAX_EXPIRY_SECONDS'],
     [{ REPORT_TOKEN: 'short' }, 'REPORT_TOKEN'],
     [{ PLT_ALLOWLIST: 'EU RR' }, 'PLT_ALLOWLIST'],
+    [{ CORS_ORIGINS: 'https://app.opentab.example/line' }, 'CORS_ORIGINS'],
+    [{ CORS_ORIGINS: '*' }, 'CORS_ORIGINS'],
   ])('rejects %o', (override, name) => {
     expect(() => loadConfig({ ...base, ...override })).toThrow(name);
   });

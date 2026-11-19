@@ -1,0 +1,220 @@
+/**
+ * Scout's configuration: the sellers it may buy from, its hard spending caps, the report scope and
+ * the services it talks to. Everything is read from the environment; no domain is hardcoded (every
+ * public URL derives from `PUBLIC_BASE_URL`, every service from its own `*_URL`).
+ */
+import { envFields, loadEnv } from '@opentab/agent-kit';
+import { contractAddress } from '@opentab/codec';
+import { z } from 'zod';
+
+/** A seller Scout may buy from (an allow-list entry). */
+export interface SellerConfig {
+  /** Short id the planner uses, e.g. `meter`. */
+  readonly id: string;
+  /** The seller's origin (scheme, host, port), e.g. `https://meter.opentab.example`. */
+  readonly origin: string;
+  /** The seller agent's CIS-8004 token id. */
+  readonly token: bigint;
+  /** A priced path; an unpaid GET answers 402 with the seller's accepts. */
+  readonly probePath: string;
+}
+
+/** Hard caps. The model never sees a way around them; deterministic code enforces each one. */
+export interface SpendPolicy {
+  /** Most one tab call may charge (each voucher's `max_price`), microCCD. */
+  readonly maxPricePerCall: bigint;
+  /** Most one x402 exact payment may cost, microCCD. */
+  readonly maxExactPerCall: bigint;
+  /** Most reserved per seller in one run, microCCD (worst case: every call at its maximum). */
+  readonly sellerBudget: bigint;
+  /** Most reserved in one run across sellers, microCCD. */
+  readonly runBudget: bigint;
+  /** Most paid calls in one run. */
+  readonly maxCalls: number;
+  /** Terms Scout proposes when it opens a tab. */
+  readonly tab: { readonly limit: bigint; readonly cycleMs: bigint; readonly lanes: number };
+}
+
+/** Which agents get per-agent detail. */
+export interface ScopeConfig {
+  /** Owner accounts in scope; null puts every Active agent in scope (up to `maxAgents`). */
+  readonly owners: readonly string[] | null;
+  /** Most agents checked in detail per run. */
+  readonly maxAgents: number;
+  /** Window of "recent" transfers and wallet changes, in days. */
+  readonly recentDays: number;
+}
+
+/** Everything a report run needs besides its ports. */
+export interface RunConfig {
+  readonly network: string;
+  readonly sellers: readonly SellerConfig[];
+  readonly policy: SpendPolicy;
+  readonly scope: ScopeConfig;
+  /** Most planner turns (API requests) per run. */
+  readonly plannerMaxTurns: number;
+}
+
+const ACCOUNT_RE = /^[1-9A-HJ-NP-Za-km-z]{50}$/;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** An origin: https, or http on localhost only; no credentials, path, query or fragment. */
+export const OriginSchema = z
+  .string()
+  .max(2048)
+  .superRefine((s, ctx) => {
+    let u: URL;
+    try {
+      u = new URL(s);
+    } catch {
+      ctx.addIssue({ code: 'custom', message: 'expected an absolute URL' });
+      return;
+    }
+    const secure = u.protocol === 'https:' || (u.protocol === 'http:' && LOCAL_HOSTS.has(u.hostname));
+    if (!secure) ctx.addIssue({ code: 'custom', message: 'must be https (http only for localhost)' });
+    if (u.username !== '' || u.password !== '') ctx.addIssue({ code: 'custom', message: 'must not contain credentials' });
+    if ((u.pathname !== '/' && u.pathname !== '') || u.search !== '' || u.hash !== '') {
+      ctx.addIssue({ code: 'custom', message: 'must be an origin without path, query or fragment' });
+    }
+  })
+  .transform((s) => new URL(s).origin);
+
+const u64 = z
+  .union([z.string().regex(/^(0|[1-9][0-9]{0,19})$/), z.number().int().nonnegative()])
+  .transform((v) => BigInt(v))
+  .refine((v) => v < 1n << 64n, 'out of u64 range');
+
+/** One `SELLERS` entry. */
+export const SellerConfigSchema = z.strictObject({
+  id: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'lowercase id, at most 32 characters'),
+  origin: OriginSchema,
+  token: u64,
+  probePath: z
+    .string()
+    .max(512)
+    .regex(/^\/[A-Za-z0-9._~\-/?=&%]*$/, 'an absolute path')
+    .default('/v1/agents?limit=1'),
+});
+
+const SellersSchema = z
+  .string()
+  .max(16_384)
+  .transform((s, ctx) => {
+    try {
+      return JSON.parse(s) as unknown;
+    } catch {
+      ctx.addIssue({ code: 'custom', message: 'expected JSON' });
+      return z.NEVER;
+    }
+  })
+  .pipe(z.array(SellerConfigSchema).max(8))
+  .refine((list) => new Set(list.map((s) => s.id)).size === list.length, 'seller ids must be unique');
+
+const microCcd = (fallback: bigint) =>
+  z
+    .string()
+    .regex(/^(0|[1-9][0-9]{0,19})$/, 'microCCD as a decimal integer')
+    .transform((s) => BigInt(s))
+    .default(fallback);
+
+const ownersSchema = z
+  .string()
+  .max(65_536)
+  .transform((s) => s.split(',').map((x) => x.trim()).filter((x) => x !== ''))
+  .refine((list) => list.every((a) => ACCOUNT_RE.test(a)), 'comma-separated base58 account addresses')
+  .refine((list) => list.length <= 1000, 'at most 1000 owners');
+
+const bureauSchema = z
+  .string()
+  .regex(/^<?(0|[1-9][0-9]{0,19}),(0|[1-9][0-9]{0,19})>?$/, 'index,subindex or <index,subindex>')
+  .transform((s) => {
+    const [i, j] = s.replace(/^<|>$/g, '').split(',') as [string, string];
+    return contractAddress(BigInt(i), BigInt(j));
+  });
+
+const CCD = 1_000_000n;
+
+/** The variables a report run reads (CLI and scheduled service runs). */
+export const runEnvShape = {
+  INDEXER_URL: envFields.serviceUrl(),
+  NOTARY_URL: envFields.serviceUrl().optional(),
+  SELLERS: SellersSchema.default([]),
+  SCOPE_OWNERS: ownersSchema.optional(),
+  MAX_AGENTS: envFields.int(1, 1000, 200),
+  RECENT_DAYS: envFields.int(1, 365, 30),
+  MAX_PRICE_PER_CALL_MICROCCD: microCcd(1n * CCD),
+  MAX_EXACT_MICROCCD: microCcd(25n * CCD),
+  SELLER_BUDGET_MICROCCD: microCcd(500n * CCD),
+  RUN_BUDGET_MICROCCD: microCcd(600n * CCD),
+  MAX_PAID_CALLS: envFields.int(0, 10_000, 600),
+  TAB_LIMIT_MICROCCD: microCcd(500n * CCD),
+  TAB_CYCLE_MS: envFields.int(60_000, 30 * 86_400_000, 86_400_000),
+  TAB_LANES: envFields.int(1, 16, 16),
+  PLANNER_MAX_TURNS: envFields.int(1, 200, 40),
+  OUTPUT_DIR: z.string().max(1024).default('./var/scout'),
+  BUREAU: bureauSchema.default(contractAddress(13064n, 0n)),
+  GRPC_HOST: z.string().max(253).default('grpc.testnet.concordium.com'),
+  GRPC_PORT: envFields.int(1, 65_535, 20_000),
+  FACILITATOR_URL: envFields.serviceUrl().optional(),
+  KEYD_SOCKET: z.string().max(1024).optional(),
+  KEYD_BUYER_KEY: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).default('scout'),
+  SCOUT_TOKEN: u64.optional(),
+  LINE_ID: u64.optional(),
+  SCOUT_WALLET: z.string().regex(ACCOUNT_RE, 'base58 account address').optional(),
+  WALLET_KEY_FILE: z.string().max(1024).optional(),
+  WALLET_SIGNER: z.enum(['keyfile', 'ccd-signer']).default('keyfile'),
+  ANCHOR_REPORTS: z.enum(['0', '1']).default('0'),
+  LOG_LEVEL: envFields.logLevel(),
+} as const;
+
+export type RunEnv = z.infer<z.ZodObject<typeof runEnvShape>>;
+
+/** Parses the run variables. @throws EnvError naming each bad variable (never its value). */
+export function loadRunEnv(env: Readonly<Record<string, string | undefined>> = process.env): RunEnv {
+  return loadEnv(runEnvShape, env);
+}
+
+/** The run configuration a parsed environment describes. */
+export function runConfigFrom(env: RunEnv, network: string): RunConfig {
+  return {
+    network,
+    sellers: env.SELLERS,
+    policy: {
+      maxPricePerCall: env.MAX_PRICE_PER_CALL_MICROCCD,
+      maxExactPerCall: env.MAX_EXACT_MICROCCD,
+      sellerBudget: env.SELLER_BUDGET_MICROCCD,
+      runBudget: env.RUN_BUDGET_MICROCCD,
+      maxCalls: env.MAX_PAID_CALLS,
+      tab: { limit: env.TAB_LIMIT_MICROCCD, cycleMs: BigInt(env.TAB_CYCLE_MS), lanes: env.TAB_LANES },
+    },
+    scope: { owners: env.SCOPE_OWNERS ?? null, maxAgents: env.MAX_AGENTS, recentDays: env.RECENT_DAYS },
+    plannerMaxTurns: env.PLANNER_MAX_TURNS,
+  };
+}
+
+/** The variables the long-running service reads. */
+export const serviceEnvShape = {
+  PORT: envFields.port(8080),
+  PUBLIC_BASE_URL: envFields.publicBaseUrl(),
+  LOG_LEVEL: envFields.logLevel(),
+  OUTPUT_DIR: z.string().max(1024).default('./var/scout'),
+  BUREAU: bureauSchema.default(contractAddress(13064n, 0n)),
+  SCOUT_TOKEN: u64,
+  SCOUT_OWNER: z.string().regex(ACCOUNT_RE, 'base58 account address'),
+  SCOUT_WALLET: z.string().regex(ACCOUNT_RE, 'base58 account address'),
+  /** Run a report this often (ms); unset: the service only serves the latest report. */
+  RUN_EVERY_MS: envFields.int(60_000, 7 * 86_400_000).optional(),
+  /** How often held tabs are checked for a finished, unsettled cycle (ms). */
+  SETTLE_EVERY_MS: envFields.int(5_000, 3_600_000, 60_000),
+  /** Onboarding's card directory and the pinned card's hash; unset: the development card. */
+  CARDS_DIR: envFields.cardsDir(),
+  CARD_SHA256: envFields.cardSha256(),
+} as const;
+
+export type ServiceEnv = z.infer<z.ZodObject<typeof serviceEnvShape>>;
+
+/** Parses the service variables. @throws EnvError naming each bad variable. */
+export function loadServiceEnv(env: Readonly<Record<string, string | undefined>> = process.env): ServiceEnv {
+  return loadEnv(serviceEnvShape, env);
+}
+

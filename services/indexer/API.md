@@ -1,0 +1,392 @@
+# Indexer / standing API
+
+This file is the authoritative HTTP contract of `@opentab/indexer`. `@opentab/indexer-client`
+exports a zod schema for every response below, the types, a typed fetch client and an SSE helper;
+the service's own tests validate every response against those schemas.
+
+## Conventions
+
+- Base URL: configuration (`INDEXER_URL` for clients). All bodies are JSON (`/v1/events` is
+  `text/event-stream`).
+- Token ids, line ids, tab ids, block heights, amounts and counters are **decimal strings** without
+  leading zeros. Amounts are microCCD (1 CCD = 1 000 000 microCCD) or microEUR.
+- Account addresses are base58check; bytes (hashes, keys, raw values) are lowercase hex; contract
+  addresses are `<index,subindex>`; times are ISO-8601 UTC (`2026-11-19T10:00:00.000Z`).
+- Event `data` is a flat record of strings or `null` (booleans as `"true"`/`"false"`).
+- Errors: `4xx`/`5xx` with `{ "error": "<snake_case>", "message": "..." }`. Codes: `invalid_request`
+  (400, bad path or query parameter, or body schema), `invalid_json` (400), `not_found` (404),
+  `body_too_large` (413), `unsupported_media_type` (415), `rate_limited` (429, with `Retry-After`),
+  `internal_error` (500, no details), `chain_unavailable` and `too_many_clients` (503).
+- Limits: `limit` is 1–500 (default 100). Each client gets `RATE_LIMIT_PER_MINUTE` requests per
+  minute (default 300; `/healthz` is exempt). CORS allows exactly the origins in `CORS_ORIGINS`.
+- Cursors (`cursor`, `next`, `since`) are opaque strings; pass `next` back unchanged.
+- **ours**: an account listed in `docs/provenance.md` (team-controlled). Every metric is reported
+  split `ours` vs `external`.
+- **Standing key** (path `:key`): the owner account (base58) for a T0 line, or the 32-byte subject
+  key (64 hex characters) for a T1/T2 line.
+
+## Agents (CIS-8004)
+
+```ts
+AgentSummary { token, owner, agentWallet: string|null, uri: string|null, status: 'Active'|'Revoked',
+               registeredAt, updatedAt, badge: BadgeResult|null, ours: boolean }
+BadgeResult  { valid: boolean, source: 'local'|'hosted', checkedAt, reasons: string[] }
+AgentEvent   { kind: 'registered'|'uriChanged'|'walletChanged'|'metadataChanged'|'transferred'|'revoked',
+               txHash, blockHeight, at, data }
+Cis8Key      { namespace, keyType, keyId, owner, status: 'Active'|'Revoked', registeredAt, txHash,
+               revokedAt: string|null }
+```
+
+`badge` is the local recomputation when there is one (agentOf, SSRF-safe card fetch, hash and badge
+checks), else the hosted check-badge result; `reasons` are the failed checks or issues. Agent
+history maps CIS-8004 events: `Registered`→`registered`, `URIUpdated`→`uriChanged`,
+`AgentWalletSet`→`walletChanged`, `MetadataSet` and `ExternalReferenceSet`→`metadataChanged` (with
+`data.field`), CIS-2 `Transfer`→`transferred`, `Revoked`→`revoked` (`Mint` and operator events are
+not part of an agent's history). `keyId` is the hex of the key bytes; `keyType` is part of the
+CIS-8 ExternalKeyId and is included so a key is identified completely.
+
+### `GET /v1/agents?status=&owner=&limit=&cursor=`
+
+Ordered by token. `status` is `Active` or `Revoked`; `owner` a base58 account.
+
+```json
+{
+  "items": [
+    {
+      "token": "1004",
+      "owner": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
+      "agentWallet": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
+      "uri": "https://api.sabokun.my.id/agenttrust/.well-known/agent-card.json",
+      "status": "Active",
+      "registeredAt": "2026-11-04T23:40:17.188Z",
+      "updatedAt": "2026-11-05T00:32:33.188Z",
+      "badge": { "valid": true, "source": "local", "checkedAt": "2026-11-19T10:00:00.000Z", "reasons": [] },
+      "ours": false
+    }
+  ],
+  "next": null
+}
+```
+
+### `GET /v1/agents/:token`
+
+`AgentSummary` plus `history` (chain order, at most 1 000) and `keys` (the CIS-8 keys the agent's
+owner registered). `404 not_found` for an unknown token.
+
+```json
+{
+  "token": "882", "owner": "4XvKUB5DupfotZED6ZCP1a1tVg3KCM65fsfq6cGUzGtX3TWsnX", "agentWallet": "3TQPM3BmXjumRmj27ZFAApWJzfqJojrL2jUzX86EtjBcbggRta",
+  "uri": "https://agent.example/card.json", "status": "Active", "registeredAt": "2026-10-22T09:12:01.000Z",
+  "updatedAt": "2026-10-24T17:40:11.000Z", "badge": null, "ours": false,
+  "history": [
+    { "kind": "registered", "txHash": "<64 hex>", "blockHeight": "48657191", "at": "2026-10-22T09:12:01.000Z",
+      "data": { "tokenId": "882", "owner": "4XvK…", "agentUri": "https://agent.example/card.json", "metadataHash": "<64 hex>",
+                "externalNamespace": "solana:devnet", "externalKeyType": "ed25519", "externalKey": "<hex>",
+                "externalContract": "<12801,0>", "registeredAt": "2026-10-22T09:12:01.000Z" } },
+    { "kind": "walletChanged", "txHash": "<64 hex>", "blockHeight": "48657255", "at": "…",
+      "data": { "tokenId": "882", "wallet": "3TQP…", "updatedAt": "…" } }
+  ],
+  "keys": [
+    { "namespace": "solana:devnet", "keyType": "ed25519", "keyId": "34857e40…", "owner": "4XvK…", "status": "Active",
+      "registeredAt": "2026-09-25T21:34:20.108Z", "txHash": "<64 hex>", "revokedAt": null }
+  ]
+}
+```
+
+### `GET /v1/agents/:token/wallet-history`
+
+```json
+{ "items": [ { "wallet": "3TQPM3BmXjumRmj27ZFAApWJzfqJojrL2jUzX86EtjBcbggRta", "txHash": "<64 hex>", "at": "2026-10-22T09:14:09.000Z" } ] }
+```
+
+### `GET /v1/owners?limit=&cursor=`
+
+Ordered by owner address. `badgeValid` counts the owner's agents whose current badge is valid.
+
+```json
+{ "items": [ { "owner": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB", "agents": "120", "active": "97", "badgeValid": "12", "ours": false } ],
+  "next": "WyIzZHQzVU1QelJBU1puZGptS3BTV2dDUDJIaG1veFpyZ3M4RkRQdFpqTkhaemoxM2hoQiJd" }
+```
+
+## CIS-8 keys
+
+Enumerated from CIS-8 events (the hosted `/cis8/keys` returns an empty row). Keys registered before
+the follower's start come from the targeted backfill (see README).
+
+### `GET /v1/cis8/keys?owner=&namespace=&status=&limit=&cursor=`
+
+Ordered by (namespace, keyType, keyId). `{ "items": Cis8Key[], "next": string|null }`.
+
+### `GET /v1/cis8/keys/:namespace/:keyId`
+
+One `Cis8Key` (URL-encode the namespace; `keyId` is lowercase hex). When several key types share a
+namespace and key bytes, the Active one, then the most recently registered, is returned.
+
+```json
+{ "namespace": "ccdtab:session-v1", "keyType": "ed25519", "keyId": "9f2c…", "owner": "4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X",
+  "status": "Active", "registeredAt": "2026-11-20T10:01:02.000Z", "txHash": "<64 hex>", "revokedAt": null }
+```
+
+## tab_bureau
+
+```ts
+BureauEvent { kind: 'SellerRegistered'|'LineOpened'|'TabOpened'|'TabSettled'|'CapStepped'|'DefaultReported'|
+                    'DefaultCured'|'TabClosed'|'LineClosed'|'FlagCleared'|'ParamsChanged',
+              txHash, blockHeight, at, data }
+```
+
+`data` holds the event's fields (spec §3.10) plus what the indexer read from the views at the end of
+that block and from the call's parameters:
+
+| kind | data |
+|---|---|
+| SellerRegistered | `sellerToken`, `policyHash`, `owner`, `wallet` |
+| LineOpened | `lineId`, `commitment`, `owner`, `standingKey`, `buyerToken`, `tier`, `lineLimit`, `ci` |
+| TabOpened | `tabId`, `lineId`, `sellerToken`, `owner` (line owner), `limit`, `sellerOwner`, `sellerWallet` |
+| TabSettled | `tabId`, `cycle`, `onTime`, `acked`, `lineId`, `sellerToken`, `owner`, `amountMicroCcd` (CCD forwarded to the seller in the same transaction), `calls` (calls the close voucher proved: Σ over its lanes of the seq increase) |
+| CapStepped | `lineId`, `k`, `owner`, `standingKey` |
+| DefaultReported | `tabId`, `evidenceHash`, `lineId`, `sellerToken`, `owner`, `cycle`, `vouchers` |
+| DefaultCured, TabClosed | `tabId`, `lineId`, `sellerToken`, `owner` |
+| LineClosed | `lineId`, `owner`, `standingKey` |
+| FlagCleared | `evidenceHash`, `standingKey` |
+| ParamsChanged | `what`, `whatName` (`setParams`, `setAllowLists`, `repinRegistry`, `upgrade`, `acceptAdmin`) |
+
+### `GET /v1/bureau/sellers/:token` · `/v1/bureau/lines/:lineId` · `/v1/bureau/tabs/:tabId`
+
+`{ "view": <decoded view>, "events": BureauEvent[] }`. The view is the record as `sellerOf`,
+`lineOf` or `tabOf` returned it after the latest event touching it (accounts base58, hashes hex,
+timestamps ISO, durations and amounts decimal strings). `events` are the record's latest 500 events
+in chain order (a seller's include those of its tabs). `404 not_found` when the indexer has not seen
+the record.
+
+```json
+{
+  "view": {
+    "tabId": "1", "lineId": "1", "sellerToken": "7", "sellerOwner": "3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG",
+    "sellerWallet": "3Wpy6RiSnkqdFnQxwNQKGa4gxwP7Yy5QsYnnChYzYN3ggHirsE", "sellerKey": "<64 hex>", "limit": "100000000",
+    "cycleMs": "3600000", "graceMs": "600000", "settleWindowMs": "600000", "maxLanes": 16, "openedAt": "2026-11-21T09:00:00.000Z",
+    "lanes": [ { "seq": "5", "chargedCumulative": "5000000" } ], "settledTotal": "6000000", "lastSettledCycle": "1",
+    "lastSettledAt": "2026-11-21T11:05:00.000Z", "lastAcked": true, "lastOnTime": true, "reportedTotal": "0", "status": "Active",
+    "closeRequestedAt": null, "curedAt": null, "agreementHash": "<64 hex>"
+  },
+  "events": [
+    { "kind": "TabOpened", "txHash": "<64 hex>", "blockHeight": "51040001", "at": "2026-11-21T09:00:00.000Z",
+      "data": { "tabId": "1", "lineId": "1", "sellerToken": "7", "owner": "4s68…", "limit": "100000000", "sellerOwner": "3dEY…", "sellerWallet": "3Wpy…" } },
+    { "kind": "TabSettled", "txHash": "<64 hex>", "blockHeight": "51041800", "at": "2026-11-21T10:05:00.000Z",
+      "data": { "tabId": "1", "cycle": "0", "onTime": "true", "acked": "true", "lineId": "1", "sellerToken": "7", "owner": "4s68…",
+                "amountMicroCcd": "3000000", "calls": "3" } }
+  ]
+}
+```
+
+Seller views: `{ token, owner, wallet, idp, createdAt, sessionKey: { namespace, keyType, publicKey },
+policy: { maxTabLimit, minBuyerTier, minBuyerK, minCycleMs, maxCycleMs, maxNewTabsPerDay,
+priceScheduleHash, admitBadgeInvalid }, registeredAt, day, tabsToday }`. Line views: `{ lineId,
+buyerToken, owner, buyerWallet, sessionKey, tier, standingKey, lineLimit, perSellerMax, maxCycleMs,
+validUntil, openTotal, ci, status, steppedBy, openTabs, termsHash, openedAt }`.
+
+### `GET /v1/bureau/events?since=&kind=&limit=`
+
+Bureau events in chain order. `since` is a block height (events in later blocks) or the `next` of a
+previous page; `next` is the position of the last item returned (null when the page is empty), so a
+poller keeps its previous cursor when nothing is new.
+
+```json
+{ "items": [ { "kind": "LineOpened", "txHash": "<64 hex>", "blockHeight": "51039000", "at": "…", "data": { "lineId": "1", "…": "…" } } ],
+  "next": "WyI1MTAzOTAwMCIsIjAiLCIwIl0" }
+```
+
+## Standing
+
+### `GET /v1/standing/:key`
+
+`standingOf`/`capOf` after the latest event touching the key, plus counters over the indexed
+history. An owner-account key answers for all of the owner's lines (T1/T2 lines are linked to it,
+spec §3.4); a subject key for the lines opened under it. `404 not_found` for a key the indexer has
+never seen.
+
+```json
+{
+  "key": "4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X",
+  "tier": 0,
+  "k": 1,
+  "openLimits": "500000000",
+  "flagUntil": null,
+  "counters": { "openDefaults": "0", "defaultsTotal": "0", "onTimeCycles": "2", "settledCycles": "2", "lateCycles": "0",
+                "cures": "0", "lines": "1", "openLines": "1", "tabs": "1" },
+  "history": [ { "kind": "LineOpened", "txHash": "<64 hex>", "blockHeight": "51039000", "at": "…", "data": { "…": "…" } } ]
+}
+```
+
+`tier` is 0 for an owner-account key, 1 or 2 for a subject key (null if unknown); `flagUntil` is the
+flag's end while the key has open defaults (it may lie in the past: a flag stops affecting decisions
+after it, the chain history stays), else null. `history` is the key's latest 500 bureau events.
+
+### `GET /v1/standing/:key/explain`
+
+Deterministic template sentences filled with the key's facts; no model writes them.
+
+```json
+{
+  "key": "4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X",
+  "facts": [
+    "This standing key is the owner account 4s68…: it records the owner's T0 lines and is the linked key of the owner's T1 and T2 lines.",
+    "Ladder step k = 1; at tier T0 the bureau caps the line limits open under this key at 1000 CCD.",
+    "Line limits open under this key: 500 CCD of 1000 CCD.",
+    "Lines: 1 opened, 1 still open; 1 tab opened with sellers.",
+    "Cycles settled on time: 2.",
+    "Last settlement: tab 1, cycle 1, on time, at 2026-11-21T11:05:00.000Z.",
+    "No default has been reported against this key.",
+    "Not flagged.",
+    "Read from tab_bureau <13064,0> as of block 51041800.",
+    "To ask for a human review, send POST /v1/review with this key and a reason. A person decides every review."
+  ],
+  "explanation": "This is the payment standing that tab_bureau records for this key, which sellers reading the bureau check before they extend a tab. This standing key is …",
+  "generatedBy": "template"
+}
+```
+
+### `POST /v1/review`
+
+`Content-Type: application/json`, body at most 4 096 bytes, strict schema:
+
+```json
+{ "key": "<standing key>", "reason": "1-2000 characters", "contact": "optional, 1-200 characters" }
+```
+
+`202 { "reviewId": "<uuid>" }`. The request is stored for a person to decide; nothing else about the
+requester is kept (no IP address). Limits: `REVIEWS_PER_HOUR` per client (default 5) and 20 per key
+per day (`429 rate_limited`).
+
+## Transactions
+
+### `GET /v1/tx/:hash`
+
+A recorded transaction (every transaction touching tab_bureau, CIS-8 or CIS-8004 after the
+cut-over, every transaction a team sponsor paid for, team RegisterData anchors), else, when
+`LIVE_TX_LOOKUP` is on, any finalized account transaction read once from the node (`503
+chain_unavailable` if the node cannot be read, `404` if it is unknown or not finalized).
+
+```json
+{
+  "hash": "<64 hex>",
+  "blockHeight": "51041800",
+  "at": "2026-11-21T10:05:00.000Z",
+  "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj",
+  "sponsor": "3DG5CPMm8SX6yFymJBs8C37ijkenDa3irdVF47pcUZ87KEkXrE",
+  "costMicroCcd": "50000",
+  "costEurMicro": "25000",
+  "events": [ { "contract": "<13064,0>", "kind": "TabSettled", "data": { "tabId": "1", "cycle": "0", "onTime": "true", "acked": "true" } } ],
+  "transfers": [ { "from": "<13064,0>", "to": "3Wpy6RiSnkqdFnQxwNQKGa4gxwP7Yy5QsYnnChYzYN3ggHirsE", "amountMicroCcd": "3000000" } ]
+}
+```
+
+`costMicroCcd` is the whole fee (sender's part plus sponsor's part); `costEurMicro` converts it at the
+chain's `microGTUPerEuro` in that block (nearest microEUR). `transfers` lists CCD transfers (a plain
+transfer, or CCD a contract sent to an account).
+
+## Metrics
+
+```ts
+Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, defaults, cures, vouchersReported,
+          notaryRepairs, sponsoredTx, sponsorSpendMicroCcd, paidCallsPerSponsoredTx: string|null }
+```
+
+### `GET /v1/metrics/summary`
+
+```json
+{ "ours": { "sellers": "2", "buyers": "1", "lines": "1", "tabs": "2", "settledCycles": "6", "settledMicroCcd": "400000000",
+            "defaults": "0", "cures": "0", "vouchersReported": "0", "notaryRepairs": "1", "sponsoredTx": "12",
+            "sponsorSpendMicroCcd": "600000", "paidCallsPerSponsoredTx": "33.33" },
+  "external": { "…": "0", "paidCallsPerSponsoredTx": null },
+  "generatedAt": "2026-11-21T12:00:00.000Z" }
+```
+
+- Lines opened with a flagged CI attestor are excluded.
+- `sellers` split by seller owner; `buyers` (distinct buyer tokens), `lines`, `tabs`,
+  `settledCycles`, `settledMicroCcd` (CCD forwarded by settleTab), `defaults`, `cures`,
+  `vouchersReported` (vouchers in reportDefault parameters) split by line owner.
+- `sponsoredTx`, `sponsorSpendMicroCcd` (the sponsor's fee share) and `notaryRepairs` (sponsored exact
+  payments into Notary's agentWallet) count finalized transactions a team sponsor paid for, split by
+  sender.
+- `paidCallsPerSponsoredTx` (two decimals) comes from the team's facilitator
+  (`facilitator_ledger_paid_calls / facilitator_ledger_onchain_transactions`) or, without it, from the
+  tab-gates (`Σ tabgate_paid_calls_total / ours.sponsoredTx`). Those counters cannot tell buyers
+  apart, so the value is under `ours`; `external` is always null, and both are null when no metrics
+  source is configured or answered in the last 10 minutes.
+
+### `GET /v1/metrics/ledger`
+
+Per-call EUR cost from measured fees only; a line is null (with a reason) until a transaction of its
+kind has been measured.
+
+```json
+{
+  "exact": { "perCallEurMicro": "2500", "basis": "Mean fee of 2 sponsored exact-payment transfers; each paid call is one transaction.", "txHashes": ["<64 hex>"] },
+  "steadyStateTab": { "perCallEurMicro": "3333", "basis": "Fees of 1 settleTab transactions after each tab's first cycle, divided by the 3 calls their close vouchers proved.", "txHashes": ["<64 hex>"] },
+  "firstCycleAllIn": { "perCallEurMicro": "12857", "basis": "openLine, openTab and first settleTab fees of 2 tabs (each line's fee counted once), divided by the 7 calls their first settlements proved.", "txHashes": ["<64 hex>"] }
+}
+```
+
+## Anchors
+
+### `GET /v1/anchors`
+
+Daily standing roots, newest first (at most 366). `txHash` is set once the RegisterData anchor is
+finalized.
+
+```json
+{ "items": [ { "date": "2026-11-20", "root": "<64 hex>", "txHash": "<64 hex>" }, { "date": "2026-11-21", "root": "<64 hex>", "txHash": null } ] }
+```
+
+Root: RFC 6962 Merkle tree over every standing record, leaf = `encodeStandingKey(key) ‖
+encodeStanding(standing)` (the contract's byte layouts), leaves sorted by the encoded key, leaf hash
+`SHA-256(0x00 ‖ leaf)`, node hash `SHA-256(0x01 ‖ left ‖ right)`, empty tree `SHA-256()`. The anchor
+is `RegisterData(ascii("OTSTD1") ‖ root)` (38 bytes) sent by the ANCHOR account shortly after UTC
+midnight for the day that ended, once the follower has applied a block from after that midnight (the
+root covers the standing records as of that block).
+
+## Events (SSE)
+
+### `GET /v1/events`
+
+`text/event-stream`. Each message has `id:` (the indexer's event sequence number), `event:` and one
+`data:` JSON line:
+
+| event | data |
+|---|---|
+| `bureau` | `BureauEvent` |
+| `registry` | `AgentEvent` plus `token` |
+| `cis8` | `{ kind: 'registered'|'revoked'|'metadataUpdated', namespace, keyType, keyId, owner: string|null, txHash, blockHeight, at }` |
+| `resync` | `{ reason }`: the server cannot replay what you missed; refetch any state you cache |
+
+```
+retry: 3000
+
+id: 1842
+event: bureau
+data: {"kind":"DefaultReported","txHash":"…","blockHeight":"51042000","at":"…","data":{"tabId":"2","…":"…"}}
+
+: heartbeat
+```
+
+Reconnect with `Last-Event-ID: <id>` (or `?lastEventId=`) to replay up to 1 000 missed events; more
+than that gives `resync`. A client more than `SSE_BUFFER` messages behind gets `resync` and is
+disconnected. A comment line is sent every `SSE_HEARTBEAT_MS`. `503 too_many_clients` beyond
+`SSE_MAX_CLIENTS`.
+
+## Health
+
+### `GET /healthz`
+
+`200` (`ok` or `degraded`) or `503` (`down`, the database is unreachable).
+
+```json
+{ "status": "ok", "database": "ok",
+  "follower": { "height": "51041800", "tip": "51041801", "lag": "1", "halted": null },
+  "bootstrap": { "cis8004": "done", "cis8": "done (2 not located)" } }
+```
+
+`degraded`: the follower halted (an undecodable event, an SDK that cannot read a block, or an upgraded
+registry: `halted` gives the reason), lags more than 120 blocks, has not run yet, or a one-off job
+failed.

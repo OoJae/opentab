@@ -1,0 +1,139 @@
+import { EnvError, parseAgentCard } from '@opentab/agent-kit';
+import { contractAddress } from '@opentab/codec';
+import { describe, expect, it } from 'vitest';
+import { clientTabs, createLapseApp, lapseCard, loadDrillConfig, loadServeConfig, MemoryStateStore, STAGED_NOTICE } from '../src/index.js';
+import { AGENT_TOKEN, FakeTab, memoryLogger } from './fixtures.js';
+
+const BASE = 'https://lapse.opentab.example';
+const BUREAU = contractAddress(13064n, 0n);
+
+describe('lapseCard', () => {
+  it.each(['Lapse-1', 'Lapse-2'] as const)('labels %s STAGED in its name and description', (agent) => {
+    const r = parseAgentCard(lapseCard({ agent, publicBaseUrl: BASE, bureau: BUREAU }));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.card.name).toBe(`${agent} (STAGED)`);
+    expect(r.card.description).toMatch(/^STAGED demo agent run by the OpenTab team, not a real customer\./);
+    expect(r.card.supportedInterfaces[0]?.url).toBe(`${BASE}/a2a/v1`);
+    expect(r.card.skills.map((s) => s.id)).toEqual(['lapse-status']);
+  });
+});
+
+describe('createLapseApp', () => {
+  const store = new MemoryStateStore({ version: 1, tabId: '9', calls: 120, tripped: true, cureTx: null });
+  const { log } = memoryLogger();
+  const app = createLapseApp({ agent: 'Lapse-1', card: lapseCard({ agent: 'Lapse-1', publicBaseUrl: BASE, bureau: BUREAU }), publicBaseUrl: BASE, store, switchAfterCalls: 120, log });
+
+  it('GET /v1/status is labelled STAGED', async () => {
+    const res = await app.request('/v1/status');
+    expect(await res.json()).toEqual({ staged: true, label: STAGED_NOTICE, agent: 'Lapse-1', tabId: '9', calls: 120, switchAfterCalls: 120, switchTripped: true, cureTx: null, settlesInRun: false });
+  });
+
+  it('the A2A status skill answers the same STAGED document', async () => {
+    const res = await app.request('/a2a/v1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'a2a-version': '1.0' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: 'm', role: 'ROLE_USER', parts: [{ text: 'status?' }] } } }),
+    });
+    const body = (await res.json()) as { result: { message: { parts: { data: Record<string, unknown> }[] } } };
+    expect(body.result.message.parts[0]?.data).toMatchObject({ staged: true, label: STAGED_NOTICE, switchTripped: true });
+  });
+});
+
+describe('clientTabs', () => {
+  const offer = { network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27', payTo: '3Wpy6RiSnkqdFnQxwNQKGa4gxwP7Yy5QsYnnChYzYN3ggHirsE', bureau: BUREAU, sellerToken: 12n, termsUrl: 'https://meter.opentab.example/.well-known/ccd-tab/terms', maxPricePerCall: 1_000_000n };
+
+  function fakeClient(sellerToken = 12n) {
+    const calls: { method: string; args: unknown[] }[] = [];
+    const tab = new FakeTab();
+    return {
+      calls,
+      tab,
+      client: {
+        discover: async (url: string) => {
+          calls.push({ method: 'discover', args: [url] });
+          return { ...offer, sellerToken };
+        },
+        openTab: async (req: unknown) => {
+          calls.push({ method: 'openTab', args: [req] });
+          return { tab, handshake: {}, openTx: { txHash: 'a', blockHash: 'b' } };
+        },
+        attach: async (tabId: bigint, opts: unknown) => {
+          calls.push({ method: 'attach', args: [tabId, opts] });
+          return tab;
+        },
+      },
+    };
+  }
+
+  it('opens the tab with the drill cycle and the offer payTo and price', async () => {
+    const f = fakeClient();
+    const tabs = clientTabs({ client: f.client as never, offerUrl: `https://meter.opentab.example/v1/agents/${AGENT_TOKEN}`, sellerToken: 12n, limit: 200_000_000n, cycleMs: 120_000n, maxLanes: 4 });
+    expect(await tabs.openTab()).toBe(f.tab);
+    expect(f.calls[1]).toEqual({
+      method: 'openTab',
+      args: [{ url: 'https://meter.opentab.example/v1/agents/41', sellerToken: 12n, payTo: offer.payTo, limit: 200_000_000n, cycleMs: 120_000n, maxLanes: 4, maxPricePerCall: 1_000_000n }],
+    });
+    await tabs.attach(9n);
+    expect(f.calls.at(-1)).toEqual({ method: 'attach', args: [9n, { url: 'https://meter.opentab.example/v1/agents/41', maxPricePerCall: 1_000_000n }] });
+  });
+
+  it('refuses an offer from another seller', async () => {
+    const f = fakeClient(13n);
+    const tabs = clientTabs({ client: f.client as never, offerUrl: 'https://meter.opentab.example/v1/agents/41', sellerToken: 12n, limit: 1n, cycleMs: 120_000n, maxLanes: 1 });
+    await expect(tabs.openTab()).rejects.toThrow(/not Meter/);
+    expect(f.calls.map((c) => c.method)).toEqual(['discover']);
+  });
+});
+
+describe('configuration', () => {
+  const serve = { PUBLIC_BASE_URL: BASE };
+  const drill = {
+    ...serve,
+    METER_URL: 'https://meter.opentab.example',
+    METER_SELLER_TOKEN: '12',
+    AGENT_TOKEN: '41',
+    LINE_ID: '3',
+    FACILITATOR_URL: 'https://facilitator.opentab.example',
+    KEYD_SOCKET: '/run/opentab/keyd.sock',
+    WALLET_KEY_FILE: '/secrets/w_lapse1.export',
+    ANTHROPIC_API_KEY: 'sk-ant-test',
+  };
+
+  it('serve needs only the public URL', () => {
+    expect(loadServeConfig(serve)).toMatchObject({ agent: 'Lapse-1', port: 8080, stateFile: '/data/lapse-state.json', runOnStart: false, badge: null });
+  });
+
+  it('the drill defaults to the compressed cycle and a 120-call switch', () => {
+    expect(loadDrillConfig(drill)).toMatchObject({
+      switchAfterCalls: 120,
+      drill: { cycleMs: 120_000n, graceMs: 60_000n, settleWindowMs: 60_000n },
+      tabLimit: 200_000_000n,
+      maxLanes: 4,
+      agentToken: 41n,
+      anthropicApiKey: 'sk-ant-test',
+    });
+  });
+
+  it('refuses drill timings the bureau would refuse, without echoing values', () => {
+    expect(() => loadDrillConfig({ ...drill, DRILL_CYCLE_MS: '30000' })).toThrow(EnvError);
+    expect(() => loadDrillConfig({ ...drill, DRILL_SETTLE_WINDOW_MS: '1000' })).toThrow(/settleWindowMs/);
+    const err = (() => {
+      try {
+        loadDrillConfig({ ...drill, ANTHROPIC_API_KEY: undefined });
+      } catch (e) {
+        return e;
+      }
+      throw new Error('expected an EnvError');
+    })();
+    expect((err as EnvError).variables).toEqual(['ANTHROPIC_API_KEY']);
+    expect(() => loadDrillConfig({ ...drill, WALLET_KEY_FILE: '' })).toThrow(/WALLET_KEY_FILE/);
+    try {
+      loadDrillConfig({ ...drill, AGENT_TOKEN: 'secret-looking-value' });
+    } catch (e) {
+      expect((e as Error).message).not.toContain('secret-looking-value');
+    }
+    expect(loadDrillConfig({ ...drill, ANTHROPIC_API_KEY: undefined, LLM_PLANNER: 'off' }).anthropicApiKey).toBeNull();
+    expect(() => loadDrillConfig({ ...drill, METER_QUERIES: '[]' })).toThrow(/METER_QUERIES/);
+  });
+});

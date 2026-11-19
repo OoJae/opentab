@@ -1,0 +1,19 @@
+{
+  "name": "@opentab/infra",
+  "version": "0.0.0",
+  "description": "Railway deployment of OpenTab: topology, generated Dockerfiles and services.json, the container entrypoint",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "scripts": {
+    "generate": "tsx railway/generate.ts",
+    "check": "tsx railway/generate.ts --check",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

@@ -1,0 +1,88 @@
+/**
+ * Environment configuration of the Bureau agent. Values are validated at start; errors name the
+ * variable, never its value.
+ */
+import { BadgeParamsSchema, type BadgeParams, EnvError, envFields, loadEnv, type LogLevel } from '@opentab/agent-kit';
+import { type ContractAddress, parseContractAddress } from '@opentab/codec';
+import { TESTNET_GRPC_HOST, TESTNET_GRPC_PORT } from '@opentab/registry';
+import { z } from 'zod';
+
+export interface BureauConfig {
+  readonly port: number;
+  readonly publicBaseUrl: string;
+  readonly indexerUrl: string;
+  readonly bureau: ContractAddress;
+  readonly grpc: { readonly host: string; readonly port: number };
+  /** Set when model drafts are on (`LLM_DRAFTS=on`). */
+  readonly anthropicApiKey: string | null;
+  readonly draftsPerHour: number;
+  readonly reviewsPerHour: number;
+  /** Bearer token of the operator-only memo route; the route is off without it. */
+  readonly operatorToken: string | null;
+  readonly badge: BadgeParams | null;
+  /** Onboarding's card directory and the pinned card's hash; null: the development card. */
+  readonly cards: { readonly dir: string; readonly sha256: string } | null;
+  readonly patternMinAccounts: number;
+  readonly logLevel: LogLevel;
+}
+
+const shape = {
+  PORT: envFields.port(8080),
+  PUBLIC_BASE_URL: envFields.publicBaseUrl(),
+  INDEXER_URL: envFields.serviceUrl(),
+  BUREAU: z.string().max(64).default('<13064,0>'),
+  GRPC_HOST: z.string().min(1).max(255).default(TESTNET_GRPC_HOST),
+  GRPC_PORT: envFields.int(1, 65_535, TESTNET_GRPC_PORT),
+  LLM_DRAFTS: z.enum(['on', 'off']).default('off'),
+  ANTHROPIC_API_KEY: envFields.anthropicApiKey().optional(),
+  DRAFTS_PER_HOUR: envFields.int(0, 10_000, 30),
+  REVIEWS_PER_HOUR: envFields.int(1, 100_000, 120),
+  OPERATOR_TOKEN: z.string().min(32, 'at least 32 characters').max(512).optional(),
+  BADGE_PARAMS: z.string().max(16_384).optional(),
+  CARDS_DIR: envFields.cardsDir(),
+  CARD_SHA256: envFields.cardSha256(),
+  DRP_PATTERN_MIN_ACCOUNTS: envFields.int(2, 1_000, 2),
+  LOG_LEVEL: envFields.logLevel(),
+};
+
+/** Reads the configuration from `env`. Throws {@link EnvError}. */
+export function loadBureauConfig(env: Readonly<Record<string, string | undefined>> = process.env): BureauConfig {
+  const e = loadEnv(shape, env);
+  const problems: { variable: string; message: string }[] = [];
+  let bureau: ContractAddress = { index: 0n, subindex: 0n };
+  try {
+    bureau = parseContractAddress(e.BUREAU);
+  } catch {
+    problems.push({ variable: 'BUREAU', message: 'expected <index,subindex>' });
+  }
+  if (e.LLM_DRAFTS === 'on' && e.ANTHROPIC_API_KEY === undefined) problems.push({ variable: 'ANTHROPIC_API_KEY', message: 'required when LLM_DRAFTS=on' });
+  let badge: BadgeParams | null = null;
+  if (e.BADGE_PARAMS !== undefined) {
+    let json: unknown;
+    try {
+      json = JSON.parse(e.BADGE_PARAMS);
+    } catch {
+      json = undefined;
+    }
+    const parsed = BadgeParamsSchema.safeParse(json);
+    if (parsed.success) badge = parsed.data;
+    else problems.push({ variable: 'BADGE_PARAMS', message: 'expected the JSON badge block from build_agent_badge' });
+  }
+  if ((e.CARDS_DIR === undefined) !== (e.CARD_SHA256 === undefined)) problems.push({ variable: 'CARDS_DIR', message: 'CARDS_DIR and CARD_SHA256 go together' });
+  if (problems.length > 0) throw new EnvError(problems);
+  return {
+    port: e.PORT,
+    publicBaseUrl: e.PUBLIC_BASE_URL,
+    indexerUrl: e.INDEXER_URL,
+    bureau,
+    grpc: { host: e.GRPC_HOST, port: e.GRPC_PORT },
+    anthropicApiKey: e.LLM_DRAFTS === 'on' ? (e.ANTHROPIC_API_KEY ?? null) : null,
+    draftsPerHour: e.DRAFTS_PER_HOUR,
+    reviewsPerHour: e.REVIEWS_PER_HOUR,
+    operatorToken: e.OPERATOR_TOKEN ?? null,
+    badge,
+    cards: e.CARDS_DIR !== undefined && e.CARD_SHA256 !== undefined ? { dir: e.CARDS_DIR, sha256: e.CARD_SHA256 } : null,
+    patternMinAccounts: e.DRP_PATTERN_MIN_ACCOUNTS,
+    logLevel: e.LOG_LEVEL,
+  };
+}

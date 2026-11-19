@@ -5,6 +5,9 @@
   "type": "module",
   "license": "Apache-2.0",
   "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"

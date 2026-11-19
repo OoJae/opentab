@@ -1,0 +1,472 @@
+/**
+ * The Railway deployment of OpenTab, as data: every service, what it runs, its Dockerfile, its
+ * health check, its public subdomain role, its volume, and its environment (non-secret defaults
+ * plus the names of the secret variables and where their values come from).
+ *
+ * `generate.ts` writes `infra/railway/services.json` and every service's Dockerfile from this
+ * module; CI runs it with `--check`, so the files cannot drift from it. tab-gate's `PRICES` come
+ * from each seller's exported price table, so the prices a gate charges are the ones the seller
+ * policy's `price_schedule_hash` was computed from.
+ *
+ * No domain is hardcoded: public URLs are built from the shared Railway variable `PUBLIC_DOMAIN`
+ * (`https://<role>.${{shared.PUBLIC_DOMAIN}}`), private URLs from Railway's reference variables
+ * (`http://${{<service>.RAILWAY_PRIVATE_DOMAIN}}:<port>`).
+ */
+import { METER_PRICES } from '../../agents/meter/src/prices.js';
+import { NOTARY_PRICES } from '../../agents/notary/src/prices.js';
+
+/** Public subdomain roles: `<role>.<PUBLIC_DOMAIN>`. */
+export const PUBLIC_ROLES = ['app', 'api', 'verify', 'meter', 'notary', 'scout', 'bureau', 'lapse', 'index', 'pay'] as const;
+export type PublicRole = (typeof PUBLIC_ROLES)[number];
+
+/** Where a secret variable's value comes from when `scripts/deploy/railway-secrets.ts` sets it. */
+export type SecretSource =
+  /** A wallet export or other file under the keys directory (`~/opentab-keys`), base64-encoded. */
+  | { readonly kind: 'keys-file'; readonly path: string }
+  /** A keyd key file (`<name>.key.json`) under the keyd key directory (`~/.opentab/keyd`), base64-encoded. */
+  | { readonly kind: 'keyd-key'; readonly name: string }
+  /** Set by a person in the Railway dashboard (an API key, a token); the script never touches it. */
+  | { readonly kind: 'manual'; readonly how: string };
+
+export interface SecretVar {
+  /** The Railway variable name. `SECRET_FILE__<VAR>` and `KEYD_KEY__<LABEL>` are materialized by infra/entrypoint.mjs. */
+  readonly name: string;
+  readonly source: SecretSource;
+  readonly required: boolean;
+  readonly purpose: string;
+}
+
+export interface RailwayService {
+  /** The Railway service name (also its private DNS name, `<name>.railway.internal`). */
+  readonly name: string;
+  readonly description: string;
+  /** The workspace package directory the process runs in. The build context is the repository root. */
+  readonly root: string;
+  /** Repository-relative Dockerfile (Railway: `RAILWAY_DOCKERFILE_PATH`). */
+  readonly dockerfile: string;
+  /** The process the image starts, run by infra/entrypoint.mjs after it materializes secrets. */
+  readonly command: readonly string[];
+  /** A build step after `pnpm install` (the web app's Vite build); null for none. */
+  readonly buildCommand: string | null;
+  /** HTTP health check path (Railway service setting), null when the service has none. */
+  readonly healthcheckPath: string | null;
+  /** The public subdomain role, or null for a private service (reached on the private network only). */
+  readonly publicRole: PublicRole | null;
+  /** The port the public domain (or the private network) targets. */
+  readonly port: number;
+  /** Whether keyd runs beside the service (it signs with session or attestor keys). */
+  readonly keyd: boolean;
+  /** A Railway volume mount path for durable state, or null. */
+  readonly volume: string | null;
+  /** Exactly one replica: state lives in process or on the service's volume. */
+  readonly singleReplica: boolean;
+  /** Non-secret variables (Railway reference syntax allowed). */
+  readonly env: Readonly<Record<string, string>>;
+  readonly secrets: readonly SecretVar[];
+}
+
+/** The tab_bureau instance on testnet (docs/deployments/testnet.json). */
+export const BUREAU = '<13064,0>';
+const BUREAU_INDEX = '13064';
+/** Shared Railway variables, set once on the project. */
+export const SHARED_VARIABLES: Readonly<Record<string, string>> = {
+  PUBLIC_DOMAIN: 'opentab.example',
+  BUREAU,
+};
+
+const domain = '${{shared.PUBLIC_DOMAIN}}';
+/** `https://<role>.<PUBLIC_DOMAIN>` as a Railway variable template. */
+export const publicUrl = (role: PublicRole): string => `https://${role}.${domain}`;
+const privateUrl = (service: string, port: number): string => `http://\${{${service}.RAILWAY_PRIVATE_DOMAIN}}:${port}`;
+const shared = (name: keyof typeof SHARED_VARIABLES): string => `\${{shared.${name}}}`;
+/** A Postgres database on the project's Postgres server (the facilitator and the indexer each need their own). */
+const database = (name: string): string =>
+  `postgresql://\${{Postgres.PGUSER}}:\${{Postgres.PGPASSWORD}}@\${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/${name}`;
+
+/** Accounts from docs/provenance.md the services name (addresses only). */
+const ACCOUNTS = {
+  ANCHOR: '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo',
+  SPONSOR: '3DG5CPMm8SX6yFymJBs8C37ijkenDa3irdVF47pcUZ87KEkXrE',
+  W_scout: '4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj',
+  O2: '4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X',
+  W_notary: '3hC6uLjLrh2SZ95XrjykJWdxAKpnAnbEGka8vbAgPcwbuCZDo1',
+  W_meter: '3Wpy6RiSnkqdFnQxwNQKGa4gxwP7Yy5QsYnnChYzYN3ggHirsE',
+} as const;
+
+const ANTHROPIC: SecretVar = {
+  name: 'ANTHROPIC_API_KEY',
+  source: { kind: 'manual', how: 'Anthropic Console > API keys; paste it as a sealed variable (infra/railway/README.md)' },
+  required: false,
+  purpose: 'Claude calls (claude-opus-5-5); without it the agent runs its deterministic paths only',
+};
+
+/** The tab_bureau token of an agent, known once scripts/testnet/register-agents.ts has run. */
+const AFTER_REGISTRATION = '<set after register-agents>';
+
+/** Where onboarding's pinned cards live in the image (`infra/cards/<slug>/<sha256>.json`, committed). */
+const cardsDir = (slug: string): string => `/repo/infra/cards/${slug}`;
+
+const TAB_GATE_PORT = 8403;
+const AGENT_PORT = 8080;
+const AGENT_API_PORT = 8081;
+
+function tabGate(seller: 'meter' | 'notary', prices: Readonly<Record<string, string>>, extra: Readonly<Record<string, string>>): RailwayService {
+  return {
+    name: `tab-gate-${seller}`,
+    description: `tab-gate in front of ${seller === 'meter' ? 'Meter' : 'Notary'}'s paid API: handshake, vouchers, receipts, auto-report of defaults`,
+    root: 'services/tab-gate',
+    dockerfile: 'services/tab-gate/Dockerfile',
+    command: ['tsx', 'src/main.ts'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: null,
+    port: TAB_GATE_PORT,
+    keyd: true,
+    volume: '/data',
+    singleReplica: true,
+    env: {
+      HOST: '::',
+      PORT: String(TAB_GATE_PORT),
+      // The audience buyers dial: the agent's public origin, whose edge forwards tab routes here.
+      PUBLIC_URL: publicUrl(seller),
+      UPSTREAM_URL: privateUrl(seller, AGENT_API_PORT),
+      SELLER_TOKEN: AFTER_REGISTRATION,
+      BUREAU: shared('BUREAU'),
+      PRICES: JSON.stringify(prices),
+      FACILITATOR_URL: privateUrl('facilitator', 8402),
+      KEYD_SELLER_KEY: seller,
+      MODE: 'full',
+      STORE_PATH: '/data/tab-gate.sqlite',
+      KEYD_STATE_DIR: '/data/keyd-state',
+      ...extra,
+    },
+    secrets: [
+      {
+        name: `KEYD_KEY__${seller.toUpperCase()}`,
+        source: { kind: 'keyd-key', name: seller },
+        required: true,
+        purpose: `${seller}'s seller session key (signs receipts, close acks and reports)`,
+      },
+    ],
+  };
+}
+
+/** Every Railway service, in deploy order (dependencies first). */
+export const SERVICES: readonly RailwayService[] = [
+  {
+    name: 'facilitator',
+    description: 'x402 facilitator: exact verify/settle, settleTab redemption, sponsored openLine/registerSeller, report relay',
+    root: 'services/facilitator',
+    dockerfile: 'services/facilitator/Dockerfile',
+    command: ['tsx', 'src/main.ts'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: 'pay',
+    port: 8402,
+    keyd: false,
+    volume: null,
+    singleReplica: true,
+    env: {
+      HOST: '::',
+      PORT: '8402',
+      DATABASE_URL: database('facilitator'),
+      BUREAU_INDEX,
+      BUREAU_SUBINDEX: '0',
+      CORS_ORIGINS: publicUrl('app'),
+    },
+    secrets: [
+      { name: 'SECRET_FILE__SPONSOR_KEY_FILE', source: { kind: 'keys-file', path: 'SPONSOR.export' }, required: true, purpose: `SPONSOR (${ACCOUNTS.SPONSOR}) co-signs sponsored transactions` },
+      { name: 'SECRET_FILE__RELAY_KEY_FILE', source: { kind: 'keys-file', path: 'SPONSOR2.export' }, required: true, purpose: 'the relay account that sends reportDefault for sellers' },
+    ],
+  },
+  {
+    name: 'cvs',
+    description: "Concordium's credential-verification-service 0.3.1 (private; anchors CCDVRA/CCDVAA from ANCHOR)",
+    root: 'infra/cvs',
+    dockerfile: 'infra/cvs/Dockerfile',
+    command: ['credential-verification-service'],
+    buildCommand: null,
+    healthcheckPath: null,
+    publicRole: null,
+    port: 8000,
+    keyd: false,
+    volume: null,
+    singleReplica: true,
+    env: {
+      CREDENTIAL_VERIFICATION_SERVICE_NODE_GRPC_ENDPOINT: 'https://grpc.testnet.concordium.com:20000',
+      CREDENTIAL_VERIFICATION_SERVICE_API_ADDRESS: '[::]:8000',
+      CREDENTIAL_VERIFICATION_SERVICE_MONITORING_ADDRESS: '[::]:8001',
+      CREDENTIAL_VERIFICATION_SERVICE_LOG_LEVEL: 'info',
+      CREDENTIAL_VERIFICATION_SERVICE_TRANSACTION_EXPIRY: '300',
+      CREDENTIAL_VERIFICATION_ANCHOR_WAIT_FOR_FINALIZATION_TIMEOUT: '60000',
+      CREDENTIAL_VERIFICATION_SERVICE_REQUEST_TIMEOUT: '90000',
+      CREDENTIAL_VERIFICATION_GRPC_NODE_REQUEST_TIMEOUT: '15000',
+      CREDENTIAL_VERIFICATION_ACQUIRE_ACCOUNT_SEQUENCE_LOCK_TIMEOUT: '15000',
+    },
+    secrets: [
+      {
+        name: 'SECRET_FILE__CREDENTIAL_VERIFICATION_SERVICE_ACCOUNT',
+        source: { kind: 'keys-file', path: 'ANCHOR.export' },
+        required: true,
+        purpose: `ANCHOR (${ACCOUNTS.ANCHOR}) pays the verification anchors`,
+      },
+    ],
+  },
+  {
+    name: 'verifier',
+    description: 'The Bureau consent attestor: verification requests bound to the line terms, ConsentAttestationV1',
+    root: 'services/verifier',
+    dockerfile: 'services/verifier/Dockerfile',
+    command: ['tsx', 'src/main.ts'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: 'verify',
+    port: 8080,
+    keyd: true,
+    volume: '/data',
+    singleReplica: true,
+    env: {
+      VERIFIER_HOST: '::',
+      VERIFIER_PORT: '8080',
+      CVS_URL: privateUrl('cvs', 8000),
+      CVS_TIMEOUT_MS: '100000',
+      BUREAU_CONTRACT: shared('BUREAU'),
+      KEYD_BUREAU: shared('BUREAU'),
+      ANCHOR_ACCOUNT: ACCOUNTS.ANCHOR,
+      DB_PATH: '/data/verifier.sqlite',
+      KEYD_ATTESTOR_KEY: 'attestor',
+      KEYD_STATE_DIR: '/data/keyd-state',
+      CORS_ORIGINS: publicUrl('app'),
+      TRUST_PROXY: '1',
+    },
+    secrets: [
+      { name: 'KEYD_KEY__ATTESTOR', source: { kind: 'keyd-key', name: 'attestor' }, required: true, purpose: 'the allow-listed attestor key (docs/deployments/testnet.json attestors[0])' },
+      { name: 'SECRET_FILE__SUBJECT_HMAC_KEY_FILE', source: { kind: 'keys-file', path: 'verifier/subject-hmac.key' }, required: true, purpose: 'k_bureau for T1/T2 subject keys (back it up; rotating it unlinks standing)' },
+      { name: 'SECRET_FILE__AUDIT_KEY_FILE', source: { kind: 'keys-file', path: 'verifier/audit.key' }, required: true, purpose: 'AES-256-GCM key of the audit records' },
+      { name: 'REOWN_PROJECT_ID', source: { kind: 'manual', how: 'WalletConnect (Reown) project id, if mobile wallets are offered' }, required: false, purpose: 'WalletConnect for the consent page' },
+    ],
+  },
+  {
+    name: 'indexer',
+    description: 'Indexer and standing API: follows finalized blocks, serves /v1 (services/indexer/API.md) and the SSE feed',
+    root: 'services/indexer',
+    dockerfile: 'services/indexer/Dockerfile',
+    command: ['tsx', 'src/main.ts'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: 'index',
+    port: 8080,
+    keyd: false,
+    volume: null,
+    singleReplica: true,
+    env: {
+      HOST: '::',
+      PORT: '8080',
+      DATABASE_URL: database('indexer'),
+      TRUST_PROXY: 'true',
+      CORS_ORIGINS: publicUrl('app'),
+      FACILITATOR_URL: privateUrl('facilitator', 8402),
+      TAB_GATE_URLS: `${privateUrl('tab-gate-meter', TAB_GATE_PORT)},${privateUrl('tab-gate-notary', TAB_GATE_PORT)}`,
+      NOTARY_WALLET: ACCOUNTS.W_notary,
+      FOLLOW_CONCURRENCY: '6',
+    },
+    secrets: [
+      { name: 'SECRET_FILE__ANCHOR_KEY_FILE', source: { kind: 'keys-file', path: 'ANCHOR.export' }, required: false, purpose: 'sends the daily OTSTD1 standing-root anchor (set ANCHOR_ACCOUNT too)' },
+    ],
+  },
+  tabGate('meter', METER_PRICES, { UPSTREAM_TIMEOUT_MS: '60000' }),
+  tabGate('notary', NOTARY_PRICES, {}),
+  {
+    name: 'meter',
+    description: 'Meter (seller): decoded Agent Registry data per call behind tab-gate, and Ask',
+    root: 'agents/meter',
+    dockerfile: 'agents/meter/Dockerfile',
+    command: ['tsx', 'src/main.ts'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: 'meter',
+    port: AGENT_PORT,
+    keyd: false,
+    volume: null,
+    singleReplica: false,
+    env: {
+      PORT: String(AGENT_PORT),
+      API_PORT: String(AGENT_API_PORT),
+      PUBLIC_BASE_URL: publicUrl('meter'),
+      TAB_GATE_URL: privateUrl('tab-gate-meter', TAB_GATE_PORT),
+      INDEXER_URL: privateUrl('indexer', 8080),
+      BUREAU: shared('BUREAU'),
+      CARDS_DIR: cardsDir('meter'),
+      CARD_SHA256: AFTER_REGISTRATION,
+    },
+    secrets: [ANTHROPIC],
+  },
+  {
+    name: 'notary',
+    description: 'Notary (seller): free card lint, bulk lint on tabs, x402-exact card repair',
+    root: 'agents/notary',
+    dockerfile: 'agents/notary/Dockerfile',
+    command: ['tsx', 'src/main.ts'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: 'notary',
+    port: AGENT_PORT,
+    keyd: false,
+    volume: null,
+    singleReplica: true,
+    env: {
+      PORT: String(AGENT_PORT),
+      API_PORT: String(AGENT_API_PORT),
+      PUBLIC_BASE_URL: publicUrl('notary'),
+      TAB_GATE_URL: privateUrl('tab-gate-notary', TAB_GATE_PORT),
+      BUREAU: shared('BUREAU'),
+      FACILITATOR_URL: privateUrl('facilitator', 8402),
+      SELLER_TOKEN: AFTER_REGISTRATION,
+      PAY_TO: ACCOUNTS.W_notary,
+      CARDS_DIR: cardsDir('notary'),
+      CARD_SHA256: AFTER_REGISTRATION,
+    },
+    secrets: [ANTHROPIC],
+  },
+  {
+    name: 'scout',
+    description: 'Scout (buyer): the Counterparty Readiness Report, paid per call on tabs',
+    root: 'agents/scout',
+    dockerfile: 'agents/scout/Dockerfile',
+    command: ['tsx', 'src/bin/serve.ts'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: 'scout',
+    port: AGENT_PORT,
+    keyd: true,
+    volume: '/data',
+    singleReplica: true,
+    env: {
+      PORT: String(AGENT_PORT),
+      PUBLIC_BASE_URL: publicUrl('scout'),
+      OUTPUT_DIR: '/data/scout',
+      BUREAU: shared('BUREAU'),
+      KEYD_BUREAU: shared('BUREAU'),
+      KEYD_STATE_DIR: '/data/keyd-state',
+      KEYD_BUYER_KEY: 'scout',
+      SCOUT_TOKEN: AFTER_REGISTRATION,
+      SCOUT_OWNER: ACCOUNTS.O2,
+      SCOUT_WALLET: ACCOUNTS.W_scout,
+      LINE_ID: '<set after the owner opens the line>',
+      INDEXER_URL: privateUrl('indexer', 8080),
+      NOTARY_URL: publicUrl('notary'),
+      FACILITATOR_URL: privateUrl('facilitator', 8402),
+      SELLERS: JSON.stringify([{ id: 'meter', origin: publicUrl('meter'), token: AFTER_REGISTRATION, probePath: '/v1/agents?limit=1' }]),
+      SETTLE_EVERY_MS: '60000',
+      CARDS_DIR: cardsDir('scout'),
+      CARD_SHA256: AFTER_REGISTRATION,
+    },
+    secrets: [
+      { name: 'KEYD_KEY__SCOUT', source: { kind: 'keyd-key', name: 'scout' }, required: true, purpose: "Scout's line session key (signs vouchers and closes)" },
+      { name: 'SECRET_FILE__WALLET_KEY_FILE', source: { kind: 'keys-file', path: 'W_scout.export' }, required: true, purpose: `W_scout (${ACCOUNTS.W_scout}) sends openTab and settleTab` },
+      ANTHROPIC,
+    ],
+  },
+  {
+    name: 'bureau',
+    description: 'Bureau (operator agent): standing explanations, review intake, DRP-1 packs',
+    root: 'agents/bureau',
+    dockerfile: 'agents/bureau/Dockerfile',
+    command: ['tsx', 'src/main.ts'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: 'bureau',
+    port: AGENT_PORT,
+    keyd: false,
+    volume: null,
+    singleReplica: true,
+    env: {
+      PORT: String(AGENT_PORT),
+      PUBLIC_BASE_URL: publicUrl('bureau'),
+      INDEXER_URL: privateUrl('indexer', 8080),
+      BUREAU: shared('BUREAU'),
+      LLM_DRAFTS: 'off',
+      CARDS_DIR: cardsDir('bureau'),
+      CARD_SHA256: AFTER_REGISTRATION,
+    },
+    secrets: [
+      ANTHROPIC,
+      { name: 'OPERATOR_TOKEN', source: { kind: 'manual', how: 'a random 32+ character token (openssl rand -hex 32)' }, required: false, purpose: 'the operator-only review memo route' },
+    ],
+  },
+  {
+    name: 'lapse',
+    description: 'Lapse-1/Lapse-2 (STAGED demo defaulter): status, cards; the drill runs on demand',
+    root: 'agents/lapse',
+    dockerfile: 'agents/lapse/Dockerfile',
+    command: ['tsx', 'src/main.ts', 'serve'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: 'lapse',
+    port: AGENT_PORT,
+    keyd: true,
+    volume: '/data',
+    singleReplica: true,
+    env: {
+      PORT: String(AGENT_PORT),
+      PUBLIC_BASE_URL: publicUrl('lapse'),
+      LAPSE_AGENT: 'Lapse-1',
+      BUREAU: shared('BUREAU'),
+      KEYD_BUREAU: shared('BUREAU'),
+      KEYD_STATE_DIR: '/data/keyd-state',
+      STATE_FILE: '/data/lapse-state.json',
+      RUN_ON_START: 'off',
+      METER_URL: publicUrl('meter'),
+      METER_SELLER_TOKEN: AFTER_REGISTRATION,
+      AGENT_TOKEN: AFTER_REGISTRATION,
+      LINE_ID: '<set after the owner opens the line>',
+      FACILITATOR_URL: privateUrl('facilitator', 8402),
+      KEYD_BUYER_KEY: 'lapse1',
+      CARDS_DIR: cardsDir('lapse'),
+      CARD_SHA256: AFTER_REGISTRATION,
+    },
+    secrets: [
+      { name: 'KEYD_KEY__LAPSE1', source: { kind: 'keyd-key', name: 'lapse1' }, required: true, purpose: "Lapse-1's line session key (STAGED)" },
+      { name: 'SECRET_FILE__WALLET_KEY_FILE', source: { kind: 'keys-file', path: 'W_lapse1.export' }, required: true, purpose: 'W_lapse1 sends openTab and the cure settleTab (STAGED)' },
+      ANTHROPIC,
+    ],
+  },
+  {
+    name: 'web',
+    description: 'The web app: terms and line consent, onboarding companion, dashboards, standing, verify this demo',
+    root: 'apps/web',
+    dockerfile: 'apps/web/Dockerfile',
+    command: ['tsx', 'server.ts'],
+    buildCommand: 'pnpm --dir apps/web build',
+    healthcheckPath: '/healthz',
+    publicRole: 'app',
+    port: 8080,
+    keyd: false,
+    volume: null,
+    singleReplica: false,
+    env: {
+      HOST: '::',
+      PORT: '8080',
+      INDEXER_URL: publicUrl('index'),
+      FACILITATOR_URL: publicUrl('pay'),
+      VERIFIER_URL: publicUrl('verify'),
+      BUREAU_INDEX,
+      NETWORK: 'testnet',
+      EVIDENCE_URL: '/evidence/latest.json',
+    },
+    secrets: [],
+  },
+];
+
+/**
+ * `api.<PUBLIC_DOMAIN>` is the role of a stand-alone tab-gate put directly in front of an HTTP API
+ * (PUBLIC_URL = https://api.<domain>). OpenTab's own sellers do not need it: their tab-gates are
+ * private and reached through each agent's edge, so no service claims it by default.
+ */
+export const UNASSIGNED_ROLES: readonly PublicRole[] = ['api'];
+
+/** The public base URL of an agent slug on a real domain (register-agents.ts): `https://<role>.<domain>`. */
+export function agentBaseUrl(slug: 'scout' | 'meter' | 'notary' | 'bureau' | 'lapse-1' | 'lapse-2', apexDomain: string): string {
+  const role: PublicRole = slug === 'lapse-1' || slug === 'lapse-2' ? 'lapse' : slug;
+  return `https://${role}.${apexDomain}`;
+}

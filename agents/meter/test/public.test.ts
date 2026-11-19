@@ -1,0 +1,182 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { encodeAgentCard, parseAgentCard, silentLogger } from '@opentab/agent-kit';
+import { describe, expect, it } from 'vitest';
+import { loadCardSet } from '@opentab/agent-kit';
+import { createMeterPublic, meterCard } from '../src/index.js';
+
+const BASE = 'https://meter.opentab.example';
+const BUREAU = { index: 13064n, subindex: 0n };
+const card = meterCard({ publicBaseUrl: BASE, bureau: BUREAU });
+const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
+
+interface Seen {
+  url: string;
+  method: string;
+  headers: Headers;
+  body: string;
+}
+
+function gate(respond: (req: Request) => Response | Promise<Response> = () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json', 'PAYMENT-RESPONSE': 'cmVjZWlwdA==' } })) {
+  const seen: Seen[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    const req = new Request(input, init);
+    seen.push({ url: req.url, method: req.method, headers: req.headers, body: await req.clone().text() });
+    return respond(req);
+  };
+  return { seen, fetch: fetchFn };
+}
+
+function a2a(app: ReturnType<typeof createMeterPublic>, path: string, skillId: string) {
+  return app.request(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'A2A-Version': '1.0' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'SendMessage',
+      params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'history of agent 5' }] }, metadata: { skillId } },
+    }),
+  });
+}
+
+describe('meterCard', () => {
+  it('is a valid A2A v1.0 card with the ccd-tab/v1 extension and the registered skill ids', () => {
+    const parsed = parseAgentCard(card);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.card.supportedInterfaces[0]).toEqual({ url: `${BASE}/a2a/v1`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' });
+    expect(parsed.card.skills.map((s) => s.id)).toEqual(['agent-history', 'ask']);
+    expect(parsed.card.capabilities.extensions?.[0]?.params).toMatchObject({ binding: 'ccd-tab/v1', bureau: { index: '13064', subindex: '0' }, termsUrl: `${BASE}/.well-known/ccd-tab/terms` });
+    expect(meterCard({ publicBaseUrl: `${BASE}/`, bureau: BUREAU })).toEqual(card);
+  });
+});
+
+describe('Meter public app', () => {
+  it('serves the free catalog, health and the card by hash', async () => {
+    const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE });
+    expect(await (await app.request('/v1/catalog')).json()).toMatchObject({ name: 'Meter', baseUrl: BASE });
+    expect(await (await app.request('/healthz')).json()).toMatchObject({ status: 'ok', name: 'meter', card: sha(card) });
+    const served = await app.request(`/cards/${sha(card)}.json`);
+    expect(new Uint8Array(await served.arrayBuffer())).toEqual(card);
+    expect((await app.request('/.well-known/agent-card.json')).status).toBe(302);
+  });
+
+  it('answers A2A skills with how to buy, never with paid data', async () => {
+    const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE });
+    for (const skill of ['agent-history', 'ask']) {
+      const res = await a2a(app, '/a2a/v1', skill);
+      const body = (await res.json()) as { result: { message: { parts: { text?: string; data?: { paid: boolean; endpoints: { path: string }[] } }[] } } };
+      const parts = body.result.message.parts;
+      const data = parts.find((p) => p.data !== undefined)?.data;
+      expect(data?.paid, skill).toBe(true);
+      expect(data?.endpoints.length, skill).toBeGreaterThan(0);
+      expect(parts[0]?.text).toContain('/.well-known/ccd-tab/handshake');
+    }
+  });
+
+  it("also serves A2A at the card's own interface path", async () => {
+    const parsed = parseAgentCard(card);
+    if (!parsed.ok) throw new Error('card');
+    const onboarded = encodeAgentCard({ ...parsed.card, supportedInterfaces: [{ url: `${BASE}/a2a`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' }] });
+    const app = createMeterPublic({ log: silentLogger, card: onboarded, publicBaseUrl: BASE });
+    expect((await a2a(app, '/a2a', 'ask')).status).toBe(200);
+    expect((await a2a(app, '/a2a/v1', 'ask')).status).toBe(200);
+  });
+
+  it('forwards paid routes and tab routes to tab-gate with method, path, query, body and payment headers intact', async () => {
+    const g = gate();
+    const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE, gate: { url: 'http://tab-gate.internal:8403/', fetch: g.fetch } });
+    const res = await app.request('/v1/ask?x=1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'PAYMENT-SIGNATURE': 'dm91Y2hlcg==', connection: 'keep-alive', 'accept-encoding': 'gzip' },
+      body: '{"question":"agent 5?"}',
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('PAYMENT-RESPONSE')).toBe('cmVjZWlwdA==');
+    expect(await res.text()).toBe('{"ok":true}');
+    const s = g.seen[0];
+    expect(s?.url).toBe('http://tab-gate.internal:8403/v1/ask?x=1');
+    expect(s?.method).toBe('POST');
+    expect(s?.body).toBe('{"question":"agent 5?"}');
+    expect(s?.headers.get('payment-signature')).toBe('dm91Y2hlcg==');
+    expect(s?.headers.get('accept-encoding')).toBe('identity');
+    expect(s?.headers.get('connection')).toBeNull();
+
+    for (const p of ['/.well-known/ccd-tab/handshake', '/.well-known/ccd-tab/terms', '/tab/12', '/tab/12/close', '/v1/agents/5', '/v1/check?token=5']) {
+      const method = p.endsWith('close') || p.endsWith('handshake') ? 'POST' : 'GET';
+      expect((await app.request(p, { method, ...(method === 'POST' ? { body: '{}' } : {}) })).status, p).toBe(200);
+    }
+    expect(g.seen).toHaveLength(7);
+  });
+
+  it("keeps tab-gate's private routes private and does not forward unpriced routes", async () => {
+    const g = gate();
+    const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE, gate: { url: 'http://tab-gate.internal:8403', fetch: g.fetch } });
+    for (const [method, p] of [
+      ['GET', '/metrics'],
+      ['GET', '/tab/abc'],
+      ['GET', '/tab/1/close/x'],
+      ['DELETE', '/v1/agents/5'],
+      ['POST', '/v1/agents'],
+      ['GET', '/.well-known/ccd-tab/other'],
+    ] as const) {
+      expect((await app.request(p, { method })).status, `${method} ${p}`).toBe(404);
+    }
+    expect(g.seen).toHaveLength(0);
+    // The catalog stays local even though GET /v1/* is priced.
+    expect((await app.request('/v1/catalog')).status).toBe(200);
+    expect(g.seen).toHaveLength(0);
+  });
+
+  it('answers 502 when tab-gate is down and 404 for paid routes without a gate', async () => {
+    const down = createMeterPublic({
+      log: silentLogger,
+      card,
+      publicBaseUrl: BASE,
+      gate: {
+        url: 'http://tab-gate.internal:8403',
+        fetch: async () => {
+          throw new TypeError('fetch failed');
+        },
+      },
+    });
+    expect(await (await down.request('/v1/agents/5')).json()).toMatchObject({ error: 'gate_unavailable' });
+    const none = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE });
+    expect((await none.request('/v1/agents/5')).status).toBe(404);
+  });
+
+  it('caps public request bodies', async () => {
+    const g = gate();
+    const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE, gate: { url: 'http://tab-gate.internal:8403', fetch: g.fetch } });
+    const res = await app.request('/v1/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(20_000) });
+    expect(res.status).toBe(413);
+    expect(g.seen).toHaveLength(0);
+  });
+});
+
+describe('loadCardSet', () => {
+  it('loads onboarding cards by hash and serves earlier ones too', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'meter-cards-'));
+    const older = meterCard({ publicBaseUrl: 'https://old.opentab.example', bureau: BUREAU });
+    await writeFile(join(dir, `${sha(card)}.json`), card);
+    await writeFile(join(dir, `${sha(older)}.json`), older);
+    await writeFile(join(dir, 'README.txt'), 'ignored');
+    const set = await loadCardSet(dir, sha(card));
+    expect(set.current).toEqual(card);
+    expect(set.previous).toEqual([older]);
+    const app = createMeterPublic({ log: silentLogger, card: set.current, previousCards: set.previous, publicBaseUrl: BASE });
+    expect((await app.request(`/cards/${sha(older)}.json`)).status).toBe(200);
+  });
+
+  it('refuses a file that does not hash to its name, a missing current card and a bad hash', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'meter-cards-'));
+    await writeFile(join(dir, `${'0'.repeat(64)}.json`), card);
+    await expect(loadCardSet(dir, sha(card))).rejects.toThrow('does not hash to its name');
+    const empty = await mkdtemp(join(tmpdir(), 'meter-cards-'));
+    await expect(loadCardSet(empty, sha(card))).rejects.toThrow('is not in');
+    await expect(loadCardSet(empty, 'XYZ')).rejects.toThrow('64 lowercase hex');
+  });
+});

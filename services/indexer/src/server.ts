@@ -1,0 +1,186 @@
+/**
+ * Composition: given configuration, a SQL database and a gRPC client, resolves the start heights,
+ * serves the API at once and runs the background jobs: the CIS-8004 bootstrap (its cut-over gates
+ * the follower), the follower, the CIS-8 backfill, badge refresh, metrics scraping and the daily
+ * standing anchor. `stop()` ends them all.
+ */
+import { serve } from '@hono/node-server';
+import type { ConcordiumGRPCClient } from '@concordium/web-sdk';
+import { TESTNET_CIS8, TESTNET_CIS8004 } from '@opentab/codec';
+import { HostedRegistry, RegistryReader, type RegistryGrpcClient } from '@opentab/registry';
+import { BadgeWorker } from './badges/worker.js';
+import { registryBadgePort } from './badges/registryPort.js';
+import { BureauReader, Cis8Reader } from './bureau/reader.js';
+import { GrpcChain, type IndexerGrpcClient } from './chain/grpc.js';
+import { Backoff, RetryingChain } from './chain/retry.js';
+import { formatContract, type EventSource, type WatchedContracts } from './chain/types.js';
+import type { Config } from './config.js';
+import type { Sql } from './db/sql.js';
+import { HostedIndexerClient } from './hosted/indexerApi.js';
+import { createApp } from './http/app.js';
+import { liveTxLookup } from './http/liveTx.js';
+import { replayEvents } from './http/queries.js';
+import { EventHub } from './http/sse.js';
+import { Cis8004Bootstrap } from './ingest/bootstrap.js';
+import { Cis8Backfill } from './ingest/cis8Backfill.js';
+import { Follower } from './ingest/follower.js';
+import type { Relevance } from './ingest/fetch.js';
+import { resolveStartHeights } from './ingest/startHeights.js';
+import { type Logger, messageOf } from './log.js';
+import { PaidCallScraper } from './metrics/prometheus.js';
+import { AnchorScheduler } from './standing/anchor.js';
+import { type AnchorGrpcClient, keyFileAnchorSigner } from './standing/registerData.js';
+import { abortableSleep } from './util/sleep.js';
+
+/** The gRPC surface the indexer uses (a web-sdk ConcordiumGRPCClient satisfies it). */
+export type IndexerNodeClient = IndexerGrpcClient & RegistryGrpcClient & AnchorGrpcClient & Pick<ConcordiumGRPCClient, 'getConsensusStatus'>;
+
+export interface StartOptions {
+  readonly config: Config;
+  /** A migrated database. */
+  readonly sql: Sql;
+  readonly grpc: IndexerNodeClient;
+  readonly log: Logger;
+}
+
+export interface RunningIndexer {
+  /** Stops HTTP, the SSE hub and every background job. */
+  stop(): Promise<void>;
+}
+
+/** Runs a one-off job until it succeeds, retrying failures after a pause. */
+async function untilDone(name: string, job: () => Promise<void>, log: Logger, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted) {
+    try {
+      await job();
+      return;
+    } catch (e) {
+      log('warn', `${name} failed; retrying`, { error: messageOf(e) });
+      await abortableSleep(60_000, signal);
+    }
+  }
+}
+
+/** Calls `step` every `everyMs` until aborted. */
+async function every(everyMs: number, step: () => Promise<void>, name: string, log: Logger, signal: AbortSignal): Promise<void> {
+  while (!signal.aborted) {
+    try {
+      await step();
+    } catch (e) {
+      log('warn', `${name} failed`, { error: messageOf(e) });
+    }
+    await abortableSleep(everyMs, signal);
+  }
+}
+
+export async function startIndexer({ config: cfg, sql, grpc, log }: StartOptions): Promise<RunningIndexer> {
+  const backoff = new Backoff({ onRetry: (e, attempt, ms) => log('debug', 'chain read retry', { attempt, ms, error: messageOf(e) }) });
+  const chain = new RetryingChain(new GrpcChain(grpc), backoff);
+
+  const watched: WatchedContracts = { bureau: cfg.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 };
+  const heights = await resolveStartHeights(sql, chain, {
+    bureauInitTx: cfg.bureauInitTx,
+    cis8: watched.cis8,
+    bureauStartOverride: cfg.bureauStartHeight,
+    cis8StartOverride: cfg.cis8StartHeight,
+  });
+
+  const abort = new AbortController();
+  const hub = new EventHub({
+    maxClients: cfg.sse.maxClients,
+    bufferSize: cfg.sse.buffer,
+    heartbeatMs: cfg.sse.heartbeatMs,
+    replay: (afterId, limit) => replayEvents(sql, afterId, limit),
+  });
+  const bootstrap = new Cis8004Bootstrap(
+    {
+      sql,
+      hosted: cfg.hostedIndexerUrl === null ? null : new HostedIndexerClient({ baseUrl: cfg.hostedIndexerUrl }),
+      log,
+      followStart: heights.bureauStart,
+    },
+    { concurrency: cfg.bootstrapConcurrency },
+  );
+  const backfill = new Cis8Backfill(
+    { sql, chain, cis8: new Cis8Reader(chain, watched.cis8), watched, log, cis8Start: heights.cis8Start, followStart: heights.bureauStart },
+    { concurrency: cfg.backfillConcurrency },
+  );
+  let cutover: bigint | null = null;
+  const relevance: Relevance = {
+    watched,
+    sponsors: new Set(cfg.sponsors),
+    team: cfg.provenance.addresses,
+    include: (source: EventSource, height: bigint) => source !== 'cis8004' || (cutover !== null && height > cutover),
+  };
+  const follower = new Follower(
+    { sql, chain, reader: new BureauReader(chain, watched.bureau), relevance, log, publish: (items) => hub.publish(items) },
+    cfg.follow,
+  );
+  const scraper = new PaidCallScraper({ facilitatorUrl: cfg.facilitatorUrl, tabGateUrls: cfg.tabGateUrls, log });
+
+  const app = createApp({
+    sql,
+    hub,
+    log,
+    team: cfg.provenance.addresses,
+    metrics: { team: [...cfg.provenance.addresses], sponsors: cfg.sponsors, notaryWallet: cfg.notaryWallet },
+    paidCalls: () => scraper.reading(),
+    status: () => ({ follower: follower.status(), cis8004: bootstrap.status(), cis8: backfill.status() }),
+    liveTx: cfg.liveTxLookup ? liveTxLookup(chain, watched) : null,
+    bureau: formatContract(watched.bureau),
+    corsOrigins: cfg.corsOrigins,
+    trustProxy: cfg.trustProxy,
+    rateLimitPerMinute: cfg.rateLimitPerMinute,
+    reviewsPerHour: cfg.reviewsPerHour,
+  });
+  const server = serve({ fetch: app.fetch, hostname: cfg.host, port: cfg.port });
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
+  log('info', 'indexer listening', {
+    port: cfg.port,
+    bureau: formatContract(watched.bureau),
+    bureauStart: heights.bureauStart.toString(),
+    cis8Start: heights.cis8Start.toString(),
+  });
+
+  const anchorSigner = cfg.anchor.keyFile === null ? null : await keyFileAnchorSigner(grpc, cfg.anchor.keyFile, cfg.anchor.account);
+  const progress = async (): Promise<number | null> => {
+    const h = follower.status().height;
+    return h === null ? null : (await chain.blockInfo(await chain.blockAt(h))).at;
+  };
+  const anchors = new AnchorScheduler({ sql, chain, signer: anchorSigner, log, progress }, { delayMs: cfg.anchor.delayMs });
+  const badges = new BadgeWorker(
+    { sql, port: registryBadgePort(new RegistryReader(grpc), cfg.badges.hosted ? new HostedRegistry() : null), log },
+    {
+      local: { enabled: cfg.badges.local, ttlMs: cfg.badges.ttlMs, intervalMs: 2_000 },
+      hosted: { enabled: cfg.badges.hosted, ttlMs: cfg.badges.hostedTtlMs, intervalMs: 5_000 },
+    },
+  );
+
+  const jobs = [
+    (async () => {
+      await untilDone('cis8004 cut-over', async () => {
+        cutover = await bootstrap.cutover();
+      }, log, abort.signal);
+      if (abort.signal.aborted) return;
+      follower.start();
+      await untilDone('cis8004 bootstrap', () => bootstrap.run(abort.signal), log, abort.signal);
+    })(),
+    untilDone('cis8 backfill', () => backfill.run(abort.signal), log, abort.signal),
+    every(cfg.metricsScrapeMs, () => scraper.scrape(), 'metrics scrape', log, abort.signal),
+    every(5 * 60_000, () => anchors.tick(), 'standing anchor', log, abort.signal),
+  ];
+  badges.start();
+
+  return {
+    async stop(): Promise<void> {
+      log('info', 'indexer stopping');
+      abort.abort();
+      server.close();
+      hub.close();
+      await Promise.allSettled([follower.stop(), badges.stop(), ...jobs]);
+    },
+  };
+}

@@ -1,0 +1,88 @@
+# @opentab/agent-bureau
+
+The Bureau agent: explains payment standing from the indexer's facts, takes human-review requests,
+and serves the claimant-only DRP-1 route. It holds no keys and moves no money; the eligibility
+attestation path (and its attestor key) lives in `services/verifier`.
+
+- **Explanations are deterministic.** One fixed template per standing state (`no_record`, `clean`,
+  `climbing`, `flagged`, `flag_expired`, `flag_cleared`, `cured`), filled from the indexer's
+  `GET /v1/standing/:key` (`k`, `openLimits`, `flagUntil`, counters `openDefaults`,
+  `defaultsTotal`, `onTimeCycles`, history). No model is involved.
+- **Model drafts are optional and labelled (P2).** With `LLM_DRAFTS=on`, `?draft=1` adds a
+  plain-language draft from claude-opus-5-5 at effort `low` (structured output, adaptive thinking,
+  server-side fallbacks, refusal checked first, through `@opentab/agent-kit`). It is labelled as a
+  draft; the facts and template stay authoritative. Drafts are rate limited (`DRAFTS_PER_HOUR`)
+  and cached per set of facts, and a draft using wording the project never uses about standing
+  (credit score, guaranteed, frozen everywhere, KYC, ...) is discarded.
+- **Humans decide reviews.** Review requests are validated and forwarded to the indexer's
+  `POST /v1/review`. An operator-only route drafts a non-binding memo for the reviewer: the
+  requester's reason reaches the model only as quoted untrusted data, the model lists
+  considerations for `clear_flag`, `resolve_default` and `no_change` without recommending one, and
+  the contact field never reaches it.
+
+## Routes
+
+| Route | |
+|---|---|
+| `GET /v1/standing/:key/explain[?draft=1]` | `{ key, state, facts, explanation, generatedBy: 'template', asOf, draft }`; `draft` is null unless asked, else `{ status: 'ok', generatedBy: 'llm-draft', label, summary, nextSteps }` or `{ status: 'unavailable', reason }` |
+| `POST /v1/review` | `{ key, reason, contact? }` → `202 { reviewId }` (forwarded to the indexer) |
+| `POST /v1/review/memo` | operator only (`Authorization: Bearer $OPERATOR_TOKEN`; 404 when unset): `{ key, reason }` → facts and a labelled non-binding memo |
+| `POST /v1/drp/packs` | claimant only (`CCD-TAB-DRP` signed by the seller's pinned session key): see `services/drp` |
+| `POST /a2a/v1` | A2A v1.0 JSON-RPC; skills below |
+| `GET /cards/<sha256>.json`, `/.well-known/agent-card.json`, `/healthz` | from agent-kit |
+
+Errors are `{ error, message }`: `400 invalid_key | invalid_review | invalid_request`, `401`,
+`429 too_many_requests`, `502 incomplete_standing | indexer_invalid`, `503 indexer_unavailable`.
+
+A2A skills (select with `metadata.skillId`; refusals come back as a data part
+`{ error, message, status }` with `metadata.outcome = 'refused'`):
+
+- `explain-standing`: text (the key) or data `{ key, draft? }` → text explanation + data answer.
+- `review-request`: data `{ key, reason, contact? }` → data `{ reviewId, status: 202 }`.
+- `drp-build`: data `{ case, auth }`, `auth` being the `CCD-TAB-DRP` value signed over the RFC 8785
+  bytes of `case` → data `{ pack, key, anchored }`.
+
+The card (A2A v1.0) carries the ccd-tab/v1 extension and, once registered, the badge block from
+the registry's `build_agent_badge` (`BADGE_PARAMS`).
+
+Logs never carry a standing key (the access log shows `/v1/standing/:key/explain`), a review reason
+or contact; the DRP route logs only codes, counts and keyed roots.
+
+## Configuration
+
+| Variable | |
+|---|---|
+| `PORT` | default 8080 |
+| `PUBLIC_BASE_URL` | required; https origin of the agent (every card URL derives from it) |
+| `INDEXER_URL` | required; the standing API |
+| `BUREAU` | default `<13064,0>` |
+| `GRPC_HOST`, `GRPC_PORT` | testnet node for DRP-1 reads |
+| `LLM_DRAFTS` | `on`/`off` (default `off`); `on` needs `ANTHROPIC_API_KEY` |
+| `ANTHROPIC_API_KEY` | Railway variable; never in the repo |
+| `DRAFTS_PER_HOUR` | default 30 (all callers) |
+| `REVIEWS_PER_HOUR` | default 120 |
+| `OPERATOR_TOKEN` | at least 32 characters; enables the memo route |
+| `BADGE_PARAMS` | JSON badge block from `build_agent_badge` |
+| `DRP_PATTERN_MIN_ACCOUNTS` | default 2 (never lower) |
+| `LOG_LEVEL` | default `info` |
+
+## Run
+
+```sh
+pnpm --dir agents/bureau start                         # tsx src/main.ts
+docker build -f agents/bureau/Dockerfile -t opentab-bureau .
+rtk proxy pnpm --dir agents/bureau exec vitest run
+pnpm --dir agents/bureau typecheck
+LIVE_LLM=1 pnpm --dir agents/bureau exec vitest run test/live.test.ts   # real API, a few cents
+```
+
+## Mocked vs live
+
+Tests use a scripted indexer, agent-kit's `FakeClaudeClient` and a stub or real DRP-1 handler over
+a fake chain; nothing calls the API (the `LIVE_LLM=1` test is skipped by default) or the chain.
+
+## Needs the domain, testnet or accounts
+
+- `PUBLIC_BASE_URL` (the domain) before the card is pinned on chain with the agent's registration.
+- The Bureau's registration (owner `O4`, wallet `W_bureau`) and its `BADGE_PARAMS`.
+- A deployed indexer at `INDEXER_URL`; DRP-1 reads testnet gRPC.

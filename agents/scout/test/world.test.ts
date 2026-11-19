@@ -1,0 +1,127 @@
+/**
+ * End to end over the local world: Scout's planner (the real SDK tool runner, scripted turns)
+ * reads both accepts of the real tab-gate's 402, opens one tab with one agent-sent openTab, makes
+ * every paid call with vouchers (zero chain transactions, the wallet nonce unchanged), and settles
+ * the tab with exactly one settleTab that forwards the charged CCD to the seller's wallet.
+ */
+import { readFile, readdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { fakeMessage } from '@opentab/agent-kit/testing';
+import { sha256, toHex } from '@opentab/codec';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runCli } from '../src/cli.js';
+import { runReport, settleTabs } from '../src/run.js';
+import { PROSE, riskRecordFor, type FixtureAgent } from './support/fixtures.js';
+import { toolTurn } from './support/fakes.js';
+import { startScoutWorld, type ScoutWorld } from './support/world.js';
+import type { FakeRequest } from '@opentab/agent-kit/testing';
+
+const KINDS = ['agent_detail', 'wallet_history', 'owner_keys'] as const;
+
+function scriptRun(w: ScoutWorld, opts: { readonly expectHeldTab?: boolean } = {}): void {
+  const tokens = w.agents.map((a) => a.token.toString());
+  w.fake.script(
+    'scout.plan',
+    toolTurn({ name: 'meter_catalog', input: {} }),
+    toolTurn({ name: 'choose_payment', input: { seller: 'meter', method: 'tab', reason: opts.expectHeldTab === true ? 'Keep using the open tab.' : 'Meter offers a tab; vouchers cost less than exact payments.' } }),
+    ...KINDS.map((kind) => toolTurn({ name: 'meter_query', input: { seller: 'meter', queries: tokens.map((token) => ({ kind, token })) } })),
+    toolTurn({ name: 'write_report', input: { highlights: ['A third of the agents changed wallets recently.'], scopeNote: 'Every Active testnet agent.' } }),
+    fakeMessage.text('Research done.'),
+  );
+  const extractor = (agents: readonly FixtureAgent[]) => (req: FakeRequest) => {
+    const m = /agent token (\d+)/.exec(JSON.stringify(req.params));
+    const a = agents.find((x) => x.token.toString() === m?.[1]);
+    return a === undefined ? fakeMessage.refusal() : fakeMessage.json(riskRecordFor(a));
+  };
+  w.fake.script('scout.extract', ...w.agents.map(() => extractor(w.agents)));
+  w.fake.script('scout.synthesize', fakeMessage.json(PROSE));
+}
+
+describe('Scout over the local world', () => {
+  let w: ScoutWorld | undefined;
+  afterEach(async () => {
+    await w?.close();
+    w = undefined;
+  });
+
+  it('runs a full report with many paid calls and zero chain transactions until settle', async () => {
+    w = await startScoutWorld();
+    const deps = await w.scoutDeps();
+    scriptRun(w);
+    const wallet = w.scout.wallet.address;
+    const sellerBefore = w.node.balanceOf(w.meter.wallet.address);
+
+    const r = await runReport(deps, { dryRun: false });
+
+    // Both accepts were read; the planner's tab choice was accepted and opened one tab.
+    const catalog = JSON.stringify(w.fake.requestsFor('scout.plan')[1]?.params);
+    expect(catalog).toContain('maxPricePerCallMicroCcd');
+    expect(catalog).toContain('amountMicroCcd');
+    expect(r.report.payments.decisions).toHaveLength(1);
+    expect(r.report.payments.decisions[0]).toMatchObject({ requested: 'tab', outcome: 'accepted', action: 'open_tab', offer: { tabMaxPerCall: '1000000', exactAmount: '19000000' } });
+
+    // One chain transaction (the agent-sent openTab), then 42 paid calls with none.
+    const calls = w.agents.length * KINDS.length;
+    expect(r.report.payments.paidCalls).toBe(calls);
+    expect(r.report.payments.sellers).toEqual([{ seller: 'meter', calls, failedCalls: 0, reservedMicroCcd: String(calls * 1_000_000), chargedMicroCcd: String(calls * 1_000_000), byMethod: { tab: calls, exact: 0 } }]);
+    expect(w.upstreamServed()).toBe(calls);
+    expect(w.node.sent).toHaveLength(1);
+    expect(w.node.sent[0]).toMatchObject({ sender: wallet, receiveName: 'tab_bureau.openTab', ok: true });
+    expect(r.report.payments.openTabTxs).toEqual([w.node.sent[0]?.hash]);
+    const nonceAfterOpen = w.node.nonceOf(wallet);
+
+    // The checks used the bought data.
+    expect(r.report.checks.recent_changes).toMatchObject({ warn: 4, pass: 10, unknown: 0 });
+    expect(r.report.checks.badge_valid.pass).toBe(14);
+
+    // Files: the public report hashes to the anchored hash; private files stay owner-only.
+    const json = new Uint8Array(await readFile(r.saved.publicJson));
+    expect(toHex(sha256(json))).toBe(r.hash);
+    expect(toHex(w.anchors[0]?.slice(6) ?? new Uint8Array())).toBe(r.hash);
+    for (const f of await readdir(r.saved.privateDir)) expect((await stat(path.join(r.saved.privateDir, f))).mode & 0o777).toBe(0o600);
+
+    // Settle: exactly one more transaction, forwarding the charged CCD to the seller's wallet.
+    const settled = await settleTabs(deps, 'current');
+    expect(settled).toHaveLength(1);
+    expect(settled[0]).toMatchObject({ sellerId: 'meter', cycle: 0, amount: BigInt(calls) * 1_000_000n, acked: true });
+    expect(w.node.sent).toHaveLength(2);
+    expect(w.node.sent[1]).toMatchObject({ sender: wallet, receiveName: 'tab_bureau.settleTab', amount: BigInt(calls) * 1_000_000n, ok: true });
+    expect(w.node.nonceOf(wallet)).toBe(nonceAfterOpen + 1n);
+    expect(w.node.balanceOf(w.meter.wallet.address) - sellerBefore).toBe(BigInt(calls) * 1_000_000n);
+    expect(w.bureau.tabOf(settled[0]?.tabId ?? 0n)?.settledTotal).toBe(BigInt(calls) * 1_000_000n);
+  }, 60_000);
+
+  it('re-attaches the saved tab after a restart instead of opening another', async () => {
+    w = await startScoutWorld();
+    scriptRun(w);
+    await runReport(await w.scoutDeps(), { dryRun: false });
+    expect(w.node.sent).toHaveLength(1);
+
+    const restarted = await w.scoutDeps();
+    expect(restarted.payments.held(w.seller)).not.toBeNull();
+    scriptRun(w, { expectHeldTab: true });
+    const r = await runReport(restarted, { dryRun: false });
+    expect(r.report.payments.decisions[0]).toMatchObject({ action: 'use_tab', txHash: null });
+    expect(r.report.payments.paidCalls).toBe(w.agents.length * KINDS.length);
+    expect(w.node.sent).toHaveLength(1);
+  }, 60_000);
+
+  it('runs through the CLI and settles the current cycle', async () => {
+    w = await startScoutWorld();
+    const deps = await w.scoutDeps();
+    scriptRun(w);
+    const out: string[] = [];
+    const world = w;
+    const code = await runCli(['--settle', 'current'], {
+      env: { INDEXER_URL: 'https://indexer.opentab.example', LOG_LEVEL: 'error' },
+      stdout: (l) => void out.push(l),
+      stderr: () => {},
+      build: async () => ({ deps, close: async () => {} }),
+    });
+    expect(code).toBe(0);
+    const line = JSON.parse(out.join('')) as Record<string, unknown> & { settlements: Record<string, unknown>[] };
+    expect(line).toMatchObject({ dryRun: false, paidCalls: world.agents.length * KINDS.length, planner: 'completed', anchorTx: 'ee'.repeat(32) });
+    expect(line.settlements).toEqual([{ seller: 'meter', tabId: expect.any(String), cycle: 0, amountMicroCcd: String(world.agents.length * KINDS.length * 1_000_000), acked: true, txHash: world.node.sent[1]?.hash }]);
+    expect(world.node.sent.map((t) => t.receiveName)).toEqual(['tab_bureau.openTab', 'tab_bureau.settleTab']);
+  }, 60_000);
+});

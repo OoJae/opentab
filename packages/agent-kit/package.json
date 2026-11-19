@@ -1,0 +1,30 @@
+{
+  "name": "@opentab/agent-kit",
+  "version": "0.0.0",
+  "description": "Shared agent runtime: Claude call wrapper, A2A v1.0 card serving and JSON-RPC, untrusted-content handling",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./card": "./src/a2a/card.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.10.0",
+    "@hono/node-server": "2.1.9",
+    "@opentab/codec": "workspace:*",
+    "hono": "4.13.19",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@opentab/registry": "workspace:*",
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

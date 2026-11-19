@@ -1,0 +1,307 @@
+{
+  "_comment": "Read-only recording of the hosted agent-registry-indexer (network=testnet) by scripts/record-fixtures.ts.",
+  "recordedAt": "2026-11-19T19:13:53.425Z",
+  "status": {
+    "version": "0.1.0",
+    "default_network": "devnet",
+    "networks": {
+      "mainnet": {
+        "sync_height": 54508707,
+        "chain_height": 54508707,
+        "chain_block_hash": "1bd506e48f8be6502c27094f16cbcede8e494f2442b4fe94beaaf4e4699758d7",
+        "lag_blocks": 0,
+        "last_synced_at": "2026-11-19T19:13:52.442+00:00",
+        "agents": 5176,
+        "agent_events": 26583
+      },
+      "devnet": {
+        "sync_height": 6712939,
+        "chain_height": null,
+        "chain_block_hash": null,
+        "lag_blocks": null,
+        "last_synced_at": "2026-10-23T11:40:31.368+00:00",
+        "agents": 51,
+        "agent_events": 171
+      },
+      "testnet": {
+        "sync_height": 51028536,
+        "chain_height": 51028536,
+        "chain_block_hash": "68e61db3da7f07e0167d54bd165476cbc42699d2f40df1c60bf919b5814fe75b",
+        "lag_blocks": 0,
+        "last_synced_at": "2026-11-19T19:13:50.939+00:00",
+        "agents": 1308,
+        "agent_events": 6395
+      }
+    }
+  },
+  "agents": {
+    "network": "testnet",
+    "count": 3,
+    "total": 1308,
+    "agents": [
+      {
+        "network": "testnet",
+        "token_id": 0,
+        "owner_account": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+        "agent_uri": "https://tippingservice.co.uk/agents/quiet_ledger_63/.well-known/agent-card.json",
+        "metadata_hash_hex": "e1299b4e1de23375342f4d2de6d19858d5d02217b4a87a526aa06deb539fc1fc",
+        "agent_wallet": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+        "status": "Active",
+        "registered_at": "2026-05-27T01:30:39.689+00:00",
+        "last_event_block": 43395697
+      },
+      {
+        "network": "testnet",
+        "token_id": 1,
+        "owner_account": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+        "agent_uri": "https://tippingservice.co.uk/agents/quiet_ledger_63/.well-known/agent-card.json",
+        "metadata_hash_hex": "6a392bdd3b18058f65514540c71531aee67258269135e2c2e13222383ed4bc02",
+        "agent_wallet": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+        "status": "Active",
+        "registered_at": "2026-05-27T14:28:14.534+00:00",
+        "last_event_block": 43419016
+      },
+      {
+        "network": "testnet",
+        "token_id": 2,
+        "owner_account": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+        "agent_uri": "https://tippingservice.co.uk/agents/quiet_ledger_63/.well-known/agent-card.json",
+        "metadata_hash_hex": "9261739021224fb47ab40d172dfaae176e103d98607c8cbf5b5d58e73b07fe6f",
+        "agent_wallet": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+        "status": "Active",
+        "registered_at": "2026-05-27T14:51:52.534+00:00",
+        "last_event_block": 43419725
+      }
+    ]
+  },
+  "history": {
+    "48": {
+      "network": "testnet",
+      "count": 6,
+      "events": [
+        {
+          "block_height": 44084519,
+          "block_hash": "e74fc6c3c5f71aa85d9dff41cd27e11eefaa67f07e5914a7e384aaf478602f2d",
+          "tx_hash": "8e92a6cbca5ff99b3ecc93a2cba4749a69615c07097161b9763488ca4895c301",
+          "event_index": 0,
+          "event_tag": 254,
+          "event_name": "Mint",
+          "token_id": 48,
+          "payload": {
+            "raw_hex": "fe0830000000000000000100f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec",
+            "decoded": false
+          },
+          "timestamp": "2026-06-12T00:24:45.594+00:00"
+        },
+        {
+          "block_height": 44084519,
+          "block_hash": "e74fc6c3c5f71aa85d9dff41cd27e11eefaa67f07e5914a7e384aaf478602f2d",
+          "tx_hash": "8e92a6cbca5ff99b3ecc93a2cba4749a69615c07097161b9763488ca4895c301",
+          "event_index": 1,
+          "event_tag": 240,
+          "event_name": "Registered",
+          "token_id": 48,
+          "payload": {
+            "raw_hex": "f0083000000000000000f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec0000001a8b37b99e010000",
+            "decoded": false
+          },
+          "timestamp": "2026-06-12T00:24:45.594+00:00"
+        },
+        {
+          "block_height": 44084525,
+          "block_hash": "4e1f3e6f8a927ab47a2daf619a0308faa65949264905c13b2773ab0cee66fdbd",
+          "tx_hash": "4e856163773546134c59f26aff55392fa98fcf81e564f775af176fe12c2653da",
+          "event_index": 0,
+          "event_tag": 255,
+          "event_name": "Transfer",
+          "token_id": 48,
+          "payload": {
+            "raw_hex": "ff0830000000000000000100f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec00f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec",
+            "decoded": false
+          },
+          "timestamp": "2026-06-12T00:24:57.594+00:00"
+        },
+        {
+          "block_height": 44084525,
+          "block_hash": "4e1f3e6f8a927ab47a2daf619a0308faa65949264905c13b2773ab0cee66fdbd",
+          "tx_hash": "4e856163773546134c59f26aff55392fa98fcf81e564f775af176fe12c2653da",
+          "event_index": 1,
+          "event_tag": 242,
+          "event_name": "ExternalReferenceSet",
+          "token_id": 48,
+          "payload": {
+            "raw_hex": "f208300000000000000000fab937b99e010000",
+            "decoded": false
+          },
+          "timestamp": "2026-06-12T00:24:57.594+00:00"
+        },
+        {
+          "block_height": 44084525,
+          "block_hash": "4e1f3e6f8a927ab47a2daf619a0308faa65949264905c13b2773ab0cee66fdbd",
+          "tx_hash": "4e856163773546134c59f26aff55392fa98fcf81e564f775af176fe12c2653da",
+          "event_index": 2,
+          "event_tag": 245,
+          "event_name": "AgentWalletSet",
+          "token_id": 48,
+          "payload": {
+            "raw_hex": "f508300000000000000000fab937b99e010000",
+            "decoded": false
+          },
+          "timestamp": "2026-06-12T00:24:57.594+00:00"
+        },
+        {
+          "block_height": 44087406,
+          "block_hash": "2eeb7c781ed451a5eacda894590f313566319037fce2868ea311d7eba6d0d715",
+          "tx_hash": "9b99834756e1d128e8609f409aa27d4deedc7ce4dceb25eb487276ac87f72b2a",
+          "event_index": 0,
+          "event_tag": 244,
+          "event_name": "Revoked",
+          "token_id": 48,
+          "payload": {
+            "raw_hex": "f4083000000000000000f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec010f000000746573746e657420636c65616e7570caa58fb99e010000",
+            "decoded": false
+          },
+          "timestamp": "2026-06-12T02:00:59.594+00:00"
+        }
+      ]
+    },
+    "882": {
+      "network": "testnet",
+      "count": 4,
+      "events": [
+        {
+          "block_height": 48657191,
+          "block_hash": "228d9fd655839632ae4da3f78428a9d2d48a4d46665d5029e70ebb43e5d8d8fd",
+          "tx_hash": "6dd84317e84d6beec62eb908b3819437b13aca274c35ca1806c564e77d5e77f1",
+          "event_index": 0,
+          "event_tag": 254,
+          "event_name": "Mint",
+          "token_id": 882,
+          "payload": {
+            "raw_hex": "fe0872030000000000000100d14b574be0e6266f3936aa45823e76ada06638ffb09671cbedd1a5ea8d9f0189",
+            "decoded": false
+          },
+          "timestamp": "2026-09-25T21:38:08.108+00:00"
+        },
+        {
+          "block_height": 48657191,
+          "block_hash": "228d9fd655839632ae4da3f78428a9d2d48a4d46665d5029e70ebb43e5d8d8fd",
+          "tx_hash": "6dd84317e84d6beec62eb908b3819437b13aca274c35ca1806c564e77d5e77f1",
+          "event_index": 1,
+          "event_tag": 240,
+          "event_name": "Registered",
+          "token_id": 882,
+          "payload": {
+            "raw_hex": "f0087203000000000000d14b574be0e6266f3936aa45823e76ada06638ffb09671cbedd1a5ea8d9f0189000162375b7ef59311db302f7ead6841640df294a7db347b8a544af509ac0dfbb2520101320000000000000000000000000000000d000000736f6c616e613a6465766e657407000000656432353531392000000034857e4061edfd2199c57641842cc08e73133691a71f2f2ead12777ea215c8466c1681daa0010000",
+            "decoded": false
+          },
+          "timestamp": "2026-09-25T21:38:08.108+00:00"
+        },
+        {
+          "block_height": 48657255,
+          "block_hash": "c40e2d52cada3941b97838c610ac9109347bb58890f237e61b43a0c41a8e90d8",
+          "tx_hash": "51a3fcaff32aee3f596eefed6a8bbd1a7af77dffa53925be0dd7204ba96e826b",
+          "event_index": 0,
+          "event_tag": 245,
+          "event_name": "AgentWalletSet",
+          "token_id": 882,
+          "payload": {
+            "raw_hex": "f5087203000000000000014358081283c72c8a1aa399e811ea10c5b28312741c80a8e0e4df0d05d1607e546c0a83daa0010000",
+            "decoded": false
+          },
+          "timestamp": "2026-09-25T21:40:16.108+00:00"
+        },
+        {
+          "block_height": 48749742,
+          "block_hash": "181d7d049b96bd62bc6a6b32811dfa50d7f320ed2bf273d9516e9748fdd4efbb",
+          "tx_hash": "c2f67e2fc8e720f77160fbfbebea6bd9f4b7c975545bf36dd8ac4cd1e44bda98",
+          "event_index": 0,
+          "event_tag": 241,
+          "event_name": "URIUpdated",
+          "token_id": 882,
+          "payload": {
+            "raw_hex": "f1087203000000000000017000000068747470733a2f2f746573746e65742e6167656e7469637269736b2e696f2f6167656e742d63617264732f363239336430303766663562306137376566646565633732356234373933353734666631343938303034666135663662353964383436323535386334323239342e6a736f6e016293d007ff5b0a77efdeec725b4793574ff1498004fa5f6b59d8462558c42294888d8ae5a0010000",
+            "decoded": false
+          },
+          "timestamp": "2026-09-28T01:04:17.800+00:00"
+        }
+      ]
+    },
+    "1004": {
+      "network": "testnet",
+      "count": 5,
+      "events": [
+        {
+          "block_height": 50388609,
+          "block_hash": "8df328f521a50f348a700afba89c37ca17c946996b1cef8b10cc3cd8da22e24a",
+          "tx_hash": "5abc7f8bbc5197037424a1ac83779a1a1f7f7568c5e82c45014e41753d7efaf0",
+          "event_index": 0,
+          "event_tag": 254,
+          "event_name": "Mint",
+          "token_id": 1004,
+          "payload": {
+            "raw_hex": "fe08ec030000000000000100ddff185ceb7bfd24f46e332c0cb7a187ae23486560b25c2a7c77bf0da5d12c2b",
+            "decoded": false
+          },
+          "timestamp": "2026-11-04T23:40:17.188+00:00"
+        },
+        {
+          "block_height": 50388609,
+          "block_hash": "8df328f521a50f348a700afba89c37ca17c946996b1cef8b10cc3cd8da22e24a",
+          "tx_hash": "5abc7f8bbc5197037424a1ac83779a1a1f7f7568c5e82c45014e41753d7efaf0",
+          "event_index": 1,
+          "event_tag": 240,
+          "event_name": "Registered",
+          "token_id": 1004,
+          "payload": {
+            "raw_hex": "f008ec03000000000000ddff185ceb7bfd24f46e332c0cb7a187ae23486560b25c2a7c77bf0da5d12c2b013b00000068747470733a2f2f6167656e7474727573742e7361626f6c6162732e6465762f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e011f001ec9bd89f8ce48f2d3bf343f9ebd41604155f42f6a2fec426dd5101d7f8400a44befa8a1010000",
+            "decoded": false
+          },
+          "timestamp": "2026-11-04T23:40:17.188+00:00"
+        },
+        {
+          "block_height": 50388609,
+          "block_hash": "8df328f521a50f348a700afba89c37ca17c946996b1cef8b10cc3cd8da22e24a",
+          "tx_hash": "5abc7f8bbc5197037424a1ac83779a1a1f7f7568c5e82c45014e41753d7efaf0",
+          "event_index": 2,
+          "event_tag": 245,
+          "event_name": "AgentWalletSet",
+          "token_id": 1004,
+          "payload": {
+            "raw_hex": "f508ec0300000000000001ddff185ceb7bfd24f46e332c0cb7a187ae23486560b25c2a7c77bf0da5d12c2ba44befa8a1010000",
+            "decoded": false
+          },
+          "timestamp": "2026-11-04T23:40:17.188+00:00"
+        },
+        {
+          "block_height": 50390030,
+          "block_hash": "71119b6c22ad9c35c81a5688af61bacc18e1cf7925598e5c9d8c75ac38440c96",
+          "tx_hash": "c93d702472b46492bdd0c354438cfd8cf4aaf72876cf9137a00fdb18ddf9c64e",
+          "event_index": 0,
+          "event_tag": 241,
+          "event_name": "URIUpdated",
+          "token_id": 1004,
+          "payload": {
+            "raw_hex": "f108ec03000000000000014000000068747470733a2f2f6170692e7361626f6b756e2e6d792e69642f6167656e7474727573742f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e011f001ec9bd89f8ce48f2d3bf343f9ebd41604155f42f6a2fec426dd5101d7f8434a91aa9a1010000",
+            "decoded": false
+          },
+          "timestamp": "2026-11-05T00:27:39.188+00:00"
+        },
+        {
+          "block_height": 50390177,
+          "block_hash": "32d80f4adc1e3183d09e66eaa35aa65eef593456fcd61c8f758d817e07241b27",
+          "tx_hash": "cb0c2ef73202f5e435d47322c32d83c83b64854270c8a39e7b30cdcd3f09cf3a",
+          "event_index": 0,
+          "event_tag": 241,
+          "event_name": "URIUpdated",
+          "token_id": 1004,
+          "payload": {
+            "raw_hex": "f108ec03000000000000014000000068747470733a2f2f6170692e7361626f6b756e2e6d792e69642f6167656e7474727573742f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e013f6144046d843b7bae1b071f279e26c4dc0c4711a30b925220c1dbf94aeab564a4251fa9a1010000",
+            "decoded": false
+          },
+          "timestamp": "2026-11-05T00:32:33.188+00:00"
+        }
+      ]
+    }
+  }
+}

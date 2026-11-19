@@ -1,0 +1,110 @@
+/**
+ * The indexer / standing API, as the web app uses it. Every response schema and type comes from
+ * @opentab/indexer-client (services/indexer/API.md is the contract); this module adds the small
+ * port the pages depend on and its HTTP adapter over the app's fetch helper (timeouts, size caps,
+ * `{ error, message }` bodies as ApiError, no credentials, no redirects).
+ */
+import {
+  agentDetailSchema,
+  explainSchema,
+  ledgerSchema,
+  lineRecordSchema,
+  metricsSchema as indexerMetricsSchema,
+  ratioSchema,
+  reviewAcceptedSchema,
+  standingKeySchema,
+  standingSchema,
+  tabRecordSchema,
+  txDetailSchema,
+  type AgentDetail,
+  type Explain,
+  type Ledger,
+  type LineRecord,
+  type ReviewRequest,
+  type Standing,
+  type TabRecord,
+  type TxDetail,
+} from '@opentab/indexer-client';
+import { z } from 'zod';
+import { type FetchFn, joinUrl, requestJson } from '../lib/http.js';
+
+export {
+  agentDetailSchema,
+  standingSchema,
+  txDetailSchema,
+  type AgentDetail,
+  type AgentEvent,
+  type AgentSummary,
+  type BureauEvent,
+  type Cis8Key,
+  type LedgerLine,
+  type LineRecord,
+  type ReviewRequest,
+  type Standing,
+  type TabRecord,
+  type TxDetail,
+} from '@opentab/indexer-client';
+
+/** The standing explanation (`GET /v1/standing/:key/explain`). */
+export type Explanation = Explain;
+/** The three-line € ledger (`GET /v1/metrics/ledger`). */
+export type MetricsLedger = Ledger;
+
+/**
+ * Metrics as the dashboard reads them: the indexer's metrics plus `registryChecksPerCall`, which
+ * the indexer does not publish yet (tab-gate measures it); absent means "not measured yet".
+ */
+export const metricsSchema = indexerMetricsSchema.extend({ registryChecksPerCall: ratioSchema.nullable().optional() });
+export type Metrics = z.infer<typeof metricsSchema>;
+const metricsSummarySchema = z.object({ ours: metricsSchema, external: metricsSchema, generatedAt: z.iso.datetime() });
+export type MetricsSummary = z.infer<typeof metricsSummarySchema>;
+
+/** The calls the web app makes to the indexer. */
+export interface IndexerClient {
+  agent(token: string): Promise<AgentDetail>;
+  tx(hash: string): Promise<TxDetail>;
+  /** A tab's decoded `tabOf` view and events (`GET /v1/bureau/tabs/:tabId`). */
+  tab(tabId: string): Promise<TabRecord>;
+  /** A line's decoded `lineOf` view and events (`GET /v1/bureau/lines/:lineId`). */
+  line(lineId: string): Promise<LineRecord>;
+  metricsSummary(): Promise<MetricsSummary>;
+  metricsLedger(): Promise<MetricsLedger>;
+  standing(key: string): Promise<Standing>;
+  explain(key: string): Promise<Explanation>;
+  requestReview(request: ReviewRequest): Promise<{ reviewId: string }>;
+}
+
+const TOKEN = /^(0|[1-9][0-9]{0,19})$/;
+const TX = /^[0-9a-f]{64}$/;
+/** Largest agent or standing record read (they carry full histories). */
+const LARGE = { maxChars: 4_194_304 };
+
+/** True for a standing key: an account address (T0) or 32 bytes of lowercase hex (T1/T2 subject key). */
+export function isStandingKey(key: string): boolean {
+  return standingKeySchema.safeParse(key).success;
+}
+
+function checked(value: string, ok: boolean, what: string): string {
+  if (!ok) throw new TypeError(`invalid ${what}`);
+  return encodeURIComponent(value);
+}
+
+/** IndexerClient over HTTP. Path parameters are validated before they are put in a URL. */
+export function httpIndexerClient(baseUrl: string, fetchFn: FetchFn = (i, init) => fetch(i, init)): IndexerClient {
+  const url = (path: string): string => joinUrl(baseUrl, path);
+  return {
+    agent: async (token) => requestJson(fetchFn, url(`/v1/agents/${checked(token, TOKEN.test(token), 'token id')}`), agentDetailSchema, LARGE),
+    tx: async (hash) => requestJson(fetchFn, url(`/v1/tx/${checked(hash, TX.test(hash), 'transaction hash')}`), txDetailSchema),
+    tab: async (tabId) => requestJson(fetchFn, url(`/v1/bureau/tabs/${checked(tabId, TOKEN.test(tabId), 'tab id')}`), tabRecordSchema, LARGE),
+    line: async (lineId) => requestJson(fetchFn, url(`/v1/bureau/lines/${checked(lineId, TOKEN.test(lineId), 'line id')}`), lineRecordSchema, LARGE),
+    metricsSummary: () => requestJson(fetchFn, url('/v1/metrics/summary'), metricsSummarySchema),
+    metricsLedger: () => requestJson(fetchFn, url('/v1/metrics/ledger'), ledgerSchema),
+    standing: async (key) => requestJson(fetchFn, url(`/v1/standing/${checked(key, isStandingKey(key), 'standing key')}`), standingSchema, LARGE),
+    explain: async (key) => requestJson(fetchFn, url(`/v1/standing/${checked(key, isStandingKey(key), 'standing key')}/explain`), explainSchema),
+    requestReview: (request) =>
+      requestJson(fetchFn, url('/v1/review'), reviewAcceptedSchema, {
+        method: 'POST',
+        body: request.contact === undefined ? { key: request.key, reason: request.reason } : request,
+      }),
+  };
+}

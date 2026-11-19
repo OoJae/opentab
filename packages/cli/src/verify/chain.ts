@@ -1,0 +1,64 @@
+/**
+ * The public chain data the verify kit reads: finalized transactions (with their contract calls,
+ * logged events, transfers and registered data), contract balances, and tab_bureau views at a
+ * block. `grpc.ts` reads them from a node; tests use a fake.
+ */
+import type { ContractAddress } from '@opentab/codec';
+
+/** One `Updated` step of a contract call. */
+export interface ContractCall {
+  readonly contract: ContractAddress;
+  /** `<contract>.<entrypoint>`. */
+  readonly receiveName: string;
+  /** Attached microCCD. */
+  readonly amount: bigint;
+  readonly parameter: Uint8Array;
+  readonly events: readonly Uint8Array[];
+}
+
+export interface TransferOut {
+  readonly from: ContractAddress;
+  /** Base58 receiver. */
+  readonly to: string;
+  readonly amount: bigint;
+}
+
+export interface TxRecord {
+  readonly hash: string;
+  readonly blockHash: string;
+  readonly blockHeight: bigint;
+  /** The block before it (state before the transaction's block). */
+  readonly parentBlock: string;
+  /** Block slot time, ms. */
+  readonly blockTime: bigint;
+  /** web-sdk transaction kind, e.g. `update`, `registerData`, `transfer`, `failed`. */
+  readonly type: string;
+  readonly sender: string;
+  readonly sponsor: string | null;
+  /** Fee paid (by the sponsor when sponsored), microCCD. */
+  readonly costMicroCcd: bigint;
+  readonly ok: boolean;
+  readonly rejectReason: string | null;
+  readonly rejectCode: number | null;
+  readonly calls: readonly ContractCall[];
+  /** Events of interrupted contracts (in call order with `calls`). */
+  readonly interruptedEvents: readonly { readonly contract: ContractAddress; readonly events: readonly Uint8Array[] }[];
+  readonly transfers: readonly TransferOut[];
+  /** An account-to-account CCD transfer. */
+  readonly accountTransfer: { readonly to: string; readonly amount: bigint } | null;
+  readonly registeredData: Uint8Array | null;
+}
+
+export type TxLookup =
+  | { readonly status: 'finalized'; readonly tx: TxRecord }
+  | { readonly status: 'absent' | 'received' | 'committed' };
+
+export interface VerifyChain {
+  /** Testnet genesis check. */
+  genesis(): Promise<string>;
+  transaction(hash: string): Promise<TxLookup>;
+  /** A contract's CCD balance at the end of `blockHash`. */
+  instanceBalance(contract: ContractAddress, blockHash: string): Promise<bigint>;
+  /** Raw return value of a tab_bureau view, at `blockHash` (default: last finalized). */
+  bureauView(entrypoint: string, parameter: Uint8Array, blockHash?: string): Promise<Uint8Array>;
+}

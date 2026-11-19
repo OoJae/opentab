@@ -1,0 +1,41 @@
+{
+  "name": "@opentab/agent-scout",
+  "version": "0.0.0",
+  "description": "Scout: buyer agent producing the Counterparty Readiness Report",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "report": "tsx src/bin/report.ts",
+    "start": "tsx src/bin/serve.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.10.0",
+    "@concordium/web-sdk": "12.0.2",
+    "@hono/node-server": "2.1.9",
+    "@opentab/agent-kit": "workspace:*",
+    "@opentab/client": "workspace:*",
+    "@opentab/codec": "workspace:*",
+    "@opentab/handshake": "workspace:*",
+    "@opentab/indexer-client": "workspace:*",
+    "@opentab/keyd": "workspace:*",
+    "@opentab/registry": "workspace:*",
+    "hono": "4.13.19",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@opentab/e2e-local": "workspace:*",
+    "@opentab/facilitator": "workspace:*",
+    "@opentab/seller": "workspace:*",
+    "@opentab/tab-gate": "workspace:*",
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "network": "testnet",
+  "generatedAt": "2026-11-19T19:04:49.775Z",
+  "script": "scripts/testnet/spike-registry.ts",
+  "agent": {
+    "name": "opentab-ci-probe",
+    "tokenId": "1307",
+    "badge": "JyP9UPyS6v4tEGvjoZ53p",
+    "tokenExplorer": "https://ccdexplorer.io/testnet/token/12802/0/1b05000000000000",
+    "owner": "3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP",
+    "agentUri": "https://ci.opentab.invalid/cards/probe.json"
+  },
+  "S1": {
+    "what": "Raw ed25519 signature over the 162-byte setAgentWallet message",
+    "result": "proven",
+    "register": {
+      "status": "done",
+      "txHash": "827be21ce48e0be247e4fd1736b3dae9afe0731f74feb29a7ba651989fcdd2b9",
+      "explorer": "https://ccdexplorer.io/testnet/transaction/827be21ce48e0be247e4fd1736b3dae9afe0731f74feb29a7ba651989fcdd2b9",
+      "blockHash": "0bc9500dbc7b3cbc951e1730ed4bd3da5c37b5898ac1778f7cce22f2b048eb1c",
+      "error": null,
+      "notes": [
+        "build_register matches the codec byte for byte",
+        "recorded hash corrected to the node hash (web-sdk 12.0.2 V0 hash omits the block item kind byte)"
+      ]
+    },
+    "setAgentWallet": {
+      "status": "done",
+      "txHash": "682dee3f5923d5f2a8499a9eb54e19e1a37095f115d7aa7fe4c0d4e3efd75729",
+      "explorer": "https://ccdexplorer.io/testnet/transaction/682dee3f5923d5f2a8499a9eb54e19e1a37095f115d7aa7fe4c0d4e3efd75729",
+      "blockHash": "db0c4a8123718f2d1bd70ca4b5a08a1f3cf879a9ef970b61b28190d13a4911f4",
+      "error": null,
+      "notes": [
+        "set_agent_wallet_canonical_bytes matches the codec byte for byte",
+        "build_set_agent_wallet matches the codec byte for byte"
+      ]
+    },
+    "confirmed": {
+      "agentOfOwner": "3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP",
+      "agentOfWallet": "4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1",
+      "walletDiffersFromOwner": true,
+      "walletExplorer": "https://ccdexplorer.io/testnet/account/4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1"
+    },
+    "fallback": null
+  },
+  "S2": {
+    "what": "CIS-8 registerExternalKey under ccdtab:session-v1 with a solana-ed25519 proof",
+    "result": "proven",
+    "registerExternalKey": {
+      "status": "done",
+      "txHash": "9916e07d5a593e7d403fccee6345dd161e11ed6e4751f46688b2537cc248fe33",
+      "explorer": "https://ccdexplorer.io/testnet/transaction/9916e07d5a593e7d403fccee6345dd161e11ed6e4751f46688b2537cc248fe33",
+      "blockHash": "83956d3f7095df4bdaf2c5473d9d04c487d088b1b474211267ddfc7d0b2d585a",
+      "error": null,
+      "notes": [
+        "build_cis8_canonical_bytes matches the codec byte for byte",
+        "build_cis8_register matches the codec byte for byte"
+      ]
+    },
+    "confirmed": {
+      "externalKey": {
+        "namespace": "ccdtab:session-v1",
+        "keyType": "ed25519",
+        "publicKey": "059e1ce90a77faefb7118bbd8fbbe495544c22a84804bb831aac71839d5722c1"
+      },
+      "externalKeyIdHex": "110000006363647461623a73657373696f6e2d7631070000006564323535313920000000059e1ce90a77faefb7118bbd8fbbe495544c22a84804bb831aac71839d5722c1",
+      "ownerOfKeyOwner": "3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP",
+      "ownerOfKeyStatus": "Active",
+      "proofScheme": "solana-ed25519"
+    },
+    "fallback": null
+  }
+}

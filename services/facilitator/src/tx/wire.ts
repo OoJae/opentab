@@ -11,7 +11,7 @@ import {
   Transaction,
   type AccountTransactionSignature,
 } from '@concordium/web-sdk';
-import { concatBytes, fromHex, toHex } from '@opentab/codec';
+import { concatBytes, fromHex, sha256, toHex } from '@opentab/codec';
 import { badRequest, forbidden } from '../errors.js';
 import { countSignatures, type SponsoredTransaction } from '../signer.js';
 
@@ -104,7 +104,7 @@ export function decodeSponsoredTransaction(hex: string): DecodedSponsored {
   if (rebuilt.header.energyAmount.value !== totalEnergy || rebuilt.header.payloadSize !== finalized.header.payloadSize) {
     throw badRequest('invalid_transaction', 'transaction header does not round-trip');
   }
-  const clientHash = toHex(AccountTransactionV1.getAccountTransactionHash(finalized));
+  const clientHash = toHex(sha256(AccountTransactionV1.serializeBlockItem(finalized)));
   return { finalized, signable, clientHash, executionEnergy, totalEnergy };
 }
 
@@ -125,9 +125,13 @@ export function withSponsorSignature(
   return Transaction.finalize(Transaction.addSponsorSignature(copy, sponsorSignature));
 }
 
-/** Hex of the finalized transaction's hash (the on-chain transaction hash). */
+/**
+ * Hex of the finalized transaction's hash, as the node computes it: SHA-256 of the block item, kind
+ * byte included. web-sdk 12.0.2's `getAccountTransactionHash` leaves the kind byte out, so its
+ * hash never matches the node's (proven on testnet for V0; see docs/decisions.md).
+ */
 export function transactionHash(tx: Transaction.Finalized): string {
-  return toHex(Transaction.getAccountTransactionHash(tx));
+  return toHex(sha256(Transaction.serializeBlockItem(tx)));
 }
 
 /** Hex wire form of a finalized version 1 transaction (inverse of {@link decodeSponsoredTransaction}). */

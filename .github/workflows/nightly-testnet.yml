@@ -1,0 +1,88 @@
+# Nightly testnet run of the P0 golden path. It runs only when the repository holds the CI
+# secrets below (Settings > Secrets and variables > Actions); without them the gate job reports
+# "disabled" and nothing else starts. Secrets reach the steps as base64 variables that
+# infra/entrypoint.mjs turns into 0600 files on /dev/shm (and keyd's key), never as files in the
+# workspace, and never in logs.
+#
+#   CI_OWNER_EXPORT_B64   CI_OWNER's Browser Wallet export (docs/provenance.md), base64
+#   CI_WALLET_EXPORT_B64  CI_WALLET's Browser Wallet export, base64
+#   CI_KEYD_KEY_B64       the CI line's keyd session key file (<name>.key.json), base64
+#
+# What it runs: the live read-only suites against the public testnet node (registry, indexer, CLI),
+# the local agents run, the golden-path runner once e2e/testnet/golden-path.ts exists (it writes
+# e2e/runs/<ts>.json), `opentab verify demo` on the newest run record, and the online link check of
+# every CCDExplorer URL in e2e/runs/*.json.
+name: nightly-testnet
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-testnet
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - id: check
+        env:
+          OWNER: ${{ secrets.CI_OWNER_EXPORT_B64 }}
+          WALLET: ${{ secrets.CI_WALLET_EXPORT_B64 }}
+          KEY: ${{ secrets.CI_KEYD_KEY_B64 }}
+        run: |
+          if [ -n "$OWNER" ] && [ -n "$WALLET" ] && [ -n "$KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::nightly testnet run disabled: CI_OWNER_EXPORT_B64, CI_WALLET_EXPORT_B64 and CI_KEYD_KEY_B64 are not all set"
+          fi
+
+  golden-path:
+    needs: gate
+    if: needs.gate.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.0.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Live read-only suites (public testnet node)
+        run: |
+          LIVE=1 pnpm --dir packages/registry exec vitest run test/live.test.ts
+          LIVE=1 pnpm --dir services/indexer exec vitest run test/live.test.ts
+          LIVE=1 pnpm --dir packages/cli exec vitest run test/live.test.ts
+      - name: Agents on the local world
+        run: pnpm --dir e2e/agents test
+      - name: Golden path on testnet
+        if: hashFiles('e2e/testnet/golden-path.ts') != ''
+        env:
+          SECRET_FILE__CI_OWNER_KEY_FILE: ${{ secrets.CI_OWNER_EXPORT_B64 }}
+          SECRET_FILE__CI_WALLET_KEY_FILE: ${{ secrets.CI_WALLET_EXPORT_B64 }}
+          KEYD_KEY__CI: ${{ secrets.CI_KEYD_KEY_B64 }}
+          KEYD_BUREAU: '<13064,0>'
+          KEYD_STATE_DIR: ${{ runner.temp }}/keyd-state
+        run: node infra/entrypoint.mjs pnpm exec tsx e2e/testnet/golden-path.ts
+      - name: Verify the newest run record
+        run: |
+          latest="$(ls -1 e2e/runs/*.json 2>/dev/null | grep -v '\.tmp\.json$' | sort | tail -n 1 || true)"
+          if [ -n "$latest" ]; then pnpm --dir packages/cli opentab verify demo --bundle "$PWD/$latest"; else echo "no run record yet"; fi
+      - name: CCDExplorer links (online)
+        run: pnpm exec tsx scripts/ci/check-explorer-links.ts --online
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-runs
+          path: e2e/runs/*.json
+          if-no-files-found: ignore

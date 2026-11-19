@@ -1,0 +1,27 @@
+/**
+ * What every command gets: the process I/O, the configuration, and factories for the chain, the
+ * indexer, the hosted registry MCP and the tab settler. `liveEnv` builds the real adapters lazily;
+ * tests pass fakes.
+ */
+import type { CardFetcher, OnboardChain, RegistryMcp } from '@opentab/onboard';
+import type { CliConfig } from '../config.js';
+import type { IndexerPort } from '../indexer.js';
+import type { CliIo } from '../io.js';
+import type { VerifyChain } from '../verify/chain.js';
+import type { TabSettler } from './tab.js';
+
+export interface CommandEnv {
+  readonly io: CliIo;
+  readonly config: CliConfig;
+  verifyChain(): Promise<VerifyChain>;
+  /** null when INDEXER_URL is not set. */
+  indexer(): IndexerPort | null;
+  onboardChain(): Promise<OnboardChain>;
+  /** null when the hosted registry should not be used. */
+  mcp(): Promise<RegistryMcp | null>;
+  settler(): TabSettler;
+  /** Fetches hosted cards (SSRF-safe in the live environment). */
+  cardFetcher(): CardFetcher;
+  /** Releases network clients. */
+  close(): Promise<void>;
+}

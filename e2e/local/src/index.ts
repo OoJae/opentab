@@ -1,0 +1,24 @@
+/**
+ * @opentab/e2e-local: the local OpenTab loop and its fakes, TEST ONLY. Other test suites build on
+ * these: `FakeBureau` (the tab_bureau subset the loop needs), `FakeNode` (every chain port, with
+ * signature and nonce checks), deterministic TEST-ONLY accounts and seeds, and `startLoop`.
+ */
+export { BureauReject, type BureauState, type CallContext, type CallEffects, FakeBureau, type FakeBureauConfig } from './fakeBureau.js';
+export { FakeNode, NODE_RATES, type SentTransaction } from './fakeNode.js';
+export {
+  BUREAU,
+  CCD,
+  FakeClock,
+  GENESIS,
+  type Handler,
+  type HttpServer,
+  listen,
+  type Loop,
+  type Party,
+  PRICE,
+  SETTLE_WINDOW_MS,
+  startLoop,
+  T0,
+  type WireRecord,
+} from './loop.js';
+export { accountInfo, testAccount, type TestAccount, testSeed } from './world.js';

@@ -1,0 +1,304 @@
+import {
+  decodeSettleTabParams,
+  ed25519PublicKey,
+  encodeInitParams,
+  encodeSettleTabParams,
+  encodeTabOfParams,
+  encodeTabOfResult,
+} from '@opentab/codec';
+import { describe, expect, it } from 'vitest';
+import type { Report } from '../src/report.js';
+import { verifyDemo } from '../src/verify/demo.js';
+import { verifyLine } from '../src/verify/line.js';
+import { verifyReceipts } from '../src/verify/receipts.js';
+import { verifySettlement } from '../src/verify/settlement.js';
+import { verifyTab } from '../src/verify/tab.js';
+import { inferKind, verifyTx } from '../src/verify/tx.js';
+import { account, BUYER_WALLET, blockHash, cborAnchor, CI_ATTESTOR_SEED, GENESIS, makeWorld, SELLER_SEED, SELLER_WALLET, seed, txHash } from './world.js';
+
+function failed(r: Report): string[] {
+  return [...r.checks.filter((c) => !c.ok).map((c) => c.name), ...r.children.flatMap(failed)];
+}
+
+describe('verify settlement', () => {
+  it('passes a real settlement and reports what it moved', async () => {
+    const w = makeWorld();
+    const r = await verifySettlement(w.ctx, w.hashes.settle);
+    expect(failed(r)).toEqual([]);
+    expect(r.ok).toBe(true);
+    expect(r.facts).toMatchObject({ tab: '7', cycle: '0', 'on time': 'true', acked: 'true', 'seller wallet (snapshot)': SELLER_WALLET, sender: BUYER_WALLET, 'close total': '8.000000 CCD' });
+  });
+
+  it.each([
+    ['an amount other than what is due', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.settle, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, amount: c.amount - 1n })) })), 'attached amount = total − settled total before'],
+    ['a transfer to another wallet', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.settle, (tx) => ({ ...tx, transfers: [{ ...tx.transfers[0]!, to: account('thief') }] })), 'exactly the amount went to the snapshot seller wallet'],
+    ['two transfers', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.settle, (tx) => ({ ...tx, transfers: [...tx.transfers, tx.transfers[0]!] })), 'exactly the amount went to the snapshot seller wallet'],
+    ['CCD left in the bureau', (w: ReturnType<typeof makeWorld>) => w.chain.balances.set(`13064:${blockHash(40)}`, 1n), 'bureau holds 0 CCD after the block'],
+    ['no TabSettled event', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.settle, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, events: [] })) })), 'logged TabSettled for the tab and cycle'],
+    ['an unacked TabSettled although the ack verifies', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.settle, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, events: [Uint8Array.of(4, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0)] })) })), 'TabSettled.acked matches the seller’s CloseAck signature'],
+    ['a sender that is neither buyer wallet nor owner', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.settle, (tx) => ({ ...tx, sender: account('stranger') })), 'sent by the buyer wallet or the line owner'],
+    ['a settled total that does not move', (w: ReturnType<typeof makeWorld>) => w.chain.setView('tabOf', encodeTabOfParams(7n), encodeTabOfResult(w.tabBefore), blockHash(40)), 'settled total after = close total'],
+  ])('fails %s', async (_name, tamper, check) => {
+    const w = makeWorld();
+    tamper(w);
+    const r = await verifySettlement(w.ctx, w.hashes.settle);
+    expect(r.ok).toBe(false);
+    expect(failed(r)).toContain(check);
+  });
+
+  it('fails a close not signed by the line key', async () => {
+    const w = makeWorld();
+    w.patchTx(w.hashes.settle, (tx) => {
+      const c = tx.calls[0]!;
+      const p = decodeSettleTabParams(c.parameter);
+      return { ...tx, calls: [{ ...c, parameter: encodeSettleTabParams({ ...p, buyerSig: p.ackSig ?? new Uint8Array(64) }) }] };
+    });
+    expect(failed(await verifySettlement(w.ctx, w.hashes.settle))).toContain('close signed by the line’s pinned session key');
+  });
+
+  it('stops at a transaction that is missing, pending, rejected or another call', async () => {
+    const w = makeWorld();
+    expect(failed(await verifySettlement(w.ctx, txHash('nothing')))).toEqual(['settleTab is finalized']);
+    w.chain.txs.set(txHash('pending'), { status: 'committed' });
+    expect(failed(await verifySettlement(w.ctx, txHash('pending')))).toEqual(['settleTab is finalized']);
+    w.patchTx(w.hashes.settle, (tx) => ({ ...tx, ok: false, rejectReason: 'RejectedReceive', rejectCode: -7325 }));
+    expect(failed(await verifySettlement(w.ctx, w.hashes.settle))).toEqual(['settleTab succeeded']);
+    expect(failed(await verifySettlement(w.ctx, w.hashes.openTab))).toEqual(['calls tab_bureau.settleTab on this bureau']);
+    expect(failed(await verifySettlement(w.ctx, 'not-a-hash'))).toEqual(['settleTab hash is well formed']);
+  });
+
+  it('fails an undecodable parameter without throwing', async () => {
+    const w = makeWorld();
+    w.patchTx(w.hashes.settle, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, parameter: Uint8Array.of(1, 2, 3) })) }));
+    expect(failed(await verifySettlement(w.ctx, w.hashes.settle))).toEqual(['settleTab parameter decodes']);
+  });
+});
+
+describe('verify line', () => {
+  it('passes the line, its attestation and its anchors', async () => {
+    const w = makeWorld();
+    const r = await verifyLine(w.ctx, w.lineId, w.hashes.openLine);
+    expect(failed(r)).toEqual([]);
+    expect(r.facts).toMatchObject({ attestor: 'production attestor', tier: 'T0', 'line limit': '400.000000 CCD' });
+  });
+
+  it('fails an attestor that is not allow-listed and flags a CI attestor', async () => {
+    const w = makeWorld();
+    w.chain.setView('config', new Uint8Array(), encodeInitParams({ ...w.config, attestors: [ed25519PublicKey(seed('other'))], ciAttestors: [] }));
+    expect(failed(await verifyLine(w.ctx, w.lineId, w.hashes.openLine))).toContain('attestor is allow-listed in the bureau config');
+    const w2 = makeWorld();
+    w2.chain.setView('config', new Uint8Array(), encodeInitParams({ ...w2.config, attestors: [], ciAttestors: [w2.config.attestors[0]!] }));
+    const r = await verifyLine(w2.ctx, w2.lineId, w2.hashes.openLine);
+    expect(r.facts.attestor).toMatch(/CI attestor/);
+    expect(failed(r)).toEqual(['stored CI flag matches the attestor']);
+    expect(ed25519PublicKey(CI_ATTESTOR_SEED)).toHaveLength(32);
+  });
+
+  it.each([
+    ['an anchor from another account', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.vra, (tx) => ({ ...tx, sender: account('someone') })), 'CCDVRA sent by the verifier’s anchor account'],
+    ['an anchor of the wrong type', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.vaa, (tx) => ({ ...tx, registeredData: cborAnchor('CCDVRA', new Uint8Array(32)) })), 'CCDVAA payload decodes'],
+    ['an anchor after the line', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.vra, (tx) => ({ ...tx, blockHeight: 99n })), 'CCDVRA finalized before the line'],
+    ['an anchor that is not RegisterData', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.vaa, (tx) => ({ ...tx, type: 'transfer', registeredData: null })), 'CCDVAA is a RegisterData'],
+    ['a missing anchor', (w: ReturnType<typeof makeWorld>) => w.chain.txs.delete(w.hashes.vra), 'CCDVRA is finalized'],
+    ['a LineOpened commitment that does not bind the terms', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.openLine, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, events: [Uint8Array.of(2, 3, 0, 0, 0, 0, 0, 0, 0, ...new Uint8Array(32))] })) })), 'commitment = H(terms_hash ‖ H(attestation))'],
+    ['another sender than the owner', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.openLine, (tx) => ({ ...tx, sender: account('x') })), 'sent by the owner the terms name'],
+  ])('fails %s', async (_name, tamper, check) => {
+    const w = makeWorld();
+    tamper(w);
+    expect(failed(await verifyLine(w.ctx, w.lineId, w.hashes.openLine))).toContain(check);
+  });
+
+  it('fails a line id the transaction did not open', async () => {
+    const w = makeWorld();
+    expect(failed(await verifyLine(w.ctx, 4n, w.hashes.openLine))).toEqual(expect.arrayContaining(['logged LineOpened for this line']));
+  });
+});
+
+describe('verify tab', () => {
+  it('passes the tab and its settlement', async () => {
+    const w = makeWorld();
+    const r = await verifyTab(w.ctx, w.tabId, w.hashes.openTab, [w.hashes.settle]);
+    expect(failed(r)).toEqual([]);
+    expect(r.children).toHaveLength(1);
+    expect(r.facts['seller wallet (snapshot)']).toBe(SELLER_WALLET);
+  });
+
+  it('fails a seller signature by another key and a settlement of another tab', async () => {
+    const w = makeWorld();
+    w.chain.setView('tabOf', encodeTabOfParams(7n), encodeTabOfResult({ ...w.tabBefore, sellerKey: ed25519PublicKey(seed('rotated')) }), blockHash(30));
+    const r = await verifyTab(w.ctx, w.tabId, w.hashes.openTab, [w.hashes.openLine]);
+    expect(failed(r)).toEqual(expect.arrayContaining(['seller signed with the key the tab snapshotted', `settlement ${w.hashes.openLine.slice(0, 12)}… is for this tab`]));
+    expect(ed25519PublicKey(SELLER_SEED)).not.toEqual(ed25519PublicKey(seed('rotated')));
+  });
+
+  it('fails an agreement the stored tab does not match', async () => {
+    const w = makeWorld();
+    w.chain.setView('tabOf', encodeTabOfParams(7n), encodeTabOfResult({ ...w.tabBefore, limit: 1n }), blockHash(30));
+    expect(failed(await verifyTab(w.ctx, w.tabId, w.hashes.openTab))).toEqual(['stored tab matches the agreement']);
+  });
+});
+
+describe('verify tx', () => {
+  it('infers the kind of each transaction and checks it', async () => {
+    const w = makeWorld();
+    const kinds: Record<string, string> = {};
+    for (const [name, hash] of Object.entries(w.hashes)) {
+      const r = await verifyTx(w.ctx, hash);
+      kinds[name] = r.facts.kind ?? '';
+      expect(failed(r), name).toEqual([]);
+    }
+    expect(kinds).toEqual({
+      vra: 'anchorVRA',
+      vaa: 'anchorVAA',
+      openLine: 'openLine',
+      openTab: 'openTab',
+      settle: 'settleTab',
+      register: 'registerAgent',
+      setWallet: 'setAgentWallet',
+      bindKey: 'registerExternalKey',
+      report: 'reportDefault',
+      exact: 'exactPayment',
+    });
+  });
+
+  it('decodes events and reports the registry facts', async () => {
+    const w = makeWorld();
+    const r = await verifyTx(w.ctx, w.hashes.register);
+    expect(r.facts.token).toBe('77');
+    expect(r.facts['event 1']).toMatch(/^CIS-8004 \{"type":"Registered","tokenId":"77"/);
+    const report = await verifyTx(w.ctx, w.hashes.report);
+    expect(report.facts['proven by the buyer’s own vouchers']).toBe('4.000000 CCD');
+    expect(report.facts['tab status after']).toBe('Defaulted');
+  });
+
+  it('fails a wallet set to the owner, a mismatched kind, and expectations not met', async () => {
+    const w = makeWorld();
+    w.patchTx(w.hashes.setWallet, (tx) => ({ ...tx, sender: SELLER_WALLET }));
+    expect(failed(await verifyTx(w.ctx, w.hashes.setWallet))).toEqual(['agent wallet differs from the owner (sender)']);
+    expect(failed(await verifyTx(w.ctx, w.hashes.register, { kind: 'openTab' }))).toEqual(['calls tab_bureau.openTab on this bureau']);
+    expect(failed(await verifyTx(w.ctx, w.hashes.exact, { kind: 'exactPayment', expect: { amountMicroCcd: '1', sender: account('x') } }))).toEqual([
+      'sent by the expected account',
+      'moved the expected amount',
+    ]);
+    expect(failed(await verifyTx(w.ctx, w.hashes.openTab, { kind: 'openTab', expect: { tabId: '8', lineId: '3' } }))).toEqual(['names the expected tab']);
+  });
+
+  it('fails a default report with a forged voucher or another evidence hash', async () => {
+    const w = makeWorld();
+    w.patchTx(w.hashes.report, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, events: [Uint8Array.of(6, 7, 0, 0, 0, 0, 0, 0, 0, ...new Uint8Array(32))] })) }));
+    expect(failed(await verifyTx(w.ctx, w.hashes.report))).toEqual(['DefaultReported.evidence_hash = H(the reported vouchers)']);
+    const w2 = makeWorld();
+    w2.patchTx(w2.hashes.report, (tx) => {
+      const p = tx.calls[0]!.parameter.slice();
+      p[p.length - 2] = p[p.length - 2]! ^ 0xff; // inside the last voucher's signature
+      return { ...tx, calls: [{ ...tx.calls[0]!, parameter: p }] };
+    });
+    const r = await verifyTx(w2.ctx, w2.hashes.report);
+    expect(failed(r)).toEqual(expect.arrayContaining(['voucher 2 (lane 1, seq 2) signed by the line’s session key']));
+  });
+
+  it('infers other for unknown transactions', () => {
+    const w = makeWorld();
+    const found = w.chain.txs.get(w.hashes.exact);
+    if (found?.status !== 'finalized') throw new Error('x');
+    expect(inferKind({ ...found.tx, type: 'configureDelegation', accountTransfer: null })).toBe('other');
+    expect(inferKind({ ...found.tx, type: 'registerData', registeredData: Uint8Array.of(1) })).toBe('other');
+    expect(inferKind({ ...found.tx, type: 'deployModule' })).toBe('deployModule');
+  });
+});
+
+describe('verify receipts', () => {
+  it('passes every voucher and receipt, offline and against the chain', async () => {
+    const w = makeWorld();
+    const offline = await verifyReceipts(w.receipts, null, GENESIS);
+    expect(failed(offline)).toEqual([]);
+    expect(offline.facts).toMatchObject({ lanes: '2', 'receipted total': '8.000000 CCD' });
+    expect(failed(await verifyReceipts(w.receipts, w.ctx, GENESIS))).toEqual([]);
+  });
+
+  it('says offline that its keys come from the log and were not matched to the chain', async () => {
+    // Offline, a log signed by any pair of keys the author chose passes every rule: the report must
+    // not read as if the line's and the tab's keys had signed it.
+    const w = makeWorld();
+    const offline = await verifyReceipts(w.receipts, null, GENESIS);
+    expect(offline.ok).toBe(true);
+    expect(offline.facts['keys']).toBe('taken from the log, not matched to the line and tab on chain (offline)');
+    const online = await verifyReceipts(w.receipts, w.ctx, GENESIS);
+    expect(online.facts['keys']).toBe('checked against the line and tab on chain (see the key checks)');
+  });
+
+  function mutate(w: ReturnType<typeof makeWorld>, i: number, patch: Partial<(typeof w.receipts.calls)[number]>) {
+    return { ...w.receipts, calls: w.receipts.calls.map((c, j) => (j === i ? { ...c, ...patch } : c)) };
+  }
+
+  it.each([
+    ['a voucher signature by another key', (w: ReturnType<typeof makeWorld>) => mutate(w, 0, { voucherSig: w.receipts.calls[1]!.voucherSig }), /voucher signature does not verify/],
+    ['a receipt signature by another key', (w: ReturnType<typeof makeWorld>) => mutate(w, 2, { receiptSig: w.receipts.calls[0]!.receiptSig }), /receipt signature does not verify/],
+    ['a receipt for another voucher', (w: ReturnType<typeof makeWorld>) => mutate(w, 0, { receipt: w.receipts.calls[1]!.receipt, receiptSig: w.receipts.calls[1]!.receiptSig }), /does not answer this voucher/],
+    ['a missing call (seq gap)', (w: ReturnType<typeof makeWorld>) => ({ ...w.receipts, calls: w.receipts.calls.filter((_, j) => j !== 2) }), /seq 3, expected 2/],
+    ['a request that does not match', (w: ReturnType<typeof makeWorld>) => mutate(w, 0, { request: { method: 'GET', pathAndQuery: '/v1/agents', bodyHex: '' } }), /request_hash does not match/],
+    ['a response that does not match', (w: ReturnType<typeof makeWorld>) => mutate(w, 0, { responseSha256: '00'.repeat(32) }), /response_hash does not match/],
+    ['bytes that do not decode', (w: ReturnType<typeof makeWorld>) => mutate(w, 0, { voucher: '00' }), /does not decode/],
+  ])('fails %s', async (_name, make, detail) => {
+    const w = makeWorld();
+    const r = await verifyReceipts(make(w), null, GENESIS);
+    expect(r.ok).toBe(false);
+    expect(r.checks.filter((c) => !c.ok).map((c) => c.detail).join('\n')).toMatch(detail);
+  });
+
+  it('fails keys that are not the line’s or the tab’s, and settled lanes the receipts do not cover', async () => {
+    const w = makeWorld();
+    const swapped = { ...w.receipts, sellerKey: w.receipts.buyerKey };
+    expect(failed(await verifyReceipts(swapped, w.ctx, GENESIS))).toEqual(expect.arrayContaining(['seller key is the tab’s seller key']));
+    const short = { ...w.receipts, calls: w.receipts.calls.slice(0, 2) };
+    expect(failed(await verifyReceipts(short, w.ctx, GENESIS))).toContain('every settled lane is covered by the receipts');
+    expect(failed(await verifyReceipts({ ...w.receipts, genesis: '00'.repeat(32) }, null, GENESIS))).toContain('log names this network');
+  });
+
+  it('lists at most 20 problems', async () => {
+    const w = makeWorld();
+    const many = { ...w.receipts, calls: Array.from({ length: 30 }, () => ({ ...w.receipts.calls[0]!, voucherSig: '00'.repeat(64) })) };
+    const r = await verifyReceipts(many, null, GENESIS);
+    expect(r.checks.filter((c) => c.name === 'call')).toHaveLength(20);
+    expect(r.checks.some((c) => c.name === 'more problems')).toBe(true);
+  });
+});
+
+describe('verify demo', () => {
+  it('re-checks a whole evidence bundle', async () => {
+    const w = makeWorld();
+    const r = await verifyDemo(w.ctx, w.bundle());
+    expect(failed(r)).toEqual([]);
+    expect(r.facts.passed).toBe('13 of 13');
+    expect(r.checks.map((c) => c.name)).toContain('checked in under 60 s');
+  });
+
+  it('fails the bundle when one item fails, and survives a throwing check', async () => {
+    const w = makeWorld();
+    w.chain.balances.set(`13064:${blockHash(40)}`, 5n);
+    const real = w.chain.transaction.bind(w.chain);
+    w.chain.transaction = async (hash: string) => {
+      if (hash === w.hashes.openLine) throw new Error('UNAVAILABLE: node went away');
+      return real(hash);
+    };
+    const r = await verifyDemo(w.ctx, w.bundle());
+    expect(r.ok).toBe(false);
+    expect(r.children.some((c) => !c.ok && c.checks.some((x) => x.name === 'verifiable' && x.detail.includes('node went away')))).toBe(true);
+    expect(r.children.some((c) => !c.ok && c.subject.startsWith('tx ') && failed(c).some((n) => n.includes('bureau holds 0 CCD')))).toBe(true);
+  });
+
+  it('marks what it could not check within the time limit', async () => {
+    const w = makeWorld();
+    let t = 0;
+    const r = await verifyDemo(w.ctx, w.bundle(), { now: () => (t += 10_000), deadlineMs: 60_000, concurrency: 1 });
+    expect(r.ok).toBe(false);
+    expect(r.children.some((c) => c.checks.some((x) => x.detail.includes('over the 60 s limit')))).toBe(true);
+    expect(failed(r)).toContain('checked in under 60 s');
+  });
+
+  it('fails a bundle for another bureau or with nothing in it', async () => {
+    const w = makeWorld();
+    const r = await verifyDemo(w.ctx, { ...w.bundle(), bureau: '<1,0>', transactions: [], lines: [], tabs: [], receipts: [] });
+    expect(failed(r)).toEqual(['bundle names this bureau', 'bundle has something to check']);
+  });
+});

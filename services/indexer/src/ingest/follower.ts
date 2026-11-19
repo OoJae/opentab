@@ -1,0 +1,150 @@
+/**
+ * Follows finalized blocks from the stored cursor. Blocks are fetched with bounded concurrency and
+ * applied strictly in height order, each in one transaction that also advances the cursor, so a
+ * crash resumes at the first unapplied block and a re-applied block is a no-op. Only heights at or
+ * below the last finalized block are read, so there is nothing to reorganise.
+ *
+ * Errors that a retry cannot fix (an undecodable event, an SDK that cannot read a block, an upgraded
+ * registry) halt the follower; the API keeps serving what is stored and /healthz reports the reason.
+ */
+import type { BureauReader } from '../bureau/reader.js';
+import { ChainCompatError, type ChainPort } from '../chain/types.js';
+import { getKvBigint, KV } from '../db/kv.js';
+import type { StreamItem } from '../db/rows.js';
+import type { Sql } from '../db/sql.js';
+import { type Logger, messageOf } from '../log.js';
+import { abortableSleep } from '../util/sleep.js';
+import { applyBlock, RegistryUpgradedError } from './apply.js';
+import { EventDecodeError } from './decode.js';
+import { enrichBlock } from './enrich.js';
+import { type FetchedBlock, fetchBlock, type Relevance } from './fetch.js';
+
+export interface FollowerDeps {
+  readonly sql: Sql;
+  readonly chain: ChainPort;
+  readonly reader: BureauReader;
+  readonly relevance: Relevance;
+  readonly log: Logger;
+  /** Receives the SSE messages of every applied block. */
+  readonly publish: (items: readonly StreamItem[]) => void;
+}
+
+export interface FollowerOptions {
+  /** Blocks fetched in parallel. Default 4. */
+  readonly concurrency?: number;
+  /** Most blocks applied per round. Default 64. */
+  readonly window?: number;
+  /** Wait when caught up. Default 2 s. */
+  readonly pollMs?: number;
+  /** Wait after a failed round. Default 5 s. */
+  readonly errorDelayMs?: number;
+  readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+export interface FollowerStatus {
+  readonly height: bigint | null;
+  readonly tip: bigint | null;
+  readonly halted: string | null;
+}
+
+/** Whether an error means following must stop rather than retry. */
+export function isFatal(e: unknown): boolean {
+  return e instanceof EventDecodeError || e instanceof ChainCompatError || e instanceof RegistryUpgradedError;
+}
+
+export class Follower {
+  readonly #deps: FollowerDeps;
+  readonly #concurrency: number;
+  readonly #window: bigint;
+  readonly #pollMs: number;
+  readonly #errorDelayMs: number;
+  readonly #sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  #height: bigint | null = null;
+  #tip: bigint | null = null;
+  #halted: string | null = null;
+  #abort: AbortController | null = null;
+  #loop: Promise<void> | null = null;
+
+  constructor(deps: FollowerDeps, opts: FollowerOptions = {}) {
+    this.#deps = deps;
+    this.#concurrency = Math.max(1, opts.concurrency ?? 4);
+    this.#window = BigInt(Math.max(1, opts.window ?? 64));
+    this.#pollMs = opts.pollMs ?? 2_000;
+    this.#errorDelayMs = opts.errorDelayMs ?? 5_000;
+    this.#sleep = opts.sleep ?? abortableSleep;
+  }
+
+  status(): FollowerStatus {
+    return { height: this.#height, tip: this.#tip, halted: this.#halted };
+  }
+
+  /** Applies up to `window` blocks after the cursor. Returns how many it applied. */
+  async runOnce(): Promise<number> {
+    const { sql, chain, reader, relevance, publish } = this.#deps;
+    const cursor = await getKvBigint(sql, KV.followHeight);
+    if (cursor === null) throw new Error('the follower cursor is not initialised');
+    this.#height = cursor;
+    const tip = await chain.lastFinalizedHeight();
+    this.#tip = tip;
+    if (cursor >= tip) return 0;
+    const end = tip < cursor + this.#window ? tip : cursor + this.#window;
+
+    let next = cursor + 1n;
+    const pending: Promise<FetchedBlock>[] = [];
+    const launch = (): void => {
+      if (next > end) return;
+      const p = fetchBlock(chain, next, relevance);
+      p.catch(() => undefined);
+      pending.push(p);
+      next += 1n;
+    };
+    for (let i = 0; i < this.#concurrency; i++) launch();
+    const tierOf = async (key: string): Promise<number | null> => {
+      const rows = await sql.query<{ tier: number }>('SELECT tier FROM lines WHERE standing_key = $1 LIMIT 1', [key]);
+      return rows[0] === undefined ? null : Number(rows[0].tier);
+    };
+    let applied = 0;
+    for (let p = pending.shift(); p !== undefined; p = pending.shift()) {
+      const fb = await p;
+      launch();
+      const enr = await enrichBlock(fb, reader, tierOf);
+      const items = await applyBlock({ sql, watched: relevance.watched }, fb, enr, { cursorKey: KV.followHeight });
+      this.#height = fb.height;
+      applied += 1;
+      if (items.length > 0) publish(items);
+    }
+    return applied;
+  }
+
+  /** Starts the background loop. */
+  start(): void {
+    if (this.#loop !== null) return;
+    const abort = new AbortController();
+    this.#abort = abort;
+    this.#loop = this.#run(abort.signal);
+  }
+
+  async stop(): Promise<void> {
+    this.#abort?.abort();
+    await this.#loop;
+    this.#loop = null;
+  }
+
+  async #run(signal: AbortSignal): Promise<void> {
+    const { log } = this.#deps;
+    while (!signal.aborted) {
+      try {
+        const n = await this.runOnce();
+        if (n === 0) await this.#sleep(this.#pollMs, signal);
+      } catch (e) {
+        if (isFatal(e)) {
+          this.#halted = messageOf(e);
+          log('error', 'follower halted', { reason: this.#halted, height: this.#height?.toString() ?? null });
+          return;
+        }
+        log('warn', 'follower round failed', { error: messageOf(e), height: this.#height?.toString() ?? null });
+        await this.#sleep(this.#errorDelayMs, signal);
+      }
+    }
+  }
+}

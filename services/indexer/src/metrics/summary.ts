@@ -1,0 +1,205 @@
+/**
+ * Usage metrics, split ours vs external by docs/provenance.md, and the three-line EUR ledger.
+ *
+ * Split rules (CI lines, opened with a flagged CI attestor, are excluded from usage metrics):
+ * - sellers by the seller owner; buyers, lines, tabs, settlements, defaults, cures and reported
+ *   vouchers by the line owner;
+ * - sponsored transactions, sponsor spend and Notary repairs by the transaction sender, over the
+ *   finalized transactions a team sponsor paid for; a Notary repair is a sponsored exact payment
+ *   (CCD transfer) into Notary's agentWallet.
+ * - paid calls per sponsored transaction come from the team's facilitator and tab-gates (their
+ *   counters cannot tell buyers apart), so they are reported under `ours` and are null under
+ *   `external`, and null when no metrics source is configured.
+ *
+ * The ledger uses measured fees only (cost at the chain's CCD/EUR rate in each transaction's block)
+ * and the calls each settlement's close voucher proved; a line with no measured transaction is null.
+ */
+import type { Ledger, LedgerLine, Metrics, MetricsSummary } from '@opentab/indexer-client';
+import type { Queryable } from '../db/sql.js';
+import { roundDiv } from './eur.js';
+import type { PaidCallReading } from './prometheus.js';
+
+export interface MetricsConfig {
+  /** Team-controlled accounts. */
+  readonly team: readonly string[];
+  /** Team sponsor accounts. */
+  readonly sponsors: readonly string[];
+  /** Notary's agentWallet, or null. */
+  readonly notaryWallet: string | null;
+}
+
+/** a / b with two decimals ("400.00"), or null when b is 0. */
+export function ratio(a: bigint, b: bigint): string | null {
+  if (b === 0n) return null;
+  const v = roundDiv(a * 100n, b);
+  return `${v / 100n}.${(v % 100n).toString().padStart(2, '0')}`;
+}
+
+type Split = { ours: string; ext: string };
+
+async function pair(q: Queryable, sql: string, params: readonly unknown[]): Promise<Record<string, Split>> {
+  const row = (await q.query<Record<string, string | null>>(sql, params))[0] ?? {};
+  const out: Record<string, Split> = {};
+  for (const [k, v] of Object.entries(row)) {
+    const m = /^(.*)_(o|e)$/.exec(k);
+    if (m === null) continue;
+    const name = m[1] as string;
+    const slot = (out[name] ??= { ours: '0', ext: '0' });
+    if (m[2] === 'o') slot.ours = v ?? '0';
+    else slot.ext = v ?? '0';
+  }
+  return out;
+}
+
+export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: PaidCallReading | null, nowMs: number): Promise<MetricsSummary> {
+  const team = [...cfg.team];
+  const sellers = await pair(
+    q,
+    `SELECT COUNT(*) FILTER (WHERE owner = ANY($1::text[]))::text AS sellers_o,
+            COUNT(*) FILTER (WHERE NOT owner = ANY($1::text[]))::text AS sellers_e FROM sellers`,
+    [team],
+  );
+  const lines = await pair(
+    q,
+    `SELECT COUNT(*) FILTER (WHERE o)::text AS lines_o, COUNT(*) FILTER (WHERE NOT o)::text AS lines_e,
+            COUNT(DISTINCT buyer_token) FILTER (WHERE o)::text AS buyers_o, COUNT(DISTINCT buyer_token) FILTER (WHERE NOT o)::text AS buyers_e
+     FROM (SELECT buyer_token, owner = ANY($1::text[]) AS o FROM lines WHERE NOT ci) l`,
+    [team],
+  );
+  const tabs = await pair(
+    q,
+    `SELECT COUNT(*) FILTER (WHERE l.owner = ANY($1::text[]))::text AS tabs_o, COUNT(*) FILTER (WHERE NOT l.owner = ANY($1::text[]))::text AS tabs_e
+     FROM tabs t JOIN lines l ON l.line_id = t.line_id WHERE NOT l.ci`,
+    [team],
+  );
+  const settled = await pair(
+    q,
+    `SELECT COUNT(*) FILTER (WHERE o)::text AS cycles_o, COUNT(*) FILTER (WHERE NOT o)::text AS cycles_e,
+            COALESCE(SUM(amount_micro_ccd) FILTER (WHERE o), 0)::text AS amount_o, COALESCE(SUM(amount_micro_ccd) FILTER (WHERE NOT o), 0)::text AS amount_e
+     FROM (SELECT s.amount_micro_ccd, l.owner = ANY($1::text[]) AS o
+           FROM settlements s JOIN tabs t ON t.tab_id = s.tab_id JOIN lines l ON l.line_id = t.line_id WHERE NOT l.ci) x`,
+    [team],
+  );
+  const defaults = await pair(
+    q,
+    `SELECT COUNT(*) FILTER (WHERE kind = 'DefaultReported' AND o)::text AS defaults_o,
+            COUNT(*) FILTER (WHERE kind = 'DefaultReported' AND NOT o)::text AS defaults_e,
+            COUNT(*) FILTER (WHERE kind = 'DefaultCured' AND o)::text AS cures_o,
+            COUNT(*) FILTER (WHERE kind = 'DefaultCured' AND NOT o)::text AS cures_e,
+            COALESCE(SUM((data->>'vouchers')::numeric) FILTER (WHERE kind = 'DefaultReported' AND o), 0)::text AS vouchers_o,
+            COALESCE(SUM((data->>'vouchers')::numeric) FILTER (WHERE kind = 'DefaultReported' AND NOT o), 0)::text AS vouchers_e
+     FROM (SELECT e.kind, e.data, l.owner = ANY($1::text[]) AS o
+           FROM events e JOIN tabs t ON t.tab_id = e.tab_id JOIN lines l ON l.line_id = t.line_id
+           WHERE e.source = 'bureau' AND e.kind IN ('DefaultReported', 'DefaultCured') AND NOT l.ci) x`,
+    [team],
+  );
+  const sponsored = await pair(
+    q,
+    `SELECT COUNT(*) FILTER (WHERE o)::text AS tx_o, COUNT(*) FILTER (WHERE NOT o)::text AS tx_e,
+            COALESCE(SUM(sponsor_cost_micro_ccd) FILTER (WHERE o), 0)::text AS spend_o,
+            COALESCE(SUM(sponsor_cost_micro_ccd) FILTER (WHERE NOT o), 0)::text AS spend_e,
+            COUNT(*) FILTER (WHERE repair AND o)::text AS repairs_o, COUNT(*) FILTER (WHERE repair AND NOT o)::text AS repairs_e
+     FROM (SELECT sponsor_cost_micro_ccd, sender = ANY($1::text[]) AS o,
+                  (kind = 'transfer' AND $3::text IS NOT NULL AND transfer_to = $3::text) AS repair
+           FROM txs WHERE sponsor = ANY($2::text[])) x`,
+    [team, [...cfg.sponsors], cfg.notaryWallet],
+  );
+  const pick = (s: Record<string, Split>, name: string, side: keyof Split): string => s[name]?.[side] ?? '0';
+  const build = (side: keyof Split, paidCallsPerSponsoredTx: string | null): Metrics => ({
+    sellers: pick(sellers, 'sellers', side),
+    buyers: pick(lines, 'buyers', side),
+    lines: pick(lines, 'lines', side),
+    tabs: pick(tabs, 'tabs', side),
+    settledCycles: pick(settled, 'cycles', side),
+    settledMicroCcd: pick(settled, 'amount', side),
+    defaults: pick(defaults, 'defaults', side),
+    cures: pick(defaults, 'cures', side),
+    vouchersReported: pick(defaults, 'vouchers', side),
+    notaryRepairs: pick(sponsored, 'repairs', side),
+    sponsoredTx: pick(sponsored, 'tx', side),
+    sponsorSpendMicroCcd: pick(sponsored, 'spend', side),
+    paidCallsPerSponsoredTx,
+  });
+  let oursRatio: string | null = null;
+  if (reading !== null) {
+    if (reading.facilitatorPaidCalls !== null && reading.facilitatorTransactions !== null) {
+      oursRatio = ratio(reading.facilitatorPaidCalls, reading.facilitatorTransactions);
+    } else if (reading.gatePaidCalls !== null) {
+      oursRatio = ratio(reading.gatePaidCalls, BigInt(pick(sponsored, 'tx', 'ours')));
+    }
+  }
+  return { ours: build('ours', oursRatio), external: build('ext', null), generatedAt: new Date(nowMs).toISOString() };
+}
+
+const LEDGER_HASHES = 10;
+
+export async function ledger(q: Queryable, cfg: MetricsConfig): Promise<Ledger> {
+  const sponsors = [...cfg.sponsors];
+  const exactAgg = (await q.query<{ n: string; eur: string }>(
+    `SELECT COUNT(*)::text AS n, COALESCE(SUM(cost_eur_micro), 0)::text AS eur FROM txs
+     WHERE sponsor = ANY($1::text[]) AND kind IN ('transfer', 'tokenTransfer') AND cost_eur_micro IS NOT NULL`,
+    [sponsors],
+  ))[0] ?? { n: '0', eur: '0' };
+  const exactHashes = await q.query<{ hash: string }>(
+    `SELECT hash FROM txs WHERE sponsor = ANY($1::text[]) AND kind IN ('transfer', 'tokenTransfer') AND cost_eur_micro IS NOT NULL
+     ORDER BY block_height DESC, tx_index DESC LIMIT ${LEDGER_HASHES}`,
+    [sponsors],
+  );
+  const n = BigInt(exactAgg.n);
+  const exact: LedgerLine =
+    n === 0n
+      ? { perCallEurMicro: null, basis: 'No sponsored exact payment has been measured yet.', txHashes: [] }
+      : {
+          perCallEurMicro: roundDiv(BigInt(exactAgg.eur), n).toString(),
+          basis: `Mean fee of ${n} sponsored exact-payment transfers; each paid call is one transaction.`,
+          txHashes: exactHashes.map((r) => r.hash),
+        };
+
+  const steadyAgg = (await q.query<{ n: string; eur: string; calls: string }>(
+    `SELECT COUNT(*)::text AS n, COALESCE(SUM(t.cost_eur_micro), 0)::text AS eur, COALESCE(SUM(s.calls), 0)::text AS calls
+     FROM settlements s JOIN txs t ON t.hash = s.tx_hash
+     WHERE NOT s.first_for_tab AND s.calls > 0 AND t.cost_eur_micro IS NOT NULL`,
+  ))[0] ?? { n: '0', eur: '0', calls: '0' };
+  const steadyHashes = await q.query<{ hash: string }>(
+    `SELECT s.tx_hash AS hash FROM settlements s JOIN txs t ON t.hash = s.tx_hash
+     WHERE NOT s.first_for_tab AND s.calls > 0 AND t.cost_eur_micro IS NOT NULL ORDER BY s.block_height DESC LIMIT ${LEDGER_HASHES}`,
+  );
+  const steadyCalls = BigInt(steadyAgg.calls);
+  const steadyStateTab: LedgerLine =
+    steadyCalls === 0n
+      ? { perCallEurMicro: null, basis: 'No settlement after a tab’s first cycle has been measured yet.', txHashes: [] }
+      : {
+          perCallEurMicro: roundDiv(BigInt(steadyAgg.eur), steadyCalls).toString(),
+          basis: `Fees of ${steadyAgg.n} settleTab transactions after each tab's first cycle, divided by the ${steadyCalls} calls their close vouchers proved.`,
+          txHashes: steadyHashes.map((r) => r.hash),
+        };
+
+  const firsts = await q.query<{ settle: string; open_tab: string; open_line: string | null; eur: string; calls: string }>(
+    `SELECT s.tx_hash AS settle, tb.open_tx AS open_tab, CASE WHEN line_first THEN l.open_tx END AS open_line,
+            (st.cost_eur_micro + ot.cost_eur_micro + CASE WHEN line_first THEN lt.cost_eur_micro ELSE 0 END)::text AS eur,
+            s.calls::text AS calls
+     FROM settlements s
+     JOIN tabs tb ON tb.tab_id = s.tab_id
+     JOIN lines l ON l.line_id = tb.line_id
+     JOIN txs st ON st.hash = s.tx_hash
+     JOIN txs ot ON ot.hash = tb.open_tx
+     LEFT JOIN txs lt ON lt.hash = l.open_tx
+     CROSS JOIN LATERAL (SELECT tb.tab_id = (SELECT MIN(tab_id) FROM tabs WHERE line_id = l.line_id) AS line_first) f
+     WHERE s.first_for_tab AND s.calls > 0
+       AND st.cost_eur_micro IS NOT NULL AND ot.cost_eur_micro IS NOT NULL
+       AND (NOT line_first OR lt.cost_eur_micro IS NOT NULL)
+     ORDER BY s.block_height DESC`,
+  );
+  const firstCalls = firsts.reduce((a, r) => a + BigInt(r.calls), 0n);
+  const firstEur = firsts.reduce((a, r) => a + BigInt(r.eur), 0n);
+  const firstHashes = [...new Set(firsts.flatMap((r) => [r.settle, r.open_tab, ...(r.open_line === null ? [] : [r.open_line])]))].slice(0, 3 * LEDGER_HASHES);
+  const firstCycleAllIn: LedgerLine =
+    firstCalls === 0n
+      ? { perCallEurMicro: null, basis: 'No first-cycle settlement has been measured yet.', txHashes: [] }
+      : {
+          perCallEurMicro: roundDiv(firstEur, firstCalls).toString(),
+          basis: `openLine, openTab and first settleTab fees of ${firsts.length} tabs (each line's fee counted once), divided by the ${firstCalls} calls their first settlements proved.`,
+          txHashes: firstHashes,
+        };
+  return { exact, steadyStateTab, firstCycleAllIn };
+}

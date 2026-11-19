@@ -43,6 +43,13 @@ and report-window boundaries.
 The 400-call burst takes a few seconds here because every service shares one event loop and the
 seller's SQLite store fsyncs synchronously; in production each service is its own process.
 
+## The agents
+
+[e2e/agents](../agents/README.md) runs Scout, Meter, Notary and Lapse on this package's fakes: Scout
+buys from Meter behind tab-gate and settles, Lapse defaults and is refused at Notary's gate, and the
+run's evidence bundle passes the CLI's receipt checks. This package exports its fakes for it
+(`@opentab/e2e-local`: `FakeBureau`, `FakeNode`, `startLoop`, `testAccount`, `listen`, ...).
+
 ## Run
 
 ```sh

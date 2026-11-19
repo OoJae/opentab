@@ -1,0 +1,249 @@
+{
+  "_comment": "Read-only recording of Concordium testnet blocks, reduced to RawTx by GrpcChain (scripts/record-fixtures.ts).",
+  "recordedAt": "2026-11-19T19:13:53.420Z",
+  "bureauInitHeight": "50981655",
+  "blocks": [
+    {
+      "note": "CIS-8004 token 1004: Mint, Registered, AgentWalletSet",
+      "height": "50388609",
+      "hash": "8df328f521a50f348a700afba89c37ca17c946996b1cef8b10cc3cd8da22e24a",
+      "at": 1793835617188,
+      "rates": {
+        "numerator": "16340332504025546752",
+        "denominator": "35338011375"
+      },
+      "txs": [
+        {
+          "hash": "5abc7f8bbc5197037424a1ac83779a1a1f7f7568c5e82c45014e41753d7efaf0",
+          "index": 0,
+          "sender": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
+          "sponsor": null,
+          "costMicroCcd": "22010289",
+          "sponsorCostMicroCcd": "0",
+          "traces": [
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12802",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8004.register",
+              "amount": "0",
+              "parameter": "013b00000068747470733a2f2f6167656e7474727573742e7361626f6c6162732e6465762f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e011f001ec9bd89f8ce48f2d3bf343f9ebd41604155f42f6a2fec426dd5101d7f840000000000",
+              "instigator": "4dWn8miA4PB7qE7mQpAPtG71JNWz5BBsNJPuq98znRF5evZg4d",
+              "events": [
+                "fe08ec030000000000000100ddff185ceb7bfd24f46e332c0cb7a187ae23486560b25c2a7c77bf0da5d12c2b",
+                "f008ec03000000000000ddff185ceb7bfd24f46e332c0cb7a187ae23486560b25c2a7c77bf0da5d12c2b013b00000068747470733a2f2f6167656e7474727573742e7361626f6c6162732e6465762f2e77656c6c2d6b6e6f776e2f6167656e742d636172642e6a736f6e011f001ec9bd89f8ce48f2d3bf343f9ebd41604155f42f6a2fec426dd5101d7f8400a44befa8a1010000",
+                "f508ec0300000000000001ddff185ceb7bfd24f46e332c0cb7a187ae23486560b25c2a7c77bf0da5d12c2ba44befa8a1010000"
+              ]
+            }
+          ],
+          "transfer": null,
+          "data": null,
+          "init": null,
+          "rejected": null,
+          "kind": "update"
+        }
+      ]
+    },
+    {
+      "note": "CIS-8004 token 48: Transfer, ExternalReferenceSet, AgentWalletSet",
+      "height": "44084525",
+      "hash": "4e1f3e6f8a927ab47a2daf619a0308faa65949264905c13b2773ab0cee66fdbd",
+      "at": 1781223897594,
+      "rates": {
+        "numerator": "4509349120144942336",
+        "denominator": "17223762321"
+      },
+      "txs": [
+        {
+          "hash": "4e856163773546134c59f26aff55392fa98fcf81e564f775af176fe12c2653da",
+          "index": 0,
+          "sender": "4pNotsG1UCNQzNMPX19wdL9neufpBG3DwAdQSuuvY2mk9AcVi4",
+          "sponsor": null,
+          "costMicroCcd": "9011493",
+          "sponsorCostMicroCcd": "0",
+          "traces": [
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12802",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8004.transfer",
+              "amount": "0",
+              "parameter": "01000830000000000000000100f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec00f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec0000",
+              "instigator": "4pNotsG1UCNQzNMPX19wdL9neufpBG3DwAdQSuuvY2mk9AcVi4",
+              "events": [
+                "ff0830000000000000000100f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec00f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec",
+                "f208300000000000000000fab937b99e010000",
+                "f508300000000000000000fab937b99e010000"
+              ]
+            }
+          ],
+          "transfer": null,
+          "data": null,
+          "init": null,
+          "rejected": null,
+          "kind": "update"
+        }
+      ]
+    },
+    {
+      "note": "CIS-8004 token 48: Revoked",
+      "height": "44087406",
+      "hash": "2eeb7c781ed451a5eacda894590f313566319037fce2868ea311d7eba6d0d715",
+      "at": 1781229659594,
+      "rates": {
+        "numerator": "7401149277211541504",
+        "denominator": "28273740269"
+      },
+      "txs": [
+        {
+          "hash": "9b99834756e1d128e8609f409aa27d4deedc7ce4dceb25eb487276ac87f72b2a",
+          "index": 0,
+          "sender": "4pNotsG1UCNQzNMPX19wdL9neufpBG3DwAdQSuuvY2mk9AcVi4",
+          "sponsor": null,
+          "costMicroCcd": "8418447",
+          "sponsorCostMicroCcd": "0",
+          "traces": [
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12802",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8004.revoke",
+              "amount": "0",
+              "parameter": "083000000000000000010f000000746573746e657420636c65616e7570",
+              "instigator": "4pNotsG1UCNQzNMPX19wdL9neufpBG3DwAdQSuuvY2mk9AcVi4",
+              "events": [
+                "f4083000000000000000f6a94b9d00ce7c81e32808f956b41ac36e0aedfaf013cbdc6981a37b1371cbec010f000000746573746e657420636c65616e7570caa58fb99e010000"
+              ]
+            }
+          ],
+          "transfer": null,
+          "data": null,
+          "init": null,
+          "rejected": null,
+          "kind": "update"
+        }
+      ]
+    },
+    {
+      "note": "tab_bureau init",
+      "height": "50981655",
+      "hash": "1b5879565ac3a532f9a4d777724cb4a3cdcc3f1081e1cb4e69e40a176cb161da",
+      "at": 1795021860585,
+      "rates": {
+        "numerator": "9324012106195386368",
+        "denominator": "25313293373"
+      },
+      "txs": [
+        {
+          "hash": "d20ff69f5a62869770c43a6a2c4372e9412a1ae179702bd44b17103e29371cd6",
+          "index": 0,
+          "sender": "3sd3fK6BbwyKVaV3HKFX4e11tJvwKtc71R7driob1jCH1pPx7y",
+          "sponsor": null,
+          "costMicroCcd": "13982357",
+          "sponsorCostMicroCcd": "0",
+          "traces": [],
+          "transfer": null,
+          "data": null,
+          "init": {
+            "contract": {
+              "index": "13064",
+              "subindex": "0"
+            },
+            "initName": "init_tab_bureau",
+            "events": []
+          },
+          "rejected": null,
+          "kind": "initContract"
+        }
+      ]
+    },
+    {
+      "note": "CIS-8 Active solana:devnet key, located by last_updated",
+      "height": "49120689",
+      "hash": "7184589110088b35b07525823cbeabe5e6bb99b034c3a9dece9129ae52ab1010",
+      "at": 1791299477969,
+      "rates": {
+        "numerator": "1113339021760902880",
+        "denominator": "3359735883"
+      },
+      "txs": [
+        {
+          "hash": "bb9dceabe0d332565ba96bcb0869405eae6fbe39aa3b7ffdca54f9442a640ee7",
+          "index": 0,
+          "sender": "4KPmyYmYsar6yrxEzoYDgMRKQoi4ub2viedbrJ2AYet8AcoDC3",
+          "sponsor": null,
+          "costMicroCcd": "13825047",
+          "sponsorCostMicroCcd": "0",
+          "traces": [
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8.registerExternalKey",
+              "amount": "0",
+              "parameter": "0d000000736f6c616e613a6465766e65740700000065643235353139200000000a722055179c6171b23585bb2de3fc3b58e8f10178df6b886f48c56fd5e9f6f90e000000736f6c616e612d6564323535313940000000423bceba7dcc83909e9bf10d5a778d75f3d180b2451724ed97033fd456b9db41879fa35049564b8972a977eccb822ffafef920b7be81797a7a2a9b472dc49e0200000000",
+              "instigator": "4KPmyYmYsar6yrxEzoYDgMRKQoi4ub2viedbrJ2AYet8AcoDC3",
+              "events": [
+                "e7b4d9e2b551cda64f9afdcecc4ebdcbf465965f7918fff1bf00c034170fcdeb710d000000736f6c616e613a6465766e65740700000065643235353139200000000a722055179c6171b23585bb2de3fc3b58e8f10178df6b886f48c56fd5e9f6f90e000000736f6c616e612d6564323535313900000000"
+              ]
+            }
+          ],
+          "transfer": null,
+          "data": null,
+          "init": null,
+          "rejected": null,
+          "kind": "update"
+        }
+      ]
+    },
+    {
+      "note": "CIS-8 Revoked fetchai key, located by last_updated",
+      "height": "44369761",
+      "hash": "4537466557b503332a4cab26c8b5b063a8e9511fad33b84765f4757c4d2c23f8",
+      "at": 1781794546424,
+      "rates": {
+        "numerator": "1091741208964759552",
+        "denominator": "4299084923"
+      },
+      "txs": [
+        {
+          "hash": "6a7c58cc3f4a8d9a2492815c7e2dc3c843941cff95bc7c755080556cbf9f80ae",
+          "index": 0,
+          "sender": "3ggxRhsXe98YdWAve2wZwPMEXoLM6KKp1FLTWMUgrxvHu2XAUm",
+          "sponsor": null,
+          "costMicroCcd": "8954184",
+          "sponsorCostMicroCcd": "0",
+          "traces": [
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8.revoke",
+              "amount": "0",
+              "parameter": "070000006665746368616914000000736563703235366b312d636f6d707265737365642100000002218027c1fb12cba3a21a4110843b4e79ff56564458742d2a7c780de0d7c99afa",
+              "instigator": "3ggxRhsXe98YdWAve2wZwPMEXoLM6KKp1FLTWMUgrxvHu2XAUm",
+              "events": [
+                "e86182bb4f6ffe93d19feba982fa03369000c0f63e5d35ce9b761cd4724909723c070000006665746368616914000000736563703235366b312d636f6d707265737365642100000002218027c1fb12cba3a21a4110843b4e79ff56564458742d2a7c780de0d7c99afa"
+              ]
+            }
+          ],
+          "transfer": null,
+          "data": null,
+          "init": null,
+          "rejected": null,
+          "kind": "update"
+        }
+      ]
+    }
+  ]
+}

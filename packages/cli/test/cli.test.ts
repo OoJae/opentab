@@ -1,0 +1,399 @@
+import { promises as fsp } from 'node:fs';
+import path from 'node:path';
+import { ed25519PublicKey, toHex, utf8 } from '@opentab/codec';
+import { buildAgentCard, localBadge, sha256Hex } from '@opentab/onboard';
+import { agentBadge } from '@opentab/registry';
+import { describe, expect, it } from 'vitest';
+import { accountFor, bytes32, FakeChain, tempDir, walletExportFile } from '../../onboard/test/fakes.js';
+import { runCli } from '../src/cli.js';
+import type { CommandEnv } from '../src/commands/env.js';
+import { EXIT_RUN_AGAIN } from '../src/commands/init.js';
+import type { SettleRequest } from '../src/commands/tab.js';
+import { cliConfig } from '../src/config.js';
+import type { IndexedBureauEvent } from '../src/indexer.js';
+import type { CliIo } from '../src/io.js';
+import { blockHash, makeWorld, OWNER } from './world.js';
+
+interface Captured {
+  io: CliIo;
+  out: string[];
+  err: string[];
+  files: Map<string, Uint8Array>;
+  written: Map<string, Uint8Array>;
+}
+
+function captureIo(env: Record<string, string> = {}, fetchImpl?: typeof fetch, answers: string[] = []): Captured {
+  const out: string[] = [];
+  const err: string[] = [];
+  const files = new Map<string, Uint8Array>();
+  const written = new Map<string, Uint8Array>();
+  return {
+    out,
+    err,
+    files,
+    written,
+    io: {
+      stdout: (t) => void out.push(t),
+      stderr: (t) => void err.push(t),
+      env,
+      readFile: async (p) => {
+        const f = files.get(p);
+        if (f === undefined) throw Object.assign(new Error(`ENOENT ${p}`), { code: 'ENOENT' });
+        return f;
+      },
+      writeFile: async (p, b) => void written.set(p, b),
+      fetch: fetchImpl ?? (async () => new Response('no network in tests', { status: 599 })),
+      now: () => Date.parse('2026-11-19T12:00:00Z'),
+      prompt: async () => answers.shift() ?? '',
+    },
+  };
+}
+
+interface EnvParts {
+  world?: ReturnType<typeof makeWorld>;
+  events?: IndexedBureauEvent[];
+  onboardChain?: FakeChain;
+  settled?: SettleRequest[];
+  cardDir?: string;
+}
+
+function envFactory(parts: EnvParts) {
+  return (io: CliIo, config: ReturnType<typeof cliConfig>): CommandEnv => ({
+    io,
+    config: { ...config, anchorAccount: parts.world === undefined ? config.anchorAccount : parts.world.ctx.anchorAccount },
+    verifyChain: async () => {
+      if (parts.world === undefined) throw new Error('no chain');
+      return parts.world.chain;
+    },
+    indexer: () => (parts.events === undefined ? null : { events: async () => parts.events ?? [] }),
+    onboardChain: async () => {
+      if (parts.onboardChain === undefined) throw new Error('no onboard chain');
+      return parts.onboardChain;
+    },
+    mcp: async () => null,
+    settler: () => ({
+      settle: async (req) => {
+        parts.settled?.push(req);
+        return { cycle: 2, total: 9_000_000n, amount: 4_000_000n, acked: true, txHash: 'ab'.repeat(32) };
+      },
+    }),
+    cardFetcher: () => ({
+      fetch: async (url: string) => {
+        const sha = /\/cards\/([0-9a-f]{64})\.json$/.exec(url)?.[1];
+        if (sha === undefined || parts.cardDir === undefined) return { ok: false as const, error: 'HTTP 404' };
+        try {
+          return { ok: true as const, body: new Uint8Array(await fsp.readFile(path.join(parts.cardDir, `${sha}.json`))) };
+        } catch {
+          return { ok: false as const, error: 'HTTP 404' };
+        }
+      },
+    }),
+    close: async () => undefined,
+  });
+}
+
+const text = (c: Captured): string => c.out.join('');
+
+describe('usage', () => {
+  it('prints help, refuses unknown commands and options with exit 2', async () => {
+    const c = captureIo();
+    expect(await runCli(['--help'], c.io, envFactory({}))).toBe(0);
+    expect(text(c)).toMatch(/verify tx <hash>/);
+    expect(await runCli([], captureIo().io, envFactory({}))).toBe(2);
+    const bad = captureIo();
+    expect(await runCli(['frobnicate'], bad.io, envFactory({}))).toBe(2);
+    expect(bad.err.join('')).toMatch(/usage: unknown command frobnicate/);
+    const opt = captureIo();
+    expect(await runCli(['verify', 'tx', '--nope'], opt.io, envFactory({}))).toBe(2);
+    const json = captureIo();
+    expect(await runCli(['verify', 'tx', 'zz', '--json'], json.io, envFactory({ world: makeWorld() }))).toBe(2);
+    expect(JSON.parse(json.err.join(''))).toEqual({ error: 'usage', message: 'the transaction must be a 64-hex-digit transaction hash' });
+  });
+
+  it('refuses bad configuration', async () => {
+    const c = captureIo({ INDEXER_URL: 'http://indexer.example' });
+    expect(await runCli(['verify', 'tx', 'ab'.repeat(32)], c.io, envFactory({}))).toBe(1);
+    expect(c.err.join('')).toMatch(/bad_config: INDEXER_URL must be https/);
+    expect(() => cliConfig({ OPENTAB_GRPC_PORT: 'x' })).toThrow();
+    expect(() => cliConfig({ OPENTAB_BUREAU: 'x' })).toThrow();
+    expect(cliConfig({ OPENTAB_BUREAU: '<5,0>', INDEXER_URL: 'http://localhost:8080/' })).toMatchObject({ bureau: { index: 5n }, indexerUrl: 'http://localhost:8080' });
+  });
+});
+
+describe('verify commands', () => {
+  it('verify tx prints PASS and exits 0; --json is machine-readable', async () => {
+    const w = makeWorld();
+    const c = captureIo();
+    expect(await runCli(['verify', 'tx', w.hashes.settle], c.io, envFactory({ world: w }))).toBe(0);
+    expect(text(c)).toMatch(/^PASS tx /);
+    expect(text(c)).toMatch(/PASS settlement/);
+    const j = captureIo();
+    expect(await runCli(['verify', 'settlement', w.hashes.settle, '--json'], j.io, envFactory({ world: w }))).toBe(0);
+    expect(JSON.parse(text(j))).toMatchObject({ ok: true, facts: { tab: '7' } });
+  });
+
+  it('exits 1 when a check fails', async () => {
+    const w = makeWorld();
+    w.chain.balances.set(`13064:${blockHash(40)}`, 1n);
+    const c = captureIo();
+    expect(await runCli(['verify', 'settlement', w.hashes.settle], c.io, envFactory({ world: w }))).toBe(1);
+    expect(text(c)).toMatch(/FAIL bureau holds 0 CCD after the block/);
+  });
+
+  it('refuses a node that is not testnet', async () => {
+    const w = makeWorld();
+    w.chain.genesisHex = '00'.repeat(32);
+    const c = captureIo();
+    expect(await runCli(['verify', 'tx', w.hashes.settle], c.io, envFactory({ world: w }))).toBe(1);
+    expect(c.err.join('')).toMatch(/wrong_network/);
+  });
+
+  it('verify line and tab locate their transactions through the indexer, or take --tx', async () => {
+    const w = makeWorld();
+    const ev = (kind: IndexedBureauEvent['kind'], hash: string): IndexedBureauEvent => ({ kind, txHash: hash, blockHeight: '1', at: '2026-11-19T00:00:00Z', data: {} });
+    const lineOut = captureIo({ INDEXER_URL: 'https://indexer.opentab.example' });
+    expect(await runCli(['verify', 'line', '3'], lineOut.io, envFactory({ world: w, events: [ev('LineOpened', w.hashes.openLine)] }))).toBe(0);
+    const tabOut = captureIo();
+    expect(await runCli(['verify', 'tab', '7'], tabOut.io, envFactory({ world: w, events: [ev('TabOpened', w.hashes.openTab), ev('TabSettled', w.hashes.settle)] }))).toBe(0);
+    expect(text(tabOut)).toMatch(/PASS settlement/);
+    const noIndexer = captureIo();
+    expect(await runCli(['verify', 'line', '3'], noIndexer.io, envFactory({ world: w }))).toBe(2);
+    expect(noIndexer.err.join('')).toMatch(/pass --tx/);
+    const direct = captureIo();
+    expect(await runCli(['verify', 'tab', '7', '--tx', w.hashes.openTab, '--settlement', w.hashes.settle], direct.io, envFactory({ world: w }))).toBe(0);
+    const missing = captureIo();
+    expect(await runCli(['verify', 'line', '3'], missing.io, envFactory({ world: w, events: [] }))).toBe(1);
+    expect(missing.err.join('')).toMatch(/not_found/);
+  });
+
+  it('verify receipts reads a log file, offline or against the chain', async () => {
+    const w = makeWorld();
+    const c = captureIo();
+    c.files.set('r.json', utf8(JSON.stringify(w.receipts)));
+    expect(await runCli(['verify', 'receipts', 'r.json', '--offline'], c.io, envFactory({}))).toBe(0);
+    expect(await runCli(['verify', 'receipts', 'r.json'], c.io, envFactory({ world: w }))).toBe(0);
+    c.files.set('bad.json', utf8('{"format":"x"}'));
+    const bad = captureIo();
+    bad.files.set('bad.json', utf8('{"format":"x"}'));
+    expect(await runCli(['verify', 'receipts', 'bad.json'], bad.io, envFactory({}))).toBe(1);
+    expect(bad.err.join('')).toMatch(/bad_bundle/);
+  });
+
+  it('verify demo reads a bundle from a file, a URL or PUBLIC_BASE_URL', async () => {
+    const w = makeWorld();
+    const json = utf8(JSON.stringify(w.bundle()));
+    const file = captureIo();
+    file.files.set('bundle.json', json);
+    expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json'], file.io, envFactory({ world: w }))).toBe(0);
+    expect(text(file)).toMatch(/PASS evidence bundle run-1 \(golden path\)/);
+    const seen: string[] = [];
+    const fetchImpl = (async (u: string | URL) => {
+      seen.push(String(u));
+      return new Response(json);
+    }) as typeof fetch;
+    const viaBase = captureIo({ PUBLIC_BASE_URL: 'https://opentab.example' }, fetchImpl);
+    expect(await runCli(['verify', 'demo'], viaBase.io, envFactory({ world: w }))).toBe(0);
+    expect(seen).toEqual(['https://opentab.example/evidence/latest.json']);
+    const http = captureIo();
+    expect(await runCli(['verify', 'demo', '--bundle', 'http://opentab.example/b.json'], http.io, envFactory({ world: w }))).toBe(2);
+    const none = captureIo();
+    expect(await runCli(['verify', 'demo'], none.io, envFactory({ world: w }))).toBe(2);
+    const big = captureIo({}, (async () => new Response('x', { headers: { 'content-length': String(64 * 1024 * 1024) } })) as typeof fetch);
+    expect(await runCli(['verify', 'demo', '--bundle', 'https://opentab.example/b.json'], big.io, envFactory({ world: w }))).toBe(1);
+    expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '0'], file.io, envFactory({ world: w }))).toBe(2);
+  });
+});
+
+describe('line, tab, gate and notary commands', () => {
+  it('line open prints the consent URL from PUBLIC_BASE_URL', async () => {
+    const key = toHex(ed25519PublicKey(bytes32('k')));
+    const c = captureIo({ PUBLIC_BASE_URL: 'https://opentab.example' });
+    expect(await runCli(['line', 'open', '--token', '41', '--owner', OWNER, '--session-key', key], c.io, envFactory({}))).toBe(0);
+    const url = /https:\/\/opentab\.example\/line\/41#p=([A-Za-z0-9_-]+)/.exec(text(c));
+    expect(url).not.toBeNull();
+    expect(JSON.parse(Buffer.from(url?.[1] ?? '', 'base64url').toString('utf8'))).toMatchObject({ v: 1, sessionKey: key, lineLimit: '100000000' });
+    expect(await runCli(['line', 'open', '--token', '41', '--owner', OWNER, '--session-key', key], captureIo().io, envFactory({}))).toBe(2);
+    expect(await runCli(['line', 'open', '--token', 'x', '--owner', OWNER, '--session-key', key], c.io, envFactory({}))).toBe(2);
+  });
+
+  it('line status and tab status read the chain', async () => {
+    const w = makeWorld();
+    w.chain.setView('standingOf', Uint8Array.of(0, ...w.line.owner), Uint8Array.from([2, ...new Uint8Array(8), 0, 0, ...new Uint8Array(8), 0, 0, 0, 0, 5, 0, 0, 0]));
+    const line = captureIo();
+    expect(await runCli(['line', 'status', '3'], line.io, envFactory({ world: w }))).toBe(0);
+    expect(text(line)).toMatch(/standing: k=2, on-time cycles 5, open defaults 0/);
+    const tab = captureIo();
+    expect(await runCli(['tab', 'status', '7'], tab.io, envFactory({ world: w }))).toBe(0);
+    expect(text(tab)).toMatch(/settled total: 8\.000000 CCD/);
+    const none = captureIo();
+    expect(await runCli(['tab', 'status', '99'], none.io, envFactory({ world: w }))).toBe(1);
+  });
+
+  it('tab settle hands the request to the settler', async () => {
+    const settled: SettleRequest[] = [];
+    const c = captureIo({ FACILITATOR_URL: 'https://facilitator.opentab.example' });
+    const args = ['tab', 'settle', '7', '--url', 'https://meter.opentab.example/v1/x', '--wallet-key', '/k/W.export', '--key', 'scout', '--through', 'previous'];
+    expect(await runCli(args, c.io, envFactory({ settled }))).toBe(0);
+    expect(settled[0]).toEqual({ tabId: 7n, origin: 'https://meter.opentab.example', walletKeyFile: '/k/W.export', keyName: 'scout', maxPricePerCall: 1_000_000n, through: 'previous' });
+    expect(text(c)).toMatch(/paid to the seller wallet: 4\.000000 CCD/);
+    expect(await runCli(args, captureIo().io, envFactory({ settled }))).toBe(2);
+    expect(await runCli([...args.slice(0, 4), 'http://x.example'], c.io, envFactory({ settled }))).toBe(2);
+  });
+
+  it('gate up prints the env file and docker line without secrets', async () => {
+    const c = captureIo({ FACILITATOR_URL: 'https://facilitator.opentab.example' });
+    const args = ['gate', 'up', '--seller-token', '77', '--upstream', 'http://upstream:8080', '--public-url', 'https://meter.opentab.example', '--prices', '{"GET /v1/*":"1000000"}', '--mode', 'passthrough'];
+    expect(await runCli(args, c.io, envFactory({}))).toBe(0);
+    const out = text(c);
+    expect(out).toContain('SELLER_TOKEN=77');
+    expect(out).toContain('BUREAU=13064,0');
+    expect(out).toContain(`PRICES='{"GET /v1/*":"1000000"}'`);
+    expect(out).toContain('PASSTHROUGH_SECRET_FILE=/run/secrets/tab-gate-upstream');
+    expect(out).toContain('docker run -d --name tab-gate');
+    for (const bad of [
+      ['--prices', 'nope'],
+      ['--prices', '{"GET /x":"0"}'],
+      ['--mode', 'other'],
+      ['--public-url', 'http://meter.opentab.example'],
+    ]) {
+      const i = args.indexOf(bad[0]!);
+      const next = [...args];
+      next[i + 1] = bad[1]!;
+      expect(await runCli(next, captureIo({ FACILITATOR_URL: 'https://f.opentab.example' }).io, envFactory({}))).toBe(2);
+    }
+  });
+
+  it('notary repair re-checks the repaired card against the chain', async () => {
+    const chain = new FakeChain({ now: () => 0 });
+    const owner = accountFor('notary customer');
+    const wallet = accountFor('customer wallet');
+    chain.agents.set(5n, { owner, wallet, uri: 'https://broken.example/card.json', hash: null, nonce: 1n });
+    const card = buildAgentCard({
+      name: 'Customer',
+      description: 'A customer agent.',
+      skills: [],
+      publicBaseUrl: 'https://customer.example',
+      agentWallet: wallet,
+      badge: localBadge({ tokenId: 5n, owner, agentWallet: wallet }),
+    });
+    const utf8Card = new TextDecoder().decode(card.bytes);
+    // The RepairResult fields this command reads (agents/notary src/repair/repair.ts).
+    const answer = (patch: object = {}) => ({
+      token: '5',
+      card: { sha256: card.sha256, size: card.bytes.length, utf8: utf8Card, base64: Buffer.from(card.bytes).toString('base64') },
+      changes: { notes: [], unfixable: ['url.public_host: the host stays as it is'], diff: [{ path: 'capabilities.extensions', op: 'add', after: 'badge' }] },
+      hosting: { agentUri: 'https://customer.example/cards/x.json', steps: ['Serve the bytes at the URL.', 'Sign setAgentURI.'] },
+      setAgentUri: { contract: '<12802,0>', receiveName: 'CIS-8004.setAgentURI', sender: owner, amountMicroCcd: '0', parameterHex: '08', source: 'local' },
+      ...patch,
+    });
+    const requests: unknown[] = [];
+    const run = async (body: unknown, status = 200, extra: string[] = [], headers: Record<string, string> = {}) => {
+      const c = captureIo({ NOTARY_URL: 'https://notary.opentab.example' }, (async (_u: string, init?: RequestInit) => {
+        requests.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify(body), { status, headers });
+      }) as typeof fetch);
+      const code = await runCli(['notary', 'repair', agentBadge(5n), ...extra], c.io, envFactory({ onboardChain: chain }));
+      return { code, out: text(c), c };
+    };
+    const ok = await run(answer(), 200, ['--out', 'card.json', '--host-at', 'https://customer.example/cards/x.json']);
+    expect(ok.code).toBe(0);
+    expect(requests[0]).toEqual({ token: '5', hostAt: 'https://customer.example/cards/x.json' });
+    expect(ok.out).toMatch(/add capabilities\.extensions/);
+    expect(ok.out).toMatch(/not fixable here/);
+    expect(ok.out).toMatch(/hosting step 2/);
+    expect(ok.c.written.get('card.json')).toEqual(card.bytes);
+    expect((await run(answer({ card: { sha256: '00'.repeat(32), utf8: utf8Card } }))).out).toMatch(/FAIL card bytes hash to the stated SHA-256/);
+    expect((await run(answer({ token: '6' }))).out).toMatch(/FAIL repair is for this agent/);
+    const ownerBadge = buildAgentCard({ ...{ name: 'C', description: 'd', skills: [], publicBaseUrl: 'https://customer.example' }, agentWallet: owner, badge: localBadge({ tokenId: 5n, owner, agentWallet: owner }) });
+    const wrong = await run(answer({ card: { utf8: new TextDecoder().decode(ownerBadge.bytes), sha256: ownerBadge.sha256 } }));
+    expect(wrong.out).toMatch(/FAIL badge passes for the on-chain owner and agent wallet: agentWallet does not equal the agent wallet/);
+    const required = Buffer.from(JSON.stringify({ x402Version: 2, accepts: [{ scheme: 'exact', amount: '20000000' }] })).toString('base64');
+    expect((await run({}, 402, [], { 'PAYMENT-REQUIRED': required })).out).toMatch(/asks for an x402 exact payment of 20 CCD/);
+    expect((await run({}, 402)).out).toMatch(/asks for an x402 exact payment;/);
+    expect((await run({ nope: true })).code).toBe(1);
+    expect(sha256Hex(card.bytes)).toBe(card.sha256);
+    const notBadge = captureIo({ NOTARY_URL: 'https://notary.opentab.example' });
+    expect(await runCli(['notary', 'repair', 'xyz'], notBadge.io, envFactory({}))).toBe(2);
+    expect(await runCli(['notary', 'repair', agentBadge(5n)], captureIo().io, envFactory({}))).toBe(2);
+  });
+});
+
+describe('init', () => {
+  async function setup() {
+    const dir = await tempDir('cli-init-');
+    const chain = new FakeChain({ now: () => Date.parse('2026-11-19T12:00:00Z') });
+    const owner = accountFor('init owner');
+    const wallet = accountFor('init wallet');
+    const walletSeed = bytes32('init wallet seed');
+    chain.walletKeys.set(wallet, ed25519PublicKey(walletSeed));
+    const ownerKey = await walletExportFile(dir, 'owner', owner, bytes32('init owner seed'));
+    const walletKey = await walletExportFile(dir, 'wallet', wallet, walletSeed);
+    const cards = path.join(dir, 'cards');
+    const env = { HOME: dir, KEYD_KEY_DIR: path.join(dir, 'keyd'), PUBLIC_BASE_URL: 'https://opentab.example' };
+    const args = (role: string) => ['init', '--role', role, '--name', 'Acme Bot', '--owner', owner, '--wallet', wallet, '--owner-key', ownerKey, '--wallet-key', walletKey, '--cards-dir', cards, '--no-mcp'];
+    return { dir, chain, owner, wallet, cards, env, args };
+  }
+
+  it('onboards a buyer through hosting to the consent URL, resuming from the plan', async () => {
+    const s = await setup();
+    s.chain.balances.set(s.owner, 50_000_000n);
+    const first = captureIo(s.env, undefined, ['y']);
+    expect(await runCli(s.args('buyer'), first.io, envFactory({ onboardChain: s.chain }))).toBe(EXIT_RUN_AGAIN);
+    expect(text(first)).toMatch(/badge waits for the card to be hosted/);
+    const plan = JSON.parse(await fsp.readFile(path.join(s.dir, '.opentab', 'onboard', 'plans', 'acme-bot.plan.json'), 'utf8')) as { tokenId: string };
+    const second = captureIo(s.env, undefined, ['y']);
+    expect(await runCli(s.args('buyer'), second.io, envFactory({ onboardChain: s.chain, cardDir: s.cards }))).toBe(0);
+    expect(text(second)).toMatch(/onboarding complete; the owner opens the line/);
+    expect(text(second)).toContain(`https://opentab.example/line/${plan.tokenId}#p=`);
+    expect(text(second)).toMatch(/step badge: done https:\/\/ccdexplorer\.io\/testnet\/transaction\//);
+    expect((await s.chain.agentOf(BigInt(plan.tokenId)))?.agentWallet).toBe(s.wallet);
+  });
+
+  it('registers a seller with its policy', async () => {
+    const s = await setup();
+    s.chain.balances.set(s.owner, 50_000_000n);
+    await runCli([...s.args('seller'), '--yes', '--prices', '{"GET /v1/*":"2000000"}', '--max-tab-ccd', '50'], captureIo(s.env).io, envFactory({ onboardChain: s.chain }));
+    const c = captureIo(s.env);
+    expect(await runCli([...s.args('seller'), '--yes'], c.io, envFactory({ onboardChain: s.chain, cardDir: s.cards }))).toBe(0);
+    expect(text(c)).toMatch(/PASS onboard Acme Bot \(seller\)/);
+    const seller = [...s.chain.sellers.values()][0];
+    expect(seller?.policy.maxTabLimit).toBe(50_000_000n);
+  });
+
+  it('prompts for the faucet before any transaction and stops when unfunded', async () => {
+    const s = await setup();
+    const unfunded = captureIo(s.env, undefined, ['', '', '']);
+    expect(await runCli(s.args('buyer'), unfunded.io, envFactory({ onboardChain: s.chain }))).toBe(1);
+    expect(text(unfunded)).toMatch(/Concordium testnet faucet/);
+    expect(unfunded.err.join('')).toMatch(/unfunded/);
+    expect(s.chain.txCount).toBe(0);
+    const yes = captureIo(s.env);
+    expect(await runCli([...s.args('buyer'), '--yes'], yes.io, envFactory({ onboardChain: s.chain }))).toBe(1);
+    s.chain.balances.set(s.owner, 50_000_000n);
+    const declined = captureIo(s.env, undefined, ['n']);
+    expect(await runCli(s.args('buyer'), declined.io, envFactory({ onboardChain: s.chain }))).toBe(1);
+    expect(declined.err.join('')).toMatch(/aborted/);
+    expect(s.chain.txCount).toBe(0);
+  });
+
+  it('prints unsigned payloads without an owner key and resumes from --step/--tx', async () => {
+    const s = await setup();
+    s.chain.balances.set(s.owner, 50_000_000n);
+    const noKey = s.args('buyer').filter((a, i, all) => a !== '--owner-key' && all[i - 1] !== '--owner-key');
+    const c = captureIo(s.env);
+    expect(await runCli([...noKey, '--yes'], c.io, envFactory({ onboardChain: s.chain }))).toBe(EXIT_RUN_AGAIN);
+    expect(text(c)).toMatch(/register awaits a signature/);
+    expect(text(c)).toMatch(/"receiveName":"CIS-8004.register"/);
+    const bad = captureIo(s.env);
+    expect(await runCli([...noKey, '--yes', '--tx', 'ab'.repeat(32)], bad.io, envFactory({ onboardChain: s.chain }))).toBe(2);
+  });
+
+  it('refuses a wallet equal to the owner and a missing role', async () => {
+    const s = await setup();
+    const same = s.args('buyer').map((a) => (a === s.wallet ? s.owner : a));
+    const c = captureIo(s.env);
+    expect(await runCli(same, c.io, envFactory({ onboardChain: s.chain }))).toBe(1);
+    expect(c.err.join('')).toMatch(/wallet_is_owner/);
+    expect(await runCli(['init', '--name', 'x'], captureIo(s.env).io, envFactory({ onboardChain: s.chain }))).toBe(2);
+  });
+});

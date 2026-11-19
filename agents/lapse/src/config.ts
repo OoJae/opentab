@@ -1,0 +1,165 @@
+/**
+ * Environment configuration of Lapse. `serve` needs only the card and state settings; the drill
+ * commands (`run`, `cure`, `probe`, or `serve` with `RUN_ON_START=run`) need the tab settings too.
+ * Errors name the variable, never its value.
+ */
+import { BadgeParamsSchema, type BadgeParams, EnvError, envFields, loadEnv, type LogLevel } from '@opentab/agent-kit';
+import { type ContractAddress, parseContractAddress } from '@opentab/codec';
+import { TESTNET_GRPC_HOST, TESTNET_GRPC_PORT } from '@opentab/registry';
+import { z } from 'zod';
+import { DEFAULT_METER_QUERIES, type MeterQuery, parseMeterQueries } from './queries.js';
+import type { LapseAgent } from './staged.js';
+import { type DrillTiming, timingProblems } from './timing.js';
+
+const u64 = z
+  .string()
+  .regex(/^(0|[1-9][0-9]{0,19})$/, 'expected a u64 decimal')
+  .transform(BigInt)
+  .refine((v) => v < 1n << 64n, 'out of u64 range');
+
+export interface ServeConfig {
+  readonly agent: LapseAgent;
+  readonly port: number;
+  readonly publicBaseUrl: string;
+  readonly bureau: ContractAddress;
+  readonly stateFile: string;
+  readonly badge: BadgeParams | null;
+  /** Onboarding's card directory and the pinned card's hash; null: the development card. */
+  readonly cards: { readonly dir: string; readonly sha256: string } | null;
+  readonly runOnStart: boolean;
+  readonly logLevel: LogLevel;
+}
+
+export interface DrillConfig extends ServeConfig {
+  readonly meterUrl: string;
+  readonly meterSellerToken: bigint;
+  readonly meterQueries: readonly MeterQuery[];
+  readonly agentToken: bigint;
+  readonly lineId: bigint;
+  readonly facilitatorUrl: string;
+  readonly keydSocket: string;
+  readonly keydBuyerKey: string;
+  readonly walletKeyFile: string;
+  readonly grpc: { readonly host: string; readonly port: number };
+  readonly switchAfterCalls: number;
+  readonly callIntervalMs: number;
+  readonly tabLimit: bigint;
+  readonly maxLanes: number;
+  readonly drill: DrillTiming;
+  /** Set when the model planner is on; otherwise Lapse follows the menu order. */
+  readonly anthropicApiKey: string | null;
+}
+
+const serveShape = {
+  LAPSE_AGENT: z.enum(['Lapse-1', 'Lapse-2']).default('Lapse-1'),
+  PORT: envFields.port(8080),
+  PUBLIC_BASE_URL: envFields.publicBaseUrl(),
+  BUREAU: z.string().max(64).default('<13064,0>'),
+  STATE_FILE: z.string().min(1).max(1024).default('/data/lapse-state.json'),
+  BADGE_PARAMS: z.string().max(16_384).optional(),
+  CARDS_DIR: envFields.cardsDir(),
+  CARD_SHA256: envFields.cardSha256(),
+  RUN_ON_START: z.enum(['off', 'run']).default('off'),
+  LOG_LEVEL: envFields.logLevel(),
+};
+
+const drillShape = {
+  METER_URL: envFields.serviceUrl(),
+  METER_SELLER_TOKEN: u64,
+  METER_QUERIES: z.string().max(8192).optional(),
+  AGENT_TOKEN: u64,
+  LINE_ID: u64,
+  FACILITATOR_URL: envFields.serviceUrl(),
+  KEYD_SOCKET: z.string().min(1).max(1024),
+  KEYD_BUYER_KEY: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).default('buyer'),
+  WALLET_KEY_FILE: z.string().min(1).max(1024),
+  GRPC_HOST: z.string().min(1).max(255).default(TESTNET_GRPC_HOST),
+  GRPC_PORT: envFields.int(1, 65_535, TESTNET_GRPC_PORT),
+  SWITCH_AFTER_CALLS: envFields.int(1, 10_000, 120),
+  CALL_INTERVAL_MS: envFields.int(0, 60_000, 1000),
+  TAB_LIMIT_MICROCCD: u64.default(200_000_000n),
+  MAX_LANES: envFields.int(1, 16, 4),
+  DRILL_CYCLE_MS: u64.default(120_000n),
+  DRILL_GRACE_MS: u64.default(60_000n),
+  DRILL_SETTLE_WINDOW_MS: u64.default(60_000n),
+  LLM_PLANNER: z.enum(['on', 'off']).default('on'),
+  ANTHROPIC_API_KEY: envFields.anthropicApiKey().optional(),
+};
+
+function badgeFrom(text: string | undefined, problems: { variable: string; message: string }[]): BadgeParams | null {
+  if (text === undefined) return null;
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = undefined;
+  }
+  const parsed = BadgeParamsSchema.safeParse(json);
+  if (parsed.success) return parsed.data;
+  problems.push({ variable: 'BADGE_PARAMS', message: 'expected the JSON badge block from build_agent_badge' });
+  return null;
+}
+
+/** The settings of `serve`. Throws {@link EnvError}. */
+export function loadServeConfig(env: Readonly<Record<string, string | undefined>> = process.env): ServeConfig {
+  const e = loadEnv(serveShape, env);
+  const problems: { variable: string; message: string }[] = [];
+  let bureau: ContractAddress = { index: 0n, subindex: 0n };
+  try {
+    bureau = parseContractAddress(e.BUREAU);
+  } catch {
+    problems.push({ variable: 'BUREAU', message: 'expected <index,subindex>' });
+  }
+  const badge = badgeFrom(e.BADGE_PARAMS, problems);
+  if ((e.CARDS_DIR === undefined) !== (e.CARD_SHA256 === undefined)) problems.push({ variable: 'CARDS_DIR', message: 'CARDS_DIR and CARD_SHA256 go together' });
+  if (problems.length > 0) throw new EnvError(problems);
+  return {
+    agent: e.LAPSE_AGENT,
+    port: e.PORT,
+    publicBaseUrl: e.PUBLIC_BASE_URL,
+    bureau,
+    stateFile: e.STATE_FILE,
+    badge,
+    cards: e.CARDS_DIR !== undefined && e.CARD_SHA256 !== undefined ? { dir: e.CARDS_DIR, sha256: e.CARD_SHA256 } : null,
+    runOnStart: e.RUN_ON_START === 'run',
+    logLevel: e.LOG_LEVEL,
+  };
+}
+
+/** The settings of the drill commands. Throws {@link EnvError}. */
+export function loadDrillConfig(env: Readonly<Record<string, string | undefined>> = process.env): DrillConfig {
+  const base = loadServeConfig(env);
+  const e = loadEnv(drillShape, env);
+  const problems: { variable: string; message: string }[] = [];
+  let meterQueries: readonly MeterQuery[] = DEFAULT_METER_QUERIES;
+  if (e.METER_QUERIES !== undefined) {
+    try {
+      meterQueries = parseMeterQueries(e.METER_QUERIES);
+    } catch {
+      problems.push({ variable: 'METER_QUERIES', message: 'expected a JSON array of { id, path, description }' });
+    }
+  }
+  const drill: DrillTiming = { cycleMs: e.DRILL_CYCLE_MS, graceMs: e.DRILL_GRACE_MS, settleWindowMs: e.DRILL_SETTLE_WINDOW_MS };
+  for (const p of timingProblems(drill)) problems.push({ variable: 'DRILL_*', message: p });
+  if (e.LLM_PLANNER === 'on' && e.ANTHROPIC_API_KEY === undefined) problems.push({ variable: 'ANTHROPIC_API_KEY', message: 'required when LLM_PLANNER=on' });
+  if (problems.length > 0) throw new EnvError(problems);
+  return {
+    ...base,
+    meterUrl: e.METER_URL,
+    meterSellerToken: e.METER_SELLER_TOKEN,
+    meterQueries,
+    agentToken: e.AGENT_TOKEN,
+    lineId: e.LINE_ID,
+    facilitatorUrl: e.FACILITATOR_URL,
+    keydSocket: e.KEYD_SOCKET,
+    keydBuyerKey: e.KEYD_BUYER_KEY,
+    walletKeyFile: e.WALLET_KEY_FILE,
+    grpc: { host: e.GRPC_HOST, port: e.GRPC_PORT },
+    switchAfterCalls: e.SWITCH_AFTER_CALLS,
+    callIntervalMs: e.CALL_INTERVAL_MS,
+    tabLimit: e.TAB_LIMIT_MICROCCD,
+    maxLanes: e.MAX_LANES,
+    drill,
+    anthropicApiKey: e.LLM_PLANNER === 'on' ? (e.ANTHROPIC_API_KEY ?? null) : null,
+  };
+}

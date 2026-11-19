@@ -1,0 +1,121 @@
+/**
+ * The production web server: serves the Vite build with an SPA fallback, `/config.json` from the
+ * environment, `/healthz`, and strict security headers on every response.
+ *
+ *   GET /healthz        { status: "ok" }
+ *   GET /config.json    the runtime configuration (no-store)
+ *   GET /assets/*       hashed build assets (immutable)
+ *   GET /<file>         other files from the build (1 hour)
+ *   GET /<route>        index.html (no-store) for any extension-less path
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { type Context, Hono } from 'hono';
+import type { RuntimeConfig } from '../src/runtimeConfig.js';
+import { connectOrigins } from './config.js';
+import type { Logger } from './log.js';
+
+export interface WebServerOptions {
+  readonly runtime: RuntimeConfig;
+  /** Directory holding the Vite build (index.html and assets/). */
+  readonly distDir: string;
+  readonly logger: Logger;
+  readonly now?: () => number;
+}
+
+/**
+ * The Content-Security-Policy: scripts and styles only from this origin (no inline script, no eval;
+ * `wasm-unsafe-eval` lets the wallet SDK compile its WebAssembly), API calls only to the configured
+ * services, and no framing.
+ */
+export function contentSecurityPolicy(runtime: RuntimeConfig): string {
+  const origins = connectOrigins(runtime);
+  const directives = [
+    "default-src 'none'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "style-src 'self'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    `connect-src ${["'self'", ...origins].join(' ')}`,
+    "manifest-src 'self'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+  ];
+  if (origins.every((o) => o.startsWith('https://'))) directives.push('upgrade-insecure-requests');
+  return directives.join('; ');
+}
+
+/** Headers set on every response. */
+export function securityHeaders(runtime: RuntimeConfig): Readonly<Record<string, string>> {
+  return {
+    'Content-Security-Policy': contentSecurityPolicy(runtime),
+    'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'DENY',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Permissions-Policy': 'accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()',
+  };
+}
+
+const ROUTE_CLASSES: ReadonlySet<string> = new Set(['', 'assets', 'line', 'init', 'dashboard', 'standing', 'verify', 'config.json', 'healthz']);
+
+/** The first path segment, for logs: paths can carry account addresses, which are not logged. */
+export function routeClass(path: string): string {
+  const first = path.split('/')[1] ?? '';
+  return ROUTE_CLASSES.has(first) ? `/${first}` : 'other';
+}
+
+/** True when the last path segment has a file extension (`/assets/x.js`, `/favicon.svg`). */
+function looksLikeFile(path: string): boolean {
+  return /\.[A-Za-z0-9]{1,8}$/.test(path.split('/').at(-1) ?? '');
+}
+
+export function createWebServer(opts: WebServerOptions): Hono {
+  const now = opts.now ?? Date.now;
+  const indexHtml = readFileSync(join(opts.distDir, 'index.html'), 'utf8');
+  const headers = securityHeaders(opts.runtime);
+  const configBody = JSON.stringify(opts.runtime);
+  const app = new Hono();
+
+  app.use('*', async (c, next) => {
+    const started = now();
+    await next();
+    for (const [name, value] of Object.entries(headers)) c.header(name, value);
+    if (c.res.headers.get('Cache-Control') === null) {
+      const path = c.req.path;
+      c.header('Cache-Control', c.res.status === 200 && path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600');
+    }
+    opts.logger.info('request', { method: c.req.method, route: routeClass(c.req.path), status: c.res.status, ms: now() - started });
+  });
+
+  app.onError((err, c) => {
+    opts.logger.error('unhandled_error', { name: err.name });
+    return c.text('Internal Server Error', 500, { 'Cache-Control': 'no-store' });
+  });
+
+  app.get('/healthz', (c) => c.json({ status: 'ok' }, 200, { 'Cache-Control': 'no-store' }));
+
+  app.get('/config.json', (c) =>
+    c.body(configBody, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }),
+  );
+
+  const spa = (c: Context): Response => c.html(indexHtml, 200, { 'Cache-Control': 'no-store' }) as Response;
+  app.get('/', spa);
+  app.get('/index.html', spa);
+
+  app.use('*', serveStatic({ root: opts.distDir }));
+
+  app.get('*', (c) => {
+    if (looksLikeFile(c.req.path)) return c.text('Not Found', 404, { 'Cache-Control': 'no-store' });
+    return spa(c);
+  });
+
+  app.all('*', (c) => c.text('Method Not Allowed', 405, { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' }));
+
+  return app;
+}

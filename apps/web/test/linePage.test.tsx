@@ -1,0 +1,321 @@
+// @vitest-environment jsdom
+import { decodeLineTermsV1, decodeOpenLineParams, ed25519KeyId, fromHex, sessionKeyHash, termsHash, toHex } from '@opentab/codec';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { encodeJsonBase64url } from '../src/lib/base64url.js';
+import { buildLineTerms, TERMS_TTL_MS } from '../src/lib/terms.js';
+import { agentDetail, BUREAU_INDEX, type FakeServices, fakeServices, NOW, OPEN_TX, OTHER, OWNER, SESSION_PUB, WalletError } from './fakes.js';
+import { proposal } from './payloads.js';
+import { renderAt } from './render.js';
+
+const NONCE = 0x0707070707070707n;
+
+function setup(now: () => number = () => NOW): FakeServices {
+  const services = fakeServices({ now });
+  services.verifier.now = now;
+  services.facilitator.now = now;
+  services.indexer.agents.set('7', agentDetail());
+  services.indexer.txs.set(OPEN_TX, {
+    hash: OPEN_TX,
+    blockHeight: '123',
+    at: '2026-11-19T12:01:00Z',
+    sender: OWNER,
+    sponsor: OTHER,
+    costMicroCcd: '1000',
+    costEurMicro: null,
+    events: [{ contract: 'tab_bureau', kind: 'LineOpened', data: { lineId: '5', commitment: 'ab'.repeat(32) } }],
+    transfers: [],
+  });
+  return services;
+}
+
+const linkPath = `/line/7#p=${encodeJsonBase64url(proposal)}`;
+
+function expectedHash(startedAt = NOW): string {
+  return toHex(
+    termsHash(
+      buildLineTerms({
+        bureauIndex: BUREAU_INDEX,
+        buyerToken: 7n,
+        owner: OWNER,
+        sessionKey: SESSION_PUB,
+        lineLimit: BigInt(proposal.lineLimit),
+        perSellerMax: BigInt(proposal.perSellerMax),
+        maxCycleMs: BigInt(proposal.maxCycleMs),
+        validUntil: BigInt(proposal.validUntil),
+        nonce: NONCE,
+        expiry: BigInt(startedAt + TERMS_TTL_MS),
+      }),
+    ),
+  );
+}
+
+const button = (name: RegExp): HTMLButtonElement => screen.getByRole('button', { name }) as HTMLButtonElement;
+
+async function connect(): Promise<void> {
+  fireEvent.click(await screen.findByRole('button', { name: /connect browser wallet/i }));
+  await screen.findByText(/^Connected:/);
+}
+
+describe('/line/:agent', () => {
+  it('shows the plain terms and the codec hash before any prompt', async () => {
+    const services = setup();
+    renderAt(linkPath, services);
+    const hash = await screen.findByTestId('terms-hash');
+    expect(hash.textContent).toBe(expectedHash());
+    expect(screen.getByText(/add up to at most 100 CCD/)).toBeTruthy();
+    expect(screen.getByText(/above 25 CCD/)).toBeTruthy();
+    expect(screen.getByText(/never asks for your recovery phrase or keys/i)).toBeTruthy();
+    expect(services.wallet.calls).toEqual([]);
+    expect(services.verifier.calls).toEqual(['config']);
+    expect(button(/prove eligibility/i).disabled).toBe(true);
+    expect(button(/open the line/i).disabled).toBe(true);
+  });
+
+  it('shows the exact LineTermsV1 bytes that are hashed', async () => {
+    renderAt(linkPath, setup());
+    const bytes = await screen.findByTestId('terms-bytes');
+    expect(bytes.textContent?.length).toBe(368);
+    expect(bytes.textContent?.startsWith(toHex(new TextEncoder().encode('CCD-TAB/v1/line')))).toBe(true);
+  });
+
+  it('runs the consent flow: proof first, then openLine, then confirmation', async () => {
+    const services = setup();
+    renderAt(linkPath, services);
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/Eligibility attested \(tier T0\)/);
+    expect(toHex(termsHash(decodeLineTermsV1(fromHex(services.verifier.created[0]?.terms ?? ''))))).toBe(expectedHash());
+
+    fireEvent.click(button(/open the line/i));
+    await screen.findByText('Transaction sent.');
+    await screen.findByText('Line #5 is open.');
+
+    expect(services.wallet.calls).toEqual(['connect', 'selectedChain', 'requestPresentation', 'sendSponsored']);
+    const params = decodeOpenLineParams(fromHex(services.facilitator.requests[0]?.parameter ?? ''));
+    expect(toHex(termsHash(params.terms))).toBe(expectedHash());
+    expect(params.terms.sessionKeyHash).toEqual(sessionKeyHash(ed25519KeyId(SESSION_PUB)));
+    expect(params.sessionKey).toEqual(ed25519KeyId(SESSION_PUB));
+    expect(button(/open the line/i).disabled).toBe(true);
+  });
+
+  it('lets the owner choose a T1 proof', async () => {
+    const services = setup();
+    renderAt(linkPath, services);
+    await connect();
+    fireEvent.click(screen.getByLabelText(/Individual, T1/));
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/Eligibility attested \(tier T1\)/);
+    expect(services.verifier.created[0]).toMatchObject({ credentialType: 'individual', tier: 1 });
+  });
+
+  it('preselects the proposal’s credential when the attestor offers it, else the first option', async () => {
+    renderAt(`/line/7#p=${encodeJsonBase64url({ ...proposal, credentialType: 'company', tier: 2 })}`, setup());
+    expect(((await screen.findByLabelText(/Company, T2/)) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('falls back to the first offered credential for a combination the attestor does not offer', async () => {
+    const services = setup();
+    renderAt(`/line/7#p=${encodeJsonBase64url({ ...proposal, credentialType: 'individual', tier: 2 })}`, services);
+    expect(((await screen.findByLabelText(/Individual, T0/)) as HTMLInputElement).checked).toBe(true);
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/Eligibility attested \(tier T0\)/);
+    expect(services.verifier.created[0]).toMatchObject({ credentialType: 'individual', tier: 0 });
+  });
+
+  it('recovers after the owner declines the proof in the wallet', async () => {
+    const services = setup();
+    services.wallet.failPresentation = new WalletError('rejected', 'You declined the request in the wallet.');
+    renderAt(linkPath, services);
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText('You declined the request in the wallet.');
+    expect(services.verifier.calls).not.toContain('attest');
+    expect(button(/open the line/i).disabled).toBe(true);
+
+    services.wallet.failPresentation = null;
+    fireEvent.click(button(/try again/i));
+    await screen.findByText(/Eligibility attested/);
+  });
+
+  it('recovers after the owner declines openLine in the wallet', async () => {
+    const services = setup();
+    services.wallet.failSponsored = new WalletError('rejected', 'You declined the request in the wallet.');
+    renderAt(linkPath, services);
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/Eligibility attested/);
+    fireEvent.click(button(/open the line/i));
+    await screen.findByText('You declined the request in the wallet.');
+    services.wallet.failSponsored = null;
+    fireEvent.click(button(/try again/i));
+    await screen.findByText('Line #5 is open.');
+    expect(services.facilitator.requests).toHaveLength(2);
+  });
+
+  it('refuses another account', async () => {
+    const services = setup();
+    services.wallet.accounts = [OTHER];
+    renderAt(linkPath, services);
+    fireEvent.click(await screen.findByRole('button', { name: /connect browser wallet/i }));
+    await screen.findByText(new RegExp(`Connect the account that owns agent #7: ${OWNER}`));
+    expect(button(/prove eligibility/i).disabled).toBe(true);
+  });
+
+  it('refuses a wallet on another chain', async () => {
+    const services = setup();
+    services.wallet.chain = 'ab'.repeat(32);
+    renderAt(linkPath, services);
+    fireEvent.click(await screen.findByRole('button', { name: /connect browser wallet/i }));
+    await screen.findByText(/Switch Browser Wallet to Concordium testnet/);
+  });
+
+  it('reports a missing wallet with install guidance', async () => {
+    const services = setup();
+    services.wallet.failConnect = new WalletError('not_installed', 'Concordium Browser Wallet was not found in this browser.');
+    renderAt(linkPath, services);
+    fireEvent.click(await screen.findByRole('button', { name: /connect browser wallet/i }));
+    await screen.findByText(/Install Concordium Browser Wallet/);
+  });
+
+  it('never shows the wallet a sponsored transaction that differs from the request', async () => {
+    const services = setup();
+    services.facilitator.tamper = (j) => ({ ...j, payload: { ...(j['payload'] as object), receiveName: 'tab_bureau.closeLine' } });
+    renderAt(linkPath, services);
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/Eligibility attested/);
+    fireEvent.click(button(/open the line/i));
+    await screen.findByText(/differs from your request, so nothing was sent/);
+    expect(services.wallet.calls).not.toContain('sendSponsored');
+  });
+
+  it('stops when the attestation is for other terms', async () => {
+    const services = setup();
+    services.verifier.tamperAttestation = (a) => ({ ...a, termsHash: new Uint8Array(32) });
+    renderAt(linkPath, services);
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/The attestation names another set of terms/);
+    expect(button(/open the line/i).disabled).toBe(true);
+  });
+
+  it('makes the owner start again once the terms expired, with a fresh hash', async () => {
+    let now = NOW;
+    const services = setup(() => now);
+    renderAt(linkPath, services);
+    await connect();
+    now = NOW + TERMS_TTL_MS + 1;
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/These terms expired/);
+    expect(services.verifier.calls).toEqual(['config']);
+    fireEvent.click(button(/start again/i));
+    await waitFor(() => expect(screen.getByTestId('terms-hash').textContent).toBe(expectedHash(now)));
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/Eligibility attested/);
+  });
+
+  it('refuses a revoked agent', async () => {
+    const services = setup();
+    services.indexer.agents.set('7', agentDetail({ status: 'Revoked' }));
+    renderAt(linkPath, services);
+    await screen.findByText(/This agent is revoked/);
+    await connect();
+    expect(button(/prove eligibility/i).disabled).toBe(true);
+  });
+
+  it('refuses a revoked session key', async () => {
+    const services = setup();
+    const detail = agentDetail();
+    services.indexer.agents.set('7', { ...detail, keys: detail.keys.map((k) => ({ ...k, status: 'Revoked' as const })) });
+    renderAt(linkPath, services);
+    await screen.findByText(/session key is revoked/);
+  });
+
+  it('warns when the indexer does not list the proposed key', async () => {
+    const services = setup();
+    services.indexer.agents.set('7', agentDetail({ keys: [] }));
+    renderAt(linkPath, services);
+    await screen.findByText(/does not list this session key/);
+  });
+
+  it('refuses a fragment that is not a proposal', async () => {
+    renderAt('/line/7#p=bm90LWpzb24', setup());
+    await screen.findByText(/the payload is not JSON/);
+  });
+
+  it('refuses a proposal with unexpected fields', async () => {
+    renderAt(`/line/7#p=${encodeJsonBase64url({ ...proposal, owner: OTHER })}`, setup());
+    await screen.findByText(/does not match LineProposalV1/);
+  });
+
+  it('refuses a bad token id', async () => {
+    renderAt('/line/abc', setup());
+    await screen.findByText(/does not name a valid agent token id/);
+  });
+
+  async function openLineWith(services: FakeServices): Promise<void> {
+    renderAt(linkPath, services);
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/Eligibility attested/);
+    fireEvent.click(button(/open the line/i));
+    await screen.findByText('Transaction sent.');
+  }
+
+  it('says so when the indexer never reports the transaction', async () => {
+    const services = setup();
+    services.indexer.txs.clear();
+    await openLineWith(services);
+    await screen.findByText('The indexer has not reported this transaction yet.');
+  });
+
+  it('warns when the transaction carries no LineOpened event', async () => {
+    const services = setup();
+    const tx = services.indexer.txs.get(OPEN_TX);
+    if (tx === undefined) throw new Error('missing fixture');
+    services.indexer.txs.set(OPEN_TX, { ...tx, events: [] });
+    await openLineWith(services);
+    await screen.findByText(/no LineOpened event was recorded/);
+  });
+
+  it('shows indexer failures with a retry', async () => {
+    const services = setup();
+    services.indexer.agents.clear();
+    renderAt(linkPath, services);
+    await screen.findByText('Not found.');
+    services.indexer.agents.set('7', agentDetail());
+    fireEvent.click(button(/try again/i));
+    await screen.findByTestId('terms-hash');
+  });
+
+  describe('without a proposal', () => {
+    it('offers a form; every change recomputes the hash', async () => {
+      const services = setup();
+      renderAt('/line/7', services);
+      const first = (await screen.findByTestId('terms-hash')).textContent;
+      expect(screen.getByText(/add up to at most 100 CCD/)).toBeTruthy();
+      fireEvent.change(screen.getByLabelText(/Line limit/), { target: { value: '120.5' } });
+      await screen.findByText(/add up to at most 120.5 CCD/);
+      expect(screen.getByTestId('terms-hash').textContent).not.toBe(first);
+    });
+
+    it('reports invalid input instead of a hash', async () => {
+      renderAt('/line/7', setup());
+      await screen.findByTestId('terms-hash');
+      fireEvent.change(screen.getByLabelText(/Most for one seller/), { target: { value: '500' } });
+      await screen.findByText(/cannot exceed the line limit/);
+      expect(screen.queryByTestId('terms-hash')).toBeNull();
+      fireEvent.change(screen.getByLabelText(/Most for one seller/), { target: { value: 'ten' } });
+      await screen.findByText(/at most 6 decimals/);
+    });
+
+    it('needs an active session key of the owner', async () => {
+      const services = setup();
+      services.indexer.agents.set('7', agentDetail({ keys: [] }));
+      renderAt('/line/7', services);
+      await screen.findByText(/no active session key/);
+    });
+  });
+});

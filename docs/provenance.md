@@ -27,6 +27,7 @@ Each account's first incoming transaction is its 20,000 CCD faucet drop.
 | `W_lapse1` | `3zMY9CET3YZ2hRPsLKBCCybG84JzRAhJCBTQYMDNXWBD4Gq84E` | lapse / 2 | Lapse-1's agentWallet (STAGED) |
 | `W_lapse2` | `3rPE6ZCtJV4TUaUYjwgYG2e27qnNBSdUDM2yaMqJNEMebCqZbD` | lapse / 3 | Lapse-2's agentWallet (STAGED) |
 | `O4` | `397n9BYoUymavXEc3oVQVRAdUkcCt3MiLwfHkfBXap7XY8oo5x` | ops / 0 | owner of the Bureau agent |
+| `W_bureau` | `33UQzkVBXBuG59brmjv3uA2uJCMj4QnNn97t5FPSig7GjgALj5` | ops / 7 | Bureau's agentWallet (created 19 Nov 2026) |
 | `SPONSOR` | `3DG5CPMm8SX6yFymJBs8C37ijkenDa3irdVF47pcUZ87KEkXrE` | ops / 1 | transaction sponsor (facilitator, wallet flows, relay) |
 | `SPONSOR2` | `3eATHFosYU76oJmETE3PKBmmzVSYJYfFG7QEEu9Rq5dfqwvRXn` | ops / 2 | spare sponsor |
 | `ANCHOR` | `4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo` | ops / 3 | verifier anchor account (CCDVRA/CCDVAA) |
