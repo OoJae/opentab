@@ -11,8 +11,8 @@ import { keyFromSeed } from './keys/key.js';
 import { FileStateStore, MemoryStateStore, type StateStore } from './policy/store.js';
 import { StaticTabDirectory, type TabDirectory } from './policy/tabs.js';
 import type { KeyRole } from './roles.js';
-import type { AttestorSigner, SellerSigner } from './signer.js';
-import { bindAttestor, bindBuyer, bindSeller, type KeydBackend, type KeydBuyerSigner } from './signers.js';
+import type { AttestorSigner } from './signer.js';
+import { bindAttestor, bindBuyer, bindSeller, type KeydBackend, type KeydBuyerSigner, type KeydSellerSigner } from './signers.js';
 
 export interface LocalKeySpec {
   name: string;
@@ -98,7 +98,7 @@ export class LocalKeyring {
     return bindBuyer(this.#backend, name);
   }
 
-  seller(name: string): SellerSigner {
+  seller(name: string): KeydSellerSigner {
     return bindSeller(this.#backend, name);
   }
 
@@ -124,7 +124,7 @@ export interface LocalSigners {
   /** Register each tab's terms here before signing vouchers on it. */
   tabs: StaticTabDirectory;
   buyer: KeydBuyerSigner;
-  seller: SellerSigner;
+  seller: KeydSellerSigner;
   attestor: AttestorSigner;
   /** The flagged CI attestor; it signs only for `ciOwners`. */
   ciAttestor: AttestorSigner;

@@ -18,6 +18,7 @@ import type {
   TabAgreementV1,
   VoucherV1,
 } from '@opentab/codec';
+import type { DrpRequestV1 } from './drpRequest.js';
 import type { TabStatusRequestV1 } from './statusRequest.js';
 
 export interface KeyIdentity {
@@ -48,6 +49,11 @@ export interface BuyerSigner extends KeyIdentity {
 /** Signs the buyer's short-lived proof of the line key for a seller's `GET /tab/:id`. */
 export interface StatusRequestSigner {
   signStatusRequest(request: TabStatusRequestV1): Promise<Uint8Array>;
+}
+
+/** Signs a claimant seller's DRP-1 request (DrpRequestV1) for the Bureau's DRP route. */
+export interface DrpRequestSigner {
+  signDrpRequest(request: DrpRequestV1): Promise<Uint8Array>;
 }
 
 export interface SellerSigner extends KeyIdentity {

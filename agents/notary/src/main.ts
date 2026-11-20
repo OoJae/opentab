@@ -5,7 +5,7 @@
  */
 import { agentCards, createClaude, createLogger, startServer } from '@opentab/agent-kit';
 import { HostedRegistryMcp, McpBuilders } from '@opentab/onboard';
-import { createTestnetGrpcClient, fetchAgentCard, HostedRegistry, RegistryReader } from '@opentab/registry';
+import { createTestnetGrpcClient, fetchAgentCard, HostedRegistry, RegistryReader, retryLogFields, startupRead } from '@opentab/registry';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import { createNotaryApi } from './api.js';
 import { notaryCard } from './card.js';
@@ -19,7 +19,9 @@ async function main(): Promise<void> {
   const env = loadNotaryEnv();
   const log = createLogger({ name: 'notary', level: env.LOG_LEVEL });
   const reader = new RegistryReader(createTestnetGrpcClient({ host: env.GRPC_HOST, port: env.GRPC_PORT }));
-  await reader.assertTestnet();
+  // The public node answers bursts with HTTP 429; startup reads wait that out (STARTUP_READ_RETRY).
+  const retried = (r: Parameters<typeof retryLogFields>[0]): void => log('warn', 'node read retry', retryLogFields(r));
+  await startupRead('testnet genesis check', () => reader.assertTestnet(), retried);
   const chain = { agentOf: (token: bigint) => reader.agentOf(token) };
   const fetchCard: CardFetcher = (uri) => fetchAgentCard(uri);
   const hosted = env.HOSTED_REGISTRY ? new HostedRegistryMcp(new HostedRegistry()) : null;
@@ -29,7 +31,8 @@ async function main(): Promise<void> {
 
   let repair = null;
   if (env.FACILITATOR_URL !== undefined && env.sellerToken !== null) {
-    const payTo = env.PAY_TO ?? (await reader.getAgentWallet(env.sellerToken));
+    const sellerToken = env.sellerToken;
+    const payTo = env.PAY_TO ?? (await startupRead(`agentWallet of SELLER_TOKEN ${sellerToken}`, () => reader.getAgentWallet(sellerToken), retried));
     if (payTo === null) throw new Error(`SELLER_TOKEN ${env.sellerToken} has no agentWallet; set it, or PAY_TO`);
     const pay = await exactOnly({
       facilitator: new HTTPFacilitatorClient({ url: env.FACILITATOR_URL, timeoutMs: 120_000 }),

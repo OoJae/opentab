@@ -7,6 +7,7 @@
   "private": true,
   "scripts": {
     "test": "vitest run",
+    "test:live": "LIVE=1 vitest run test/rejections.live.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "golden-path": "tsx golden-path.ts"
   },

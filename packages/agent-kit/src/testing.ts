@@ -5,3 +5,16 @@
  */
 export { ANY_ROUTE, FakeClaudeClient, fakeApiError, fakeConnectionError, fakeMessage, type FakeMessageOptions, type FakeRequest, type FakeStep } from './claude/fake.js';
 export { type FakeApiCall, fakeAnthropic, toolTurn } from './claude/fakeSdk.js';
+export {
+  type CostSummary,
+  formatCost,
+  liveLlmEnabled,
+  LLM_PRICES_USD_PER_MTOK,
+  type MeteredUsage,
+  pct,
+  type Prf,
+  prf,
+  type TokenPrices,
+  usageCostUsd,
+  UsageMeter,
+} from './testingEvals.js';

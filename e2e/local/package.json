@@ -10,6 +10,8 @@
   },
   "scripts": {
     "test": "vitest run",
+    "test:load": "vitest run test/load.test.ts",
+    "test:chaos": "vitest run test/chaos.test.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {

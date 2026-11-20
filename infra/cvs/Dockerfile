@@ -14,5 +14,5 @@ FROM --platform=linux/amd64 busybox:1.37.0-musl AS busybox
 FROM --platform=linux/amd64 concordium/credential-verification-service:0.3.1
 COPY --from=busybox /bin/busybox /busybox
 COPY infra/cvs/entrypoint.sh /entrypoint.sh
-EXPOSE 8000
+EXPOSE 8001 8000
 ENTRYPOINT ["/busybox", "sh", "/entrypoint.sh"]

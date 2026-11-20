@@ -17,13 +17,15 @@ import {
   attestationWire,
   closeAckWire,
   closeWire,
+  drpRequestWire,
   policyWire,
   receiptWire,
   reportWire,
   voucherWire,
   type WireCodec,
 } from '../src/rpc/wire.js';
-import { agreement, attestation, BUREAU, closeFor, GENESIS, Lane, receiptFor, T0, voucher } from './helpers.js';
+import { type DrpRequestV1, encodeDrpRequestV1 } from '../src/drpRequest.js';
+import { agreement, attestation, BUREAU, closeFor, GENESIS, Lane, receiptFor, T0, testBytes32, voucher } from './helpers.js';
 
 function roundTrip<T>(codec: WireCodec<T>, value: T): T {
   const json = JSON.parse(JSON.stringify(codec.toWire(value)));
@@ -34,6 +36,14 @@ const lanes = [new Lane(7n, 0), new Lane(7n, 3)];
 lanes[0]!.receive(lanes[0]!.next(100n, BigInt(T0)), 40n);
 lanes[1]!.receive(lanes[1]!.next(100n, BigInt(T0)), 70n);
 const close = closeFor(7n, 2, lanes, BigInt(T0));
+const DRP: DrpRequestV1 = {
+  genesis: GENESIS,
+  bureau: BUREAU,
+  sellerToken: U64_MAX,
+  bodyHash: testBytes32('drp body'),
+  nonce: testBytes32('drp nonce').subarray(0, 16),
+  issuedAt: BigInt(T0),
+};
 
 describe('wire codecs round-trip to identical bytes', () => {
   const cases: [string, () => void][] = [
@@ -50,6 +60,7 @@ describe('wire codecs round-trip to identical bytes', () => {
       },
     ],
     ['ConsentAttestationV1', () => expect(ConsentAttestationV1Codec.encode(roundTrip(attestationWire, attestation()))).toEqual(ConsentAttestationV1Codec.encode(attestation()))],
+    ['DrpRequestV1', () => expect(encodeDrpRequestV1(roundTrip(drpRequestWire, DRP))).toEqual(encodeDrpRequestV1(DRP))],
   ];
   for (const [name, check] of cases) it(name, check);
 
@@ -95,6 +106,13 @@ describe('wire decoders are strict', () => {
     const many = Array.from({ length: 17 }, (_, i) => ({ ...(w.lanes as Record<string, unknown>[])[0]!, lane: i }));
     expect(closeWire.schema.safeParse({ ...w, lanes: many }).success).toBe(false);
     expect(closeWire.schema.safeParse({ ...w, lanes: [{ lane: 0 }] }).success).toBe(false);
+  });
+
+  it('refuses a DRP request nonce that is not exactly 16 bytes', () => {
+    const w = drpRequestWire.toWire(DRP);
+    expect(drpRequestWire.schema.safeParse(w).success).toBe(true);
+    expect(drpRequestWire.schema.safeParse({ ...w, nonce: 'ab'.repeat(15) }).success).toBe(false);
+    expect(drpRequestWire.schema.safeParse({ ...w, nonce: 'ab'.repeat(32) }).success).toBe(false);
   });
 
   it('refuses a policy with extra or non-decimal fields', () => {

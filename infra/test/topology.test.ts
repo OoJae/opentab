@@ -87,6 +87,41 @@ describe('topology', () => {
     expect(withDatabase).toEqual(['facilitator', 'indexer']);
   });
 
+  it("gives cvs a Railway health check on its monitoring port and keeps its API port for the verifier", () => {
+    const cvs = byName.get('cvs');
+    // cvs answers GET /health only on its monitoring address; Railway probes the path on PORT.
+    expect(cvs?.healthcheckPath).toBe('/health');
+    expect(cvs?.port).toBe(8001);
+    expect(cvs?.env.PORT).toBe('8001');
+    expect(cvs?.env.CREDENTIAL_VERIFICATION_SERVICE_MONITORING_ADDRESS).toBe('[::]:8001');
+    // The API stays on 8000, reached on the private network only.
+    expect(cvs?.env.CREDENTIAL_VERIFICATION_SERVICE_API_ADDRESS).toBe('[::]:8000');
+    expect(cvs?.privatePorts).toEqual([8000]);
+    expect(cvs?.publicRole).toBeNull();
+    expect(byName.get('verifier')?.env.CVS_URL).toBe('http://${{cvs.RAILWAY_PRIVATE_DOMAIN}}:8000');
+  });
+
+  it('has Railway probe each health check on the port the service serves it on (PORT = port)', () => {
+    for (const s of SERVICES) {
+      expect(s.healthcheckPath, s.name).not.toBeNull();
+      expect(s.env.PORT, s.name).toBe(String(s.port));
+    }
+  });
+
+  it('points every private URL at a port its service listens on', () => {
+    const ports = new Map(SERVICES.map((s) => [s.name, [s.port, ...(s.privatePorts ?? [])]]));
+    let seen = 0;
+    for (const s of SERVICES) {
+      for (const [k, v] of Object.entries(s.env)) {
+        for (const m of v.matchAll(/http:\/\/\$\{\{([a-z0-9-]+)\.RAILWAY_PRIVATE_DOMAIN\}\}:(\d+)/g)) {
+          seen++;
+          expect(ports.get(m[1] ?? ''), `${s.name}.${k} -> ${m[1]}`).toContain(Number(m[2]));
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(5);
+  });
+
   it('builds agent URLs on their subdomains (both Lapse agents on the lapse service)', () => {
     expect(agentBaseUrl('meter', 'opentab.example')).toBe('https://meter.opentab.example');
     expect(agentBaseUrl('lapse-2', 'opentab.example')).toBe('https://lapse.opentab.example');
@@ -125,6 +160,13 @@ describe('generated files', () => {
     for (const line of froms) expect(line).toMatch(/^FROM --platform=linux\/amd64 \S+/);
     // The pin is deliberate, so BuildKit's lint rule against constant platforms is skipped (parser directive, line 2).
     expect(content.split('\n')[1]).toBe('# check=skip=FromPlatformFlagConstDisallowed');
+  });
+
+  it('expose both cvs ports (monitoring, the health check and PORT; API) and list the private ports in services.json', () => {
+    const content = renderAll().get('infra/cvs/Dockerfile') ?? '';
+    expect(content).toMatch(/^EXPOSE 8001 8000$/m);
+    const cvs = (JSON.parse(servicesJson()) as { services: { name: string; port: number; privatePorts: number[]; healthcheckPath: string | null }[] }).services.find((s) => s.name === 'cvs');
+    expect(cvs).toMatchObject({ port: 8001, privatePorts: [8000], healthcheckPath: '/health' });
   });
 
   it('leave the code root-owned: the node user may write only the volume, not what root and keyd run', () => {

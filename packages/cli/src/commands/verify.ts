@@ -13,7 +13,7 @@ import { verifyReceipts } from '../verify/receipts.js';
 import { verifySettlement } from '../verify/settlement.js';
 import { verifyTab } from '../verify/tab.js';
 import { verifyTx } from '../verify/tx.js';
-import type { CommandEnv } from './env.js';
+import type { CommandEnv, VerifyChainOptions } from './env.js';
 
 const ID_RE = /^(0|[1-9][0-9]{0,19})$/;
 
@@ -28,8 +28,8 @@ function hash(text: string | undefined, what: string): string {
   return h;
 }
 
-async function context(env: CommandEnv): Promise<VerifyContext> {
-  const chain = await env.verifyChain();
+async function context(env: CommandEnv, opts: VerifyChainOptions = {}): Promise<VerifyContext> {
+  const chain = await env.verifyChain(opts);
   const genesis = await chain.genesis();
   if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
   return { chain, bureau: env.config.bureau, anchorAccount: env.config.anchorAccount, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
@@ -94,10 +94,14 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
       return verifyReceipts(log, a.offline ? null : await context(env), fromHex(TESTNET_GENESIS_HEX, 32));
     }
     case 'demo': {
+      // One clock for the whole command: the bundle download, the genesis check and every item.
+      // Node reads retry transient errors only until the deadline, so the command ends by then.
+      const startedAt = env.io.now();
+      const deadlineMs = a.timeoutS * 1000;
       const source = a.bundle ?? (env.config.publicBaseUrl === null ? undefined : `${env.config.publicBaseUrl}/evidence/latest.json`);
       if (source === undefined) throw new CliError('usage', 'pass --bundle <path-or-url>, or set PUBLIC_BASE_URL to read <PUBLIC_BASE_URL>/evidence/latest.json');
       const bundle: EvidenceBundle = parseEvidenceBundle(await load(env, source));
-      return verifyDemo(await context(env), bundle, { deadlineMs: a.timeoutS * 1000, now: () => env.io.now() });
+      return verifyDemo(await context(env, { deadlineAt: startedAt + deadlineMs }), bundle, { deadlineMs, startedAt, now: () => env.io.now() });
     }
     default:
       throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>]');

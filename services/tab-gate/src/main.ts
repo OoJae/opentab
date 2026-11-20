@@ -36,6 +36,9 @@ async function feePayer(facilitatorUrl: string): Promise<string> {
 
 async function main(): Promise<void> {
   const env = loadEnv(process.env);
+  const log = (level: string, msg: string, fields: Record<string, unknown> = {}): void => {
+    process.stdout.write(`${JSON.stringify({ level, msg, time: new Date().toISOString(), ...fields })}\n`);
+  };
   const grpc = createTestnetGrpcClient(env.grpc);
   await assertTestnet(grpc);
   const bureau = new GrpcBureauReader(grpc, env.bureau);
@@ -66,11 +69,17 @@ async function main(): Promise<void> {
     events: new FinalizedBlockWatcher(createTestnetGrpcClient(env.grpcStream), { bureau: env.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }),
     ...(env.exactPriceMicroCcd === null
       ? {}
-      : { exact: { priceMicroCcd: env.exactPriceMicroCcd, feePayer: await feePayer(env.facilitatorUrl), facilitatorUrl: env.facilitatorUrl, fetch } }),
+      : {
+          exact: {
+            priceMicroCcd: env.exactPriceMicroCcd,
+            feePayer: await feePayer(env.facilitatorUrl),
+            facilitatorUrl: env.facilitatorUrl,
+            fetch,
+            // Every settlement, and any settled call that was not delivered, is logged.
+            log,
+          },
+        }),
   });
-  const log = (level: string, msg: string, fields: Record<string, unknown> = {}): void => {
-    process.stdout.write(`${JSON.stringify({ level, msg, time: new Date().toISOString(), ...fields })}\n`);
-  };
   gate.start(env.reportIntervalMs, (e) => log('error', 'reporter', { error: e instanceof Error ? e.message : String(e) }));
   const server = serve({ fetch: gate.app.fetch, hostname: env.host, port: env.port }, (info) =>
     log('info', 'tab-gate listening', { port: info.port, mode: env.mode, sellerToken: env.sellerToken.toString() }),

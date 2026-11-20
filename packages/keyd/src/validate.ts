@@ -21,6 +21,7 @@ import {
   zeroHash,
 } from '@opentab/codec';
 import { z } from 'zod';
+import { DRP_REQUEST_MAX_SKEW_MS } from './drpRequest.js';
 import { ensure, KeydError } from './errors.js';
 
 export interface MessageContext {
@@ -69,16 +70,31 @@ export function checkDomain(msg: { genesis: Uint8Array; bureau: ContractAddress 
   ensure(contractAddressEqual(msg.bureau, ctx.bureau), 'wrong_bureau', `${what} names another bureau`);
 }
 
-function checkSkewMs(t: bigint, ctx: MessageContext, what: string): void {
+function checkSkewMs(t: bigint, ctx: MessageContext, what: string, maxSkewMs: number = ctx.maxSkewMs): void {
   const d = t - BigInt(ctx.now);
-  const skew = BigInt(ctx.maxSkewMs);
-  ensure(d <= skew && d >= -skew, 'clock_skew', `${what} is more than ${ctx.maxSkewMs} ms from keyd's clock`);
+  const skew = BigInt(maxSkewMs);
+  ensure(d <= skew && d >= -skew, 'clock_skew', `${what} is more than ${maxSkewMs} ms from keyd's clock`);
 }
 
 /** A status request (TabStatusRequestV1): this network and bureau, issued_at within keyd's clock skew. */
 export function checkStatusRequest(r: { genesis: Uint8Array; bureau: ContractAddress; issuedAt: bigint }, ctx: MessageContext): void {
   checkDomain(r, ctx, 'status request');
   checkSkewMs(r.issuedAt, ctx, 'status request issued_at');
+}
+
+/**
+ * A DRP-1 claimant request (DrpRequestV1): this network and bureau, issued_at within the window the
+ * DRP route accepts (60 s, or keyd's clock skew when smaller), and a non-zero nonce and body hash
+ * (a zero one is a caller bug, never a real request). Field sizes are the encoder's to check.
+ */
+export function checkDrpRequest(
+  r: { genesis: Uint8Array; bureau: ContractAddress; bodyHash: Uint8Array; nonce: Uint8Array; issuedAt: bigint },
+  ctx: MessageContext,
+): void {
+  checkDomain(r, ctx, 'DRP request');
+  checkSkewMs(r.issuedAt, ctx, 'DRP request issued_at', Math.min(ctx.maxSkewMs, DRP_REQUEST_MAX_SKEW_MS));
+  ensure(r.nonce instanceof Uint8Array && r.nonce.some((b) => b !== 0), 'invalid_message', 'DRP request nonce must be random, not zero');
+  ensure(r.bodyHash instanceof Uint8Array && r.bodyHash.some((b) => b !== 0), 'invalid_message', 'DRP request body_hash must be the hash of the body');
 }
 
 function checkSkewSeconds(seconds: number, ctx: MessageContext, what: string): void {

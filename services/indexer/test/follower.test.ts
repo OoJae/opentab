@@ -6,6 +6,7 @@ import type { Sql } from '../src/db/sql.js';
 import { RegistryUpgradedError } from '../src/ingest/apply.js';
 import { EventDecodeError } from '../src/ingest/decode.js';
 import { bureauTx, O2, SPONSOR, W_METER, W_SCOUT } from './helpers/builders.js';
+import { blockHash } from './helpers/chain.js';
 import { newDb } from './helpers/db.js';
 import { buildWorld, CUTOVER, followAll, START, SUBJECT_TEXT, type World, worldFollower } from './helpers/world.js';
 
@@ -252,6 +253,61 @@ describe('Follower', () => {
     for (let i = 0; i < 200 && f.status().halted === null; i++) await new Promise((r) => setTimeout(r, 5));
     expect(f.status().halted).toMatch(/undecodable bureau event/);
     await f.stop();
+  });
+
+  it('stops at once mid catch-up, even with block reads that never answer', async () => {
+    // Blocks after START + 2 hang, like a node in a slow spell; the window would cover all of them.
+    const real = w.chain.blockItems.bind(w.chain);
+    const stalled = START + 2n;
+    const heightOf = (hash: string): bigint => {
+      for (let h = START; h <= w.chain.tip; h++) if (blockHash(h) === hash) return h;
+      throw new Error(`unknown block ${hash}`);
+    };
+    w.chain.blockItems = async (hash: string) => (heightOf(hash) > stalled ? new Promise<never>(() => undefined) : real(hash));
+    const f = await worldFollower(sql, w, [], { concurrency: 2, window: 100 });
+    f.start();
+    for (let i = 0; i < 400 && f.status().height !== stalled; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(f.status().height).toBe(stalled);
+    const t0 = Date.now();
+    const outcome = await Promise.race([f.stop().then(() => 'stopped'), new Promise((r) => setTimeout(() => r('still waiting'), 2_000))]);
+    expect(outcome).toBe('stopped');
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(await getKvBigint(sql, KV.followHeight)).toBe(stalled);
+    expect(f.status().halted).toBeNull();
+  });
+
+  it('finishes the block it is writing when stopped, and starts no other', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    let writing: bigint | null = null;
+    let stopping: Promise<void> | null = null;
+    const target = START + 3n;
+    let f: Awaited<ReturnType<typeof worldFollower>> | null = null;
+    const slow: Sql = {
+      ...sql,
+      query: (s, p) => sql.query(s, p),
+      exec: (s) => sql.exec(s),
+      transaction: (fn) =>
+        sql.transaction(async (q) => {
+          const out = await fn(q);
+          const cursor = await getKvBigint(q as Sql, KV.followHeight);
+          if (cursor === target && writing === null) {
+            // Stop arrives while this block's transaction is still open.
+            writing = cursor;
+            stopping = f?.stop() ?? null;
+            await gate;
+          }
+          return out;
+        }),
+    };
+    f = await worldFollower(slow, w, [], { concurrency: 2, window: 100 });
+    f.start();
+    for (let i = 0; i < 400 && stopping === null; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(writing).toBe(target);
+    release();
+    await stopping;
+    expect(await getKvBigint(sql, KV.followHeight)).toBe(target);
+    expect(f.status().height).toBe(target);
   });
 
   it('retries a failed round in the loop', async () => {

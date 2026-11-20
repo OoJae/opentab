@@ -69,6 +69,21 @@ export class FakeChain implements ChainPort {
   /** Called for each successful UpdateContract (tests mutate tab state here). */
   onUpdate: (receiveName: string, sender: string, amount: bigint, parameter: Uint8Array) => void = () => {};
   sendFailure: Error | null = null;
+  /**
+   * Restart tests: runs before the node looks at a submitted transaction. A promise that never
+   * settles freezes the caller there, as if its process had stopped before submission.
+   */
+  beforeSend: ((tx: Transaction.Finalized) => Promise<void>) | null = null;
+  /**
+   * Restart tests: runs after the node accepted and executed a transaction, before its hash is
+   * returned. A promise that never settles freezes the caller after submission, before it can
+   * record anything.
+   */
+  afterSend: ((hash: string) => Promise<void>) | null = null;
+  /** When set, the node accepts and executes the next transaction but answers with this error (a lost answer). */
+  lostAnswer: Error | null = null;
+  /** While set, `transactionStatus` cannot be read. */
+  statusDown = false;
   chainDown = false;
   #inFlight = new Map<string, number>();
   maxInFlight = new Map<string, number>();
@@ -84,6 +99,7 @@ export class FakeChain implements ChainPort {
   }
 
   async sendTransaction(tx: Transaction.Finalized): Promise<string> {
+    if (this.beforeSend !== null) await this.beforeSend(tx);
     if (this.sendFailure !== null) throw this.sendFailure;
     const sender = this.#state(tx.header.sender.address);
     const unsigned = { ...tx, signatures: undefined };
@@ -143,7 +159,17 @@ export class FakeChain implements ChainPort {
       rejectReason: reject === null ? null : 'RejectedReceive',
       transfer,
     });
+    if (this.afterSend !== null) await this.afterSend(hash);
+    const lost = this.lostAnswer;
+    this.lostAnswer = null;
+    if (lost !== null) throw lost;
     return hash;
+  }
+
+  /** What the node knows of a transaction: every accepted transaction is final at once here. */
+  async transactionStatus(txHash: string): Promise<'unknown' | 'pending' | 'finalized'> {
+    if (this.statusDown) throw new Error('node unreachable');
+    return this.outcomes.has(txHash) ? 'finalized' : 'unknown';
   }
 
   async dryRun(request: DryRunRequest): Promise<DryRunResult> {

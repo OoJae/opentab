@@ -97,7 +97,7 @@ FROM --platform=${CVS_PLATFORM} ${BUSYBOX_IMAGE} AS busybox
 FROM --platform=${CVS_PLATFORM} ${CVS_IMAGE}
 COPY --from=busybox /bin/busybox /busybox
 COPY infra/cvs/entrypoint.sh /entrypoint.sh
-EXPOSE ${s.port}
+EXPOSE ${[s.port, ...(s.privatePorts ?? [])].join(' ')}
 ENTRYPOINT ["/busybox", "sh", "/entrypoint.sh"]
 `;
 }
@@ -125,6 +125,7 @@ export function servicesJson(): string {
       publicRole: s.publicRole,
       publicDomain: s.publicRole === null ? null : `${s.publicRole}.\${{shared.PUBLIC_DOMAIN}}`,
       port: s.port,
+      privatePorts: s.privatePorts ?? [],
       keyd: s.keyd,
       volume: s.volume,
       replicas: s.singleReplica || s.volume !== null ? 1 : 'any',

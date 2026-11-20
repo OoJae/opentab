@@ -9,7 +9,12 @@
  *   the upstream's own x402.
  * - The upstream's response body is streamed through, never buffered here. A tab-paid call's body
  *   is read (bounded, hashed chunk by chunk) by the tab middleware, because its receipt goes in a
- *   header; an exact-paid or passthrough body goes to the client as it arrives.
+ *   header; an exact-paid body is read (bounded) by the exact middleware before it settles; a
+ *   passthrough body goes to the client as it arrives.
+ * - The upstream body is read through a reader taken here, so it stays locked and reachable after
+ *   the fetch Response is dropped: undici cancels the body of a garbage-collected Response unless
+ *   it is locked, and a consumer that awaits before reading (the exact middleware awaiting the
+ *   facilitator) would otherwise find it cancelled.
  * - The upstream is asked for an uncompressed body (`accept-encoding: identity`) because the
  *   receipt hashes the exact bytes the buyer receives; any `content-encoding` the upstream still
  *   sets is removed after fetch decoded the body.
@@ -65,8 +70,11 @@ function tooLarge(limit: number): Response {
   });
 }
 
-/** Reads a stream up to `limit` bytes; null (and the stream cancelled) when it is longer. */
-async function readBounded(stream: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array | null> {
+/**
+ * Reads a stream up to `limit` bytes; null (and the stream cancelled) when it is longer. A stream
+ * error rejects.
+ */
+export async function readBounded(stream: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array | null> {
   if (stream === null) return new Uint8Array();
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -154,6 +162,29 @@ export async function forward(c: Context, opts: ProxyOptions, paid: boolean): Pr
     await res.body?.cancel().catch(() => undefined);
     return new Response(null, { status: res.status, statusText: res.statusText, headers: out });
   }
-  // Streamed: whoever consumes it (the tab middleware's bounded, hashing reader, or the client) pulls it.
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out });
+  // Streamed: whoever consumes it (the tab or exact middleware's bounded reader, or the client) pulls it.
+  return new Response(ownedBody(res.body), { status: res.status, statusText: res.statusText, headers: out });
+}
+
+/**
+ * The upstream body as a stream that holds the upstream's reader: the upstream stream is locked
+ * from here on, so undici's cleanup of the dropped fetch Response cannot cancel it, and it lives as
+ * long as the returned stream. Pulled one chunk at a time; a cancel reaches the upstream.
+ */
+function ownedBody(body: ReadableStream<Uint8Array> | null): ReadableStream<Uint8Array> | null {
+  if (body === null) return null;
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }

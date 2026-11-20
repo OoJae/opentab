@@ -13,7 +13,7 @@ import type { Caps, Ledger, LedgerRow, Reservation, TxKind } from './ledger/ledg
 import type { Logger, Metrics } from './metrics.js';
 import type { KeyedQueue } from './queue.js';
 import type { AccountTxSigner } from './signer.js';
-import type { DecodedSponsored } from './tx/wire.js';
+import { type DecodedSponsored, transactionHash } from './tx/wire.js';
 
 /** Everything the services share. */
 export interface Deps {
@@ -47,6 +47,25 @@ export interface Quote {
   readonly microCcd: bigint;
   readonly microEur: bigint;
 }
+
+/** What {@link Pipeline.recover} did with the rows a stopped process left. */
+export interface RecoveryReport {
+  /** Submitted (or found on chain) and now recorded as finalized. */
+  readonly finalized: number;
+  /** Found on chain and recorded as rejected. */
+  readonly rejected: number;
+  /** Reserved, never reached the node: released (they no longer count against a budget). */
+  readonly released: number;
+  /** Not resolved yet (the node could not be asked, or the transaction is not finalized yet). */
+  readonly pending: number;
+}
+
+/**
+ * Kinds whose rows {@link Pipeline.run} creates. x402 `exact` payments go through the x402 scheme,
+ * which submits inside its own `settle`, and builds are signed for a wallet to submit; neither is
+ * resumed here.
+ */
+const RECOVERABLE: readonly TxKind[] = ['redeem', 'sponsor_submit', 'relay'];
 
 const RATES_TTL_MS = 60_000;
 
@@ -210,7 +229,13 @@ export class Pipeline {
 
   /**
    * Runs one idempotent request: replays a recorded reply, resumes waiting for a submitted
-   * transaction, or prepares, reserves, submits and waits.
+   * transaction, resumes or releases a reservation an earlier attempt left, or prepares, reserves,
+   * submits and waits.
+   *
+   * The transaction hash is recorded before the transaction is sent. A process that stops after
+   * the node took the transaction therefore leaves a `reserved` row with that hash, and the next
+   * attempt asks the node for it instead of preparing again (a second preparation would see the
+   * used nonce or nothing due, and a relay would send a second transaction).
    */
   async run(requestKey: string, requestHash: string, prepare: () => Promise<Prepared>): Promise<Reply> {
     const { ledger } = this.deps;
@@ -224,22 +249,110 @@ export class Pipeline {
         return JSON.parse(existing.response) as Reply;
       }
       if (existing.status === 'submitted' && existing.txHash !== null) return this.#await(existing, existing.txHash);
-      if (existing.status === 'reserved') await ledger.release(existing.id, 'abandoned');
+      if (existing.status === 'reserved') {
+        const resumed = await this.#resume(existing);
+        if (resumed !== null) return resumed;
+      }
     }
     const prepared = await prepare();
     const id = await ledger.reserve(prepared.reservation, prepared.caps);
+    const expected = transactionHash(prepared.finalized);
+    await ledger.sending(id, expected);
     let txHash: string;
     try {
       txHash = await this.deps.chain.sendTransaction(prepared.finalized);
     } catch (e) {
-      await ledger.release(id, 'submission_failed');
-      this.deps.metrics.inc('facilitator_transactions_total', { kind: prepared.reservation.kind, outcome: 'submission_failed' });
-      throw new FacilitatorError('submission_failed', 502, `the node did not accept the transaction: ${messageOf(e)}`);
+      // The node may have taken it although the call failed (a lost answer): ask before releasing.
+      let onChain: boolean;
+      try {
+        onChain = await this.#onChain(expected);
+      } catch {
+        throw new FacilitatorError(
+          'chain_unavailable',
+          503,
+          `the submission failed (${messageOf(e)}) and the node cannot say whether it has the transaction; retry the same request`,
+          { txHash: expected },
+        );
+      }
+      if (!onChain) {
+        await ledger.release(id, 'submission_failed');
+        this.deps.metrics.inc('facilitator_transactions_total', { kind: prepared.reservation.kind, outcome: 'submission_failed' });
+        throw new FacilitatorError('submission_failed', 502, `the node did not accept the transaction: ${messageOf(e)}`);
+      }
+      this.deps.log('warn', 'submission answered with an error, but the node has the transaction', { txHash: expected, error: messageOf(e) });
+      txHash = expected;
     }
+    if (txHash !== expected) this.deps.log('warn', 'the node named another transaction hash', { expected, txHash });
     await ledger.submitted(id, txHash);
     const row = await ledger.find(requestKey);
     if (row === null) throw new Error(`ledger row ${requestKey} vanished`);
     return this.#await(row, txHash);
+  }
+
+  /**
+   * Resolves the rows a stopped process left (call once at start, before or while serving). Every
+   * row is handled in its sender's queue, so it never races a request for the same transaction:
+   * - `submitted`: waits for the outcome and records it, as a retry would;
+   * - `reserved` with a recorded hash the node has: recorded as submitted, then the same;
+   * - any other `reserved` row never reached the node: released.
+   * A row the node cannot be asked about, or whose transaction is not final within the
+   * finalization timeout, stays as it is (`pending`); a retry or the next start resolves it.
+   */
+  async recover(): Promise<RecoveryReport> {
+    const counts = { finalized: 0, rejected: 0, released: 0, pending: 0 };
+    for (const row of await this.deps.ledger.unfinished(RECOVERABLE)) {
+      try {
+        const outcome = await this.deps.queue.run(row.sender, () => this.#recoverRow(row.requestKey));
+        if (outcome !== 'skipped') counts[outcome]++;
+      } catch (e) {
+        counts.pending++;
+        this.deps.log('warn', 'recovery deferred', { kind: row.kind, requestKey: row.requestKey, txHash: row.txHash, error: messageOf(e) });
+      }
+    }
+    if (counts.finalized + counts.rejected + counts.released + counts.pending > 0) this.deps.log('info', 'ledger recovered', counts);
+    return counts;
+  }
+
+  async #recoverRow(requestKey: string): Promise<'finalized' | 'rejected' | 'released' | 'skipped'> {
+    const row = await this.deps.ledger.find(requestKey);
+    if (row === null) return 'skipped';
+    let reply: Reply | null;
+    if (row.status === 'submitted' && row.txHash !== null) reply = await this.#await(row, row.txHash);
+    else if (row.status === 'reserved') reply = await this.#resume(row);
+    else return 'skipped';
+    if (reply === null) return 'released';
+    return reply.status === 200 ? 'finalized' : 'rejected';
+  }
+
+  /**
+   * A `reserved` row an earlier attempt left: follows its transaction to the outcome when the node
+   * has it; otherwise releases the row (it never reached the chain) and returns null.
+   */
+  async #resume(row: LedgerRow): Promise<Reply | null> {
+    if (row.txHash !== null && (await this.#onChain(row.txHash))) {
+      this.deps.log('warn', 'resuming a transaction an interrupted attempt submitted', { kind: row.kind, txHash: row.txHash });
+      await this.deps.ledger.submitted(row.id, row.txHash);
+      return this.#await(row, row.txHash);
+    }
+    await this.deps.ledger.release(row.id, 'abandoned');
+    return null;
+  }
+
+  /**
+   * Whether the node has the transaction (pending or finalized). A chain port without a status
+   * read answers false. Throws 503 `chain_unavailable` when the node cannot be asked, so nothing is
+   * released on a guess.
+   */
+  async #onChain(txHash: string): Promise<boolean> {
+    const chain = this.deps.chain;
+    if (chain.transactionStatus === undefined) return false;
+    try {
+      return (await chain.transactionStatus(txHash)) !== 'unknown';
+    } catch (e) {
+      throw new FacilitatorError('chain_unavailable', 503, `cannot read the status of ${txHash}: ${messageOf(e)}; retry the same request`, {
+        txHash,
+      });
+    }
   }
 
   async #await(row: LedgerRow, txHash: string): Promise<Reply> {

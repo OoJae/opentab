@@ -28,6 +28,8 @@ paths = [
   '''^services/indexer/test/backfill\.test\.ts$''',
   '''(^|/)node_modules/''',
   '''^target/''',
+  # contracts/tab_bureau_props is a cargo workspace of its own, with its own (ignored) build output.
+  '''^contracts/tab_bureau_props/target/''',
   '''(^|/)dist/''',
 ]
 

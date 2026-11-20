@@ -13,6 +13,7 @@ import {
   TransactionEventTag,
   TransactionHash,
   TransactionKindString,
+  TransactionStatusEnum,
   TransactionSummaryType,
   type BlockItemSummary,
   type ContractContext,
@@ -129,6 +130,19 @@ describe('GrpcChain', () => {
     expect(await chain.getAccountTokenState(accounts.buyer.address, 'USDR')).toBeNull();
     const unknown = new GrpcChain(fakeClient({ getTokenInfo: async () => Promise.reject(new Error('NOT_FOUND')) }).client, { bureau: BUREAU, registry });
     expect(await unknown.getTokenState('NOPE')).toBeNull();
+  });
+
+  it('reads what the node knows of a transaction hash (GetBlockItemStatus)', async () => {
+    const status = (getBlockItemStatus: unknown) => new GrpcChain(fakeClient({ getBlockItemStatus }).client, { bureau: BUREAU, registry }).transactionStatus(HASH);
+    const notFound = Object.assign(new Error('transaction not found'), { code: 'NOT_FOUND' });
+    expect(await status(async () => Promise.reject(notFound))).toBe('unknown');
+    expect(await status(async () => undefined)).toBe('unknown');
+    expect(await status(async () => ({ status: TransactionStatusEnum.Received }))).toBe('pending');
+    expect(await status(async () => ({ status: TransactionStatusEnum.Committed, outcomes: [] }))).toBe('pending');
+    expect(await status(async () => ({ status: TransactionStatusEnum.Finalized, outcome: {} }))).toBe('finalized');
+    // Anything else is not an answer: the caller must not release a transaction on it.
+    const unavailable = Object.assign(new Error('Received HTTP status code 429'), { code: 'UNAVAILABLE' });
+    await expect(status(async () => Promise.reject(unavailable))).rejects.toThrow('429');
   });
 
   it('waits for finalization and summarizes the outcome', async () => {

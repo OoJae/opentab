@@ -137,5 +137,52 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   All 28 views returned identical bytes before and after, and golden path
   `2026-11-20-golden-path-003024Z` passed on the new module. Details: `docs/deployments/testnet.json`
   and `docs/deployments/verifiable-build.json`.
+- 20 Nov 2026: tab-gate exact payments and keyd terms lookups (CI and unit tests only; nothing
+  sent to the chain).
+  - tab-gate answered `500` after an `exact` payment had settled on testnet (reported live, transfer
+    `68f84add…`). The proxy wrapped the upstream fetch body in a new `Response` and dropped the fetch
+    `Response`; undici cancels the body of a garbage-collected `Response` unless it is locked, so a
+    collection while the gate awaited `/settle` cancelled the body, and setting `PAYMENT-RESPONSE`
+    threw. The proxy now reads every upstream body through a reader it takes at once, and the exact
+    path reads the whole body (at most 8 MiB) before settling, then answers a fresh response. Nothing
+    is settled when the body fails or is too large; once a payment settled, every answer carries
+    `PAYMENT-RESPONSE` (a delivery failure is `502 delivery_failed` with it), and each settlement is
+    logged. An exact-paid body is no longer streamed: `/settle` waits for finalization, longer than
+    an unread upstream body can be relied on. Regression tests run the gate behind node-server with
+    the cancellation injected and with real garbage collections (`--expose-gc`).
+  - keyd retries transient node errors when it reads a tab's terms (`UNAVAILABLE`,
+    `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, HTTP 429: at most 4 attempts per call, backoff with
+    jitter, a 30 s budget per lookup, a shared pause after a 429), keeps one read per tab in flight
+    for every lane, and runs the genesis check beside the first `tabOf`. A read that still fails is
+    refused `unavailable` as before, and nothing of it is cached. This answers the open question in
+    the 19 Nov entry; the runner's own retry stays.
+  - keyd signs `DrpRequestV1` for seller keys (`signDrpRequest`), so a seller can make a DRP-1
+    claimant request without its key leaving keyd. The encoder is tested against services/drp's,
+    and the signatures against its `authorizeDrpRequest`.
+- 20 Nov 2026: contract assurance for `tab_bureau` (CI tests, LOCAL checks, read-only live
+  dry-runs; nothing sent to the chain; no file of `contracts/tab_bureau` changed).
+  - Property tests in `contracts/tab_bureau_props` (CI contract job): 96 seeded cases of 100
+    random calls each, against a build of the same source with `overflow-checks = true`. The calls
+    are registerSeller, openLine, openTab, buyer vouchers, settleTab, reportDefault, closeTab,
+    closeLine, raiseLimit, resolveDefault and clearFlag. After every call the tests check that
+    settled totals never exceed what the buyer's key acknowledged, counters only go up, a line's
+    open tab limits stay within the line and `per_seller_max`, no arithmetic overflows, the
+    instance holds 0, and `check_spend` never answers Go for a flagged standing key. The crate
+    README lists every property. LOCAL: seven mutants of the contract, built from a copy outside
+    the repository, all fail the suite.
+  - That crate is a workspace of its own, not a member of the root workspace.
+    `contracts/tab_bureau/Cargo.lock` is a symlink to the root `Cargo.lock`, and its contents are
+    part of the verifiable build's source archive, so a new root member would change the archive.
+    Its own `Cargo.lock` pins the root's versions, and it adds no crate.
+  - `TransferFailed` (-7331) now has a test (`contracts/tab_bureau_props/tests/transfer_failed.rs`).
+    It removes the seller wallet's account from the test chain between openTab and settleTab. That
+    state cannot occur on chain, where CIS-8004 only accepts a wallet that signed its proof and
+    accounts are never deleted. The settlement is rejected with -7331 and rolled back. The contract
+    README says unit tests cover -7331, but no test did until now. The README stays as it is
+    because it is part of the source archive.
+  - Rejection dry-runs (M4): `e2e/testnet/test/rejections.live.test.ts` (`LIVE=1`) makes 33
+    read-only InvokeInstance calls on `<13064,0>`. They cover 20 reject codes and check_spend Go and
+    NoGo 1, 4 and 9, and every answer was the expected one. Results, and the codes that cannot be
+    dry-run without a key: [`docs/verify-kit.md`](verify-kit.md#rejection-dry-runs).
 - Open: hosting is a Railway project `opentab` with Postgres; services are not deployed yet. The
   custom domain is pending.

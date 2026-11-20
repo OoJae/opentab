@@ -11,6 +11,7 @@ export type {
   DryRunRequest,
   DryRunResult,
   TokenState,
+  TxNodeStatus,
   TxOutcome,
 } from './chain/port.js';
 export { defaultPolicy, loadConfig, type Policy, type ServiceConfig } from './config.js';
@@ -21,6 +22,7 @@ export { type KeyFileOptions, loadKeyFileSigner } from './keyFileSigner.js';
 export { Ledger, type LedgerRow, type LedgerTotals, type TxKind, type TxStatus } from './ledger/ledger.js';
 export { assertSearchPath, migrate, MIGRATIONS_DIR, pgSqlClient, SCHEMA as LEDGER_SCHEMA, SEARCH_PATH_OPTION, type SqlClient } from './ledger/sql.js';
 export { jsonLogger, Metrics, silentLogger, type Logger } from './metrics.js';
+export type { RecoveryReport } from './pipeline.js';
 export type { AccountTxSigner, SignableTransaction, SponsoredTransaction } from './signer.js';
 export {
   decodeSponsoredTransaction,

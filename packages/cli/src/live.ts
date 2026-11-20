@@ -8,7 +8,7 @@ import { GrpcClientChain, HttpFacilitator, SponsoredSender, Tab } from '@opentab
 import { KeydClient, KeyFileAccountSigner } from '@opentab/keyd';
 import { type CardFetcher, GrpcOnboardChain, HostedRegistryMcp, type OnboardChain, type RegistryMcp, SafeCardFetcher } from '@opentab/onboard';
 import { createTestnetGrpcClient, HostedRegistry, RegistryReader } from '@opentab/registry';
-import type { CommandEnv } from './commands/env.js';
+import type { CommandEnv, VerifyChainOptions } from './commands/env.js';
 import type { SettleOutcome, SettleRequest, TabSettler } from './commands/tab.js';
 import type { CliConfig } from './config.js';
 import { CliError } from './errors.js';
@@ -74,7 +74,8 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
   return {
     io,
     config,
-    verifyChain: async (): Promise<VerifyChain> => new GrpcVerifyChain(client(), config.bureau),
+    verifyChain: async (opts?: VerifyChainOptions): Promise<VerifyChain> =>
+      new GrpcVerifyChain(client(), config.bureau, { retry: { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) } }),
     indexer: (): IndexerPort | null => (config.indexerUrl === null ? null : new HttpIndexer(config.indexerUrl, io.fetch)),
     onboardChain: async (): Promise<OnboardChain> => new GrpcOnboardChain(client(), new RegistryReader(client())),
     mcp: async (): Promise<RegistryMcp | null> => {

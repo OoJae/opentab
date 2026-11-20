@@ -6,6 +6,7 @@
  */
 export * from './signer.js';
 export * from './statusRequest.js';
+export * from './drpRequest.js';
 export * from './errors.js';
 export * from './roles.js';
 export { type KeyInfo, KEY_NAME_RE, keyFromSeed, keyInfo, type LoadedKey } from './keys/key.js';
@@ -35,6 +36,7 @@ export { KeydServer, type KeydServerOptions } from './rpc/server.js';
 export { KeydClient, type KeydClientOptions } from './rpc/client.js';
 export { MAX_MESSAGE_BYTES, RPC_METHODS, type RpcMethod } from './rpc/protocol.js';
 export { BureauTabDirectory, type BureauGrpcClient, type BureauTabDirectoryOptions } from './chain/bureauTabDirectory.js';
+export { isRateLimited, isTransientNodeError, ReadRetry, type ReadRetryOptions } from './chain/retry.js';
 export { type DaemonConfig, daemonConfigFromEnv, defaultSocketPath, type RunningDaemon, startDaemon } from './daemon.js';
 export { KeyFileAccountSigner } from './account/keyFileSigner.js';
 export { CcdSignerAccountSigner, type CcdSignerOptions } from './account/ccdSigner.js';

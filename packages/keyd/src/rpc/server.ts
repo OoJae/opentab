@@ -54,6 +54,7 @@ function handlers(b: KeydBackend): Handlers {
     signReport: (p) => sig(b.signReport(p.key, p.report)),
     signAttestation: (p) => sig(b.signAttestation(p.key, p.attestation)),
     signStatusRequest: (p) => sig(b.signStatusRequest(p.key, p.request)),
+    signDrpRequest: (p) => sig(b.signDrpRequest(p.key, p.request)),
     resyncLane: async (p) => {
       const r = await b.resyncLane(p.key, p.receipt, p.signature);
       return { tabId: r.tabId.toString(), lane: r.lane, seq: r.seq.toString(), chargedCumulative: r.chargedCumulative.toString() };

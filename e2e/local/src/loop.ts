@@ -32,7 +32,7 @@ import {
   testnetGenesis,
   utf8,
 } from '@opentab/codec';
-import { createFacilitator, defaultPolicy, Ledger, migrate, silentLogger, type SqlClient } from '@opentab/facilitator';
+import { createFacilitator, defaultPolicy, type Facilitator, Ledger, migrate, type RecoveryReport, silentLogger, type SqlClient } from '@opentab/facilitator';
 import { fetchTransport } from '@opentab/handshake';
 import { KeydClient, type KeydBuyerSigner, KeydServer, LocalKeyring } from '@opentab/keyd';
 import { HttpRelayClient, SqliteSellerStore } from '@opentab/seller';
@@ -74,19 +74,37 @@ export interface HttpServer {
 /** A request handler of an HTTP server; `env` carries the node socket (for per-source limits). */
 export type Handler = (req: Request, env: unknown) => Response | Promise<Response>;
 
+/** An {@link HttpServer} whose handler can be swapped and whose open connections can be cut. */
+export interface SwitchableServer extends HttpServer {
+  setHandler(h: Handler): void;
+  /**
+   * Destroys every open connection, in-flight requests included, and keeps listening: what clients
+   * see when the process behind the port dies and a new one takes the port over.
+   */
+  dropConnections(): void;
+}
+
 /** Serves `handler` on 127.0.0.1 at a free port; the handler may be set once the URL is known. */
-export async function listen(handler?: Handler): Promise<HttpServer & { setHandler(h: Handler): void }> {
+export async function listen(handler?: Handler): Promise<SwitchableServer> {
   let current: Handler = handler ?? (() => new Response('not ready', { status: 503 }));
   let server: ReturnType<typeof serve> | undefined;
   const port = await new Promise<number>((resolve) => {
     server = serve({ fetch: (req, env) => current(req, env), hostname: '127.0.0.1', port: 0 }, (info) => resolve(info.port));
   });
+  const dropConnections = (): void => (server as { closeAllConnections?: () => void } | undefined)?.closeAllConnections?.();
   return {
     url: `http://127.0.0.1:${port}`,
     setHandler(h) {
       current = h;
     },
-    close: () => new Promise<void>((resolve) => (server === undefined ? resolve() : server.close(() => resolve()))),
+    dropConnections,
+    close: () =>
+      new Promise<void>((resolve) => {
+        if (server === undefined) return resolve();
+        server.close(() => resolve());
+        // A handler a test froze on purpose never answers; its connection must not hold the close.
+        dropConnections();
+      }),
   };
 }
 
@@ -125,8 +143,13 @@ export interface Loop {
   readonly seller2: Party;
   readonly lineA: bigint;
   readonly lineB: bigint;
-  readonly upstream: HttpServer & { readonly served: () => number };
+  readonly upstream: Upstream;
   readonly facilitatorUrl: string;
+  /** The facilitator in service ({@link Loop.restartFacilitator} replaces it). */
+  readonly facilitator: Facilitator;
+  /** The facilitator's ledger, over a PGlite database that outlives facilitator restarts. */
+  readonly ledger: Ledger;
+  /** Seller 1's tab-gate in service ({@link Loop.restartGate1} replaces it). */
   readonly gate1: TabGate;
   readonly gate2: TabGate;
   readonly gate1Url: string;
@@ -137,7 +160,37 @@ export interface Loop {
   readonly auditLogs: readonly [string, string];
   /** Every request the buyer clients sent and the answer they got, as seen on the wire. */
   readonly wire: WireRecord[];
+  /** Every request the buyer clients sent to the facilitator (an answer is null when none came). */
+  readonly facilitatorWire: FacilitatorRecord[];
+  /**
+   * Chaos: a new facilitator process takes over the same URL, ledger database, node and accounts.
+   * The process it replaces is abandoned where it stands (a chain hook may hold it forever): its
+   * open connections are cut and it never runs again. Like `main.ts`, the new process runs
+   * `recover()` at start; this returns its report.
+   */
+  restartFacilitator(): Promise<RecoveryReport>;
+  /**
+   * Chaos: seller 1's tab-gate restarts on the same SQLite receipt store and URL. With `crash`,
+   * every open connection is cut at once and the old process never writes again (calls it was
+   * serving get no answer); without it, the old gate finishes its in-flight calls first (a drain).
+   */
+  restartGate1(opts?: { readonly crash?: boolean }): Promise<void>;
   close(): Promise<void>;
+}
+
+/** The fake upstream API: `GET /v1/quote?i=<n>` answers `{ quote, served }`. */
+export interface Upstream extends HttpServer {
+  /** Calls the API answered (fault answers excluded). */
+  readonly served: () => number;
+  /** Chaos: answers the upstream gives instead of the API (an MCP or API server's 429, a hang); null: the API answers. */
+  fault: ((req: Request) => Response | Promise<Response> | null) | null;
+}
+
+export interface FacilitatorRecord {
+  readonly path: string;
+  readonly body: string | null;
+  /** Null when the connection failed (no answer). */
+  readonly status: number | null;
 }
 
 export interface WireRecord {
@@ -242,7 +295,8 @@ async function daemon(
   };
 }
 
-async function ledger(clock: FakeClock): Promise<Ledger> {
+/** The facilitator's database: one in-process Postgres (PGlite), migrated once; it outlives restarts. */
+async function database(): Promise<SqlClient> {
   const pg = new PGlite();
   const sql: SqlClient = {
     async query<R>(text: string, params: readonly unknown[] = []) {
@@ -253,7 +307,7 @@ async function ledger(clock: FakeClock): Promise<Ledger> {
     },
   };
   await migrate(sql);
-  return new Ledger(sql, () => new Date(clock.now()));
+  return sql;
 }
 
 /** Starts the whole loop at {@link T0}. */
@@ -297,16 +351,25 @@ export async function startLoop(): Promise<Loop> {
   ], node, clock);
   closers.push(() => sellerKeyd.close());
 
-  const facilitator = createFacilitator({
-    chain: node,
-    ledger: await ledger(clock),
-    sponsor: sponsor.signer,
-    relay: relay.signer,
-    policy: { ...defaultPolicy(BUREAU), finalizationTimeoutMs: 5_000 },
-    log: silentLogger,
-    now: clock.now,
-  });
-  const facilitatorServer = await listen((req) => facilitator.app.fetch(req));
+  // The facilitator: one process at a time over one database; a restart builds a new one.
+  const sql = await database();
+  const newFacilitator = (): { facilitator: Facilitator; ledger: Ledger } => {
+    const ledger = new Ledger(sql, () => new Date(clock.now()));
+    const facilitator = createFacilitator({
+      chain: node,
+      ledger,
+      sponsor: sponsor.signer,
+      relay: relay.signer,
+      policy: { ...defaultPolicy(BUREAU), finalizationTimeoutMs: 5_000 },
+      log: silentLogger,
+      now: clock.now,
+    });
+    return { facilitator, ledger };
+  };
+  let fac = newFacilitator();
+  const facilitatorServer = await listen();
+  const serveFacilitator = (f: Facilitator): void => facilitatorServer.setHandler((req) => f.app.fetch(req));
+  serveFacilitator(fac.facilitator);
   closers.push(() => facilitatorServer.close());
 
   let served = 0;
@@ -315,39 +378,76 @@ export async function startLoop(): Promise<Loop> {
     served++;
     return c.json({ quote: Number(c.req.query('i') ?? '0') * 7, served });
   });
-  const upstreamServer = await listen((req) => api.fetch(req));
+  const upstreamServer = await listen();
+  const upstream: Upstream = {
+    url: upstreamServer.url,
+    close: () => upstreamServer.close(),
+    served: () => served,
+    fault: null,
+  };
+  upstreamServer.setHandler(async (req) => (await upstream.fault?.(req)) ?? api.fetch(req));
   closers.push(() => upstreamServer.close());
 
-  const gates: { gate: TabGate; url: string }[] = [];
+  /** One tab-gate process: its own store connection, check_spend cache and event subscription. */
+  interface GateProcess {
+    readonly gate: TabGate;
+    readonly store: SqliteSellerStore;
+    /** The process's request handler; it counts the requests it is serving. */
+    readonly handler: Handler;
+    readonly inFlight: () => number;
+  }
+  interface GateSlot {
+    current: GateProcess;
+    readonly server: SwitchableServer;
+    readonly start: () => GateProcess;
+  }
+  const slots: GateSlot[] = [];
   for (const [p, key] of [[seller1, 'seller-1'], [seller2, 'seller-2']] as const) {
     const server = await listen();
     closers.push(() => server.close());
-    const store = new SqliteSellerStore(path.join(tmp, `${key}.sqlite`));
-    closers.push(() => store.close());
-    const gate = createTabGate({
-      config: {
-        genesis: GENESIS,
-        bureau: BUREAU,
-        sellerToken: p.token,
-        publicUrl: server.url,
-        payTo: p.wallet.address,
-        upstream: new URL(upstreamServer.url),
-        prices: parsePrices(`{"GET /v1/*": "${PRICE}"}`),
-        mode: 'full',
-      },
-      signer: sellerKeyd.client.seller(key),
-      bureau: node.sellerBureau(),
-      store,
-      relay: new HttpRelayClient({ baseUrl: facilitatorServer.url }),
-      handshakeChain: node.handshakeChain(),
-      events: node.events(),
-      clock: () => BigInt(clock.now()),
+    const storePath = path.join(tmp, `${key}.sqlite`);
+    const start = (): GateProcess => {
+      const store = new SqliteSellerStore(storePath);
+      const gate = createTabGate({
+        config: {
+          genesis: GENESIS,
+          bureau: BUREAU,
+          sellerToken: p.token,
+          publicUrl: server.url,
+          payTo: p.wallet.address,
+          upstream: new URL(upstreamServer.url),
+          prices: parsePrices(`{"GET /v1/*": "${PRICE}"}`),
+          mode: 'full',
+        },
+        signer: sellerKeyd.client.seller(key),
+        bureau: node.sellerBureau(),
+        store,
+        relay: new HttpRelayClient({ baseUrl: facilitatorServer.url }),
+        handshakeChain: node.handshakeChain(),
+        events: node.events(),
+        clock: () => BigInt(clock.now()),
+      });
+      gate.watch();
+      let inFlight = 0;
+      const handler: Handler = async (req, env) => {
+        inFlight++;
+        try {
+          return await gate.app.fetch(req, env);
+        } finally {
+          inFlight--;
+        }
+      };
+      return { gate, store, handler, inFlight: () => inFlight };
+    };
+    const slot: GateSlot = { current: start(), server, start };
+    server.setHandler(slot.current.handler);
+    closers.push(() => {
+      slot.current.gate.stop();
+      slot.current.store.close();
     });
-    gate.watch();
-    closers.push(() => gate.stop());
-    server.setHandler((req, env) => gate.app.fetch(req, env));
-    gates.push({ gate, url: server.url });
+    slots.push(slot);
   }
+  const [slot1, slot2] = slots as [GateSlot, GateSlot];
 
   const wire: WireRecord[] = [];
   const recordingFetch: typeof fetch = async (input, init) => {
@@ -364,7 +464,17 @@ export async function startLoop(): Promise<Loop> {
     });
     return res;
   };
-  const facilitatorPort = new HttpFacilitator({ baseUrl: facilitatorServer.url });
+  const facilitatorWire: FacilitatorRecord[] = [];
+  const facilitatorFetch: typeof fetch = async (input, init) => {
+    const req = new Request(input, init);
+    const body = req.method === 'POST' ? await req.clone().text() : null;
+    const record = { path: new URL(req.url).pathname, body, status: null as number | null };
+    facilitatorWire.push(record);
+    const res = await fetch(req);
+    record.status = res.status;
+    return res;
+  };
+  const facilitatorPort = new HttpFacilitator({ baseUrl: facilitatorServer.url, fetch: facilitatorFetch });
   const client = (p: Party, lineId: bigint, signer: KeydBuyerSigner): OpenTabClient =>
     new OpenTabClient({
       genesis: GENESIS,
@@ -381,7 +491,6 @@ export async function startLoop(): Promise<Loop> {
       now: clock.now,
     });
 
-  const [g1, g2] = gates as [{ gate: TabGate; url: string }, { gate: TabGate; url: string }];
   return {
     clock,
     bureau,
@@ -394,16 +503,65 @@ export async function startLoop(): Promise<Loop> {
     seller2,
     lineA,
     lineB,
-    upstream: { ...upstreamServer, served: () => served },
+    upstream,
     facilitatorUrl: facilitatorServer.url,
-    gate1: g1.gate,
-    gate2: g2.gate,
-    gate1Url: g1.url,
-    gate2Url: g2.url,
+    get facilitator() {
+      return fac.facilitator;
+    },
+    get ledger() {
+      return fac.ledger;
+    },
+    get gate1() {
+      return slot1.current.gate;
+    },
+    get gate2() {
+      return slot2.current.gate;
+    },
+    gate1Url: slot1.server.url,
+    gate2Url: slot2.server.url,
     clientA: client(buyerA, lineA, buyerKeyd.client.buyer('buyer-a')),
     clientB: client(buyerB, lineB, buyerKeyd.client.buyer('buyer-b')),
     auditLogs: [buyerKeyd.audit, sellerKeyd.audit],
     wire,
+    facilitatorWire,
+    async restartFacilitator() {
+      // The old process is gone: nothing routes to it and its connections are cut. Whatever it
+      // was doing stays frozen where a chain hook holds it.
+      fac = newFacilitator();
+      serveFacilitator(fac.facilitator);
+      facilitatorServer.dropConnections();
+      return fac.facilitator.recover();
+    },
+    async restartGate1(opts = {}) {
+      const old = slot1.current;
+      if (opts.crash === true) {
+        // Killed: the old process writes nothing more (its store connection is gone, and a call it
+        // was serving fails at its next store write) and its open connections are cut, so calls
+        // in flight never get an answer from it. The new process opens the same SQLite file.
+        old.gate.stop();
+        old.store.close();
+        slot1.current = slot1.start();
+        slot1.server.setHandler(slot1.current.handler);
+        slot1.server.dropConnections();
+        return;
+      }
+      // Drained: new requests wait (as in the listen backlog) while the old process finishes the
+      // calls it is serving; then it closes its store and the new process takes the requests.
+      let ready!: () => void;
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      slot1.server.setHandler(async (req, env) => {
+        await started;
+        return slot1.current.handler(req, env);
+      });
+      while (old.inFlight() > 0) await new Promise((r) => setTimeout(r, 5));
+      old.gate.stop();
+      old.store.close();
+      slot1.current = slot1.start();
+      slot1.server.setHandler(slot1.current.handler);
+      ready();
+    },
     async close() {
       for (const close of closers.reverse()) await close();
       await rm(tmp, { recursive: true, force: true });

@@ -77,6 +77,14 @@ export interface SentTransaction {
   readonly events: readonly BureauEvent[];
 }
 
+/** A transaction handed to the node, before the node looks at it. */
+export interface PendingTransaction {
+  readonly sender: string;
+  /** `tab_bureau.<entrypoint>` of an update, else null. */
+  readonly receiveName: string | null;
+  readonly finalized: Transaction.Finalized;
+}
+
 export class FakeNode implements ChainPort {
   readonly bureau: FakeBureau;
   readonly #now: () => number;
@@ -88,6 +96,23 @@ export class FakeNode implements ChainPort {
   readonly usedEnergy = 3_000n;
   /** While set, the sellers' bureau reads fail (the node is unreachable from the tab-gates). */
   sellerReadsDown = false;
+  /**
+   * Chaos: asked before every seller bureau read; an error it returns is thrown by that read (for
+   * example a gRPC `UNAVAILABLE`, which is how the public node's HTTP 429 reaches a client).
+   */
+  sellerReadFault: (() => Error | null) | null = null;
+  /**
+   * Chaos: runs before the node looks at a submitted transaction. A promise that never settles
+   * freezes the submitting process there, as if it had stopped before submission.
+   */
+  beforeSend: ((tx: PendingTransaction) => Promise<void>) | null = null;
+  /**
+   * Chaos: runs after the node accepted and executed a transaction, before its hash is returned. A
+   * promise that never settles freezes the submitter after submission, before it records anything.
+   */
+  afterSend: ((sent: SentTransaction) => Promise<void>) | null = null;
+  /** Chaos: runs before a finalization wait answers (a promise that never settles freezes the waiter). */
+  beforeFinalization: ((txHash: string) => Promise<void>) | null = null;
 
   constructor(bureau: FakeBureau, now: () => number) {
     this.bureau = bureau;
@@ -119,6 +144,10 @@ export class FakeNode implements ChainPort {
   // -- the facilitator's ChainPort -----------------------------------------
 
   async sendTransaction(tx: Transaction.Finalized): Promise<string> {
+    if (this.beforeSend !== null) {
+      const receiveName = tx.payload.type === AccountTransactionType.Update ? ReceiveName.toString(tx.payload.receiveName) : null;
+      await this.beforeSend({ sender: tx.header.sender.address, receiveName, finalized: tx });
+    }
     const sender = this.#state(tx.header.sender.address);
     let sponsor: AccountState | null = null;
     if (tx.version === 1) {
@@ -159,7 +188,8 @@ export class FakeNode implements ChainPort {
       rejectCode = -1;
     }
     const ok = rejectCode === null;
-    this.sent.push({ hash, sender: sender.account.address, sponsor: sponsor?.account.address ?? null, receiveName, parameter, amount, ok, rejectCode, events });
+    const sent: SentTransaction = { hash, sender: sender.account.address, sponsor: sponsor?.account.address ?? null, receiveName, parameter, amount, ok, rejectCode, events };
+    this.sent.push(sent);
     this.#outcomes.set(hash, {
       txHash: hash,
       blockHash: toHex(sha256(utf8(`block of ${hash}`))),
@@ -173,7 +203,13 @@ export class FakeNode implements ChainPort {
       transfer: null,
     });
     for (const event of events) for (const listener of this.#listeners) listener({ source: 'bureau', event });
+    if (this.afterSend !== null) await this.afterSend(sent);
     return hash;
+  }
+
+  /** What the node knows of a transaction hash: every accepted transaction is final at once here. */
+  async transactionStatus(txHash: string): Promise<'unknown' | 'pending' | 'finalized'> {
+    return this.#outcomes.has(txHash) ? 'finalized' : 'unknown';
   }
 
   /** Executes a bureau update from `sender`; moves the attached and forwarded CCD when it commits. */
@@ -209,6 +245,7 @@ export class FakeNode implements ChainPort {
   }
 
   async waitForFinalization(txHash: string): Promise<TxOutcome> {
+    if (this.beforeFinalization !== null) await this.beforeFinalization(txHash);
     const outcome = this.#outcomes.get(txHash);
     if (outcome === undefined) throw new Error(`unknown transaction ${txHash}`);
     return outcome;
@@ -274,10 +311,15 @@ export class FakeNode implements ChainPort {
     };
   }
 
-  /** The seller's tab_bureau views; they throw while {@link FakeNode.sellerReadsDown} is set. */
+  /**
+   * The seller's tab_bureau views; they throw while {@link FakeNode.sellerReadsDown} is set and
+   * whenever {@link FakeNode.sellerReadFault} returns an error.
+   */
   sellerBureau(): BureauPort {
     const up = (): void => {
       if (this.sellerReadsDown) throw new Error('the node is unreachable');
+      const fault = this.sellerReadFault?.() ?? null;
+      if (fault !== null) throw fault;
     };
     return {
       tabOf: async (tabId) => (up(), this.bureau.tabOf(tabId)),

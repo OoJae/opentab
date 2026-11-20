@@ -83,6 +83,47 @@ describe('Backoff', () => {
   });
 });
 
+describe('Backoff on shutdown', () => {
+  const hung = <T>(): Promise<T> => new Promise<T>(() => undefined);
+  const within = async <T>(p: Promise<T>, ms: number): Promise<T | 'still waiting'> =>
+    Promise.race([p, new Promise<'still waiting'>((r) => setTimeout(() => r('still waiting'), ms))]);
+
+  it('ends a backoff wait at once when the stop signal fires, without another attempt', async () => {
+    const stop = new AbortController();
+    const b = new Backoff({ baseMs: 60_000, maxMs: 60_000, signal: stop.signal });
+    let n = 0;
+    const p = b
+      .run(async () => {
+        n += 1;
+        throw rateLimited();
+      })
+      .catch((e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 10));
+    stop.abort();
+    const e = await within(p, 1_000);
+    expect(e).toMatchObject({ name: 'AbortError' });
+    expect(n).toBe(1);
+  });
+
+  it('abandons a read still in flight and refuses new reads once stopped', async () => {
+    const stop = new AbortController();
+    const b = new Backoff({ signal: stop.signal });
+    const p = b.run(hung).catch((e: unknown) => e);
+    stop.abort();
+    expect(await within(p, 1_000)).toMatchObject({ name: 'AbortError' });
+    let called = false;
+    await expect(
+      b.run(async () => {
+        called = true;
+        return 1;
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(called).toBe(false);
+    // An abort is never mistaken for a transient error.
+    expect(isTransient(stop.signal.reason)).toBe(false);
+  });
+});
+
 describe('RetryingChain', () => {
   it('wraps every port method', async () => {
     const chain = new FakeChain();

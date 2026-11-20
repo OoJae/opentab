@@ -12,6 +12,10 @@ The OpenTab facilitator, sponsor and relay for Concordium testnet:
   dry run; waits for finalization; idempotent on the transaction.
 - **`/sponsor/submit`**, **`/sponsor/build`**, **`/relay`**: allow-listed (bureau, entrypoint) pairs
   only, each after a dry run.
+- **Restarts**: the hash of every co-signed or relayed transaction is recorded before it is sent.
+  After a stop between submission and record, a retry of the same request (or `recover()`, which
+  `main.ts` runs at start) asks the node for that hash and records the outcome instead of preparing
+  the transaction again; rows the node never saw are released. x402 `exact` is not covered.
 - **Postgres EUR ledger**: every transaction's fee in NRG, microCCD and microEUR (chain exchange
   rates), daily budgets per owner and per fee payer, and the paid calls each transaction settled.
   All of it, `schema_migrations` included, lives in the Postgres schema `facilitator`, so the
@@ -84,7 +88,7 @@ pnpm --dir services/facilitator typecheck
 
 | Part | In tests | Live |
 |---|---|---|
-| Chain (submit, dry run, finalization, account info, nonces, chain rates, tabOf / lineOf, agentWallet, PLT state) | `FakeChain`: checks nonces and every sender and sponsor signature, charges fees, records concurrency | `GrpcChain` over `ConcordiumGRPCNodeClient` and `RegistryReader` |
+| Chain (submit, dry run, finalization, block item status, account info, nonces, chain rates, tabOf / lineOf, agentWallet, PLT state) | `FakeChain`: checks nonces and every sender and sponsor signature, charges fees, records concurrency; hooks stop a request before or after submission (`test/restart.test.ts`) | `GrpcChain` over `ConcordiumGRPCNodeClient` and `RegistryReader` |
 | Ledger | PGlite (in-process Postgres) with the real migration, in schema `facilitator` | Postgres via `pg`, in schema `facilitator` |
 | Signing | keyd's `KeyFileAccountSigner` with TEST-ONLY keys | keyd's `KeyFileAccountSigner` from key files (dev, CI, testnet); keyd's ccd-signer-backed `CcdSignerAccountSigner` has the same shape |
 | x402 `exact` checks | the real `@x402/concordium` 2.31.0 scheme, against the fake chain | same, against testnet |

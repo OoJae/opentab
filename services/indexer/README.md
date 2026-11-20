@@ -30,12 +30,21 @@ fetched with bounded concurrency and applied strictly in height order, each in o
 transaction that also advances the cursor, so a crash resumes at the first unapplied block and
 re-applying a block changes nothing. Only finalized heights are read, so there are no reorgs.
 
+At start the genesis check retries transient node errors (HTTP 429, deadlines) for up to 2 minutes
+before it gives up (`startupRead` from `@opentab/registry`); a wrong genesis stops the start at once.
+On SIGTERM or SIGINT one stop signal cancels the block streams and every chain wait or read in
+flight, the follower finishes the block it is writing and starts no other (a block it was still
+reading is read again after the restart), the jobs get at most 3 s, then the Postgres pool is closed
+and the process exits: 0, or 1 when a step failed or the whole shutdown took more than 6 s
+(`src/shutdown.ts`; below the container entrypoint's 8 s grace).
+
 ## Layout
 
 ```
 src/
   main.ts                 process entry (tsx src/main.ts): config, testnet check, Postgres, migrations
   server.ts               startIndexer(): HTTP and the background jobs (also used by scripts/dev-memory.ts)
+  shutdown.ts             ordered shutdown with a time limit and an explicit exit
   config.ts, provenance.ts, log.ts
   chain/                  ChainPort, RawTx (JSON form for fixtures), web-sdk 12 gRPC adapter, retry/backoff
   bureau/                 view readers (tab_bureau, CIS-8 view/ownerOfKey), view JSON, standing-key text form

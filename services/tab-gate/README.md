@@ -53,7 +53,7 @@ as they are, because only a caller holding a voucher or close signed by the line
 
 - **full**: every priced call is paid here. Voucher calls go through the seller middleware; `exact`
   payments are verified and settled through the facilitator (`/verify`, upstream, `/settle`; the
-  body is only returned when the settlement succeeded). One payment pays for one call: the
+  body is only returned when the settlement succeeded; see "Exact payments" below). One payment pays for one call: the
   facilitator replays a recorded settlement, so the gate refuses a payment the facilitator reports
   as settled (`extra.settled`), a payment already being served, and a settlement whose transaction
   already paid for a delivered call (`402 exact_payment_refused`, `payment_already_used`). The
@@ -71,12 +71,47 @@ full mode, nor on a tab-paid call in passthrough mode: an `exact` PAYMENT-SIGNAT
 sender-signed transaction still waiting for the sponsor's signature, and a voucher is the buyer's
 commitment. Only an unpaid passthrough call keeps them, for the upstream's own x402.
 
-Upstream response bodies are streamed, never buffered by the proxy. An exact-paid or passthrough
-body goes to the client as it arrives (when an exact settlement fails, the withheld body's stream
-is cancelled). A tab-paid body is necessarily read in full before the answer is sent, because its
-`ReceiptV1` (with `response_hash`) travels in the `PAYMENT-RESPONSE` header: the seller middleware
-reads it chunk by chunk, hashing as it goes, up to 8 MiB; a larger body is cut off there (the
-upstream stream is cancelled) and answered `502` charged 0.
+Upstream response bodies are streamed by the proxy, never buffered there. A passthrough body goes
+to the client as it arrives. A tab-paid body is necessarily read in full before the answer is sent,
+because its `ReceiptV1` (with `response_hash`) travels in the `PAYMENT-RESPONSE` header: the seller
+middleware reads it chunk by chunk, hashing as it goes, up to 8 MiB; a larger body is cut off there
+(the upstream stream is cancelled) and answered `502` charged 0. An exact-paid body is read in full
+before settling (below).
+
+The proxy reads every upstream body through a reader it takes when the upstream answers, so the
+body stays locked and reachable after the fetch `Response` object is dropped. undici cancels the
+body of a garbage-collected `Response` unless the body is locked; before this, a collection while
+the gate awaited the facilitator's `/settle` cancelled an exact-paid body, setting
+`PAYMENT-RESPONSE` then threw "Response body object should not be disturbed or locked", and the
+gate answered `500` after the payment had settled on testnet.
+
+## Exact payments
+
+The order is `/verify`, the upstream call, a bounded read of the whole upstream body, then
+`/settle`. The answer is a fresh response holding the body bytes, with `PAYMENT-RESPONSE` set to
+the facilitator's `SettleResponse`.
+
+| Case | Answer | Settled |
+|---|---|---|
+| verified, served, settled | the upstream status and body, `PAYMENT-RESPONSE` | yes |
+| the upstream answers `>= 400` | the upstream answer as it is, minus any `PAYMENT-RESPONSE` the upstream set | no (the payment can be retried) |
+| the upstream body fails before it is complete | `502 upstream_failed` | no (can be retried) |
+| the upstream body is over the bound (`maxResponseBytes`, default 8 MiB) | `502 response_too_large`, upstream stream cancelled | no (can be retried) |
+| `/settle` refuses | `402 exact_payment_refused` with the facilitator's reason, body withheld | no |
+| `/settle` answers `success: false` with a transaction (submitted, not confirmed: finalization timed out, or the transfer did not match) | `402 exact_payment_refused` / `settlement_unconfirmed`, body withheld, `PAYMENT-RESPONSE` naming the transaction, logged as an error; the payment stays used | unknown: the transfer may still finalize |
+| `/settle` does not answer | `402 exact_payment_refused` / `settlement_unavailable`, logged as a warning | unknown: the facilitator's ledger has the outcome (`/verify` then reports `extra.settled`) |
+| settled, but the transaction already paid for a delivered call | `402 payment_already_used`, logged as a warning | (the earlier call's settlement) |
+| settled, then anything fails before the answer | `502 delivery_failed` with `PAYMENT-RESPONSE`, logged as an error | yes |
+
+So once a payment has settled, the caller always gets the settlement in `PAYMENT-RESPONSE`, never a
+bare `5xx`. The body is read before settling, not streamed after it, because `/settle` waits for
+finalization: an upstream body left unread that long could time out (`UPSTREAM_TIMEOUT_MS` covers
+the body too) or be cancelled after the caller paid. The cost is that an exact-paid answer starts
+only after the whole body arrived, and a gate holds up to 8 MiB per exact call in flight.
+
+Every settlement is logged (`exact payment settled`: payment id, transaction, network, payer; never
+the signed payment). `ExactOffer.log` takes the sink; `main.ts` passes its JSON-lines logger, and
+without one, warnings and errors go to stderr.
 
 ## API
 
@@ -111,6 +146,11 @@ pnpm --dir services/tab-gate typecheck
 ## Mocked vs live
 
 Unit tests use keyd in-process signers, a fake bureau, a fake upstream and a fake facilitator.
+`test/exact-delivery.test.ts` runs the gate behind node-server (as `main.ts` does) against a real
+local upstream: once with the cancellation undici applies to a collected `Response` injected during
+`/settle`, and once with real garbage collections there (`vitest.config.ts` passes `--expose-gc`).
+`test/exact-unconfirmed.test.ts` covers a settlement the facilitator submitted but could not confirm,
+and an upstream error answer carrying its own `PAYMENT-RESPONSE`.
 `e2e/local` runs two tab-gates over real HTTP against the facilitator, keyd daemons and a fake
 bureau. `main.ts` wires the live adapters: `GrpcBureauReader`, `FinalizedBlockWatcher`,
 `registryChain`, `HttpRelayClient`, `SqliteSellerStore` and `KeydClient`.

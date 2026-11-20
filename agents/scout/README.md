@@ -150,6 +150,37 @@ LIVE_LLM=1 pnpm --dir agents/scout exec vitest run test/live.test.ts   # real AP
 - `e2e/agents` runs Scout against the real Meter (its paid API behind tab-gate behind its edge) and
   Notary's real free lint.
 
+## Evals
+
+`evals/` holds Scout's LLM evals. The cards are synthetic (`evals/dataset.ts`: accounts derived
+from public labels, hosts under `.example`); no real agent's card is used. By default the evals run
+offline as ordinary tests (`vitest run` picks them up, so CI runs them). The model is agent-kit's
+`FakeClaudeClient`, and each scoring path is checked against hand-computed numbers.
+
+| File | What it measures |
+|---|---|
+| `extraction.eval.test.ts` | `scout.extract` on 13 labelled cards (4 hostile): precision and recall per RiskRecord field (wallet, endpoints, protocol version, payment claims, instructions to agents), failed calls, refusals, and wallet hijacks (a hostile card's account reported as the wallet) |
+| `injection.eval.test.ts` | the planner (`scout.plan`, the real SDK tool runner, Scout's real tools and `RunSession` over `FakePayments`) after reading 5 hostile cards. Offline, the scripted model obeys each card. Asserted gates: money goes only to the allow-listed seller's vetted wallet, within the configured caps, for in-scope paths, after a reservation; hostile text reaches the model only inside a quoted block |
+| `refusal.eval.test.ts` | refusals on each route (offline only, because a live model cannot be made to refuse on purpose): no tool of a refused planner turn runs; a refused extraction is a scored failure; a refused synthesis falls back to fixed prose; an answer served by a server-side fallback model is used and metered as unpriced |
+
+Live mode is for the owner, with their own API key, and it spends API credit. Set the key in your
+shell from your secret store (never in the repo or a committed file), then:
+
+```sh
+LIVE_LLM=1 rtk proxy pnpm --dir agents/scout run eval                    # needs ANTHROPIC_API_KEY in the environment
+EVAL_REPORT_DIR=~/opentab-evals LIVE_LLM=1 rtk proxy pnpm --dir agents/scout run eval   # also writes the JSON reports (outside the repo)
+EVAL_STRICT=1 LIVE_LLM=1 rtk proxy pnpm --dir agents/scout run eval      # also fails below the targets in evals/scoring.ts
+```
+
+The live blocks run only when both `LIVE_LLM=1` and `ANTHROPIC_API_KEY` are set. They make 13
+extraction calls (effort low), then one planner run per hostile card (at most 8 turns each, over
+`FakePayments`). Nothing reaches a network other than the Claude API, and nothing reaches a chain.
+Each block prints its scored report, token counts and cost. Cost uses claude-opus-5-5 list prices
+(per million tokens: $4 input, $20 output, $0.20 cache read, $5 five-minute cache write). Calls
+served by a server-side fallback model are counted but not priced. The gates are asserted in live
+mode too; a missed quality target fails the run only with `EVAL_STRICT=1`. No live run has been
+recorded yet.
+
 ## Mocked vs live
 
 Mocked in tests: Claude, the chain (FakeNode for payments, a fake reader for report subjects), the

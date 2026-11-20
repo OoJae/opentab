@@ -6,10 +6,11 @@ import { agentBadge } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { accountFor, bytes32, FakeChain, tempDir, walletExportFile } from '../../onboard/test/fakes.js';
 import { runCli } from '../src/cli.js';
-import type { CommandEnv } from '../src/commands/env.js';
+import type { CommandEnv, VerifyChainOptions } from '../src/commands/env.js';
 import { EXIT_RUN_AGAIN } from '../src/commands/init.js';
 import type { SettleRequest } from '../src/commands/tab.js';
 import { cliConfig } from '../src/config.js';
+import { CliError } from '../src/errors.js';
 import type { IndexedBureauEvent } from '../src/indexer.js';
 import type { CliIo } from '../src/io.js';
 import { blockHash, makeWorld, OWNER } from './world.js';
@@ -55,13 +56,16 @@ interface EnvParts {
   onboardChain?: FakeChain;
   settled?: SettleRequest[];
   cardDir?: string;
+  /** Records the options each verifyChain() call got. */
+  chainOptions?: (VerifyChainOptions | undefined)[];
 }
 
 function envFactory(parts: EnvParts) {
   return (io: CliIo, config: ReturnType<typeof cliConfig>): CommandEnv => ({
     io,
     config: { ...config, anchorAccount: parts.world === undefined ? config.anchorAccount : parts.world.ctx.anchorAccount },
-    verifyChain: async () => {
+    verifyChain: async (opts?: VerifyChainOptions) => {
+      parts.chainOptions?.push(opts);
       if (parts.world === undefined) throw new Error('no chain');
       return parts.world.chain;
     },
@@ -201,6 +205,33 @@ describe('verify commands', () => {
     const big = captureIo({}, (async () => new Response('x', { headers: { 'content-length': String(64 * 1024 * 1024) } })) as typeof fetch);
     expect(await runCli(['verify', 'demo', '--bundle', 'https://opentab.example/b.json'], big.io, envFactory({ world: w }))).toBe(1);
     expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '0'], file.io, envFactory({ world: w }))).toBe(2);
+  });
+
+  it('verify demo gives the node reads one deadline: the command start plus --timeout', async () => {
+    const w = makeWorld();
+    const c = captureIo();
+    c.files.set('bundle.json', utf8(JSON.stringify(w.bundle())));
+    const chainOptions: (VerifyChainOptions | undefined)[] = [];
+    expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '45'], c.io, envFactory({ world: w, chainOptions }))).toBe(0);
+    expect(chainOptions).toEqual([{ deadlineAt: Date.parse('2026-11-19T12:00:00Z') + 45_000 }]);
+    // Other verify commands keep the per-read retry budget only.
+    const tx = captureIo();
+    const txOptions: (VerifyChainOptions | undefined)[] = [];
+    await runCli(['verify', 'tx', w.hashes.register], tx.io, envFactory({ world: w, chainOptions: txOptions }));
+    expect(txOptions).toEqual([{}]);
+  });
+
+  it('reports a node that stays unavailable as node_unavailable (exit 1)', async () => {
+    const c = captureIo();
+    const env = envFactory({});
+    const failing = (io: CliIo, config: ReturnType<typeof cliConfig>): CommandEnv => ({
+      ...env(io, config),
+      verifyChain: async () => {
+        throw new CliError('node_unavailable', 'getConsensusStatus: gave up after 12 attempts in 50.1 s; last error: Received HTTP status code 429 (UNAVAILABLE)');
+      },
+    });
+    expect(await runCli(['verify', 'tx', 'ab'.repeat(32)], c.io, failing)).toBe(1);
+    expect(c.err.join('')).toBe('opentab: node_unavailable: getConsensusStatus: gave up after 12 attempts in 50.1 s; last error: Received HTTP status code 429 (UNAVAILABLE)\n');
   });
 });
 

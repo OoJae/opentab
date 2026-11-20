@@ -2,7 +2,9 @@
  * Composition: given configuration, a SQL database and a gRPC client, resolves the start heights,
  * serves the API at once and runs the background jobs: the CIS-8004 bootstrap (its cut-over gates
  * the follower), the follower, the CIS-8 backfill, badge refresh, metrics scraping and the daily
- * standing anchor. `stop()` ends them all.
+ * standing anchor. `stop()` ends them all within a few seconds: one stop signal cancels the block
+ * streams and every chain wait or read in flight, the follower finishes the block it is writing,
+ * and whatever is still running after `stopWaitMs` is left behind (the process exits next).
  */
 import { serve } from '@hono/node-server';
 import type { ConcordiumGRPCClient } from '@concordium/web-sdk';
@@ -41,11 +43,23 @@ export interface StartOptions {
   readonly sql: Sql;
   readonly grpc: IndexerNodeClient;
   readonly log: Logger;
+  /** How long `stop()` waits for the jobs, after the stop signal, before it returns. Default 3 s. */
+  readonly stopWaitMs?: number;
 }
 
 export interface RunningIndexer {
-  /** Stops HTTP, the SSE hub and every background job. */
+  /** Stops HTTP, the SSE hub and every background job; returns within about `stopWaitMs`. */
   stop(): Promise<void>;
+}
+
+/** Waits for each task up to `ms`; returns the names of those still running. */
+async function settleWithin(tasks: Readonly<Record<string, Promise<unknown>>>, ms: number): Promise<string[]> {
+  const pending = new Set(Object.keys(tasks));
+  const all = Promise.allSettled(Object.entries(tasks).map(([name, p]) => p.finally(() => pending.delete(name))));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([all, new Promise<void>((r) => (timer = setTimeout(r, ms)))]);
+  clearTimeout(timer);
+  return [...pending];
 }
 
 /** Runs a one-off job until it succeeds, retrying failures after a pause. */
@@ -55,6 +69,7 @@ async function untilDone(name: string, job: () => Promise<void>, log: Logger, si
       await job();
       return;
     } catch (e) {
+      if (signal.aborted) return;
       log('warn', `${name} failed; retrying`, { error: messageOf(e) });
       await abortableSleep(60_000, signal);
     }
@@ -67,15 +82,18 @@ async function every(everyMs: number, step: () => Promise<void>, name: string, l
     try {
       await step();
     } catch (e) {
+      if (signal.aborted) return;
       log('warn', `${name} failed`, { error: messageOf(e) });
     }
     await abortableSleep(everyMs, signal);
   }
 }
 
-export async function startIndexer({ config: cfg, sql, grpc, log }: StartOptions): Promise<RunningIndexer> {
-  const backoff = new Backoff({ onRetry: (e, attempt, ms) => log('debug', 'chain read retry', { attempt, ms, error: messageOf(e) }) });
-  const chain = new RetryingChain(new GrpcChain(grpc), backoff);
+export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3_000 }: StartOptions): Promise<RunningIndexer> {
+  // One stop signal for everything: chain waits and reads, block streams, job loops.
+  const abort = new AbortController();
+  const backoff = new Backoff({ signal: abort.signal, onRetry: (e, attempt, ms) => log('debug', 'chain read retry', { attempt, ms, error: messageOf(e) }) });
+  const chain = new RetryingChain(new GrpcChain(grpc, { signal: abort.signal }), backoff);
 
   const watched: WatchedContracts = { bureau: cfg.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 };
   const heights = await resolveStartHeights(sql, chain, {
@@ -85,7 +103,6 @@ export async function startIndexer({ config: cfg, sql, grpc, log }: StartOptions
     cis8StartOverride: cfg.cis8StartHeight,
   });
 
-  const abort = new AbortController();
   const hub = new EventHub({
     maxClients: cfg.sse.maxClients,
     bufferSize: cfg.sse.buffer,
@@ -176,11 +193,15 @@ export async function startIndexer({ config: cfg, sql, grpc, log }: StartOptions
 
   return {
     async stop(): Promise<void> {
+      const started = Date.now();
       log('info', 'indexer stopping');
       abort.abort();
-      server.close();
       hub.close();
-      await Promise.allSettled([follower.stop(), badges.stop(), ...jobs]);
+      const http = new Promise<void>((resolve) => server.close(() => resolve()));
+      if ('closeIdleConnections' in server) server.closeIdleConnections();
+      const unfinished = await settleWithin({ follower: follower.stop(), badges: badges.stop(), jobs: Promise.allSettled(jobs), http }, stopWaitMs);
+      if ('closeAllConnections' in server) server.closeAllConnections();
+      log(unfinished.length === 0 ? 'info' : 'warn', 'indexer stopped', { ms: Date.now() - started, unfinished: unfinished.join(',') });
     },
   };
 }

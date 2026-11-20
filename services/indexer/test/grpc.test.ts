@@ -143,6 +143,33 @@ describe('GrpcChain', () => {
     expect(await chain.rates('cd'.repeat(32))).toEqual({ microCcdPerEuro: { numerator: 10n, denominator: 3n } });
   });
 
+  it('cancels the block stream when the stop signal fires', async () => {
+    const stop = new AbortController();
+    const seen: (AbortSignal | undefined)[] = [];
+    const chain = new GrpcChain(
+      fakeClient({
+        // Like the node's server stream: yields one item, then waits until the call is cancelled.
+        getBlockTransactionEvents: ((_hash: unknown, signal?: AbortSignal) => {
+          seen.push(signal);
+          return (async function* () {
+            yield summary({ transactionType: TransactionKindString.RegisterData, dataRegistered: { tag: TransactionEventTag.DataRegistered, data: '00' } });
+            await new Promise<void>((_resolve, reject) => {
+              if (signal === undefined) return;
+              signal.addEventListener('abort', () => reject(Object.assign(new Error('The operation was cancelled'), { code: 'CANCELLED' })), { once: true });
+            });
+          })();
+        }) as never,
+      }),
+      { signal: stop.signal },
+    );
+    const items = chain.blockItems('cd'.repeat(32)).catch((e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 10));
+    stop.abort();
+    const out = await Promise.race([items, new Promise((r) => setTimeout(() => r('still streaming'), 1_000))]);
+    expect(out).toMatchObject({ code: 'CANCELLED' });
+    expect(seen).toEqual([stop.signal]);
+  });
+
   it('rejects ambiguous heights, unfinalized blocks and failed views', async () => {
     const chain = new GrpcChain(
       fakeClient({

@@ -53,7 +53,39 @@ anchor account, an exact payment must be a CCD transfer.
 **receipts**: see the receipt log below.
 
 **demo**: everything in an evidence bundle, 8 checks at a time, within 60 seconds by default
-(`--timeout`); items not reached in time fail as "not checked".
+(`--timeout`, counted from the command's start); items not reached in time fail as "not checked".
+Node reads that hit a rate limit or a slow spell are retried within that time (below).
+
+## When the node is busy
+
+By default the kit reads the public testnet node, which rate-limits (HTTP 429, which gRPC reports as
+`UNAVAILABLE: Received HTTP status code 429`) and has slow spells (`DEADLINE_EXCEEDED`, often
+"Waiting for LB pick"). Every chain read the kit makes retries those errors, and only those:
+
+- **Retried**: `UNAVAILABLE` (HTTP 429, 502, 503, 504 included), `DEADLINE_EXCEEDED`,
+  `RESOURCE_EXHAUSTED`, a reset, refused or dropped connection.
+- **Never retried**: an answer. A transaction the node does not know (`NOT_FOUND`) is reported as
+  absent; a failed view, a failed check and every other error fail at once.
+- **Waits**: 0.25–0.5 s before the second attempt, doubling up to 4–8 s (random within each range,
+  so the 8 checks of `verify demo` do not retry in step); at most 12 attempts and 60 s per read. Each
+  attempt also has the client's 30 s gRPC deadline.
+- **`verify demo`**: one deadline for the whole command, `--timeout` seconds (default 60) from its
+  start, the bundle download and the genesis check included. No retry waits past it, a read still
+  waiting at the deadline is abandoned (its item fails), and items not started are reported "not
+  checked". So the command ends at the deadline at the latest. When reads were retried, the report
+  says how many (`node reads retried: N`).
+- **Final error**: when the retries run out, the read fails with `node_unavailable`, naming the read,
+  the attempts, the time and the last error, for example
+  `opentab: node_unavailable: getConsensusStatus: gave up after 12 attempts in 50.1 s; last error: Received HTTP status code 429 (UNAVAILABLE)`
+  (exit code 1). Inside `verify demo` the item that needed the read fails with that text. The kit
+  only reads, so running it again later is safe.
+
+How long it takes (LOCAL, 20 Nov 2026: a laptop, the public testnet node, read-only): eight
+consecutive runs of `opentab verify demo --bundle e2e/runs/<id>.json`, cycling through the four
+recorded bundles (23–26 items each), all passed, in 3.8–26.6 s as the report measures it (starting
+the process adds a few seconds). Three of them retried 36–68 reads. With at most 6 attempts per read,
+3 of 8 consecutive runs had still failed with `node_unavailable` after about 15 s of HTTP 429s, so
+the limit is 12 attempts within the 60 s budget.
 
 ## Evidence bundle (`opentab-evidence/v1`)
 
@@ -152,6 +184,82 @@ cargo concordium verify-build --module tab_bureau.wasm.v1 --source tab_bureau.wa
 The module embeds no source link, and the archive is not published yet. Until it is, only a holder of
 the archive can run this check. The verify kit does not run it. It checks transactions and views
 against whichever module the instance runs.
+
+## Rejection dry-runs
+
+`e2e/testnet/test/rejections.live.test.ts` checks that `<13064,0>` refuses what it must, with the
+exact reject codes of `contracts/tab_bureau/src/errors.rs` (the test reads them from that file). Each
+check is a gRPC `invokeContract` (InvokeInstance): the node runs the call against the state of one
+block and keeps nothing. No account key signs and nothing is sent. The parameters are built with
+`@opentab/codec` from public data: line 0, sellers 1311 and 1312 and agent 1307
+([`testnet-ci.json`](deployments/testnet-ci.json)), and the public transactions of the CI run
+[`2026-11-20-golden-path-003024Z`](../e2e/runs/2026-11-20-golden-path-003024Z.json). Where a
+signature is needed, the test uses a throwaway key that is on no allow-list, an all-zero signature,
+or a signature already public on chain. It is skipped unless `LIVE=1`:
+
+```sh
+pnpm --dir e2e/testnet test:live
+```
+
+Every tab is Closed now and no standing key is flagged. So the checks that need an Active tab or a
+flagged owner run at blocks of that run. All of them come after the upgrade to the verifiable build
+(height 51037877), so they run the current module.
+
+Results (LOCAL, 20 Nov 2026: a developer machine, the public testnet node, read-only): 33 dry-runs,
+all answered as expected.
+
+| Answer | Dry-run | Block |
+|---|---|---|
+| -7300 ParseParams | `closeTab` parameter with a trailing byte | L |
+| -7301 Unauthorized | `clearFlag` by an account that is not the admin; `reportDefault` by a non-seller without a `ReportV1` signature | L; R |
+| -7302 WrongDomain | `openLine` terms for `<13064,1>`; a voucher of another tab in `reportDefault` | L; R |
+| -7303 Expired | fresh `openLine` terms past their expiry; line 0's own `openLine` parameter sent again | L |
+| -7304 Replay | tab 10's signed `TabAgreementV1` sent again before its expiry | A |
+| -7307 AgentNotActive | `openLine` for an agent token that does not exist | L |
+| -7308 NotAgentOwner | `openLine` for agent 1307 sent by its wallet, not its owner; `registerSeller` of 1311 sent by an account that does not own it | L |
+| -7310 KeyNotBound | `openLine` whose `session_key_hash` is not the hash of the pinned key | L |
+| -7311 BadSignature | `openTab` on line 0 with signatures that do not verify; a voucher whose signature does not verify | L; R |
+| -7312 UnknownAttestor | `openLine` by the owner, attestation signed by a throwaway key | L |
+| -7316 Flagged | `openTab` on line 0 while its owner was flagged | R |
+| -7318 SellerPolicy | `registerSeller` of 1311 by its owner with `min_cycle_ms = 0` | L |
+| -7321 CycleOutOfRange | a voucher issued after the reported cycle | R |
+| -7322 LaneOutOfRange | a voucher on a lane the tab does not have | R |
+| -7325 AmountMismatch | tab 10's real signed close with the amount due ± 1 µCCD (the same close with exactly the amount due succeeds); the same close again after it settled | S−1; S |
+| -7326 TooEarly | `reportDefault` of tab 10, cycle 0, right after it opened | A |
+| -7327 NoDebt | `reportDefault` of tab 11 with no vouchers | R |
+| -7328 TabNotActive | `closeTab` of Closed tab 10 by its seller wallet | L |
+| -7330 NonZeroAmount | `closeTab` with 1 µCCD attached | L |
+| -7333 NotFound | `openTab` on a line, and `closeTab` of a tab, that do not exist | L |
+| check_spend NoGo(9) OverLimit | tab 10 at `settled_total + limit + 1` (Go at `settled_total + limit`) | A |
+| check_spend NoGo(4) OwnerDefaulted | tab 10 while its owner was flagged | R |
+| check_spend NoGo(1) TabNotActive | Defaulted tab 11 | R |
+
+Blocks: **L** the last finalized block when the test started (height 51041604, `a2df8a95…e2a8`);
+**A** the end of the block of `openTab` 10
+([`6730e815…ad06`](https://ccdexplorer.io/testnet/transaction/6730e815aa2517c53e4004d76bedb866af3f1f9317f630fb957e95c7a5a3ad06),
+height 51038040); **S−1** and **S** the blocks before and of `settleTab` 10
+([`346aba03…a286`](https://ccdexplorer.io/testnet/transaction/346aba03b76d859c60379e2e6bc055b47cd8c64861031a50949519b53d67a286),
+heights 51038047 and 51038048); **R** the end of the block of `reportDefault` 11
+([`b686a1bb…5d91`](https://ccdexplorer.io/testnet/transaction/b686a1bb0bfab6725f5dba989c0e49d3fa92ca685d5cf970d74d489158465d91),
+height 51038394), when the owner `CI_OWNER` was flagged.
+
+Not covered by a dry-run without keys:
+
+- **-7320 OverLimit.** Every path to it comes after a signature check: by an allow-listed attestor
+  (`openLine`), by the line's buyer key and the seller key (`openTab`), or by the seller key
+  (`raiseLimit`). The read-only side of the limit is the check_spend NoGo(9) above.
+- **-7304 Replay of line terms.** Line 0's terms expired 15 minutes after the setup made them, and
+  `openLine` checks expiry before replay, so the replayed terms answer Expired. Line 0 was opened
+  on the previous module, so its own block is not used. Replay itself is shown with an agreement,
+  at the block where it was used.
+- **Checks that come after a signature by a key we do not hold:** -7317 UnknownSeller, -7319
+  DailyBudget, -7332 SameOwner and -7335 WalletChanged (`openTab`), and -7323 LaneRegressed and
+  -7324 TotalMismatch (`settleTab`).
+- **States that do not exist on chain:** -7329 LineNotActive (no line is Closed), -7309
+  NoAgentWallet, and -7313 to -7315 (no available account fails the identity policy).
+- **Outcomes that cannot occur on chain:** -7305 RegistryChanged and -7306 RegistryParse (the pinned
+  registries have not changed), -7331 TransferFailed and -7334 Overflow. The CI tests in
+  `contracts/tab_bureau` and `contracts/tab_bureau_props` cover them.
 
 ## Trust
 

@@ -8,7 +8,7 @@
 import { agentCards, createClaude, createLogger, startServer } from '@opentab/agent-kit';
 import { GrpcDrpChain } from '@opentab/drp';
 import { IndexerClient } from '@opentab/indexer-client';
-import { createTestnetGrpcClient, RegistryReader, WrongNetworkError } from '@opentab/registry';
+import { createTestnetGrpcClient, RegistryReader, retryLogFields, startupRead, WrongNetworkError } from '@opentab/registry';
 import { createBureauApp } from './app.js';
 import { bureauCard } from './card.js';
 import { loadBureauConfig } from './config.js';
@@ -19,7 +19,9 @@ const config = loadBureauConfig();
 const log = createLogger({ name: 'bureau', level: config.logLevel });
 const grpc = createTestnetGrpcClient({ host: config.grpc.host, port: config.grpc.port });
 try {
-  await new RegistryReader(grpc).assertTestnet();
+  // The public node answers bursts with HTTP 429: ask again for up to 30 s, then start without it.
+  const reader = new RegistryReader(grpc);
+  await startupRead('testnet genesis check', () => reader.assertTestnet(), (r) => log('warn', 'node read retry', retryLogFields(r)), { budgetMs: 30_000 });
 } catch (e) {
   if (e instanceof WrongNetworkError) throw e;
   log('warn', 'testnet node unreachable at start; DRP-1 answers 503 until it is', { error: e instanceof Error ? e.name : 'error' });

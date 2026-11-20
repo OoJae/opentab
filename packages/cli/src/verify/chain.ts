@@ -61,4 +61,6 @@ export interface VerifyChain {
   instanceBalance(contract: ContractAddress, blockHash: string): Promise<bigint>;
   /** Raw return value of a tab_bureau view, at `blockHash` (default: last finalized). */
   bureauView(entrypoint: string, parameter: Uint8Array, blockHash?: string): Promise<Uint8Array>;
+  /** Reads asked again after a transient node error so far (a live node only). */
+  retries?(): number;
 }

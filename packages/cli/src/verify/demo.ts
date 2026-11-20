@@ -1,7 +1,8 @@
 /**
  * `opentab verify demo`: re-checks a whole evidence bundle from public chain data (every
  * transaction, line, tab, settlement and receipt log) with bounded concurrency and a time limit
- * (60 s by default), and reports how long it took.
+ * (60 s by default, counted from the command's start), and reports how long it took and how many
+ * node reads were retried after a transient error.
  */
 import { contractAddressEqual, parseContractAddress } from '@opentab/codec';
 import type { EvidenceBundle } from '../bundle.js';
@@ -17,6 +18,8 @@ export interface DemoOptions {
   readonly concurrency?: number;
   /** Whole-bundle budget, ms. Default 60 000. */
   readonly deadlineMs?: number;
+  /** When the budget started (the command's start). Default: now. */
+  readonly startedAt?: number;
   readonly now?: () => number;
 }
 
@@ -28,7 +31,7 @@ interface Task {
 export async function verifyDemo(ctx: VerifyContext, bundle: EvidenceBundle, opts: DemoOptions = {}): Promise<Report> {
   const now = opts.now ?? Date.now;
   const deadlineMs = opts.deadlineMs ?? 60_000;
-  const started = now();
+  const started = opts.startedAt ?? now();
   const rb = new ReportBuilder(`evidence bundle ${bundle.run.id}${bundle.run.label === undefined ? '' : ` (${bundle.run.label})`}`);
   rb.check('bundle names this bureau', contractAddressEqual(parseContractAddress(bundle.bureau), ctx.bureau), bundle.bureau);
   rb.fact('generated', bundle.generatedAt);
@@ -66,5 +69,7 @@ export async function verifyDemo(ctx: VerifyContext, bundle: EvidenceBundle, opt
   rb.check('bundle has something to check', tasks.length > 0, `${tasks.length} items`);
   rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed <= deadlineMs, `${(elapsed / 1000).toFixed(1)} s`);
   rb.fact('passed', `${results.filter((r) => r.ok).length} of ${results.length}`);
+  const retries = ctx.chain.retries?.() ?? 0;
+  if (retries > 0) rb.fact('node reads retried', retries);
   return rb.build();
 }

@@ -4,10 +4,11 @@
  * signature and nonce checks), deterministic TEST-ONLY accounts and seeds, and `startLoop`.
  */
 export { BureauReject, type BureauState, type CallContext, type CallEffects, FakeBureau, type FakeBureauConfig } from './fakeBureau.js';
-export { FakeNode, NODE_RATES, type SentTransaction } from './fakeNode.js';
+export { FakeNode, NODE_RATES, type PendingTransaction, type SentTransaction } from './fakeNode.js';
 export {
   BUREAU,
   CCD,
+  type FacilitatorRecord,
   FakeClock,
   GENESIS,
   type Handler,
@@ -18,7 +19,9 @@ export {
   PRICE,
   SETTLE_WINDOW_MS,
   startLoop,
+  type SwitchableServer,
   T0,
+  type Upstream,
   type WireRecord,
 } from './loop.js';
 export { accountInfo, testAccount, type TestAccount, testSeed } from './world.js';

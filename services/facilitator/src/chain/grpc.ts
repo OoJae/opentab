@@ -17,6 +17,7 @@ import {
   TransactionEventTag,
   TransactionHash,
   TransactionKindString,
+  TransactionStatusEnum,
   TransactionSummaryType,
   type AccountInfo,
   type BlockItemSummary,
@@ -42,6 +43,7 @@ import type {
   DryRunRequest,
   DryRunResult,
   TokenState,
+  TxNodeStatus,
   TxOutcome,
 } from './port.js';
 import { arrayBuffer } from '../tx/wire.js';
@@ -52,6 +54,7 @@ export type GrpcClient = Pick<
   | 'sendTransaction'
   | 'invokeContract'
   | 'waitForTransactionFinalization'
+  | 'getBlockItemStatus'
   | 'getAccountInfo'
   | 'getNextAccountNonce'
   | 'getBlockChainParameters'
@@ -64,6 +67,12 @@ export interface GrpcChainOptions {
   readonly registry: Pick<RegistryReader, 'getAgentWallet'>;
   /** Energy ceiling for bureau view calls. Default 100 000 NRG. */
   readonly viewEnergy?: bigint;
+}
+
+/** A gRPC NOT_FOUND (the node does not know the hash). */
+function isNotFound(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === 'NOT_FOUND' || code === 5;
 }
 
 /** web-sdk 12 adapter for {@link ChainPort}. */
@@ -105,6 +114,18 @@ export class GrpcChain implements ChainPort {
     const item = await this.#client.waitForTransactionFinalization(hash, timeoutMs);
     if (!isKnown(item.summary)) throw new Error(`transaction ${txHash}: unknown summary type`);
     return summarize(txHash, BlockHash.toHexString(item.blockHash), item.summary);
+  }
+
+  async transactionStatus(txHash: string): Promise<TxNodeStatus> {
+    let status: Awaited<ReturnType<GrpcClient['getBlockItemStatus']>> | undefined;
+    try {
+      status = await this.#client.getBlockItemStatus(TransactionHash.fromHexString(txHash));
+    } catch (e) {
+      if (isNotFound(e)) return 'unknown';
+      throw e;
+    }
+    if (status === undefined) return 'unknown';
+    return status.status === TransactionStatusEnum.Finalized ? 'finalized' : 'pending';
   }
 
   getAccountInfo(address: string): Promise<AccountInfo> {

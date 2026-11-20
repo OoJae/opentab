@@ -22,6 +22,7 @@ import {
 } from '@opentab/codec';
 import { z } from 'zod';
 import type { VoucherPolicy } from '../signer.js';
+import type { DrpRequestV1 } from '../drpRequest.js';
 import type { TabStatusRequestV1 } from '../statusRequest.js';
 
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
@@ -52,9 +53,10 @@ const laneStateWire = z.strictObject({
   lastReceiptHash: bytesWire(32),
 });
 
-type FieldKind = 'bytes32' | 'u64' | 'u8' | 'u16' | 'u32' | 'contract' | 'lanes';
+type FieldKind = 'bytes16' | 'bytes32' | 'u64' | 'u8' | 'u16' | 'u32' | 'contract' | 'lanes';
 
 const FIELD_SCHEMAS: Record<FieldKind, z.ZodType> = {
+  bytes16: bytesWire(16),
   bytes32: bytesWire(32),
   u64: u64Wire,
   u8: uint(0xff),
@@ -66,6 +68,7 @@ const FIELD_SCHEMAS: Record<FieldKind, z.ZodType> = {
 
 function fieldToWire(kind: FieldKind, value: unknown): JsonValue {
   switch (kind) {
+    case 'bytes16':
     case 'bytes32':
       return toHex(value as Uint8Array);
     case 'u64':
@@ -207,5 +210,14 @@ export const statusRequestWire = wireCodec<TabStatusRequestV1>({
   genesis: 'bytes32',
   bureau: 'contract',
   tabId: 'u64',
+  issuedAt: 'u64',
+});
+
+export const drpRequestWire = wireCodec<DrpRequestV1>({
+  genesis: 'bytes32',
+  bureau: 'contract',
+  sellerToken: 'u64',
+  bodyHash: 'bytes32',
+  nonce: 'bytes16',
   issuedAt: 'u64',
 });

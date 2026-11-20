@@ -151,6 +151,7 @@ describe('role checks', () => {
     signReport: ['seller'],
     signAttestation: ['attestor', 'ci-attestor'],
     signStatusRequest: ['buyer'],
+    signDrpRequest: ['seller'],
     resyncLane: ['buyer'],
   };
 
@@ -182,6 +183,15 @@ describe('role checks', () => {
         return core.resyncLane(key, r, sellerSign(r));
       case 'signStatusRequest':
         return core.signStatusRequest(key, { genesis: GENESIS, bureau: BUREAU, tabId: 7n, issuedAt: NOW });
+      case 'signDrpRequest':
+        return core.signDrpRequest(key, {
+          genesis: GENESIS,
+          bureau: BUREAU,
+          sellerToken: 55n,
+          bodyHash: testBytes32('drp body'),
+          nonce: testBytes32('drp nonce').subarray(0, 16),
+          issuedAt: NOW,
+        });
       default:
         throw new Error(method);
     }

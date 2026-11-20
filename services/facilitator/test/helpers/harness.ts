@@ -139,29 +139,36 @@ export interface HarnessOptions {
   readonly policy?: Partial<Policy>;
   readonly now?: () => number;
   readonly corsOrigins?: readonly string[];
+  /**
+   * A restart: a new facilitator over this chain and the ledger as the previous one left it (the
+   * ledger is not emptied and the chain is not set up again).
+   */
+  readonly restartOn?: FakeChain;
 }
 
-/** A fresh facilitator, fake chain and an emptied ledger. */
+/** A fresh facilitator, fake chain and an emptied ledger (or, with `restartOn`, a restarted facilitator). */
 export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const sql = await database();
-  await sql.exec('TRUNCATE sponsored_tx');
-  const chain = new FakeChain();
-  for (const account of Object.values(accounts)) chain.addAccount(account);
-  chain.lines.set(LINE_ID, lineFixture());
-  chain.tabs.set(TAB_ID, tabFixture());
-  chain.agentWallets.set(SELLER_TOKEN, accounts.seller.address);
-  // settleTab applies the close to the tab, like the contract.
-  chain.onUpdate = (receiveName, _sender, _amount, parameter) => {
-    if (receiveName !== 'tab_bureau.settleTab') return;
-    const { close } = decodeSettleTabParams(parameter);
-    const tab = chain.tabs.get(close.tabId);
-    if (tab === undefined) return;
-    const lanes = tab.lanes.map((l, i) => {
-      const s = close.lanes.find((x) => x.lane === i);
-      return s === undefined ? l : { seq: s.seq, chargedCumulative: s.chargedCumulative };
-    });
-    chain.tabs.set(close.tabId, { ...tab, lanes, settledTotal: close.total, lastSettledCycle: close.cycle });
-  };
+  const chain = opts.restartOn ?? new FakeChain();
+  if (opts.restartOn === undefined) {
+    await sql.exec('TRUNCATE sponsored_tx');
+    for (const account of Object.values(accounts)) chain.addAccount(account);
+    chain.lines.set(LINE_ID, lineFixture());
+    chain.tabs.set(TAB_ID, tabFixture());
+    chain.agentWallets.set(SELLER_TOKEN, accounts.seller.address);
+    // settleTab applies the close to the tab, like the contract.
+    chain.onUpdate = (receiveName, _sender, _amount, parameter) => {
+      if (receiveName !== 'tab_bureau.settleTab') return;
+      const { close } = decodeSettleTabParams(parameter);
+      const tab = chain.tabs.get(close.tabId);
+      if (tab === undefined) return;
+      const lanes = tab.lanes.map((l, i) => {
+        const s = close.lanes.find((x) => x.lane === i);
+        return s === undefined ? l : { seq: s.seq, chargedCumulative: s.chargedCumulative };
+      });
+      chain.tabs.set(close.tabId, { ...tab, lanes, settledTotal: close.total, lastSettledCycle: close.cycle });
+    };
+  }
   const now = opts.now ?? Date.now;
   const ledger = new Ledger(sql, () => new Date(now()));
   const policy: Policy = { ...defaultPolicy(BUREAU), finalizationTimeoutMs: 5_000, ...opts.policy };

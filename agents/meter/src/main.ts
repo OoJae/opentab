@@ -5,7 +5,7 @@
  */
 import { agentCards, createClaude, createLogger, startServer } from '@opentab/agent-kit';
 import { IndexerClient } from '@opentab/indexer-client';
-import { createTestnetGrpcClient, HostedRegistry, RegistryReader } from '@opentab/registry';
+import { createTestnetGrpcClient, HostedRegistry, RegistryReader, retryLogFields, startupRead } from '@opentab/registry';
 import { createMeterApi } from './api.js';
 import { AskService } from './ask/ask.js';
 import { BadgeCache } from './badges.js';
@@ -23,7 +23,8 @@ async function main(): Promise<void> {
   const log = createLogger({ name: 'meter', level: env.LOG_LEVEL });
   const indexer = new IndexerData(new IndexerClient({ baseUrl: env.INDEXER_URL }));
   const reader = env.REGISTRY_READS ? new RegistryReader(createTestnetGrpcClient({ host: env.GRPC_HOST, port: env.GRPC_PORT })) : null;
-  if (reader !== null) await reader.assertTestnet();
+  // The public node answers bursts with HTTP 429; the genesis check waits that out (STARTUP_READ_RETRY).
+  if (reader !== null) await startupRead('testnet genesis check', () => reader.assertTestnet(), (r) => log('warn', 'node read retry', retryLogFields(r)));
   const data = withFallback(indexer, reader === null ? null : new RegistryData(reader));
   const hosted = env.HOSTED_BADGE_REFRESH ? new HostedRegistry() : null;
   const badges = new BadgeCache({

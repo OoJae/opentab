@@ -85,6 +85,18 @@ describe('BadgeWorker', () => {
     await w.stop();
     expect(checked).toEqual(['local:1', 'local:2']);
   });
+
+  it('stops without waiting for a check that never answers, and records nothing for it', async () => {
+    const hung: BadgePort = { check: () => new Promise<BadgeResult>(() => undefined) };
+    const logged: string[] = [];
+    const w = new BadgeWorker({ sql, port: hung, log: (_l, msg) => void logged.push(msg), now: () => now }, opts);
+    w.start();
+    await new Promise((r) => setTimeout(r, 50));
+    const outcome = await Promise.race([w.stop().then(() => 'stopped'), new Promise((r) => setTimeout(() => r('still waiting'), 1_000))]);
+    expect(outcome).toBe('stopped');
+    expect(await sql.query('SELECT 1 FROM badges')).toEqual([]);
+    expect(logged).toEqual([]);
+  });
 });
 
 describe('registryBadgePort', () => {

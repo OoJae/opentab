@@ -18,7 +18,8 @@ import {
 import type { KeydStatus } from './core.js';
 import type { KeyInfo } from './keys/key.js';
 import type { LaneSyncResult } from './policy/engine.js';
-import type { AttestorSigner, BuyerSigner, SellerSigner, StatusRequestSigner, VoucherPolicy } from './signer.js';
+import type { DrpRequestV1 } from './drpRequest.js';
+import type { AttestorSigner, BuyerSigner, DrpRequestSigner, SellerSigner, StatusRequestSigner, VoucherPolicy } from './signer.js';
 import type { TabStatusRequestV1 } from './statusRequest.js';
 
 /** keyd's typed API addressed by key name. */
@@ -35,6 +36,7 @@ export interface KeydBackend {
   signReport(name: string, report: ReportV1): Promise<Uint8Array>;
   signAttestation(name: string, attestation: ConsentAttestationV1): Promise<Uint8Array>;
   signStatusRequest(name: string, request: TabStatusRequestV1): Promise<Uint8Array>;
+  signDrpRequest(name: string, request: DrpRequestV1): Promise<Uint8Array>;
   resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
 }
 
@@ -48,6 +50,9 @@ export interface LaneResyncer {
 
 /** A buyer signer that can also resync lanes and prove the line key to a seller's status route. */
 export type KeydBuyerSigner = BuyerSigner & LaneResyncer & StatusRequestSigner;
+
+/** A seller signer that can also sign the seller's DRP-1 claimant requests. */
+export type KeydSellerSigner = SellerSigner & DrpRequestSigner;
 
 export function keyIdFromInfo(info: KeyInfo): ExternalKeyId {
   return { namespace: info.keyId.namespace, keyType: info.keyId.keyType, publicKey: fromHex(info.keyId.publicKey, 32) };
@@ -80,7 +85,7 @@ export function bindBuyer(backend: KeydBackend, name: string): KeydBuyerSigner {
   };
 }
 
-export function bindSeller(backend: KeydBackend, name: string): SellerSigner {
+export function bindSeller(backend: KeydBackend, name: string): KeydSellerSigner {
   return {
     ...identityOf(backend, name),
     signAccept: (accept) => backend.signAccept(name, accept),
@@ -88,6 +93,7 @@ export function bindSeller(backend: KeydBackend, name: string): SellerSigner {
     signReceipt: (receipt) => backend.signReceipt(name, receipt),
     signCloseAck: (ack) => backend.signCloseAck(name, ack),
     signReport: (report) => backend.signReport(name, report),
+    signDrpRequest: (request) => backend.signDrpRequest(name, request),
   };
 }
 

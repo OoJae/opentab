@@ -8,6 +8,7 @@
  * - hosted.ts      the hosted MCP and REST check-badge (CI and async cross-checks only)
  * - badge.ts       local badge recomputation over an SSRF-safe card fetch
  * - safeFetch.ts   the SSRF-safe fetch itself
+ * - retry.ts       backoff and retry for node reads that fail in transit (429, deadlines)
  */
 export * from './constants.js';
 export * from './errors.js';
@@ -22,6 +23,7 @@ export * from './accountEvidence.js';
 export * from './chain.js';
 export * from './lru.js';
 export * from './retryAfter.js';
+export * from './retry.js';
 export * from './hosted.js';
 export * from './ip.js';
 export * from './safeFetch.js';

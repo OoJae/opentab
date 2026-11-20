@@ -1,6 +1,7 @@
 # Every push and pull request: install from the lockfile, typecheck, the generated deployment files,
-# every test suite, the web build, the CCDExplorer links of committed runs, the contract tests, and
-# a secret scan. Nothing here touches a chain or the Claude API.
+# every test suite (e2e/local's load and chaos suites included, LOCAL SIMULATION), the web build, the
+# CCDExplorer links of committed runs, the contract tests, and a secret scan. Nothing here touches a
+# chain or the Claude API.
 name: ci
 
 on:
@@ -35,7 +36,17 @@ jobs:
       - name: Deployment files match the topology
         run: pnpm --dir infra check
       - name: Tests
+        env:
+          # e2e/local's load test (2,000 calls, LOCAL SIMULATION) writes its calls/s and memory here.
+          LOAD_REPORT: ${{ runner.temp }}/e2e-local-load.json
         run: pnpm -r --if-present test
+      - name: Keep the e2e/local load measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-local-load
+          path: ${{ runner.temp }}/e2e-local-load.json
+          if-no-files-found: ignore
       - name: Web build
         run: pnpm --dir apps/web build
       - name: CCDExplorer links in e2e/runs
@@ -51,8 +62,17 @@ jobs:
           toolchain: 1.96.0
           targets: wasm32v1-none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # contracts/tab_bureau_props is a workspace of its own (see its README).
+          workspaces: |
+            . -> target
+            contracts/tab_bureau_props -> target
       - name: cargo test -p tab_bureau
         run: cargo test -p tab_bureau
+      # Seeded random call sequences against a build with overflow-checks on, and TransferFailed.
+      - name: cargo test (contracts/tab_bureau_props)
+        working-directory: contracts/tab_bureau_props
+        run: cargo test --locked
 
   secrets:
     runs-on: ubuntu-24.04

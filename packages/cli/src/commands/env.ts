@@ -10,10 +10,18 @@ import type { CliIo } from '../io.js';
 import type { VerifyChain } from '../verify/chain.js';
 import type { TabSettler } from './tab.js';
 
+export interface VerifyChainOptions {
+  /**
+   * When every node read must have finished (`io.now()` clock): retries stop there and a read still
+   * waiting is abandoned. Unset, each read has its own retry budget.
+   */
+  readonly deadlineAt?: number;
+}
+
 export interface CommandEnv {
   readonly io: CliIo;
   readonly config: CliConfig;
-  verifyChain(): Promise<VerifyChain>;
+  verifyChain(opts?: VerifyChainOptions): Promise<VerifyChain>;
   /** null when INDEXER_URL is not set. */
   indexer(): IndexerPort | null;
   onboardChain(): Promise<OnboardChain>;

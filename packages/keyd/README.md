@@ -18,13 +18,15 @@ import {
   createLocalSigners, LocalKeyring,          // in-process signers (tests, CI)
   KeydClient, KeydServer, startDaemon,       // the daemon and its client
   KeyFileAccountSigner, CcdSignerAccountSigner, agentWalletProof,
+  newDrpRequest, encodeDrpRequestV1, encodeDrpAuthHeader,   // DRP-1 claimant requests
+  BureauTabDirectory, ReadRetry,              // tab terms from the chain, with retries
   type BuyerSigner, type SellerSigner, type AttestorSigner, type AccountTxSigner, type VoucherPolicy,
 } from '@opentab/keyd';
 ```
 
 - **`src/signer.ts`** holds the interfaces shared by every package: `KeyIdentity`, `VoucherPolicy`, `BuyerSigner`, `SellerSigner`, `AttestorSigner`, and `AccountTxSigner`. `AccountTxSigner` signs web-sdk 12 `Transaction.Signable` objects and returns `AccountTransactionSignature`. Each signature is detached and is attached with `Transaction.addSignature` or `addSponsorSignature`.
 - **`createLocalSigners({ bureau, now?, stateDir?, ciOwners?, ... })`** returns `{ buyer, seller, attestor, ciAttestor, tabs, keyring }` with the full keyd core in-process. Register each tab before signing vouchers on it: `tabs.set({ tabId, maxLanes, openedAt, cycleMs, sellerKeys })`. `buyer.resyncLane(receipt, sig)` resyncs a lane from a corrective 402.
-- **`new KeydClient({ socketPath, maxInflight?, timeoutMs?, recycleAfterMs? })`** gives `.buyer(name)`, `.seller(name)` and `.attestor(name)` signers over the socket, plus `.status()`. The client checks every returned signature against the key's public key and fails closed if it does not verify. It keeps at most `maxInflight` (default 8, the daemon's per-connection limit) requests on its connection and queues the rest, so 16 lanes signing at once never trip `too_many_requests`. A request that times out client-side (`timeoutMs`, default 10 s) keeps its slot until the daemon answers it, because the daemon still counts it; if every slot stays held that way for `recycleAfterMs` (default 4 × `timeoutMs`), the client gives the connection up and opens a new one.
+- **`new KeydClient({ socketPath, maxInflight?, timeoutMs?, recycleAfterMs? })`** gives `.buyer(name)`, `.seller(name)` (with `signDrpRequest`) and `.attestor(name)` signers over the socket, plus `.status()`. The client checks every returned signature against the key's public key and fails closed if it does not verify. It keeps at most `maxInflight` (default 8, the daemon's per-connection limit) requests on its connection and queues the rest, so 16 lanes signing at once never trip `too_many_requests`. A request that times out client-side (`timeoutMs`, default 10 s) keeps its slot until the daemon answers it, because the daemon still counts it; if every slot stays held that way for `recycleAfterMs` (default 4 × `timeoutMs`), the client gives the connection up and opens a new one. The daemon goes on with a request the client gave up on, so a voucher may still be signed after a client timeout: the first voucher on a tab keyd has not read waits for the tab's terms (below), so a buyer's client should allow more than a lookup can take on a slow node (the testnet runner gives it 90 s).
 - **`KeyFileAccountSigner.fromFile(path)`** loads an exported Browser Wallet key file (owner-only; the path is given at runtime and must be outside the repo). It signs as sender, or as sponsor for a Protocol 10 sponsored `AccountTransactionV1`.
 - **`new CcdSignerAccountSigner({ address })`** runs `ccd-signer-mcp` as a long-lived stdio child process and calls its `sign_transaction` tool with `role: sender | sponsor`.
 - **`agentWalletProof(wallet, { tokenId, owner, walletSetNonce, deadline })`** makes the offline raw ed25519 proof over the 162-byte CIS-8004 `setAgentWallet` message. It also returns the full parameter.
@@ -62,7 +64,18 @@ Every lane whose last receipt of the named cycle differs from what the last clos
 
 The tab's `max_lanes`, `opened_at`, `cycle_ms`, seller keys and on-chain bound come from a `TabDirectory`. In production that is `BureauTabDirectory`, which reads tab_bureau `tabOf`/`sellerOf` over gRPC.
 
+**Reading tab terms on a slow node.** The first voucher on a tab makes keyd read its terms: `tabOf`, then `sellerOf`, and once per process a genesis check, which runs beside the first `tabOf` (each call has the gRPC client's 15 s deadline). `BureauTabDirectory`:
+
+- keeps one read per tab in flight: lookups of a tab while it runs (16 lanes opening the tab at once) share it, and a failed read fails all of them;
+- retries each call on transient errors only (`ReadRetry`, `src/chain/retry.ts`): gRPC `UNAVAILABLE`, `DEADLINE_EXCEEDED` and `RESOURCE_EXHAUSTED`, and HTTP 429 (which grpc-js reports as `UNAVAILABLE` "Received HTTP status code 429"). At most 4 attempts per call, waits of 250 ms doubling to at most 4 s, each drawn between half and all of its step (jitter), and no wait that would end more than 30 s after the lookup began. After a 429 or `RESOURCE_EXHAUSTED`, every read of that directory waits out the same pause. A rejected view, malformed bytes, a wrong network or any other status is never retried;
+- stays fail closed: a read that still fails is refused with `unavailable` (nothing signed), a missing tab with `tab_unknown`; nothing of a failed read is cached, and terms are returned only once the genesis check passed;
+- answers a `fresh` lookup (a receipt that failed against cached seller keys, a refusal over a cached bound) only with a read started fresh, never with one that began before it; a read that began earlier never replaces the cached terms of a later one.
+
+A lookup on a node that never answers can take about 45 s (the 30 s retry budget plus a last 15 s call) before keyd refuses.
+
 **Status requests.** `signStatusRequest` (buyer keys) signs a `TabStatusRequestV1` (`"CCD-TAB/v1/status" ‖ genesis ‖ bureau ‖ tab_id ‖ issued_at`, 81 bytes, `src/statusRequest.ts`), after checking the network, the bureau and that `issued_at` is within the clock skew. It is the buyer's proof of the line key for a seller's `GET /tab/:id` (`CCD-TAB-AUTH` header); it carries no policy state. It is an addition to spec §2 (see tab-gate's README).
+
+**DRP-1 requests.** `signDrpRequest` (seller keys only) signs a `DrpRequestV1` (`"CCD-TAB/v1/drp" ‖ genesis ‖ bureau ‖ seller_token ‖ body_hash ‖ nonce ‖ issued_at`, 126 bytes, `src/drpRequest.ts`), the claimant seller's request for a DRP-1 pack at the Bureau's `POST /v1/drp/packs` (`CCD-TAB-DRP` header, `services/drp`). services/drp defines the message; keyd's encoder is tested byte for byte against it, and its signatures against services/drp's `authorizeDrpRequest`. keyd checks the network and the bureau, that `issued_at` is within 60 s of its clock (the route's window; `KEYD_MAX_SKEW_MS` applies instead only when it is smaller), and that the nonce and `body_hash` are not zero; field sizes are the encoder's. keyd never sees the body: `newDrpRequest({ genesis, bureau, sellerToken, body, issuedAt })` builds the request with `body_hash = H(body)` and a random nonce, and the route checks the hash against the body it receives, the signature against `sellerOf(seller_token)`'s pinned key, and the nonce once. A signature naming another seller's token is useless, because it does not verify against that seller's key. Like the status request, it carries no policy state and is a proposed addition to spec §2.
 
 ## Durability and restore
 
@@ -81,7 +94,7 @@ The tab's `max_lanes`, `opened_at`, `cycle_ms`, seller keys and on-chain bound c
 ## Daemon protocol
 
 - **Transport.** A Unix socket, mode 0600, inside a 0700 directory. Messages are newline-delimited JSON-RPC 2.0, and every request needs an `id`. Batches and notifications are not accepted.
-- **Methods.** `identity`, `status`, `signHello`, `signAccept`, `signAgreement`, `signVoucher`, `signClose`, `signReceipt`, `signCloseAck`, `signReport`, `signAttestation`, `signStatusRequest` (`{ key, request }`) and `resyncLane`. Params are `{ key: "<name>", <message>: ... }`.
+- **Methods.** `identity`, `status`, `signHello`, `signAccept`, `signAgreement`, `signVoucher`, `signClose`, `signReceipt`, `signCloseAck`, `signReport`, `signAttestation`, `signStatusRequest` (`{ key, request }`), `signDrpRequest` (`{ key, request }`, the nonce as 16 bytes of hex) and `resyncLane`. Params are `{ key: "<name>", <message>: ... }`.
 - **Encodings.** u64 values are decimal strings, bytes are lowercase hex of the exact length, and a ContractAddress is `{ index, subindex }`. Params are parsed strictly with zod into codec types.
 - **Results.** `{ signature: hex }` for the sign methods.
 - **Errors.** `{ code, message, data: { error: "<snake_case>" } }`.
@@ -92,7 +105,7 @@ The tab's `max_lanes`, `opened_at`, `cycle_ms`, seller keys and on-chain bound c
   - A connection idle for 5 minutes is closed.
 - **Roles.**
   - `buyer` may call `signHello`, `signAgreement`, `signVoucher`, `signClose`, `signStatusRequest` and `resyncLane`.
-  - `seller` may call `signAccept`, `signAgreement`, `signReceipt`, `signCloseAck` and `signReport`.
+  - `seller` may call `signAccept`, `signAgreement`, `signReceipt`, `signCloseAck`, `signReport` and `signDrpRequest`.
   - `attestor` and `ci-attestor` may call `signAttestation`.
   - The CI attestor signs only for `KEYD_CI_OWNERS`, and the production attestor never signs for them.
 - **Audit.** The log is append-only JSONL with a hash chain: `{ v, seq, time, method, keyName, keyId, messageHash, outcome, error?, prev, hash }`. An fsync covering each entry completes before its release (concurrent appends share one fsync); it never holds key material, and is verified on startup. `opentab-keyd audit-verify` checks it.
@@ -138,6 +151,8 @@ pnpm --dir packages/keyd typecheck
 The tests cover:
 
 - every policy edge, including a re-signed seq 1, replaced vouchers whose receipts come late, closes of the previous cycle while the lane goes on, and the on-chain bound (`test/lanes.test.ts`);
+- tab terms on a slow or flaky node: which errors are retried, backoff and jitter, the attempt and time bounds, the shared pause after a 429, one shared read per tab (16 lanes opening a tab sign after one read), fresh reads, and refusals while the node stays down (`test/tabDirectory.test.ts`);
+- `signDrpRequest`: the encoding against services/drp's, its checker accepting keyd's signatures, roles, network and bureau, the 60 s window, the audit entries, and the daemon socket (`test/drpRequest.test.ts`);
 - a crash between persist and return;
 - restore, refuse, resync, and a forged-receipt resync;
 - role checks for every method and role;
@@ -147,7 +162,7 @@ The tests cover:
 
 What is mocked:
 
-- **Chain reads.** A fake gRPC node feeds encoded `tabOf`/`sellerOf` results (lane terms, seller keys and `settled_total + limit`).
+- **Chain reads.** A fake gRPC node feeds encoded `tabOf`/`sellerOf` results (lane terms, seller keys and `settled_total + limit`); it can delay its answers and throw the errors the web-sdk's transport throws (`code` set to a gRPC status name). Retry waits run on a fake clock.
 - **ccd-signer.** Tested against an in-process fake and a stdio child-process fake (`test/fixtures/fake-ccd-signer.mjs`). That fake parses the unsigned transaction hex with web-sdk and signs the real digest.
 
 Nothing in the tests touches a network or sends a transaction.
@@ -158,5 +173,7 @@ These steps need funded testnet accounts:
 - `setAgentWallet` with the `agent-wallet-proof` output;
 - a sponsored `settleTab`, signed by W through `KeyFileAccountSigner` or ccd-signer and co-signed by the sponsor;
 - running the real `ccd-signer-mcp`.
+
+`@opentab/drp` (the workspace's services/drp) is a dev dependency only: the tests check keyd's DRP-1 signatures with its `authorizeDrpRequest`. keyd itself does not import it.
 
 `@ccd-agent-kit/ccd-signer@0.0.1` is not a dependency. It needs a native `pcsclite` build that this workspace does not allow, and it is meant to be installed globally. The adapter follows its documented `sign_transaction` MCP interface.

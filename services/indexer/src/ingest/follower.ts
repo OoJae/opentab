@@ -6,6 +6,10 @@
  *
  * Errors that a retry cannot fix (an undecodable event, an SDK that cannot read a block, an upgraded
  * registry) halt the follower; the API keeps serving what is stored and /healthz reports the reason.
+ *
+ * `stop()` returns within moments: no new block is started, a block still being read is dropped
+ * (it is read again after a restart), and a block already being written is finished first, so the
+ * cursor and the rows always match.
  */
 import type { BureauReader } from '../bureau/reader.js';
 import { ChainCompatError, type ChainPort } from '../chain/types.js';
@@ -13,6 +17,7 @@ import { getKvBigint, KV } from '../db/kv.js';
 import type { StreamItem } from '../db/rows.js';
 import type { Sql } from '../db/sql.js';
 import { type Logger, messageOf } from '../log.js';
+import { unlessAborted } from '../chain/retry.js';
 import { abortableSleep } from '../util/sleep.js';
 import { applyBlock, RegistryUpgradedError } from './apply.js';
 import { EventDecodeError } from './decode.js';
@@ -78,13 +83,16 @@ export class Follower {
     return { height: this.#height, tip: this.#tip, halted: this.#halted };
   }
 
-  /** Applies up to `window` blocks after the cursor. Returns how many it applied. */
-  async runOnce(): Promise<number> {
+  /**
+   * Applies up to `window` blocks after the cursor. Returns how many it applied. With `signal`, it
+   * stops between blocks once the signal fires: reads in flight are dropped, a write is finished.
+   */
+  async runOnce(signal?: AbortSignal): Promise<number> {
     const { sql, chain, reader, relevance, publish } = this.#deps;
     const cursor = await getKvBigint(sql, KV.followHeight);
     if (cursor === null) throw new Error('the follower cursor is not initialised');
     this.#height = cursor;
-    const tip = await chain.lastFinalizedHeight();
+    const tip = await unlessAborted(chain.lastFinalizedHeight(), signal);
     this.#tip = tip;
     if (cursor >= tip) return 0;
     const end = tip < cursor + this.#window ? tip : cursor + this.#window;
@@ -92,7 +100,7 @@ export class Follower {
     let next = cursor + 1n;
     const pending: Promise<FetchedBlock>[] = [];
     const launch = (): void => {
-      if (next > end) return;
+      if (next > end || signal?.aborted === true) return;
       const p = fetchBlock(chain, next, relevance);
       p.catch(() => undefined);
       pending.push(p);
@@ -104,10 +112,11 @@ export class Follower {
       return rows[0] === undefined ? null : Number(rows[0].tier);
     };
     let applied = 0;
-    for (let p = pending.shift(); p !== undefined; p = pending.shift()) {
-      const fb = await p;
+    for (let p = pending.shift(); p !== undefined && signal?.aborted !== true; p = pending.shift()) {
+      const fb = await unlessAborted(p, signal);
       launch();
-      const enr = await enrichBlock(fb, reader, tierOf);
+      const enr = await unlessAborted(enrichBlock(fb, reader, tierOf), signal);
+      // From here the block is written in full, even if a stop arrives meanwhile.
       const items = await applyBlock({ sql, watched: relevance.watched }, fb, enr, { cursorKey: KV.followHeight });
       this.#height = fb.height;
       applied += 1;
@@ -134,9 +143,10 @@ export class Follower {
     const { log } = this.#deps;
     while (!signal.aborted) {
       try {
-        const n = await this.runOnce();
+        const n = await this.runOnce(signal);
         if (n === 0) await this.#sleep(this.#pollMs, signal);
       } catch (e) {
+        if (signal.aborted) return;
         if (isFatal(e)) {
           this.#halted = messageOf(e);
           log('error', 'follower halted', { reason: this.#halted, height: this.#height?.toString() ?? null });

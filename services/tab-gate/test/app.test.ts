@@ -296,15 +296,17 @@ describe('x402 exact in full mode', () => {
 describe('payment headers and streamed upstream bodies', () => {
   const exactHeader = Buffer.from(JSON.stringify({ x402Version: 2, accepted: { scheme: 'exact', network: NETWORK }, payload: { signedTransaction: { sender: 'S' } } })).toString('base64');
 
-  function facilitator(settle: unknown = { success: true, transaction: 'cd'.repeat(32), network: NETWORK, payer: PAY_TO }) {
+  function facilitator(settle: unknown = { success: true, transaction: 'cd'.repeat(32), network: NETWORK, payer: PAY_TO }, posted: string[] = []) {
     return {
       priceMicroCcd: 19_000_000n,
       feePayer: PAY_TO,
       facilitatorUrl: 'https://fac.example',
       fetch: (async (input: string | URL | Request, init?: RequestInit) => {
         const r = new Request(input, init);
+        posted.push(new URL(r.url).pathname);
         return Response.json(new URL(r.url).pathname === '/verify' ? { isValid: true, payer: PAY_TO } : settle);
       }) as typeof fetch,
+      log: () => undefined,
     };
   }
 
@@ -386,15 +388,22 @@ describe('payment headers and streamed upstream bodies', () => {
     expect(fx().upstream.calls[1]!.headers.get('x-payment')).toBeNull();
   });
 
-  it('streams an exact-paid response instead of buffering it', async () => {
-    f = await fixture({}, { exact: facilitator() });
+  it('reads an exact-paid body in full before it settles the payment, then sends it with the settlement', async () => {
+    const posted: string[] = [];
+    f = await fixture({}, { exact: facilitator(undefined, posted) });
     const body = held('first,', 'rest');
     fx().upstream.respond = () => new Response(body.stream, { status: 200, headers: { 'content-type': 'text/plain' } });
     try {
-      const res = await within(req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } }), 2_000);
-      expect(res.status).toBe(200);
-      expect(decodeB64<{ success: boolean }>(res.headers.get('PAYMENT-RESPONSE')).success).toBe(true);
+      const pending = req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+      await new Promise((r) => setTimeout(r, 50));
+      // The body is still incomplete, so nothing is settled yet.
+      expect(posted).toEqual(['/verify']);
       body.release();
+      const res = await within(pending, 2_000);
+      expect(posted).toEqual(['/verify', '/settle']);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('text/plain');
+      expect(decodeB64<{ success: boolean }>(res.headers.get('PAYMENT-RESPONSE')).success).toBe(true);
       expect(new TextDecoder().decode(await readAll(res))).toBe('first,rest');
     } finally {
       body.release();
@@ -414,16 +423,29 @@ describe('payment headers and streamed upstream bodies', () => {
     }
   });
 
-  it('cancels the upstream body when the exact settlement fails and the body is withheld', async () => {
+  it('withholds the exact-paid body when the settlement fails', async () => {
     f = await fixture({}, { exact: facilitator({ success: false, errorReason: 'insufficient_float' }) });
-    const body = counted(4);
+    const body = counted(4, 1_000);
     fx().upstream.respond = () => new Response(body.stream, { status: 200 });
     const res = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
     expect(res.status).toBe(402);
+    expect(res.headers.get('PAYMENT-RESPONSE')).toBeNull();
     expect(await res.json()).toMatchObject({ error: 'exact_payment_refused', message: 'insufficient_float' });
-    await new Promise((r) => setTimeout(r, 10));
+  });
+
+  it('cuts an oversized exact-paid body at the bound without pulling all of it, and settles nothing', async () => {
+    const posted: string[] = [];
+    f = await fixture({}, { exact: facilitator(undefined, posted) });
+    // 64 MiB offered; the exact path reads at most 8 MiB before settling.
+    const body = counted(1024);
+    fx().upstream.respond = () => new Response(body.stream, { status: 200 });
+    const res = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(res.status).toBe(502);
+    expect(res.headers.get('PAYMENT-RESPONSE')).toBeNull();
+    expect(await res.json()).toMatchObject({ error: 'response_too_large' });
+    expect(posted).toEqual(['/verify']);
     expect(body.s.cancelled).toBe(true);
-    expect(body.s.pulled).toBeLessThan(4);
+    expect(body.s.pulled).toBeLessThan(200);
   });
 
   it('cuts an oversized upstream body of a tab-paid call at the bound without pulling all of it, charging 0', async () => {

@@ -33,8 +33,9 @@ import type { KeydStatus } from '../core.js';
 import { isKeydErrorCode, KeydError } from '../errors.js';
 import type { KeyInfo } from '../keys/key.js';
 import type { LaneSyncResult } from '../policy/engine.js';
-import type { AttestorSigner, SellerSigner, VoucherPolicy } from '../signer.js';
-import { bindAttestor, bindBuyer, bindSeller, type KeydBackend, type KeydBuyerSigner } from '../signers.js';
+import { type DrpRequestV1, encodeDrpRequestV1 } from '../drpRequest.js';
+import type { AttestorSigner, VoucherPolicy } from '../signer.js';
+import { bindAttestor, bindBuyer, bindSeller, type KeydBackend, type KeydBuyerSigner, type KeydSellerSigner } from '../signers.js';
 import { encodeTabStatusRequestV1, type TabStatusRequestV1 } from '../statusRequest.js';
 import {
   JSONRPC_ERROR,
@@ -51,6 +52,7 @@ import {
   attestationWire,
   closeAckWire,
   closeWire,
+  drpRequestWire,
   type JsonObject,
   policyWire,
   receiptWire,
@@ -116,7 +118,7 @@ export class KeydClient implements KeydBackend {
     return bindBuyer(this, name);
   }
 
-  seller(name: string): SellerSigner {
+  seller(name: string): KeydSellerSigner {
     return bindSeller(this, name);
   }
 
@@ -186,6 +188,10 @@ export class KeydClient implements KeydBackend {
 
   signStatusRequest(name: string, request: TabStatusRequestV1): Promise<Uint8Array> {
     return this.#signed('signStatusRequest', name, { request: statusRequestWire.toWire(request) }, encodeTabStatusRequestV1(request));
+  }
+
+  signDrpRequest(name: string, request: DrpRequestV1): Promise<Uint8Array> {
+    return this.#signed('signDrpRequest', name, { request: drpRequestWire.toWire(request) }, encodeDrpRequestV1(request));
   }
 
   async resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult> {

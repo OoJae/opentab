@@ -17,7 +17,7 @@ only on Railway's private network (`http://<service>.railway.internal:<port>`).
 | Service | Runs | Dockerfile | Port | Public role | keyd | Volume |
 |---|---|---|---|---|---|---|
 | `facilitator` | x402 facilitator, sponsor, relay | `services/facilitator/Dockerfile` | 8402 | `pay` | | |
-| `cvs` | Concordium credential-verification-service 0.3.1 | `infra/cvs/Dockerfile` | 8000 | private | | |
+| `cvs` | Concordium credential-verification-service 0.3.1 | `infra/cvs/Dockerfile` | 8001 (health check); API 8000 (private) | private | | |
 | `verifier` | the Bureau consent attestor | `services/verifier/Dockerfile` | 8080 | `verify` | attestor key | `/data` |
 | `indexer` | indexer and standing API | `services/indexer/Dockerfile` | 8080 | `index` | | |
 | `tab-gate-meter` | Meter's tab-gate (`PRICES` = Meter's table) | `services/tab-gate/Dockerfile` | 8403 | private | `meter` | `/data` |
@@ -34,9 +34,13 @@ own sellers don't use it (each agent's public edge forwards tab routes to its pr
 buyers dial `meter.<domain>` and `notary.<domain>`). The DRP-1 complaint-pack builder has no service
 of its own: the Bureau serves it at `POST /v1/drp/packs`, and `services/drp` is a CLI.
 
-Every service listens on `::` (IPv4 and IPv6), reads `PORT` (set explicitly so the domain's target
-port matches), answers its health check path, and logs JSON lines without secrets. Services with a
-volume, and the indexer, facilitator and Notary (in-process state), run **one replica**.
+Every service listens on `::` (IPv4 and IPv6), has `PORT` set explicitly to its `port`, answers its
+health check path there, and logs JSON lines without secrets. Railway probes the health check path
+on `PORT` and routes a public domain to it. The verifier (`VERIFIER_PORT`) and `cvs` (its own
+address variables) do not read `PORT`; it is set for Railway only. Ports a service listens on for
+other services only are its `privatePorts` in `services.json`: Meter's and Notary's paid API (8081,
+for their tab-gates) and the `cvs` API (8000, for the verifier). Services with a volume, and the
+indexer, facilitator and Notary (in-process state), run **one replica**.
 
 ## How secrets reach a container
 
@@ -83,9 +87,11 @@ The `cvs` image (Concordium's, with no shell or Node.js) uses [`infra/cvs/entryp
 under a static busybox for its one secret, the ANCHOR account's export. Concordium publishes that
 image for `linux/amd64` only, so both stages of `infra/cvs/Dockerfile` are pinned to it (an arm64
 machine builds and runs it under emulation). It runs as the image's `nonroot` user (uid 65532). It
-answers `GET /health` (200) on its monitoring port 8001, not on the API port 8000; Railway probes
-the health check path on `PORT`, so a health check for `cvs` needs `PORT=8001` and `/health` on that
-service (not set in `topology.ts` yet).
+answers `GET /health` (200) on its monitoring port 8001, not on the API port 8000. Railway probes
+the health check path on `PORT`, so `topology.ts` gives `cvs` the health check path `/health`,
+`port` 8001 and `PORT=8001` (the service ignores `PORT`). The API stays on 8000 and is reached only
+on the private network: the verifier's `CVS_URL` is `http://${{cvs.RAILWAY_PRIVATE_DOMAIN}}:8000`.
+The image exposes both ports. This health check is not yet exercised on Railway.
 
 ### Setting the secret variables
 
@@ -180,8 +186,8 @@ on chain by `setAgentURI`, so settle the domain **before** registering the agent
    database user needs the CREATE privilege on the database (Railway's default user has it).
 2. **Shared variables**: `PUBLIC_DOMAIN`, `BUREAU=<13064,0>` and `ANTHROPIC_API_KEY` (above).
 3. **Create the services** from the GitHub repository, one per row of the table: Root Directory
-   empty, the variables of its `services.json` entry (including `RAILWAY_DOCKERFILE_PATH`), the
-   health check path `/healthz` (none for `cvs`), a volume at `/data` where the table says so, and
+   empty, the variables of its `services.json` entry (including `RAILWAY_DOCKERFILE_PATH` and
+   `PORT`), its health check path (`/healthz`; `/health` for `cvs`), a volume at `/data` where the table says so, and
    replicas 1 where `services.json` says 1. Give public services their custom domain; leave `cvs`
    and the two tab-gates without a public domain.
 4. **Secrets**: `scripts/deploy/railway-secrets.ts` (above).
@@ -270,7 +276,8 @@ killed it, exit 137); `cvs` (Concordium's binary as PID 1, after `exec`) did not
 within 10 s either (137); `notary` exits at start when the facilitator is unreachable (`no supported
 payment kinds`), so the facilitator must be up first, as the deployment order above has it; the images include devDependencies (vitest, typescript, vite), because `tsx`,
 which runs every service, is a root devDependency (`node_modules` is 519 MB of the 1.08 GB); `cvs`
-has no Railway health check yet (above).
+had no Railway health check. The indexer's shutdown and the `cvs` health check have since been
+addressed in code (see Follow-ups below).
 
 ### Re-check (LOCAL, 20 Nov 2026): one database, the entrypoint re-exec, keyd as its own user
 
@@ -303,6 +310,23 @@ Nothing went to Railway or to the chain; the services only read the public testn
   `status` call answered over it; the key files were gone. `docker stop` exited 0.
 - **Still open.** After logging `indexer stopping`, the indexer did not exit within
   `docker stop -t 15` (exit 137), as on 19 Nov.
+
+### Follow-ups (20 Nov 2026; CI tests only, not re-run in containers or on Railway)
+
+- **Indexer shutdown.** One stop signal now cancels the follower's block streams
+  (`getBlockTransactionEvents`) and every chain wait or read in flight; the follower finishes the
+  block it is writing and starts no other; `stop()` waits at most 3 s for the jobs; `main.ts` then
+  closes the Postgres pool and exits explicitly (0, or 1 when a step fails or the whole shutdown
+  takes more than 6 s, below the entrypoint's 8 s grace). Tests: `services/indexer/test/shutdown.test.ts`
+  (stop against a node whose reads never answer returns in under 4 s), `follower.test.ts`,
+  `retry.test.ts`, `grpc.test.ts`, `badges.test.ts`. The `docker stop` check above has not been repeated.
+- **Startup reads under rate limits.** The genesis check of the facilitator, verifier, indexer,
+  Meter and Notary (and Notary's `agentWallet` read) retries transient node errors (HTTP 429,
+  deadline exceeded, dropped connections) with backoff and jitter, up to 10 attempts within 2
+  minutes (`startupRead` in `@opentab/registry`), and logs each retry (`node read retry`). A wrong
+  genesis still stops the start at once. The Bureau retries for 30 s and then starts without the
+  node, as before. tab-gate's genesis check is not changed yet.
+- **`cvs` health check.** Set in `topology.ts` (above).
 
 ## Files
 

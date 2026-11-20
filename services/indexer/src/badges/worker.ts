@@ -4,11 +4,13 @@
  *   the source the API prefers;
  * - the hosted check-badge as a slower cross-check, honouring the service's Retry-After.
  * Active agents without a result come first, then the oldest; an agent whose record changed after
- * its last check (new URI, revocation) is checked again whatever its status.
+ * its last check (new URI, revocation) is checked again whatever its status. `stop()` does not wait
+ * for a check in flight (it reads the node and fetches a card); that check's result is dropped.
  */
 import type { BadgeResult } from '@opentab/indexer-client';
 import type { Sql } from '../db/sql.js';
 import { type Logger, messageOf } from '../log.js';
+import { unlessAborted } from '../chain/retry.js';
 import { abortableSleep } from '../util/sleep.js';
 
 export type BadgeSource = 'local' | 'hosted';
@@ -76,8 +78,9 @@ export class BadgeWorker {
     const o = this.#opts[source];
     const token = await this.due(source);
     if (token === null) return Math.max(o.intervalMs, 30_000);
+    const signal = this.#abort?.signal;
     try {
-      const r = await this.#deps.port.check(source, token);
+      const r = await unlessAborted(this.#deps.port.check(source, token), signal);
       await this.#deps.sql.query(
         `INSERT INTO badges (token, source, valid, reasons, checked_at_ms) VALUES ($1::numeric, $2, $3, $4::jsonb, $5)
          ON CONFLICT (token, source) DO UPDATE SET valid = EXCLUDED.valid, reasons = EXCLUDED.reasons, checked_at_ms = EXCLUDED.checked_at_ms`,
@@ -85,6 +88,7 @@ export class BadgeWorker {
       );
       return o.intervalMs;
     } catch (e) {
+      if (signal?.aborted === true) return 0;
       if (e instanceof BadgeBackoffError) return Math.max(e.waitMs, o.intervalMs);
       this.#deps.log('warn', 'badge check failed', { source, token: token.toString(), error: messageOf(e) });
       return Math.max(o.intervalMs * 10, 10_000);

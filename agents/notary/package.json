@@ -9,9 +9,10 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "eval": "vitest run evals",
     "start": "tsx src/main.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json && tsc -p evals/tsconfig.json"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.10.0",

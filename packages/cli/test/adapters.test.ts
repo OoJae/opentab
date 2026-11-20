@@ -117,6 +117,93 @@ describe('GrpcVerifyChain', () => {
   });
 });
 
+describe('GrpcVerifyChain on a flaky node', () => {
+  /** What the web-sdk's transport throws for an HTTP 429 and for a stuck connection. */
+  const rateLimited = (): Error => Object.assign(new Error('Received HTTP status code 429'), { name: 'RpcError', code: 'UNAVAILABLE' });
+  const lbPick = (): Error => Object.assign(new Error('Deadline exceeded after 30.002s,Waiting for LB pick'), { name: 'RpcError', code: 'DEADLINE_EXCEEDED' });
+  const finalized = { status: TransactionStatusEnum.Finalized, outcome: { blockHash: BlockHash.fromHexString(BLOCK.blockHash), summary: summary({ transactionType: TransactionKindString.Update, events: [] }) } };
+
+  /** A client whose every method fails with the queued errors first, then answers; counts calls. */
+  function flakyClient(failures: Partial<Record<keyof VerifyGrpc, (() => Error)[]>>, answers: Partial<Record<keyof VerifyGrpc, () => unknown>> = {}) {
+    const calls: Record<string, number> = {};
+    const defaults: Record<keyof VerifyGrpc, () => unknown> = {
+      getBlockItemStatus: () => finalized,
+      getBlockInfo: () => ({ blockHeight: 9n, blockParent: BlockHash.fromHexString(BLOCK.parentBlock), blockSlotTime: new Date(5) }),
+      getConsensusStatus: () => ({ genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS_HEX) }),
+      getInstanceInfo: () => ({ amount: CcdAmount.fromMicroCcd(0n) }),
+      invokeContract: () => ({ tag: 'success', returnValue: { buffer: Uint8Array.of(7) } }),
+    };
+    const client = Object.fromEntries(
+      (Object.keys(defaults) as (keyof VerifyGrpc)[]).map((m) => [
+        m,
+        async () => {
+          calls[m] = (calls[m] ?? 0) + 1;
+          const next = failures[m]?.shift();
+          if (next !== undefined) throw next();
+          return (answers[m] ?? defaults[m])();
+        },
+      ]),
+    ) as unknown as VerifyGrpc;
+    return { client, calls };
+  }
+
+  const fast = { sleep: async () => undefined, random: () => 0 };
+
+  it('asks again after HTTP 429 and deadline errors, and counts the retries', async () => {
+    const { client, calls } = flakyClient({
+      getConsensusStatus: [rateLimited],
+      getBlockItemStatus: [rateLimited, lbPick],
+      getBlockInfo: [lbPick],
+      getInstanceInfo: [rateLimited],
+      invokeContract: [rateLimited, rateLimited],
+    });
+    const retried: string[] = [];
+    const chain = new GrpcVerifyChain(client, contractAddress(13064n, 0n), { retry: { ...fast, onRetry: (r) => retried.push(r.label) } });
+    expect(await chain.genesis()).toBe(TESTNET_GENESIS_HEX);
+    const found = await chain.transaction(HASH);
+    expect(found.status).toBe('finalized');
+    expect(await chain.instanceBalance(contractAddress(13064n, 0n), BLOCK.blockHash)).toBe(0n);
+    expect(Array.from(await chain.bureauView('config', new Uint8Array()))).toEqual([7]);
+    expect(calls).toEqual({ getConsensusStatus: 2, getBlockItemStatus: 3, getBlockInfo: 2, getInstanceInfo: 2, invokeContract: 3 });
+    expect(chain.retries()).toBe(7);
+    expect(retried).toContain(`getBlockItemStatus ${HASH.slice(0, 12)}…`);
+    expect(retried).toContain('tab_bureau.config');
+  });
+
+  it('never retries a definite answer: NOT_FOUND is an absent transaction, a failed view fails at once', async () => {
+    const { client, calls } = flakyClient(
+      { getBlockItemStatus: [() => Object.assign(new Error('transaction not found'), { code: 'NOT_FOUND' })] },
+      { invokeContract: () => ({ tag: 'failure' }) },
+    );
+    const chain = new GrpcVerifyChain(client, contractAddress(13064n, 0n), { retry: fast });
+    expect((await chain.transaction(HASH)).status).toBe('absent');
+    await expect(chain.bureauView('tabOf', new Uint8Array(8))).rejects.toThrow(/view failed/);
+    expect(calls).toEqual({ getBlockItemStatus: 1, invokeContract: 1 });
+    expect(chain.retries()).toBe(0);
+  });
+
+  it('gives up after the attempt limit with a node_unavailable error naming the read and the last error', async () => {
+    const { client, calls } = flakyClient({ getBlockItemStatus: Array.from({ length: 30 }, () => rateLimited) });
+    const chain = new GrpcVerifyChain(client, contractAddress(13064n, 0n), { retry: fast });
+    const err = await chain.transaction(HASH).catch((e: unknown) => e);
+    expect(err).toMatchObject({ name: 'CliError', code: 'node_unavailable' });
+    expect((err as Error).message).toMatch(/^getBlockItemStatus abababababab…: gave up after 12 attempts in [0-9.]+ s; last error: Received HTTP status code 429 \(UNAVAILABLE\)$/);
+    expect(calls.getBlockItemStatus).toBe(12);
+  });
+
+  it('stops retrying at the command deadline', async () => {
+    let t = 0;
+    const { client } = flakyClient({ getConsensusStatus: Array.from({ length: 20 }, () => rateLimited) });
+    const chain = new GrpcVerifyChain(client, contractAddress(13064n, 0n), {
+      retry: { now: () => t, sleep: async (ms) => void (t += ms), random: () => 1, deadlineAt: 3_000 },
+    });
+    const err = await chain.genesis().catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'node_unavailable' });
+    expect((err as Error).message).toMatch(/^getConsensusStatus: out of time after \d attempts in [0-9.]+ s \(3 s allowed\); last error: Received HTTP status code 429/);
+    expect(t).toBeLessThan(3_000);
+  });
+});
+
 describe('bundle parsing', () => {
   it('accepts the world bundle and receipt log', () => {
     const w = makeWorld();

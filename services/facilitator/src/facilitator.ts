@@ -8,7 +8,7 @@ import { ExactService } from './exact/service.js';
 import { createApp, type Services } from './http/app.js';
 import type { Ledger } from './ledger/ledger.js';
 import { jsonLogger, Metrics, type Logger } from './metrics.js';
-import { Pipeline } from './pipeline.js';
+import { Pipeline, type RecoveryReport } from './pipeline.js';
 import { KeyedQueue } from './queue.js';
 import { RedeemService } from './services/redeem.js';
 import { RelayService } from './services/relay.js';
@@ -34,6 +34,11 @@ export interface Facilitator {
   readonly app: Hono;
   readonly services: Services;
   readonly metrics: Metrics;
+  /**
+   * Resolves what a previous process left unfinished in the ledger (submitted or reserved
+   * transactions); run it once at start. See {@link Pipeline.recover}.
+   */
+  recover(): Promise<RecoveryReport>;
 }
 
 /** Builds the facilitator over its ports. The sponsor and relay must be different accounts. */
@@ -63,5 +68,5 @@ export function createFacilitator(ports: FacilitatorPorts): Facilitator {
     relay: new RelayService(pipeline),
   };
   const app = createApp(services, { bodyLimitBytes: ports.bodyLimitBytes ?? 32_768, reportToken: ports.reportToken ?? null, corsOrigins: ports.corsOrigins ?? [] });
-  return { app, services, metrics };
+  return { app, services, metrics, recover: () => pipeline.recover() };
 }

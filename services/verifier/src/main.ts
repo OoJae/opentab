@@ -4,7 +4,7 @@
  */
 import { serve } from '@hono/node-server';
 import { bytesEqual, testnetGenesis, toHex } from '@opentab/codec';
-import { assertTestnet, createTestnetGrpcClient, RegistryReader } from '@opentab/registry';
+import { assertTestnet, createTestnetGrpcClient, RegistryReader, retryLogFields, startupRead } from '@opentab/registry';
 import { GrpcChain } from './adapters/grpcChain.js';
 import { HttpVerificationService } from './adapters/verificationService.js';
 import { createApp } from './app.js';
@@ -40,7 +40,8 @@ async function main(): Promise<void> {
   const subjectKeys = new SubjectKeyer(readSecretFile(config.keyFiles.subjectHmac, 'SUBJECT_HMAC_KEY_FILE'));
 
   const grpc = createTestnetGrpcClient({ host: config.grpcHost, port: config.grpcPort, timeoutMs: config.grpcTimeoutMs });
-  await assertTestnet(grpc);
+  // The public node answers bursts with HTTP 429; the genesis check waits that out (STARTUP_READ_RETRY).
+  await startupRead('testnet genesis check', () => assertTestnet(grpc), (r) => logger.warn('node_read_retry', retryLogFields(r)));
   const store = VerifierStore.open(config.dbPath);
   const audit = new AuditLog(store, auditCipher, now, config.auditRetentionMs);
 

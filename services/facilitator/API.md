@@ -89,6 +89,16 @@ Repeating the same request returns the recorded response (or resumes waiting for
 transaction) without a second submission. The response `txHash` is the hash of the co-signed
 transaction on chain.
 
+Restarts: the facilitator records the co-signed transaction's hash before it sends it. If it stops
+after the node took the transaction and before it recorded the outcome, the same request after the
+restart asks the node (`GetBlockItemStatus`) and answers with that transaction's outcome instead of
+preparing it again; a transaction the node does not know is released and prepared again. At start
+the service resolves such rows on its own (`recover()`: submitted ones are awaited and recorded,
+unsent ones released), so the ledger converges without a retry. When the node cannot say whether
+it has the transaction, the answer is `503 chain_unavailable` with `txHash` and nothing is
+released; retry the same request. The same holds for `/relay`. x402 `exact` payments are not
+covered (their transaction is submitted inside the x402 scheme).
+
 ## `GET /supported`
 
 ```json
@@ -208,7 +218,7 @@ Errors:
 | 422 | `nothing_due`, `total_mismatch`, `lane_regressed`, `lane_out_of_range`, `lanes_not_increasing`, `dry_run_failed` (with `rejectCode`, `reason`, `bureauError`), `transaction_rejected` (with `txHash`, `blockHash`, `rejectCode`, `bureauError`) | the contract would or did reject it |
 | 429 | `owner_budget_exceeded`, `global_cap_exceeded`, `payer_queue_full` | budgets |
 | 502 | `submission_failed` | the node refused the transaction |
-| 503 | `insufficient_float`, `chain_unavailable` | the sponsor cannot pay, or the node is unreachable |
+| 503 | `insufficient_float`, `chain_unavailable` (with `txHash` when a submission's fate is unknown) | the sponsor cannot pay, or the node is unreachable |
 | 504 | `finalization_timeout` (with `txHash`) | submitted, not yet finalized: retry the same request |
 
 `bureauError` is the spec §3.11 name of `rejectCode` (for example `-7325` → `AmountMismatch`).

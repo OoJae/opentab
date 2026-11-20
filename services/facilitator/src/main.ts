@@ -4,7 +4,7 @@
  */
 import { serve } from '@hono/node-server';
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
-import { assertTestnet, RegistryReader } from '@opentab/registry';
+import { assertTestnet, RegistryReader, retryLogFields, startupRead } from '@opentab/registry';
 import { Pool } from 'pg';
 import { GrpcChain } from './chain/grpc.js';
 import { loadConfig } from './config.js';
@@ -22,7 +22,8 @@ async function main(): Promise<void> {
     config.grpc.tls ? credentials.createSsl() : credentials.createInsecure(),
     { timeout: config.grpc.timeoutMs },
   );
-  await assertTestnet(grpc);
+  // The public node answers bursts with HTTP 429; the genesis check waits that out (STARTUP_READ_RETRY).
+  await startupRead('testnet genesis check', () => assertTestnet(grpc), (r) => jsonLogger('warn', 'node read retry', retryLogFields(r)));
   const chain = new GrpcChain(grpc, { bureau: config.policy.bureau, registry: new RegistryReader(grpc) });
 
   // Every connection selects the facilitator's own schema, so the database can be shared with the indexer.
@@ -35,7 +36,7 @@ async function main(): Promise<void> {
 
   const sponsor = await loadKeyFileSigner(config.sponsorKeyFile);
   const relay = await loadKeyFileSigner(config.relayKeyFile);
-  const { app } = createFacilitator({
+  const { app, recover } = createFacilitator({
     chain,
     ledger: new Ledger(sql),
     sponsor,
@@ -55,6 +56,8 @@ async function main(): Promise<void> {
       bureau: `<${config.policy.bureau.index},${config.policy.bureau.subindex}>`,
     }),
   );
+  // Transactions a previous process submitted (or reserved) without recording their outcome.
+  void recover().catch((e: unknown) => jsonLogger('error', 'ledger recovery failed', { error: e instanceof Error ? e.message : String(e) }));
   const shutdown = (): void => {
     server.close();
     void pool.end();

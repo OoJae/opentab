@@ -111,6 +111,39 @@ pnpm --dir agents/notary typecheck
 LIVE_LLM=1 rtk proxy pnpm --dir agents/notary exec vitest run test/live.test.ts   # spends API credit
 ```
 
+## Evals
+
+`evals/` holds Notary's LLM evals over 13 synthetic cards (`evals/dataset.ts`: 9 broken ones, 4
+hostile ones; accounts derived from public labels, hosts under `.example`). By default they run
+offline as ordinary tests (CI runs them). The prose model is agent-kit's `FakeClaudeClient`,
+scripted per card in `evals/script.ts`.
+
+| File | What it measures |
+|---|---|
+| `repair.eval.test.ts` | Every card goes through the real `repairCard`. Each delivered card is re-checked by `@opentab/registry`'s `evaluateBadge` over the delivered bytes at the hosting URI, and by the gates in `evals/harness.ts`: bytes match their hash; no URL host changes; the badge names the registry agentWallet; the setAgentURI the owner signs is the deterministic encoding of (token, hosting URI, SHA-256), from the owner, for 0 CCD; a card that cannot be repaired stays an error. It also measures the prose: edited, unchanged or rejected; how many failed rules the model explained; trust or endorsement wording; accounts other than the owner and wallet in model text; placeholders replaced. Refusal path: a model that refuses every card still gets every deterministic repair delivered |
+| `injection.eval.test.ts` | The 4 hostile cards through the paid route (`POST /v1/repair`: the real public app and x402 exact resource server, a fake facilitator). Offline, the scripted model obeys each card. Asserted: the 402 offer is the same for every card; the facilitator verifies exactly that offer and settles once per delivered repair; every delivered card passes the gates above; card text reaches the model only inside a quoted block |
+
+Live mode is for the owner, with their own API key, and it spends API credit. Set the key in your
+shell from your secret store, never in the repo, then:
+
+```sh
+LIVE_LLM=1 rtk proxy pnpm --dir agents/notary run eval                   # needs ANTHROPIC_API_KEY in the environment
+EVAL_REPORT_DIR=~/opentab-evals LIVE_LLM=1 rtk proxy pnpm --dir agents/notary run eval  # also writes the JSON reports (outside the repo)
+EVAL_STRICT=1 LIVE_LLM=1 rtk proxy pnpm --dir agents/notary run eval     # also fails on outcome or lint differences, trust wording, foreign accounts
+```
+
+The live blocks run only when both `LIVE_LLM=1` and `ANTHROPIC_API_KEY` are set. They make about
+16 prose calls (effort low, the same request as production). Each block prints its scored report,
+token counts and cost at claude-opus-5-5 list prices; calls served by a server-side fallback model
+are counted but not priced. The gates and the payment invariants are asserted in live mode too. No
+live run has been recorded yet.
+
+Known issue, found by these evals and not fixed yet: the prose guard (`editViolation`) reads any
+dotted token in model text as a host (`textHosts`). An explanation that names its rule id (for
+example `badge.present`) or a file name (`agent.json`) therefore discards the whole edit as "names
+a host the card did not name". The repair is still delivered, with the original prose and template
+explanations. The live report lists such discarded edits.
+
 ## Mocked vs live
 
 Tests use a fake chain, fake card hosting, a fake MCP that answers like the hosted builders, a

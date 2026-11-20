@@ -48,12 +48,17 @@ export interface RailwayService {
   readonly command: readonly string[];
   /** A build step after `pnpm install` (the web app's Vite build); null for none. */
   readonly buildCommand: string | null;
-  /** HTTP health check path (Railway service setting), null when the service has none. */
+  /** HTTP health check path (Railway service setting), probed on `port`; null when the service has none. */
   readonly healthcheckPath: string | null;
   /** The public subdomain role, or null for a private service (reached on the private network only). */
   readonly publicRole: PublicRole | null;
-  /** The port the public domain (or the private network) targets. */
+  /**
+   * The port Railway targets: the service's `PORT` variable, where Railway probes the health check
+   * path, and the public domain's target port.
+   */
   readonly port: number;
+  /** Other ports the process listens on, reached by other services on the private network only. */
+  readonly privatePorts?: readonly number[];
   /** Whether keyd runs beside the service (it signs with session or attestor keys). */
   readonly keyd: boolean;
   /** A Railway volume mount path for durable state, or null. */
@@ -112,6 +117,10 @@ const cardsDir = (slug: string): string => `/repo/infra/cards/${slug}`;
 const TAB_GATE_PORT = 8403;
 const AGENT_PORT = 8080;
 const AGENT_API_PORT = 8081;
+/** The credential-verification-service's API (the verifier's CVS_URL; private network only). */
+const CVS_API_PORT = 8000;
+/** Its monitoring address, the only one that answers `GET /health`. */
+const CVS_MONITORING_PORT = 8001;
 
 function tabGate(seller: 'meter' | 'notary', prices: Readonly<Record<string, string>>, extra: Readonly<Record<string, string>>): RailwayService {
   return {
@@ -189,16 +198,20 @@ export const SERVICES: readonly RailwayService[] = [
     dockerfile: 'infra/cvs/Dockerfile',
     command: ['credential-verification-service'],
     buildCommand: null,
-    healthcheckPath: null,
+    // The service answers GET /health on its monitoring port only, and Railway probes the health
+    // check path on PORT, so PORT (which the service itself ignores) names the monitoring port.
+    healthcheckPath: '/health',
     publicRole: null,
-    port: 8000,
+    port: CVS_MONITORING_PORT,
+    privatePorts: [CVS_API_PORT],
     keyd: false,
     volume: null,
     singleReplica: true,
     env: {
+      PORT: String(CVS_MONITORING_PORT),
       CREDENTIAL_VERIFICATION_SERVICE_NODE_GRPC_ENDPOINT: 'https://grpc.testnet.concordium.com:20000',
-      CREDENTIAL_VERIFICATION_SERVICE_API_ADDRESS: '[::]:8000',
-      CREDENTIAL_VERIFICATION_SERVICE_MONITORING_ADDRESS: '[::]:8001',
+      CREDENTIAL_VERIFICATION_SERVICE_API_ADDRESS: `[::]:${CVS_API_PORT}`,
+      CREDENTIAL_VERIFICATION_SERVICE_MONITORING_ADDRESS: `[::]:${CVS_MONITORING_PORT}`,
       CREDENTIAL_VERIFICATION_SERVICE_LOG_LEVEL: 'info',
       CREDENTIAL_VERIFICATION_SERVICE_TRANSACTION_EXPIRY: '300',
       CREDENTIAL_VERIFICATION_ANCHOR_WAIT_FOR_FINALIZATION_TIMEOUT: '60000',
@@ -231,7 +244,9 @@ export const SERVICES: readonly RailwayService[] = [
     env: {
       VERIFIER_HOST: '::',
       VERIFIER_PORT: '8080',
-      CVS_URL: privateUrl('cvs', 8000),
+      // The verifier listens on VERIFIER_PORT; PORT tells Railway where to probe /healthz and route the domain.
+      PORT: '8080',
+      CVS_URL: privateUrl('cvs', CVS_API_PORT),
       CVS_TIMEOUT_MS: '100000',
       BUREAU_CONTRACT: shared('BUREAU'),
       KEYD_BUREAU: shared('BUREAU'),
@@ -289,6 +304,8 @@ export const SERVICES: readonly RailwayService[] = [
     healthcheckPath: '/healthz',
     publicRole: 'meter',
     port: AGENT_PORT,
+    // API_PORT: the paid API, reached only by tab-gate-meter.
+    privatePorts: [AGENT_API_PORT],
     keyd: false,
     volume: null,
     singleReplica: false,
@@ -314,6 +331,8 @@ export const SERVICES: readonly RailwayService[] = [
     healthcheckPath: '/healthz',
     publicRole: 'notary',
     port: AGENT_PORT,
+    // API_PORT: the tab-paid bulk lint, reached only by tab-gate-notary.
+    privatePorts: [AGENT_API_PORT],
     keyd: false,
     volume: null,
     singleReplica: true,

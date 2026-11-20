@@ -231,6 +231,29 @@ export class Ledger {
     });
   }
 
+  /**
+   * Records the hash of a reserved transaction just before it is sent (the row stays `reserved`).
+   * If the process stops after the node took the transaction, a retry or the recovery at start
+   * finds the hash and asks the node, instead of losing the transaction.
+   */
+  async sending(id: bigint, txHash: string): Promise<void> {
+    await this.#sql.query(`UPDATE sponsored_tx SET tx_hash = $2, updated_at = now() WHERE id = $1 AND status = 'reserved'`, [
+      id.toString(),
+      txHash,
+    ]);
+  }
+
+  /** Rows of `kinds` that are `reserved` or `submitted` (a stopped process may have left them), oldest first. */
+  async unfinished(kinds: readonly TxKind[]): Promise<LedgerRow[]> {
+    if (kinds.length === 0) return [];
+    const placeholders = kinds.map((_, i) => `$${i + 1}`).join(', ');
+    const res = await this.#sql.query<RawRow>(
+      `SELECT ${COLUMNS} FROM sponsored_tx WHERE status IN ('reserved', 'submitted') AND kind IN (${placeholders}) ORDER BY id`,
+      [...kinds],
+    );
+    return res.rows.map(toRow);
+  }
+
   /** Records that the reserved transaction was sent. */
   async submitted(id: bigint, txHash: string): Promise<void> {
     await this.#sql.query(
@@ -262,7 +285,10 @@ export class Ledger {
     await this.#sql.query(`UPDATE sponsored_tx SET response = $2, updated_at = now() WHERE id = $1`, [id.toString(), response]);
   }
 
-  /** Releases a reservation that was never sent; it stops counting against any budget. */
+  /**
+   * Releases a reservation that never reached the chain (never sent, or the node does not know its
+   * recorded hash); it stops counting against any budget.
+   */
   async release(id: bigint, errorCode: string): Promise<void> {
     await this.#sql.query(
       `UPDATE sponsored_tx SET status = 'released', error_code = $2, updated_at = now() WHERE id = $1 AND status = 'reserved'`,

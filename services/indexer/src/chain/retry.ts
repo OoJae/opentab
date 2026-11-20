@@ -2,7 +2,12 @@
  * Retry with exponential backoff and jitter for chain reads. The public testnet node answers bursts
  * with HTTP 429 (surfaced by gRPC as UNAVAILABLE); a 429 closes a gate shared by every caller, so
  * concurrent workers back off together instead of hammering the node.
+ *
+ * On shutdown the `signal` fires: waits end at once, a read still in flight is abandoned (reads only,
+ * so nothing is left half done), and every later `run` rejects with the signal's AbortError without
+ * calling the node.
  */
+import { abortableSleep } from '../util/sleep.js';
 import { ChainCompatError, type ChainPort, type ChainRates, type BlockInfo, type ContractRef, InvokeRejectedError, type RawTx } from './types.js';
 
 export interface RetryOptions {
@@ -16,6 +21,36 @@ export interface RetryOptions {
   readonly now?: () => number;
   readonly random?: () => number;
   readonly onRetry?: (error: unknown, attempt: number, delayMs: number) => void;
+  /** Stops every wait and read (shutdown). */
+  readonly signal?: AbortSignal;
+}
+
+/** The signal's reason (an AbortError), thrown when work is cut short by a stop. */
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? Object.assign(new Error('stopped'), { name: 'AbortError' });
+}
+
+/** Settles like `p`, or rejects with the abort reason as soon as `signal` fires (`p` is then ignored). */
+export function unlessAborted<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return p;
+  if (signal.aborted) {
+    p.catch(() => undefined);
+    return Promise.reject(abortReason(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(abortReason(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
 }
 
 /** gRPC status codes (names and numbers) that a retry can fix. */
@@ -46,16 +81,20 @@ export class Backoff {
   readonly #now: () => number;
   readonly #random: () => number;
   readonly #onRetry: (error: unknown, attempt: number, delayMs: number) => void;
+  readonly #signal: AbortSignal | undefined;
   #pausedUntil = 0;
 
   constructor(opts: RetryOptions = {}) {
     this.#retries = opts.retries ?? 8;
     this.#base = opts.baseMs ?? 500;
     this.#max = opts.maxMs ?? 60_000;
-    this.#sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    // The default wait clears its timer on a stop, so no timer outlives the process's work.
+    const stop = opts.signal;
+    this.#sleep = opts.sleep ?? ((ms) => (stop === undefined ? new Promise((r) => setTimeout(r, ms)) : abortableSleep(ms, stop)));
     this.#now = opts.now ?? Date.now;
     this.#random = opts.random ?? Math.random;
     this.#onRetry = opts.onRetry ?? (() => {});
+    this.#signal = opts.signal;
   }
 
   /** Milliseconds until the shared gate opens. */
@@ -64,18 +103,23 @@ export class Backoff {
   }
 
   async run<T>(op: () => Promise<T>): Promise<T> {
+    const signal = this.#signal;
+    // A function, so the check is not narrowed away: the signal fires while we wait.
+    const stopped = (): boolean => signal?.aborted === true;
     for (let attempt = 0; ; attempt++) {
+      if (signal !== undefined && stopped()) throw abortReason(signal);
       const wait = this.pausedForMs;
-      if (wait > 0) await this.#sleep(wait);
+      if (wait > 0) await unlessAborted(this.#sleep(wait), signal);
       try {
-        return await op();
+        return await unlessAborted(op(), signal);
       } catch (e) {
+        if (signal !== undefined && stopped()) throw abortReason(signal);
         if (!isTransient(e) || attempt >= this.#retries) throw e;
         const exp = Math.min(this.#max, this.#base * 2 ** attempt);
         const delay = Math.round(exp / 2 + this.#random() * (exp / 2));
         if (isRateLimited(e)) this.#pausedUntil = Math.max(this.#pausedUntil, this.#now() + delay);
         this.#onRetry(e, attempt + 1, delay);
-        await this.#sleep(delay);
+        await unlessAborted(this.#sleep(delay), signal);
       }
     }
   }

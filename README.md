@@ -37,12 +37,14 @@ and [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
 | `e2e/` | `local`: the payment loop on a fake chain; `agents`: the agents end to end; `runs`: testnet run records |
 | `infra/` | Railway deployment (topology, Dockerfiles, container entrypoint); see `infra/railway/README.md` |
 | `.github/workflows/` | CI (typecheck, tests, web build, contract tests, secret scan) and the nightly testnet run |
-| `docs/` | Trust notes, provenance, decisions, threat model |
+| `docs/` | Trust notes, provenance, decisions; the STRIDE threat model is [`docs/threat-model.md`](docs/threat-model.md) |
 
 ## Honest limits
 
 See [`docs/trust-notes.md`](docs/trust-notes.md). In short: accountable is not the same as endorsed;
 the seller underwrites each tab; identity is not uniqueness; testnet identities are test-grade.
+[`docs/threat-model.md`](docs/threat-model.md) lists the threats per component, the mitigations in the
+code, the single points of failure we operate and what changes before mainnet.
 
 ## Provenance
 

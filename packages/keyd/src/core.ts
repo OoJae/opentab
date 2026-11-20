@@ -42,12 +42,14 @@ import type { TabDirectory } from './policy/tabs.js';
 import { assertRoleAllowed, type SigningMethod } from './roles.js';
 import type { VoucherPolicy } from './signer.js';
 import type { KeydBackend } from './signers.js';
+import { type DrpRequestV1, encodeDrpRequestV1 } from './drpRequest.js';
 import { encodeTabStatusRequestV1, type TabStatusRequestV1 } from './statusRequest.js';
 import {
   checkAccept,
   checkAgreement,
   checkAttestation,
   checkDomain,
+  checkDrpRequest,
   checkHello,
   checkReceipt,
   checkStatusRequest,
@@ -162,6 +164,7 @@ export class KeydCore {
       signReport: (name, m) => this.signReport(name, m),
       signAttestation: (name, m) => this.signAttestation(name, m),
       signStatusRequest: (name, m) => this.signStatusRequest(name, m),
+      signDrpRequest: (name, m) => this.signDrpRequest(name, m),
       resyncLane: (name, r, sig) => this.resyncLane(name, r, sig),
     };
   }
@@ -260,6 +263,17 @@ export class KeydCore {
     return this.#sign('signStatusRequest', name, (_key, ctx) => {
       checkStatusRequest(request, ctx);
       return encodeTabStatusRequestV1(request);
+    });
+  }
+
+  /**
+   * The claimant seller's request for a DRP-1 pack (seller keys only; no policy state). keyd does
+   * not see the body: the request binds its hash, and the route checks it against the body sent.
+   */
+  signDrpRequest(name: string, request: DrpRequestV1): Promise<Uint8Array> {
+    return this.#sign('signDrpRequest', name, (_key, ctx) => {
+      checkDrpRequest(request, ctx);
+      return encodeDrpRequestV1(request);
     });
   }
 

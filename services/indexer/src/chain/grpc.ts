@@ -50,15 +50,19 @@ export type IndexerGrpcClient = Pick<
 export interface GrpcChainOptions {
   /** Energy ceiling for view calls. Default 3 000 000 NRG (CIS-8 `view` returns every registration). */
   readonly viewEnergy?: bigint;
+  /** Cancels block streams in progress (shutdown). */
+  readonly signal?: AbortSignal;
 }
 
 export class GrpcChain implements ChainPort {
   readonly #client: IndexerGrpcClient;
   readonly #viewEnergy: bigint;
+  readonly #signal: AbortSignal | undefined;
 
   constructor(client: IndexerGrpcClient, opts: GrpcChainOptions = {}) {
     this.#client = client;
     this.#viewEnergy = opts.viewEnergy ?? 3_000_000n;
+    this.#signal = opts.signal;
   }
 
   async lastFinalizedHeight(): Promise<bigint> {
@@ -81,7 +85,7 @@ export class GrpcChain implements ChainPort {
 
   async blockItems(hash: string): Promise<RawTx[]> {
     const out: RawTx[] = [];
-    for await (const summary of this.#client.getBlockTransactionEvents(BlockHash.fromHexString(hash))) {
+    for await (const summary of this.#client.getBlockTransactionEvents(BlockHash.fromHexString(hash), this.#signal)) {
       const tx = normalizeSummary(summary);
       if (tx !== null) out.push(tx);
     }

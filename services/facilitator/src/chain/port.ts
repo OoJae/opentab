@@ -50,6 +50,9 @@ export interface TxOutcome {
   readonly transfer: { readonly to: string; readonly amount: bigint; readonly asset: string } | null;
 }
 
+/** What the node knows of a transaction hash (`GetBlockItemStatus`). */
+export type TxNodeStatus = 'unknown' | 'pending' | 'finalized';
+
 /** The chain's exchange rates (`GetBlockChainParameters`). */
 export interface ChainRates {
   readonly euroPerEnergy: Ratio;
@@ -79,6 +82,12 @@ export interface ChainPort {
   dryRun(request: DryRunRequest): Promise<DryRunResult>;
   /** Waits until the transaction is finalized; throws on timeout. */
   waitForFinalization(txHash: string, timeoutMs: number): Promise<TxOutcome>;
+  /**
+   * Whether the node has the transaction: `unknown` (never received), `pending` (received or in a
+   * block, not finalized) or `finalized`. Throws when the node cannot be asked. Without it, the
+   * pipeline cannot tell an interrupted submission from one that never happened, and releases it.
+   */
+  transactionStatus?(txHash: string): Promise<TxNodeStatus>;
   getAccountInfo(address: string): Promise<AccountInfo>;
   getNextAccountNonce(address: string): Promise<bigint>;
   getBlockChainParameters(): Promise<ChainRates>;

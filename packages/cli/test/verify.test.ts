@@ -374,6 +374,25 @@ describe('verify demo', () => {
     expect(failed(r)).toContain('checked in under 60 s');
   });
 
+  it('counts the time limit from the command start (genesis check and bundle download included)', async () => {
+    const w = makeWorld();
+    const t = 1_000_000;
+    const inTime = await verifyDemo(w.ctx, w.bundle(), { now: () => t, startedAt: t - 59_000, deadlineMs: 60_000 });
+    expect(failed(inTime)).toEqual([]);
+    const late = await verifyDemo(w.ctx, w.bundle(), { now: () => t, startedAt: t - 61_000, deadlineMs: 60_000 });
+    expect(late.children.every((c) => c.checks.some((x) => x.detail.includes('over the 60 s limit')))).toBe(true);
+    expect(failed(late)).toContain('checked in under 60 s');
+  });
+
+  it('reports how many node reads were retried, when the chain counts them', async () => {
+    const w = makeWorld();
+    expect((await verifyDemo(w.ctx, w.bundle())).facts['node reads retried']).toBeUndefined();
+    const counting = Object.assign(Object.create(w.chain) as typeof w.chain, { retries: () => 3 });
+    const r = await verifyDemo({ ...w.ctx, chain: counting }, w.bundle());
+    expect(failed(r)).toEqual([]);
+    expect(r.facts['node reads retried']).toBe('3');
+  });
+
   it('fails a bundle for another bureau or with nothing in it', async () => {
     const w = makeWorld();
     const r = await verifyDemo(w.ctx, { ...w.bundle(), bureau: '<1,0>', transactions: [], lines: [], tabs: [], receipts: [] });

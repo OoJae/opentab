@@ -22,7 +22,7 @@ for a signature or for the card to be hosted).
 | `verify line <id> [--tx <openLine>]` | `LineOpened` commitment = H(terms_hash ‖ H(attestation)); terms pin the session key; attestation signed by an allow-listed attestor (CI attestor flagged); CCDVRA/CCDVAA anchors are RegisterData from the anchor account, decode, and precede the line (a line attested by the flagged CI attestor that names no anchors, both hashes zero, is reported as "no anchored identity proof" instead); lineOf matches |
 | `verify tab <id> [--tx <openTab>] [--settlement <hash>]…` | `TabOpened`; agreement hash = tab's; buyer and seller signatures; tabOf matches the agreement; then each settlement |
 | `verify receipts <file> [--offline]` | Every voucher (buyer key) and receipt (seller key) signature; receipt answers its voucher; charged ≤ max_price; cumulative arithmetic; per-lane seq 1, 2, 3…, ack and `prev_receipt_hash` chain; request/response hashes; on chain: the keys are the line's and the tab's, settled lanes are covered |
-| `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `<PUBLIC_BASE_URL>/evidence/latest.json`), 8 at a time, within 60 s |
+| `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `<PUBLIC_BASE_URL>/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below) |
 | `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. Checks the owner's balance and prompts for the faucet before any transaction, then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`; without `--owner-key` it prints unsigned payloads, and `--step <s> --tx <hash>` (or `--wallet-signature <hex>`) resumes |
 | `line open --token --owner --session-key` | Prints the web consent URL (`<PUBLIC_BASE_URL>/line/<token>#p=<LineProposalV1>`, default terms 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days); the owner signs openLine in Browser Wallet there |
 | `line status <id>` | lineOf and the standing of its key |
@@ -48,6 +48,27 @@ for a signature or for the card to be hosted).
 
 URLs must be https (http only for localhost). No domain is built in.
 
+## When the node is busy (`verify …`)
+
+The public testnet node rate-limits (HTTP 429) and has slow spells (deadline exceeded, "Waiting for
+LB pick"). Every chain read of the verify kit (`src/verify/grpc.ts`, with `retryRead` from
+`@opentab/registry`) asks again after such an error, and only then:
+
+- retried: `UNAVAILABLE` (HTTP 429, 502, 503, 504), `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, a
+  dropped or refused connection; never an answer (`NOT_FOUND` is an absent transaction, a failed
+  view or check fails at once);
+- waits of 0.25–0.5 s doubling up to 4–8 s, random within each range; at most 12 attempts and 60 s
+  per read;
+- `verify demo` has one deadline, `--timeout` seconds from the command's start: no wait goes past
+  it, a read still waiting is abandoned, items not started are "not checked", so the command ends
+  by then. The report shows `node reads retried: N` when there were retries;
+- when retries run out: `opentab: node_unavailable: <read>: gave up after 12 attempts in 50.1 s; last
+  error: Received HTTP status code 429 (UNAVAILABLE)` (exit 1). The kit only reads; run it again.
+
+LOCAL, 20 Nov 2026 (laptop, public node, read-only): 8 consecutive `verify demo --bundle
+e2e/runs/<id>.json` runs over the four recorded bundles all passed in 3.8–26.6 s (as the report
+measures it); three of them retried 36–68 reads. Details: [docs/verify-kit.md](../../docs/verify-kit.md#when-the-node-is-busy).
+
 ## Run
 
 ```sh
@@ -61,7 +82,9 @@ pnpm --dir packages/cli typecheck
 
 Unit tests build a fully signed history (seller, line with attestation and anchors, tab, settlement,
 receipts on two lanes, a default report) with the codec and real ed25519 signatures, served by a fake
-chain, and tamper with it to hit every failing check. `init` runs end to end against the onboarding
+chain, and tamper with it to hit every failing check. An injected flaky node client (HTTP 429,
+deadline exceeded, NOT_FOUND, a failed view) tests the retries, the final `node_unavailable` error
+and the `verify demo` deadline. `init` runs end to end against the onboarding
 fake node with real key files. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
 view equals `docs/deployments/testnet.json` and that `verify tx` passes the S1/S2 spike transactions.
 
