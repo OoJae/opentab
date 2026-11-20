@@ -7,7 +7,9 @@
  * - the ConsentAttestationV1 is for the same owner and terms, signed by an allow-listed attestor
  *   (a flagged CI attestor is reported as such) in the bureau's config before the block;
  * - its CCDVRA and CCDVAA anchors are finalized RegisterData transactions from the verifier's
- *   anchor account, decode as those anchor types, and came before the line;
+ *   anchor account, decode as those anchor types, and came before the line; a line attested by the
+ *   flagged CI attestor that names no anchors (both hashes zero) is reported as having no anchored
+ *   identity proof instead;
  * - the stored line (lineOf) matches the terms and the attestation.
  */
 import {
@@ -82,8 +84,15 @@ export async function verifyLine(ctx: VerifyContext, lineId: bigint, openTx: str
   rb.check('attestor is allow-listed in the bureau config', production || ci, toHex(params.attestorKey));
   rb.fact('attestor', ci ? 'CI attestor (flagged; excluded from metrics)' : production ? 'production attestor' : 'unknown');
 
-  await checkAnchor(ctx, rb, 'CCDVRA', toHex(attestation.vraTx), tx);
-  await checkAnchor(ctx, rb, 'CCDVAA', toHex(attestation.vaaTx), tx);
+  // A CI line (flagged CI attestor) may be opened without a verifier proof: it then names no anchors
+  // at all (both hashes zero), and says so. Every other line must name both anchors.
+  const zero = new Uint8Array(32);
+  if (ci && !production && bytesEqual(attestation.vraTx, zero) && bytesEqual(attestation.vaaTx, zero)) {
+    rb.fact('identity proof', 'none anchored: a CI line, attested by the flagged CI attestor without a CCDVRA/CCDVAA proof (excluded from metrics)');
+  } else {
+    await checkAnchor(ctx, rb, 'CCDVRA', toHex(attestation.vraTx), tx);
+    await checkAnchor(ctx, rb, 'CCDVAA', toHex(attestation.vaaTx), tx);
+  }
 
   const line = await lineOf(ctx, lineId, tx.blockHash);
   if (rb.check('lineOf has the line', line !== null) && line !== null) {

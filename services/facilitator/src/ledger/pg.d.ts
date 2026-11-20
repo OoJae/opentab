@@ -5,6 +5,8 @@
 declare module 'pg' {
   export interface PoolConfig {
     connectionString?: string;
+    /** Server startup options, for example `-c search_path=facilitator`. */
+    options?: string;
     max?: number;
     idleTimeoutMillis?: number;
     connectionTimeoutMillis?: number;

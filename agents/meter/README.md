@@ -37,7 +37,7 @@ tab-gate's `PRICES` to `meterPricesJson()`.
 | `GET /v1/agents/:token/badge` | 1 CCD | `{ token, badge: BadgeResult \| null, hosted: BadgeResult \| null }` |
 | `GET /v1/cis8/keys?owner=&namespace=&status=&limit=&cursor=` | 1 CCD | `{ source: 'indexer', items: Cis8Key[], next }` |
 | `GET /v1/cis8/keys/:namespace/:keyId?keyType=ed25519` | 1 CCD | `{ source, key }` (exact ExternalKeyId; registry fallback) |
-| `GET /v1/check?token=&payTo=` | 1 CCD | `CheckResult`: `ok` only if the agent is Active, `payTo` is its agentWallet and not its owner, its badge is valid and its owner account is not flagged; `reasons[]` otherwise |
+| `GET /v1/check?token=&payTo=` | 1 CCD | `CheckResult`: `ok` only if the agent is Active, `payTo` is its current agentWallet (re-read on chain before an `ok` from a cached badge) and not its owner, its badge is valid for that wallet and its owner account is not flagged; `reasons[]` otherwise |
 | `POST /v1/ask` `{ question }` (3..1000 chars) | 3 CCD | `{ query, result }` |
 
 Types are the indexer contract's (`@opentab/indexer-client`). Every input is parsed strictly
@@ -67,6 +67,15 @@ SSRF-safe card fetch, card hash and badge checks), cached for `BADGE_TTL_MS`, wi
 lookups sharing one computation. The hosted check-badge is refreshed in the background at most
 every 15 minutes per agent and not at all while the service's `Retry-After` runs. With
 `REGISTRY_READS=off` the indexer's cached badge is served.
+
+Each cached result keeps the agentWallet it was computed for. Before `/v1/check` (and `ask`'s
+`check`) answers `ok` from a cached result, it re-reads `agent_wallet` on chain (CIS-8004
+`agentOf`): when the wallet has changed, the cached badge is dropped and recomputed, and `payTo` is
+compared with the wallet read on chain, so an agentWallet change inside `BADGE_TTL_MS` (or an
+indexer that has not followed it yet) never answers `ok` with the old badge. A result computed for
+the answer carries its own chain read, so no second read is made. When the chain cannot be read,
+the check answers `503 data_unavailable` (uncharged), never `ok`. With `REGISTRY_READS=off` the
+comparison uses the indexer's record.
 
 ## A2A
 

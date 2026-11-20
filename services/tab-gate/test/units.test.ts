@@ -81,6 +81,16 @@ describe('environment', () => {
     expect(() => loadEnv({ ...BASE, ...over })).toThrow();
   });
 
+  it('streams finalized blocks on a client whose deadline does not cut the stream', () => {
+    // The web-sdk applies a client's call deadline to server streams as well: on the 15 s read
+    // client the finalized-block stream is cut every 15 s (seen live on testnet).
+    const env = loadEnv(BASE);
+    expect(env.grpc.timeoutMs).toBe(15_000);
+    expect(env.grpcStream).toEqual({ host: 'grpc.testnet.concordium.com', port: 20000, timeoutMs: 86_400_000 });
+    expect(loadEnv({ ...BASE, GRPC_HOST: 'node.example', GRPC_STREAM_TIMEOUT_MS: '3600000' }).grpcStream).toEqual({ host: 'node.example', port: 20000, timeoutMs: 3_600_000 });
+    expect(() => loadEnv({ ...BASE, GRPC_STREAM_TIMEOUT_MS: '1000' })).toThrow();
+  });
+
   it('accepts passthrough mode with a secret file', () => {
     expect(loadEnv({ ...BASE, MODE: 'passthrough', PASSTHROUGH_SECRET_FILE: '/run/secret' })).toMatchObject({ mode: 'passthrough', passthroughSecretFile: '/run/secret' });
   });

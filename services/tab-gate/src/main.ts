@@ -62,7 +62,8 @@ async function main(): Promise<void> {
     store,
     relay: new HttpRelayClient({ baseUrl: env.facilitatorUrl }),
     handshakeChain: registryChain({ client: grpc, bureau: env.bureau }),
-    events: new FinalizedBlockWatcher(grpc, { bureau: env.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }),
+    // Its own client: a stream on `grpc` would be cut at every GRPC_TIMEOUT_MS deadline.
+    events: new FinalizedBlockWatcher(createTestnetGrpcClient(env.grpcStream), { bureau: env.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }),
     ...(env.exactPriceMicroCcd === null
       ? {}
       : { exact: { priceMicroCcd: env.exactPriceMicroCcd, feePayer: await feePayer(env.facilitatorUrl), facilitatorUrl: env.facilitatorUrl, fetch } }),

@@ -79,9 +79,12 @@ const domain = '${{shared.PUBLIC_DOMAIN}}';
 export const publicUrl = (role: PublicRole): string => `https://${role}.${domain}`;
 const privateUrl = (service: string, port: number): string => `http://\${{${service}.RAILWAY_PRIVATE_DOMAIN}}:${port}`;
 const shared = (name: keyof typeof SHARED_VARIABLES): string => `\${{shared.${name}}}`;
-/** A Postgres database on the project's Postgres server (the facilitator and the indexer each need their own). */
-const database = (name: string): string =>
-  `postgresql://\${{Postgres.PGUSER}}:\${{Postgres.PGPASSWORD}}@\${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/${name}`;
+/**
+ * The project's one Postgres database (Railway's private-network URL of the `Postgres` service). The
+ * facilitator and the indexer share it: each keeps its tables, schema_migrations included, in its
+ * own schema (`facilitator`, `indexer`), which its migration step creates and its pool selects.
+ */
+const DATABASE_URL = '${{Postgres.DATABASE_URL}}';
 
 /** Accounts from docs/provenance.md the services name (addresses only). */
 const ACCOUNTS = {
@@ -169,7 +172,7 @@ export const SERVICES: readonly RailwayService[] = [
     env: {
       HOST: '::',
       PORT: '8402',
-      DATABASE_URL: database('facilitator'),
+      DATABASE_URL,
       BUREAU_INDEX,
       BUREAU_SUBINDEX: '0',
       CORS_ORIGINS: publicUrl('app'),
@@ -262,7 +265,7 @@ export const SERVICES: readonly RailwayService[] = [
     env: {
       HOST: '::',
       PORT: '8080',
-      DATABASE_URL: database('indexer'),
+      DATABASE_URL,
       TRUST_PROXY: 'true',
       CORS_ORIGINS: publicUrl('app'),
       FACILITATOR_URL: privateUrl('facilitator', 8402),
@@ -378,11 +381,13 @@ export const SERVICES: readonly RailwayService[] = [
     publicRole: 'bureau',
     port: AGENT_PORT,
     keyd: false,
-    volume: null,
+    // DRP-1's single-use request nonces (SQLite) must outlive a restart and a redeploy.
+    volume: '/data',
     singleReplica: true,
     env: {
       PORT: String(AGENT_PORT),
       PUBLIC_BASE_URL: publicUrl('bureau'),
+      DRP_NONCE_DB: '/data/drp-nonces.sqlite',
       INDEXER_URL: privateUrl('indexer', 8080),
       BUREAU: shared('BUREAU'),
       LLM_DRAFTS: 'off',

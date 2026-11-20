@@ -9,7 +9,7 @@ export { EventHub, type EventHubOptions, formatSse } from './http/sse.js';
 export { liveTxLookup, type LiveTxLookup } from './http/liveTx.js';
 export { loadConfig, type Config } from './config.js';
 export { parseProvenance, type Provenance } from './provenance.js';
-export { migrate, pgSql, pgliteSql, type Queryable, type Sql } from './db/sql.js';
+export { assertSearchPath, migrate, pgSql, pgliteSql, SCHEMA as INDEX_SCHEMA, SEARCH_PATH_OPTION, type Queryable, type Sql } from './db/sql.js';
 export { GrpcChain, normalizeSummary } from './chain/grpc.js';
 export { Backoff, RetryingChain } from './chain/retry.js';
 export {

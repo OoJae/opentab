@@ -9,6 +9,7 @@
  * - merkle.ts    keyed leaves and the root; verify.ts recomputes them
  * - legal.ts     the legal-basis checklist
  * - request.ts   DrpRequestV1: the claimant's signed, single-use request
+ * - nonces.ts    the durable (SQLite) single-use nonce store a server uses
  * - handler.ts   the claimant-only HTTP route (WHATWG fetch handler)
  * - anchor.ts    the RegisterData payload and the {@link AnchorSigner} port
  * - adapters/    web-sdk 12 gRPC chain reads and the RegisterData sender
@@ -39,6 +40,7 @@ export {
   type NonceStore,
   parseDrpAuthHeader,
 } from './request.js';
+export { SqliteNonceStore, type SqliteNonceStoreOptions } from './nonces.js';
 export { createDrpHandler, type DrpHandlerOptions, type DrpPackResponse } from './handler.js';
 export { type DrpLogger, type DrpLogLevel, jsonLogger, silentDrpLogger } from './log.js';
 export { type DrpGrpcClient, GrpcDrpChain, type GrpcDrpChainOptions } from './adapters/grpc.js';

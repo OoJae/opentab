@@ -13,8 +13,8 @@
 export { createMeterApi, type MeterApiDeps } from './api.js';
 export { ASK_ROUTE, ASK_SYSTEM, type AskOptions, type AskOutcome, AskService } from './ask/ask.js';
 export { AskOutput, Query, type RunnableQuery, runQuery } from './ask/query.js';
-export { BadgeCache, type BadgeCacheOptions, type BadgeCheck, type CachedBadge } from './badges.js';
-export { hostedBadgeCheck, localBadgeCheck } from './badgeSources.js';
+export { BadgeCache, type BadgeCacheOptions, type BadgeCheck, type BadgeLookup, type CachedBadge } from './badges.js';
+export { chainAgentWallet, hostedBadgeCheck, localBadgeCheck } from './badgeSources.js';
 export { meterCard, type MeterCardInput, METER_SKILLS, meterSkills } from './card.js';
 export { checkPayment, type CheckDeps, type CheckReason, type CheckResult } from './check.js';
 export { loadMeterEnv, type MeterEnv, meterEnvShape } from './config.js';

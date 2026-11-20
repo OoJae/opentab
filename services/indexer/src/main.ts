@@ -6,7 +6,7 @@ import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodej
 import { assertTestnet } from '@opentab/registry';
 import { Pool } from 'pg';
 import { loadConfig } from './config.js';
-import { migrate, pgSql } from './db/sql.js';
+import { assertSearchPath, migrate, pgSql, SCHEMA, SEARCH_PATH_OPTION } from './db/sql.js';
 import { jsonLogger, messageOf } from './log.js';
 import { startIndexer } from './server.js';
 
@@ -20,11 +20,13 @@ async function main(): Promise<void> {
     { timeout: cfg.grpc.timeoutMs },
   );
   await assertTestnet(grpc);
-  const pool = new Pool({ connectionString: cfg.databaseUrl, max: 10, statement_timeout: 30_000 });
+  // Every connection selects the indexer's own schema, so the database can be shared with the facilitator.
+  const pool = new Pool({ connectionString: cfg.databaseUrl, options: SEARCH_PATH_OPTION, max: 10, statement_timeout: 30_000 });
   pool.on('error', (err) => log('error', 'postgres pool error', { error: err.message }));
   const sql = pgSql(pool);
+  await assertSearchPath(sql);
   const applied = await migrate(sql);
-  if (applied.length > 0) log('info', 'database migrated', { versions: applied.join(',') });
+  if (applied.length > 0) log('info', 'database migrated', { schema: SCHEMA, versions: applied.join(',') });
   const running = await startIndexer({ config: cfg, sql, grpc, log });
   const shutdown = (): void => {
     void running.stop().then(() => pool.end());

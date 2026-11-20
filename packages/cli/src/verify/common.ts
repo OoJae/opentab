@@ -41,9 +41,12 @@ export async function finalizedTx(ctx: VerifyContext, hash: string, rb: ReportBu
   return tx.ok ? tx : null;
 }
 
-/** The call into tab_bureau's `entrypoint` (top level), if any. */
+/**
+ * The call into tab_bureau's `entrypoint`, if any. Calls are in trace order with the outermost last
+ * (nested registry reads come first), so the last matching call is the top-level one.
+ */
 export function bureauCall(ctx: VerifyContext, tx: TxRecord, entrypoint: string): ContractCall | undefined {
-  return tx.calls.find((c) => contractAddressEqual(c.contract, ctx.bureau) && c.receiveName === `tab_bureau.${entrypoint}`);
+  return tx.calls.findLast((c) => contractAddressEqual(c.contract, ctx.bureau) && c.receiveName === `tab_bureau.${entrypoint}`);
 }
 
 /** Every tab_bureau event the transaction logged; undecodable events throw (the bureau's are all known). */

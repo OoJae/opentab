@@ -1,0 +1,259 @@
+/**
+ * The local services of a run, each with its real code over real HTTP on 127.0.0.1, against the
+ * live chain:
+ *
+ * - the facilitator (services/facilitator: sponsor SPONSOR, relay SPONSOR2), with its ledger in an
+ *   in-process Postgres (PGlite);
+ * - a small upstream API (`GET /v1/quote`);
+ * - one tab-gate per CI seller (services/tab-gate, full mode, x402 `exact` offered too), each with
+ *   its own SQLite receipt store, its seller key in keyd, the finalized-block watcher on the public
+ *   node, and the default reporter relaying through the facilitator;
+ * - the buyer client (@opentab/client) of the CI line, signing through keyd and paying from CI_WALLET.
+ */
+import path from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { serve } from '@hono/node-server';
+import type { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
+import { GrpcClientChain, HttpFacilitator, OpenTabClient, SponsoredSender } from '@opentab/client';
+import { TESTNET_CIS8, TESTNET_CIS8004, testnetGenesis } from '@opentab/codec';
+import { createFacilitator, defaultPolicy, GrpcChain, Ledger, loadKeyFileSigner, migrate, type SqlClient } from '@opentab/facilitator';
+import { fetchTransport, type HandshakeTransport, registryChain } from '@opentab/handshake';
+import { type KeydBuyerSigner, KeyFileAccountSigner, type SellerSigner } from '@opentab/keyd';
+import { RegistryReader } from '@opentab/registry';
+import { FinalizedBlockWatcher, GrpcBureauReader, HttpRelayClient, type ReportOutcome, SqliteSellerStore } from '@opentab/seller';
+import { createTabGate, parsePrices, type TabGate } from '@opentab/tab-gate';
+import { Hono } from 'hono';
+import { ACCOUNTS, BUREAU, BUYER, EXACT_PRICE, PRICES } from './config.js';
+import type { WireRecord } from './evidence.js';
+import { log } from './expect.js';
+
+export interface HttpServer {
+  readonly url: string;
+  close(): Promise<void>;
+}
+
+type Handler = (req: Request, env: unknown) => Response | Promise<Response>;
+
+/** Serves `handler` on 127.0.0.1 at a free port; the handler may be set once the URL is known. */
+export async function listen(handler?: Handler): Promise<HttpServer & { setHandler(h: Handler): void }> {
+  let current: Handler = handler ?? (() => new Response('not ready', { status: 503 }));
+  let server: ReturnType<typeof serve> | undefined;
+  const port = await new Promise<number>((resolve) => {
+    server = serve({ fetch: (req, env) => current(req, env), hostname: '127.0.0.1', port: 0 }, (info) => resolve(info.port));
+  });
+  return {
+    url: `http://127.0.0.1:${port}`,
+    setHandler(h) {
+      current = h;
+    },
+    close: () => new Promise<void>((resolve) => (server === undefined ? resolve() : server.close(() => resolve()))),
+  };
+}
+
+/** The facilitator's ledger in PGlite (in-process Postgres), migrated with the real migrations. */
+async function pgliteLedger(): Promise<Ledger> {
+  const pg = new PGlite();
+  const sql: SqlClient = {
+    async query<R>(text: string, params: readonly unknown[] = []) {
+      return { rows: (await pg.query<R>(text, [...params])).rows };
+    },
+    async exec(text: string) {
+      await pg.exec(text);
+    },
+  };
+  await migrate(sql);
+  return new Ledger(sql);
+}
+
+export interface FacilitatorHandle extends HttpServer {
+  readonly sponsor: string;
+  readonly relay: string;
+}
+
+/** Starts the facilitator over the live chain; the key files are read by path and stay in its signers. */
+export async function startFacilitator(o: {
+  readonly grpc: ConcordiumGRPCNodeClient;
+  readonly sponsorKeyFile: string;
+  readonly relayKeyFile: string;
+}): Promise<FacilitatorHandle> {
+  const sponsor = await loadKeyFileSigner(o.sponsorKeyFile);
+  const relay = await loadKeyFileSigner(o.relayKeyFile);
+  if (sponsor.address !== ACCOUNTS.SPONSOR) throw new Error(`the sponsor key file is not SPONSOR's (${sponsor.address})`);
+  if (relay.address !== ACCOUNTS.SPONSOR2) throw new Error(`the relay key file is not SPONSOR2's (${relay.address})`);
+  const chain = new GrpcChain(o.grpc, { bureau: BUREAU, registry: new RegistryReader(o.grpc) });
+  const { app } = createFacilitator({
+    chain,
+    ledger: await pgliteLedger(),
+    sponsor,
+    relay,
+    // The production policy, with daily EUR budgets sized for a few CI runs a day (a testnet
+    // bureau transaction costs about 15-25 CCD in fees at testnet rates).
+    policy: { ...defaultPolicy(BUREAU), ownerDailyMicroEur: 25_000_000n, sponsorDailyMicroEur: 60_000_000n, relayDailyMicroEur: 10_000_000n, finalizationTimeoutMs: 120_000 },
+    log: (level, msg, fields) => log(`facilitator ${level}: ${msg}`, fields ?? {}),
+  });
+  const server = await listen((req) => app.fetch(req));
+  log('facilitator listening', { url: server.url, sponsor: sponsor.address, relay: relay.address });
+  return { ...server, sponsor: sponsor.address, relay: relay.address };
+}
+
+/** The upstream API behind the gates. */
+export async function startUpstream(): Promise<HttpServer & { served(): number }> {
+  let served = 0;
+  const api = new Hono();
+  api.get('/v1/quote', (c) => {
+    served++;
+    return c.json({ quote: Number(c.req.query('i') ?? '0') * 7, served, note: 'OpenTab CI upstream (testnet golden path)' });
+  });
+  const server = await listen((req) => api.fetch(req));
+  return { ...server, served: () => served };
+}
+
+export interface GateHandle {
+  readonly gate: TabGate;
+  readonly url: string;
+  readonly reports: ReportOutcome[];
+  close(): Promise<void>;
+}
+
+/** Starts seller `sellerToken`'s tab-gate in full mode in front of `upstreamUrl`. */
+export async function startGate(o: {
+  readonly grpc: ConcordiumGRPCNodeClient;
+  /**
+   * The client the finalized-block watcher streams over. The web-sdk applies a client's call
+   * deadline to server streams too, so a stream on the 30 s read client is cut every 30 s; this one
+   * has a long deadline.
+   */
+  readonly streamGrpc: ConcordiumGRPCNodeClient;
+  readonly sellerToken: bigint;
+  readonly payTo: string;
+  readonly signer: SellerSigner;
+  readonly storePath: string;
+  readonly upstreamUrl: string;
+  readonly facilitatorUrl: string;
+}): Promise<GateHandle> {
+  const server = await listen();
+  const store = new SqliteSellerStore(o.storePath);
+  const reports: ReportOutcome[] = [];
+  const gate = createTabGate({
+    config: {
+      genesis: testnetGenesis(),
+      bureau: BUREAU,
+      sellerToken: o.sellerToken,
+      publicUrl: server.url,
+      payTo: o.payTo,
+      upstream: new URL(o.upstreamUrl),
+      prices: parsePrices(JSON.stringify(PRICES)),
+      mode: 'full',
+    },
+    signer: o.signer,
+    bureau: new GrpcBureauReader(o.grpc, BUREAU),
+    store,
+    relay: new HttpRelayClient({ baseUrl: o.facilitatorUrl, timeoutMs: 180_000 }),
+    handshakeChain: registryChain({ client: o.grpc, bureau: BUREAU }),
+    events: new FinalizedBlockWatcher(o.streamGrpc, { bureau: BUREAU, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }, {
+      onError: (e) => log('watcher reconnect', { seller: o.sellerToken, error: e instanceof Error ? e.message : String(e) }),
+    }),
+    exact: { priceMicroCcd: EXACT_PRICE, feePayer: ACCOUNTS.SPONSOR, facilitatorUrl: o.facilitatorUrl, fetch },
+    onReport: (r) => {
+      reports.push(r);
+      if (r.kind !== 'skipped') log('reporter', { seller: o.sellerToken, ...r });
+    },
+  });
+  gate.watch();
+  server.setHandler((req, env) => gate.app.fetch(req, env as never));
+  log('tab-gate listening', { seller: o.sellerToken, url: server.url, store: path.basename(o.storePath) });
+  return {
+    gate,
+    url: server.url,
+    reports,
+    async close() {
+      gate.stop();
+      await server.close();
+      store.close();
+    },
+  };
+}
+
+/** A fetch that records every request and answer (the evidence is rebuilt from it). */
+export function recordingFetch(wire: WireRecord[]): typeof fetch {
+  return async (input, init) => {
+    const req = new Request(input, init);
+    const res = await fetch(req);
+    const copy = res.clone();
+    wire.push({
+      url: req.url,
+      method: req.method,
+      paymentSignature: req.headers.get('PAYMENT-SIGNATURE'),
+      status: res.status,
+      paymentResponse: res.headers.get('PAYMENT-RESPONSE'),
+      body: new Uint8Array(await copy.arrayBuffer()),
+    });
+    return res;
+  };
+}
+
+/** One handshake exchange as sent and answered (for the curl-reproducible refusal). */
+export interface HandshakeExchange {
+  readonly url: string;
+  readonly requestBody: string;
+  readonly status: number;
+  readonly responseBody: string;
+  readonly at: number;
+}
+
+/** Wraps a handshake transport so every exchange is kept. */
+export function recordingTransport(inner: HandshakeTransport, out: HandshakeExchange[]): HandshakeTransport {
+  return {
+    async post(url, body, opts) {
+      const res = await inner.post(url, body, opts);
+      out.push({ url, requestBody: body, status: res.status, responseBody: new TextDecoder().decode(res.body), at: Date.now() });
+      return res;
+    },
+  };
+}
+
+export interface BuyerHandle {
+  readonly client: OpenTabClient;
+  readonly wallet: KeyFileAccountSigner;
+  readonly wire: WireRecord[];
+  readonly handshakes: HandshakeExchange[];
+}
+
+/** The buyer client of line `lineId`: keyd's line key, CI_WALLET's key file, the local facilitator. */
+export async function startBuyer(o: {
+  readonly grpc: ConcordiumGRPCNodeClient;
+  readonly lineId: bigint;
+  readonly signer: KeydBuyerSigner;
+  readonly walletKeyFile: string;
+  readonly facilitatorUrl: string;
+}): Promise<BuyerHandle> {
+  const wallet = await KeyFileAccountSigner.fromFile(o.walletKeyFile);
+  if (wallet.address !== BUYER.wallet) throw new Error(`the wallet key file is not CI_WALLET's (${wallet.address})`);
+  const wire: WireRecord[] = [];
+  const handshakes: HandshakeExchange[] = [];
+  const client = new OpenTabClient({
+    genesis: testnetGenesis(),
+    bureau: BUREAU,
+    buyerToken: BUYER.token,
+    lineId: o.lineId,
+    signer: o.signer,
+    wallet,
+    chain: new GrpcClientChain(o.grpc, { bureau: BUREAU }),
+    facilitator: new HttpFacilitator({ baseUrl: o.facilitatorUrl, timeoutMs: 180_000 }),
+    handshakeChain: registryChain({ client: o.grpc, bureau: BUREAU }),
+    handshakeTransport: recordingTransport(fetchTransport({ allowPrivateHosts: true }), handshakes),
+    fetch: recordingFetch(wire),
+    maxExactAmount: EXACT_PRICE,
+  });
+  return { client, wallet, wire, handshakes };
+}
+
+/** A sender of sponsored bureau updates for another wallet (the seller wallet's closeTab). */
+export function sponsoredSender(grpc: ConcordiumGRPCNodeClient, facilitatorUrl: string): SponsoredSender {
+  return new SponsoredSender({
+    chain: new GrpcClientChain(grpc, { bureau: BUREAU }),
+    facilitator: new HttpFacilitator({ baseUrl: facilitatorUrl, timeoutMs: 180_000 }),
+    bureau: BUREAU,
+    now: Date.now,
+  });
+}

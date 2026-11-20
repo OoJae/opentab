@@ -3,15 +3,21 @@
  * fetch, hash and badge checks in @opentab/registry); the hosted check-badge is refreshed in the
  * background, at most once per `hostedTtlMs` per agent, and not at all while the hosted service
  * has asked us to wait (Retry-After). Without a local recomputer the indexer's cached badge is used.
+ *
+ * Each result is kept with the agentWallet it was computed for: a badge describes the registry
+ * record (the card must name the registry's agentWallet), so the payment check uses {@link
+ * BadgeCache.lookup} to tell a result computed for a previous wallet from a current one and
+ * recompute it.
  */
 import type { BadgeResult } from '@opentab/indexer-client';
 import type { MeterData } from './data/port.js';
 
 /**
  * One badge check: null when the agent does not exist; `{ badge: null }` when it exists but no
- * result is known.
+ * result is known. `agentWallet` is the registry agentWallet the result was computed for, when the
+ * source knows it.
  */
-export type BadgeCheck = (token: bigint) => Promise<{ readonly badge: BadgeResult | null } | null>;
+export type BadgeCheck = (token: bigint) => Promise<{ readonly badge: BadgeResult | null; readonly agentWallet?: string | null } | null>;
 
 export interface BadgeCacheOptions {
   readonly data: MeterData;
@@ -40,9 +46,19 @@ export interface CachedBadge {
   readonly hosted: BadgeResult | null;
 }
 
+/** A cached result with what a payment decision needs to know about it. */
+export interface BadgeLookup {
+  readonly result: CachedBadge;
+  /** The agentWallet the decision was computed for; undefined when its source did not say. */
+  readonly wallet: string | null | undefined;
+  /** True when the cache answered without recomputing. */
+  readonly fromCache: boolean;
+}
+
 interface Entry {
   local: BadgeResult | null;
   localAt: number;
+  wallet: string | null | undefined;
   hosted: BadgeResult | null;
   hostedAt: number;
 }
@@ -64,7 +80,7 @@ export class BadgeCache {
   readonly #now: () => number;
   readonly #onHostedError: (token: bigint, error: unknown) => void;
   readonly #entries = new Map<string, Entry>();
-  readonly #pending = new Map<string, Promise<{ readonly badge: BadgeResult | null } | null>>();
+  readonly #pending = new Map<string, ReturnType<BadgeCheck>>();
   readonly #refreshing = new Map<string, Promise<void>>();
   #hostedBlockedUntil = 0;
 
@@ -82,19 +98,31 @@ export class BadgeCache {
 
   /** The badge of `token`, or null when the agent does not exist. Throws `DataError` when no source answers. */
   async get(token: bigint): Promise<CachedBadge | null> {
+    return (await this.lookup(token))?.result ?? null;
+  }
+
+  /**
+   * {@link get} with the agentWallet the result was computed for and whether the cache answered.
+   * `refresh` recomputes now, whatever the cache holds (the payment check does when the agent's
+   * wallet is no longer the one the cached result was computed for).
+   */
+  async lookup(token: bigint, opts: { readonly refresh?: boolean } = {}): Promise<BadgeLookup | null> {
     const key = token.toString();
     const now = this.#now();
     let entry = this.#entries.get(key);
-    if (entry === undefined || now - entry.localAt >= this.#ttl) {
-      const local = await this.#singleFlight(key, token);
+    let fromCache = true;
+    if (opts.refresh === true || entry === undefined || now - entry.localAt >= this.#ttl) {
+      // A refresh does not join a computation already in flight: that one may predate the change.
+      const local = opts.refresh === true ? await this.#local(token) : await this.#singleFlight(key, token);
       if (local === null) {
         this.#entries.delete(key);
         return null;
       }
-      entry = this.#store(key, { local: local.badge, localAt: now, hosted: entry?.hosted ?? null, hostedAt: entry?.hostedAt ?? 0 });
+      entry = this.#store(key, { local: local.badge, localAt: now, wallet: local.agentWallet, hosted: entry?.hosted ?? null, hostedAt: entry?.hostedAt ?? 0 });
+      fromCache = false;
     }
     this.#maybeRefreshHosted(key, token, entry);
-    return { token: key, badge: entry.local, hosted: entry.hosted };
+    return { result: { token: key, badge: entry.local, hosted: entry.hosted }, wallet: entry.wallet, fromCache };
   }
 
   /** Resolves when every background hosted refresh started so far has finished (tests, shutdown). */
@@ -102,13 +130,13 @@ export class BadgeCache {
     await Promise.all([...this.#refreshing.values()]);
   }
 
-  async #fromIndexer(token: bigint): Promise<{ readonly badge: BadgeResult | null } | null> {
+  async #fromIndexer(token: bigint): ReturnType<BadgeCheck> {
     const rec = await this.#data.agent(token);
     if (rec === null) return null;
-    return { badge: rec.source === 'indexer' ? rec.agent.badge : null };
+    return { badge: rec.source === 'indexer' ? rec.agent.badge : null, agentWallet: rec.agent.agentWallet };
   }
 
-  #singleFlight(key: string, token: bigint): Promise<{ readonly badge: BadgeResult | null } | null> {
+  #singleFlight(key: string, token: bigint): ReturnType<BadgeCheck> {
     const inflight = this.#pending.get(key);
     if (inflight !== undefined) return inflight;
     const p = this.#local(token).finally(() => this.#pending.delete(key));

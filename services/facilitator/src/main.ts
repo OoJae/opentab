@@ -11,7 +11,7 @@ import { loadConfig } from './config.js';
 import { createFacilitator } from './facilitator.js';
 import { loadKeyFileSigner } from './keyFileSigner.js';
 import { Ledger } from './ledger/ledger.js';
-import { migrate, pgSqlClient } from './ledger/sql.js';
+import { assertSearchPath, migrate, pgSqlClient, SCHEMA, SEARCH_PATH_OPTION } from './ledger/sql.js';
 import { jsonLogger } from './metrics.js';
 
 async function main(): Promise<void> {
@@ -25,11 +25,13 @@ async function main(): Promise<void> {
   await assertTestnet(grpc);
   const chain = new GrpcChain(grpc, { bureau: config.policy.bureau, registry: new RegistryReader(grpc) });
 
-  const pool = new Pool({ connectionString: config.databaseUrl, max: 10, statement_timeout: 10_000 });
+  // Every connection selects the facilitator's own schema, so the database can be shared with the indexer.
+  const pool = new Pool({ connectionString: config.databaseUrl, options: SEARCH_PATH_OPTION, max: 10, statement_timeout: 10_000 });
   pool.on('error', (err) => jsonLogger('error', 'postgres pool error', { error: err.message }));
   const sql = pgSqlClient(pool);
+  await assertSearchPath(sql);
   const applied = await migrate(sql);
-  if (applied.length > 0) jsonLogger('info', 'ledger migrated', { versions: applied.join(',') });
+  if (applied.length > 0) jsonLogger('info', 'ledger migrated', { schema: SCHEMA, versions: applied.join(',') });
 
   const sponsor = await loadKeyFileSigner(config.sponsorKeyFile);
   const relay = await loadKeyFileSigner(config.relayKeyFile);

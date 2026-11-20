@@ -9,7 +9,7 @@ import { createTestnetGrpcClient, HostedRegistry, RegistryReader } from '@openta
 import { createMeterApi } from './api.js';
 import { AskService } from './ask/ask.js';
 import { BadgeCache } from './badges.js';
-import { hostedBadgeCheck, localBadgeCheck } from './badgeSources.js';
+import { chainAgentWallet, hostedBadgeCheck, localBadgeCheck } from './badgeSources.js';
 import { meterCard } from './card.js';
 import { loadMeterEnv } from './config.js';
 import { IndexerData } from './data/indexer.js';
@@ -33,7 +33,8 @@ async function main(): Promise<void> {
     ...(hosted === null ? {} : { hosted: hostedBadgeCheck(hosted) }),
     onHostedError: (token, e) => log('warn', 'hosted check-badge refresh failed', { token: token.toString(), error: e instanceof Error ? e.name : 'error' }),
   });
-  const service = new MeterService({ data, badges });
+  // Before an ok from a cached badge, the payment check re-reads agent_wallet on chain.
+  const service = new MeterService({ data, badges, ...(reader === null ? {} : { walletOnChain: chainAgentWallet(reader) }) });
   const claude =
     env.ANTHROPIC_API_KEY === undefined
       ? null

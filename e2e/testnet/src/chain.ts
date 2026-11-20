@@ -1,0 +1,115 @@
+/**
+ * Read-only chain facts the runner checks its expectations against: finalized transactions (with
+ * energy, fee, sender, sponsor and the bureau events they logged, decoded by the codec), balances at
+ * a block, and the tab_bureau and registry views. Nothing here sends a transaction.
+ */
+import {
+  AccountAddress,
+  BlockHash,
+  ContractAddress as SdkContractAddress,
+  isKnown,
+  TransactionHash,
+  TransactionStatusEnum,
+  TransactionSummaryType,
+} from '@concordium/web-sdk';
+import type { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
+import {
+  type BureauEvent,
+  contractAddressEqual,
+  decodeBureauEvent,
+  type LineView,
+  type SellerView,
+  type SpendDecision,
+  type Standing,
+  type StandingKey,
+  type TabView,
+} from '@opentab/codec';
+import { type HandshakeChain, registryChain } from '@opentab/handshake';
+import { GrpcBureauReader } from '@opentab/seller';
+import { GrpcVerifyChain, type TxRecord } from 'opentab';
+import { BUREAU } from './config.js';
+import { sleep } from './expect.js';
+
+/** A finalized transaction as the runner reports it. */
+export interface TxFacts extends TxRecord {
+  /** Energy the transaction used (NRG). */
+  readonly energy: bigint;
+  /** tab_bureau events, decoded. */
+  readonly bureauEvents: readonly BureauEvent[];
+}
+
+export class Chain {
+  readonly grpc: ConcordiumGRPCNodeClient;
+  readonly bureau: GrpcBureauReader;
+  readonly registry: HandshakeChain;
+  readonly verify: GrpcVerifyChain;
+
+  constructor(grpc: ConcordiumGRPCNodeClient) {
+    this.grpc = grpc;
+    this.bureau = new GrpcBureauReader(grpc, BUREAU);
+    this.registry = registryChain({ client: grpc, bureau: BUREAU });
+    this.verify = new GrpcVerifyChain(grpc, BUREAU);
+  }
+
+  /** The finalized transaction `hash`; waits up to `timeoutMs` for it to finalize. */
+  async tx(hash: string, timeoutMs = 120_000): Promise<TxFacts> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const found = await this.verify.transaction(hash);
+      if (found.status === 'finalized') {
+        const status = await this.grpc.getBlockItemStatus(TransactionHash.fromHexString(hash));
+        let energy = 0n;
+        if (status.status === TransactionStatusEnum.Finalized && isKnown(status.outcome.summary)) {
+          const s = status.outcome.summary;
+          if (s.type === TransactionSummaryType.AccountTransaction) energy = s.energyCost.value;
+        }
+        const tx = found.tx;
+        const logs = [...tx.calls, ...tx.interruptedEvents].filter((c) => contractAddressEqual(c.contract, BUREAU));
+        const bureauEvents = logs.flatMap((c) => c.events.map((e) => decodeBureauEvent(e)));
+        return { ...tx, energy, bureauEvents };
+      }
+      if (Date.now() > deadline) throw new Error(`transaction ${hash} is ${found.status} after ${Math.round(timeoutMs / 1000)} s`);
+      await sleep(2_000);
+    }
+  }
+
+  /** An account's CCD balance at the end of `blockHash` (default: last finalized). */
+  async balance(address: string, blockHash?: string): Promise<bigint> {
+    const info = await this.grpc.getAccountInfo(AccountAddress.fromBase58(address), blockHash === undefined ? undefined : BlockHash.fromHexString(blockHash));
+    return info.accountAmount.microCcdAmount;
+  }
+
+  /** The account's next nonce (sequence number). */
+  async nextNonce(address: string): Promise<bigint> {
+    return (await this.grpc.getNextAccountNonce(AccountAddress.fromBase58(address))).nonce.value;
+  }
+
+  /** tab_bureau's CCD balance at the end of `blockHash` (default: last finalized). */
+  async bureauBalance(blockHash?: string): Promise<bigint> {
+    const info = await this.grpc.getInstanceInfo(
+      SdkContractAddress.create(BUREAU.index, BUREAU.subindex),
+      blockHash === undefined ? undefined : BlockHash.fromHexString(blockHash),
+    );
+    return info.amount.microCcdAmount;
+  }
+
+  tabOf(tabId: bigint): Promise<TabView | null> {
+    return this.bureau.tabOf(tabId);
+  }
+
+  lineOf(lineId: bigint): Promise<LineView | null> {
+    return this.bureau.lineOf(lineId);
+  }
+
+  sellerOf(token: bigint): Promise<SellerView | null> {
+    return this.bureau.sellerOf(token);
+  }
+
+  checkSpend(tabId: bigint, amountAfter: bigint): Promise<SpendDecision> {
+    return this.bureau.checkSpend(tabId, amountAfter);
+  }
+
+  standingOf(key: StandingKey): Promise<Standing> {
+    return this.registry.standingOf(key);
+  }
+}

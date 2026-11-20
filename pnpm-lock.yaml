@@ -449,6 +449,67 @@ importers:
         specifier: 5.1.1
         version: 5.1.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(jsdom@31.0.1(@noble/hashes@2.4.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15))
 
+  e2e/testnet:
+    dependencies:
+      '@concordium/web-sdk':
+        specifier: 12.0.2
+        version: 12.0.2(@protobuf-ts/runtime-rpc@2.11.1)(cbor2@1.12.0)
+      '@electric-sql/pglite':
+        specifier: 0.5.16
+        version: 0.5.16
+      '@hono/node-server':
+        specifier: 2.1.9
+        version: 2.1.9(hono@4.13.19)
+      '@opentab/client':
+        specifier: workspace:*
+        version: link:../../packages/client
+      '@opentab/codec':
+        specifier: workspace:*
+        version: link:../../packages/codec
+      '@opentab/facilitator':
+        specifier: workspace:*
+        version: link:../../services/facilitator
+      '@opentab/handshake':
+        specifier: workspace:*
+        version: link:../../packages/handshake
+      '@opentab/keyd':
+        specifier: workspace:*
+        version: link:../../packages/keyd
+      '@opentab/onboard':
+        specifier: workspace:*
+        version: link:../../packages/onboard
+      '@opentab/registry':
+        specifier: workspace:*
+        version: link:../../packages/registry
+      '@opentab/seller':
+        specifier: workspace:*
+        version: link:../../packages/seller
+      '@opentab/tab-gate':
+        specifier: workspace:*
+        version: link:../../services/tab-gate
+      hono:
+        specifier: 4.13.19
+        version: 4.13.19
+      opentab:
+        specifier: workspace:*
+        version: link:../../packages/cli
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
+      tsx:
+        specifier: 4.23.15
+        version: 4.23.15
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 5.1.1
+        version: 5.1.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(jsdom@31.0.1(@noble/hashes@2.4.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15))
+
   infra:
     devDependencies:
       '@types/node':

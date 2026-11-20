@@ -1,9 +1,10 @@
-import { spawn } from 'node:child_process';
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { decodeBase64, EntrypointError, keydEnv, materialize, onTmpfs, planSecrets } from '../entrypoint.mjs';
+import { decodeBase64, EntrypointError, handedOverDir, keydEnv, keydMode, materialize, onTmpfs, planSecrets, prepareVolume, runIds } from '../entrypoint.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const ENTRYPOINT = path.join(ROOT, 'infra', 'entrypoint.mjs');
@@ -40,6 +41,30 @@ function run(args: string[], env: Record<string, string>, timeoutMs = 60_000): P
     });
   });
 }
+
+/** A fresh TEST-ONLY keyd seller key file (keyd keygen into a temporary directory), base64-encoded. */
+async function sellerKeyFile(name: string): Promise<string> {
+  const keys = await tempDir();
+  const keygen = await new Promise<number | null>((resolve) => {
+    const c = spawn(process.execPath, [path.join(ROOT, 'packages/keyd/bin/opentab-keyd.mjs'), 'keygen', '--role', 'seller', '--name', name, '--key-dir', keys], { stdio: 'ignore' });
+    c.on('exit', resolve);
+  });
+  expect(keygen).toBe(0);
+  return (await readFile(path.join(keys, `${name}.key.json`))).toString('base64');
+}
+
+/**
+ * The environment a process was started with, as the kernel shows it to other processes of the same
+ * user: /proc/<pid>/environ on Linux, `ps eww` on macOS. Null elsewhere.
+ */
+function environOf(pid: number): string | null {
+  if (process.platform === 'linux') return execFileSync('cat', [`/proc/${pid}/environ`]).toString('utf8').split('\0').join('\n');
+  if (process.platform === 'darwin') return execFileSync('ps', ['eww', '-p', String(pid)]).toString('utf8');
+  return null;
+}
+
+/** Whether this test process is root (the keyd uid split then applies). */
+const IS_ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
 
 describe('decodeBase64', () => {
   it('decodes canonical base64 and ignores whitespace', () => {
@@ -87,6 +112,7 @@ describe('planSecrets', () => {
   it.each([
     ['a protected target', { SECRET_FILE__NODE_OPTIONS: b64('x') }],
     ['PATH', { SECRET_FILE__PATH: b64('x') }],
+    ["the entrypoint's own settings", { SECRET_FILE__OPENTAB_SECRETS_DIR: b64('x') }],
     ['a lower-case target', { SECRET_FILE__sponsor: b64('x') }],
     ['a target that is already set', { SECRET_FILE__WALLET_KEY_FILE: b64('x'), WALLET_KEY_FILE: '/elsewhere' }],
     ['a key that is not JSON', { KEYD_KEY__A: b64('nope') }],
@@ -120,6 +146,79 @@ describe('materialize and keydEnv', () => {
 
   it('creates nothing when there are no secrets', () => {
     expect(materialize(planSecrets({ A: '1' }), '/nonexistent', null)).toEqual({ dir: null, env: { A: '1' }, keyDir: null });
+  });
+});
+
+describe('runIds and keydMode', () => {
+  it('runs everything as the current user when not root', () => {
+    expect(runIds({}, false)).toBeNull();
+  });
+
+  it('as root, runs the service as node (1000) and keyd as its own user (1001)', () => {
+    expect(runIds({}, true)).toEqual({ service: { uid: 1000, gid: 1000 }, keyd: { uid: 1001, gid: 1001 } });
+    expect(runIds({ OPENTAB_RUN_UID: '2000', OPENTAB_RUN_GID: '2000', OPENTAB_KEYD_UID: '2001', OPENTAB_KEYD_GID: '2002' }, true)).toEqual({
+      service: { uid: 2000, gid: 2000 },
+      keyd: { uid: 2001, gid: 2002 },
+    });
+  });
+
+  it.each([
+    ['keyd as the service user', { OPENTAB_KEYD_UID: '1000' }],
+    ['keyd in the service group', { OPENTAB_KEYD_GID: '1000' }],
+    ['root', { OPENTAB_RUN_UID: '0' }],
+    ['not a number', { OPENTAB_KEYD_UID: 'keyd' }],
+  ])('refuses %s', (_n, env) => {
+    expect(() => runIds(env, true)).toThrow(EntrypointError);
+  });
+
+  it('lets keyd start only with its own uid, or with the explicit local-test override', () => {
+    const ids = runIds({}, true);
+    expect(keydMode(ids, {})).toBe('separate');
+    expect(() => keydMode(null, {})).toThrow(/root/);
+    expect(() => keydMode(null, { OPENTAB_KEYD_SHARED_UID: 'yes' })).toThrow(/root/);
+    expect(keydMode(null, { OPENTAB_KEYD_SHARED_UID: '1' })).toBe('shared');
+  });
+});
+
+describe('prepareVolume (root: keyd\'s lane state)', () => {
+  // keyd's lane state decides which voucher sequence numbers keyd still signs. A KEYD_STATE_DIR that
+  // already exists but that keyd did not make (a link the service planted, or a directory of the
+  // service's own with lane state it wrote, e.g. at a new KEYD_STATE_DIR name or from an older
+  // layout where the service owned the volume) must not be adopted and handed to keyd.
+  const me = typeof process.getuid === 'function' ? process.getuid() : 1000;
+  const ids = { service: { uid: me, gid: 4242 }, keyd: { uid: me + 1, gid: 4243 } };
+
+  it('refuses a KEYD_STATE_DIR that is a link', async () => {
+    const volume = await tempDir();
+    const elsewhere = await tempDir();
+    const state = path.join(volume, 'keyd-state');
+    await symlink(elsewhere, state);
+    expect(() => prepareVolume({ KEYD_STATE_DIR: state }, ids, true)).toThrow(/KEYD_STATE_DIR already exists and is not keyd/);
+  });
+
+  it('refuses a KEYD_STATE_DIR directory that belongs to another user than keyd (or root)', async () => {
+    const volume = await tempDir();
+    const state = path.join(volume, 'keyd-state');
+    await mkdir(state);
+    expect(() => prepareVolume({ KEYD_STATE_DIR: state }, ids, true)).toThrow(/KEYD_STATE_DIR already exists and is not keyd/);
+  });
+});
+
+describe('handedOverDir', () => {
+  it('accepts only a directory named like its own, directly in the secrets parent', async () => {
+    const parent = await tempDir();
+    const dir = path.join(parent, 'opentab-Ab12Cd');
+    await mkdir(dir);
+    expect(handedOverDir({}, parent, false)).toBeNull();
+    expect(handedOverDir({ OPENTAB_SECRETS_DIR: dir }, parent, false)).toBe(dir);
+    await symlink(dir, path.join(parent, 'opentab-Link00'));
+    await mkdir(path.join(parent, 'other'));
+    await mkdir(path.join(dir, 'opentab-Nested'));
+    for (const bad of [path.join(parent, 'opentab-Link00'), path.join(parent, 'other'), path.join(parent, 'opentab-Gone00'), path.join(dir, 'opentab-Nested'), 'opentab-Ab12Cd', '/']) {
+      expect(() => handedOverDir({ OPENTAB_SECRETS_DIR: bad }, parent, false), bad).toThrow(EntrypointError);
+    }
+    // As root it must also be root's (the first run made it as root); this one is the test user's.
+    if (!IS_ROOT) expect(() => handedOverDir({ OPENTAB_SECRETS_DIR: dir }, parent, true)).toThrow(EntrypointError);
   });
 });
 
@@ -159,21 +258,67 @@ describe('the entrypoint process', () => {
     expect(r.stderr).not.toContain(b64('secret value'));
   });
 
+  it('fails closed when a secret variable comes with OPENTAB_SECRETS_DIR already set', async () => {
+    const parent = await tempDir();
+    const r = await run(probe('1'), { OPENTAB_SECRETS_PARENT: parent, OPENTAB_SECRETS_ALLOW_DISK: '1', OPENTAB_SECRETS_DIR: path.join(parent, 'opentab-Ab12Cd'), SECRET_FILE__X_FILE: b64('secret value') });
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/OPENTAB_SECRETS_DIR is set only by the entrypoint itself/);
+    expect(await readdir(parent)).toEqual([]);
+  });
+
   it("exits with the service's status", async () => {
     expect((await run(['node', '-e', 'process.exit(3)'], {})).code).toBe(3);
     expect((await run(['/nonexistent/command'], {})).code).toBe(127);
     expect((await run([], {})).code).toBe(1);
   });
 
-  it('starts keyd beside the service on a private socket and deletes the key files once it is up', async () => {
-    const keys = await tempDir();
-    const keygen = await new Promise<number | null>((resolve) => {
-      const c = spawn(process.execPath, [path.join(ROOT, 'packages/keyd/bin/opentab-keyd.mjs'), 'keygen', '--role', 'seller', '--name', 'meter', '--key-dir', keys], { stdio: 'ignore' });
-      c.on('exit', resolve);
+  it('on SIGTERM lets the service finish its own shutdown and exits with its status, even though keyd stops first', async () => {
+    // A normal stop (Railway redeploy, `docker stop`): keyd exits at once on SIGTERM, the service
+    // takes a moment to close its stores. That is not a keyd failure: the entrypoint must not
+    // exit 1 and take the container (and the service's shutdown) down with it.
+    const keyFile = await sellerKeyFile('meter');
+    const parent = await tempDir();
+    const state = await tempDir();
+    const marker = path.join(state, 'service-shut-down-cleanly');
+    const service = [
+      'node',
+      '-e',
+      "process.on('SIGTERM', () => setTimeout(() => { require('fs').writeFileSync(process.env.MARKER, 'ok'); process.exit(0); }, 1500)); setInterval(() => {}, 1000); process.stdout.write('ready\\n');",
+    ];
+    const child = spawn(process.execPath, [ENTRYPOINT, ...service], {
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', OPENTAB_SECRETS_PARENT: parent, OPENTAB_SECRETS_ALLOW_DISK: '1', OPENTAB_KEYD_SHARED_UID: '1', KEYD_KEY__METER: keyFile, KEYD_STATE_DIR: path.join(state, 'keyd-state'), BUREAU: '<13064,0>', MARKER: marker },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    expect(keygen).toBe(0);
-    const { readFile } = await import('node:fs/promises');
-    const keyFile = (await readFile(path.join(keys, 'meter.key.json'))).toString('base64');
+    let stderr = '';
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    const exited = new Promise<{ code: number | null; markerAtExit: boolean }>((resolve) => {
+      child.on('exit', (code) => resolve({ code, markerAtExit: existsSync(marker) }));
+    });
+    await new Promise<void>((resolve) => child.stdout.on('data', (d: Buffer) => d.toString().includes('ready') && resolve()));
+    child.kill('SIGTERM');
+    const timer = setTimeout(() => child.kill('SIGKILL'), 20_000);
+    const { code, markerAtExit } = await exited;
+    clearTimeout(timer);
+    expect(markerAtExit).toBe(true);
+    expect(code).toBe(0);
+    expect(stderr).not.toMatch(/"level":"error"/);
+    expect(await readdir(parent)).toEqual([]);
+  }, 30_000);
+
+  it('treats keyd exiting on its own as a failure: exits 1 and removes the secrets', async () => {
+    const keyFile = await sellerKeyFile('meter');
+    const parent = await tempDir();
+    const state = await tempDir();
+    const r = await run(probe('1'), { OPENTAB_SECRETS_PARENT: parent, OPENTAB_SECRETS_ALLOW_DISK: '1', OPENTAB_KEYD_SHARED_UID: '1', KEYD_KEY__METER: keyFile, KEYD_STATE_DIR: path.join(state, 'keyd-state'), BUREAU: 'not-a-contract' });
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/"level":"error"/);
+    expect(await readdir(parent)).toEqual([]);
+  });
+
+  it('starts keyd beside the service on a private socket and deletes the key files once it is up', async () => {
+    const keyFile = await sellerKeyFile('meter');
     const parent = await tempDir();
     const state = await tempDir();
     const r = await run(
@@ -183,6 +328,7 @@ describe('the entrypoint process', () => {
       {
         OPENTAB_SECRETS_PARENT: parent,
         OPENTAB_SECRETS_ALLOW_DISK: '1',
+        OPENTAB_KEYD_SHARED_UID: '1',
         KEYD_KEY__METER: keyFile,
         KEYD_STATE_DIR: path.join(state, 'keyd-state'),
         KEYD_SELLER_KEY: 'meter',
@@ -197,4 +343,60 @@ describe('the entrypoint process', () => {
     expect(r.stdout + r.stderr).not.toContain(keyFile);
     expect(await readdir(parent)).toEqual([]);
   });
+
+  it.skipIf(IS_ROOT)('refuses to start keyd when it is not root: keyd and the service would share a uid', async () => {
+    const keyFile = await sellerKeyFile('meter');
+    const parent = await tempDir();
+    const state = await tempDir();
+    const r = await run(probe('1'), { OPENTAB_SECRETS_PARENT: parent, OPENTAB_SECRETS_ALLOW_DISK: '1', KEYD_KEY__METER: keyFile, KEYD_STATE_DIR: path.join(state, 'keyd-state'), BUREAU: '<13064,0>' });
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/keyd runs only when the entrypoint starts as root/);
+    expect(r.stdout + r.stderr).not.toContain(keyFile);
+    expect(await readdir(parent)).toEqual([]);
+    expect(existsSync(path.join(state, 'keyd-state'))).toBe(false);
+  });
+
+  it('keeps no secret variable in its own environment while the service runs (it re-executes itself without them)', async ({ skip }) => {
+    if (environOf(process.pid) === null) skip('no way to read another process environment on this platform');
+    const keyFile = await sellerKeyFile('meter');
+    const parent = await tempDir();
+    const state = await tempDir();
+    const secret = b64('secret value');
+    const service = ['node', '-e', "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000); process.stdout.write('ready\\n');"];
+    const child = spawn(process.execPath, [ENTRYPOINT, ...service], {
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: process.env.HOME ?? '',
+        OPENTAB_PROBE_MARKER: 'visible-marker',
+        OPENTAB_SECRETS_PARENT: parent,
+        OPENTAB_SECRETS_ALLOW_DISK: '1',
+        OPENTAB_KEYD_SHARED_UID: '1',
+        SECRET_FILE__X_FILE: secret,
+        KEYD_KEY__METER: keyFile,
+        KEYD_STATE_DIR: path.join(state, 'keyd-state'),
+        BUREAU: '<13064,0>',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    const exited = new Promise<number | null>((resolve) => child.on('exit', resolve));
+    const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+    await new Promise<void>((resolve) => child.stdout.on('data', (d: Buffer) => d.toString().includes('ready') && resolve()));
+    if (child.pid === undefined) throw new Error('no pid');
+    const environ = environOf(child.pid) ?? '';
+    child.kill('SIGTERM');
+    const code = await exited;
+    clearTimeout(timer);
+    // The reading works (a plain variable is visible) and finds no secret variable or value.
+    expect(environ).toContain('OPENTAB_PROBE_MARKER=visible-marker');
+    expect(environ).not.toContain('SECRET_FILE__');
+    expect(environ).not.toContain('KEYD_KEY__');
+    expect(environ).not.toContain(secret);
+    expect(environ).not.toContain(keyFile.slice(0, 64));
+    expect(code).toBe(0);
+    expect(stderr).not.toMatch(/"level":"error"/);
+    expect(await readdir(parent)).toEqual([]);
+  }, 40_000);
 });

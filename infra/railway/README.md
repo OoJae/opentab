@@ -25,7 +25,7 @@ only on Railway's private network (`http://<service>.railway.internal:<port>`).
 | `meter` | Meter (seller) | `agents/meter/Dockerfile` | 8080 | `meter` | | |
 | `notary` | Notary (seller) | `agents/notary/Dockerfile` | 8080 | `notary` | | |
 | `scout` | Scout (buyer) | `agents/scout/Dockerfile` | 8080 | `scout` | `scout` | `/data` |
-| `bureau` | Bureau (operator agent, DRP-1) | `agents/bureau/Dockerfile` | 8080 | `bureau` | | |
+| `bureau` | Bureau (operator agent, DRP-1; its request nonces are on the volume, `DRP_NONCE_DB`) | `agents/bureau/Dockerfile` | 8080 | `bureau` | | `/data` |
 | `lapse` | Lapse-1/Lapse-2 (STAGED) | `agents/lapse/Dockerfile` | 8080 | `lapse` | `lapse1` | `/data` |
 | `web` | the web app | `apps/web/Dockerfile` | 8080 | `app` | | |
 
@@ -50,20 +50,42 @@ a file before anything else starts:
 - `KEYD_KEY__<LABEL>=<base64 of a keyd key file>` becomes `<dir>/keyd/<name>.key.json`. When there is
   at least one, the entrypoint starts keyd (`opentab-keyd serve`) on a Unix socket in `<dir>/run`,
   with its lane state on the volume (`KEYD_STATE_DIR=/data/keyd-state`, which must survive restarts),
-  waits for the socket, deletes the key files (keyd holds the keys in memory) and sets `KEYD_SOCKET`
-  for the service.
-- Every `SECRET_FILE__*` and `KEYD_KEY__*` variable is removed from the environment before keyd or
-  the service starts; keyd gets only its own `KEYD_*` settings.
-- The image starts as root so a Railway volume is writable; the entrypoint gives the volume to the
-  `node` user and runs keyd and the service as `node`. When either exits, it stops the other, deletes
-  the secrets directory and exits, and Railway restarts the container.
+  waits until keyd listens, deletes the key files (keyd holds the keys in memory) and sets
+  `KEYD_SOCKET` for the service.
+- Once the files are written, the entrypoint re-executes itself (`process.execve`, same PID 1) with
+  an environment that holds no `SECRET_FILE__*` or `KEYD_KEY__*` variable, so no long-lived process
+  keeps them in its initial environment (`/proc/<pid>/environ`), the entrypoint included. keyd gets
+  only its own `KEYD_*` settings; the service gets neither those nor the entrypoint's `OPENTAB_*`
+  settings.
+- The image starts as root so a Railway volume is writable. The entrypoint runs the service as the
+  `node` user (uid 1000) and keyd as a user of its own (uid and gid 1001, `OPENTAB_KEYD_UID/GID`), so
+  the service reaches keyd only through its socket (group access for the service's group) and
+  cannot read keyd's memory, key files or lane state. keyd's state directory belongs to keyd
+  (`0700`); the volume becomes root's with the service's group and the sticky bit (`01771`), so the
+  service writes its own files there but cannot move keyd's state aside. A `KEYD_STATE_DIR` that
+  already exists must be keyd's (or root's) directory: a link or another user's directory there (the
+  service could have made one under a new name, with lane state it wrote) stops the start. Started as
+  any other user, the entrypoint refuses to start keyd (keyd and the service would share a uid);
+  `OPENTAB_KEYD_SHARED_UID=1` allows that for local tests only, and no Railway service sets it (the
+  nightly workflow does, on its non-root runner). When keyd
+  or the service exits, the entrypoint stops the other, deletes the secrets directory and exits,
+  and Railway restarts the container.
+- On SIGTERM (a redeploy or `docker stop`) keyd stops first, which is expected: the entrypoint waits
+  up to `OPENTAB_STOP_GRACE_MS` (default 8000) for the service to finish its own shutdown and exits
+  with the service's status. keyd exiting by itself is a failure: the service is stopped and the
+  container exits 1.
 
 Bad input fails closed: a malformed base64 value, a variable that would also be set directly, a
 protected target (`PATH`, `NODE_*`, `LD_*` and so on) or a key file without a valid name stops the
 container before anything runs. Logs name variables and byte counts only.
 
 The `cvs` image (Concordium's, with no shell or Node.js) uses [`infra/cvs/entrypoint.sh`](../cvs/entrypoint.sh)
-under a static busybox for its one secret, the ANCHOR account's export.
+under a static busybox for its one secret, the ANCHOR account's export. Concordium publishes that
+image for `linux/amd64` only, so both stages of `infra/cvs/Dockerfile` are pinned to it (an arm64
+machine builds and runs it under emulation). It runs as the image's `nonroot` user (uid 65532). It
+answers `GET /health` (200) on its monitoring port 8001, not on the API port 8000; Railway probes
+the health check path on `PORT`, so a health check for `cvs` needs `PORT=8001` and `/health` on that
+service (not set in `topology.ts` yet).
 
 ### Setting the secret variables
 
@@ -151,9 +173,11 @@ on chain by `setAgentURI`, so settle the domain **before** registering the agent
 
 ## First deployment, in order
 
-1. **Postgres.** The project's Postgres server holds two databases, because the facilitator and the
-   indexer each keep a `schema_migrations` table: `railway connect Postgres`, then
-   `CREATE DATABASE facilitator;` and `CREATE DATABASE indexer;`.
+1. **Postgres.** Add one PostgreSQL service named `Postgres` to the project. Nothing else is needed:
+   the facilitator and the indexer both use its `DATABASE_URL` (`${{Postgres.DATABASE_URL}}`), and
+   each one's migration step creates its own schema (`facilitator`, `indexer`) with its tables and
+   its `schema_migrations` table there, and every connection of its pool selects that schema. The
+   database user needs the CREATE privilege on the database (Railway's default user has it).
 2. **Shared variables**: `PUBLIC_DOMAIN`, `BUREAU=<13064,0>` and `ANTHROPIC_API_KEY` (above).
 3. **Create the services** from the GitHub repository, one per row of the table: Root Directory
    empty, the variables of its `services.json` entry (including `RAILWAY_DOCKERFILE_PATH`), the
@@ -172,6 +196,113 @@ on chain by `setAgentURI`, so settle the domain **before** registering the agent
    then run `register-agents.ts` again to finish the badge and the seller registrations. Buyers'
    owners then open the consent URL it prints (`https://app.<domain>/line/<token>#p=…`), and the
    `LINE_ID` of `scout` and `lapse` is set once the line is open.
+
+## Local image check (LOCAL, 19–20 Nov 2026)
+
+Nothing in this check went to Railway or to the chain. It ran on a developer Mac (Apple silicon,
+Docker Desktop 29.9.1), so the Node images are `linux/arm64` and `cvs` is `linux/amd64` under
+emulation; Railway builds `linux/amd64`.
+
+**Build.** `docker build -f <Dockerfile> -t opentab/<service>:local .` from the repository root
+built `facilitator` cold in 472 s (mostly downloads) and `cvs`. On this link (often about 0.1 MB/s
+to the npm registry), pnpm's default 60 s fetch timeout then failed the shared `pnpm install` three
+times on the largest tarballs, so the images below were built with `docker buildx bake` from a copy
+of the repository whose `pnpm-workspace.yaml` adds only `fetchTimeout`, `fetchRetries` and
+`networkConcurrency` (LOCAL, not committed). The Dockerfiles and every other file were the
+repository's. After the fixes below, all eleven Node images were rebuilt the same way from the
+repository as of 23:19 UTC on 19 Nov (1452 s, one shared install for ten of them, one for `web`) and
+the smoke run was repeated with the same results; on `docker stop` every container exited 0 except
+`indexer` and `cvs` (137, see Open).
+
+| Service | Image | Health check | Result |
+|---|---|---|---|
+| `facilitator` | 1.08 GB | `/healthz` | 200 |
+| `cvs` | 40 MB | `/health` on 8001 | 200 |
+| `verifier` | 1.08 GB | `/healthz` | 200 |
+| `indexer` | 1.08 GB | `/healthz` | 200 (`degraded` while it bootstraps) |
+| `tab-gate-meter`, `tab-gate-notary` | 1.08 GB | `/healthz` | 200 |
+| `meter` | 1.08 GB | `/healthz` | 200 (first two starts got HTTP 429 from the public node) |
+| `notary` | 1.08 GB | `/healthz` | 200 (needs the facilitator reachable at start) |
+| `bureau` | 1.08 GB | `/healthz` | 200 |
+| `scout`, `lapse` | 1.08 GB | `/healthz` | 200 |
+| `web` | 1.09 GB | `/healthz` | 200 (`vite build` in the image) |
+
+**Smoke run.** Each image was started the way Railway would start it: one Docker network; a
+`postgres:17` container holding the `facilitator` and `indexer` databases (since 20 Nov they share
+one database; see the re-check below); the variables of its
+`services.json` entry with `PUBLIC_DOMAIN=example.invalid` and private domains pointing at the other
+containers; a volume at `/data` where the table above says so; and THROWAWAY secrets as
+`SECRET_FILE__*` / `KEYD_KEY__*` base64 variables (fresh keyd keys, random 32-byte keys, wallet
+exports with random keys). Placeholders: `<set after …>` became `0`; `CARDS_DIR` and `CARD_SHA256`
+were unset (the agents serve their development card); the tab-gates used the CI sellers 1311 and
+1312, which are registered in `<13064,0>`, because tab-gate refuses to start for an unregistered
+seller. The facilitator's `/healthz` reads the sponsor and relay balances and answers 503 for an
+account that does not exist, so the throwaway exports for the facilitator, Scout and Lapse name the
+public address of the account they stand in for (SPONSOR, SPONSOR2, W_scout, W_lapse1); their random
+keys cannot sign for those accounts, and no transaction was sent. `ANTHROPIC_API_KEY` was not set.
+
+Checked inside each running container:
+
+- keyd and the service (and its children) run as uid 1000 (since 20 Nov keyd runs as uid 1001; see
+  the re-check below). Nothing under `/repo` is owned by or
+  writable for uid 1000: creating a file in `/repo` or `/repo/node_modules`, or opening
+  `infra/entrypoint.mjs` or a package source for writing, fails with `EACCES`. `/data` belongs to
+  uid 1000 and is writable.
+- Secret files are `0600` in a `0700` directory on the `/dev/shm` tmpfs.
+- No `SECRET_FILE__*` or `KEYD_KEY__*` variable is in the environment of keyd, the service or its
+  children. The entrypoint (PID 1, root) kept them in its own initial environment; uid 1000 got
+  `EACCES` reading `/proc/1/environ` (since 20 Nov the entrypoint re-executes itself without them;
+  see the re-check below).
+- In `verifier`, both tab-gates, `scout` and `lapse`, keyd's socket is
+  `/dev/shm/opentab-*/run/keyd.sock` (`0600`, uid 1000), `KEYD_SOCKET` points at it, and the key
+  files are gone.
+- `cvs` runs as the image's `nonroot` user (uid 65532); the ANCHOR export is a `0600` file in a
+  `0700` directory on `/dev/shm`, and the base64 variable is not in the service's environment.
+
+Found and fixed (with tests): the `cvs` image did not build on arm64 (`no match for platform in
+manifest`), so both stages are now pinned to `linux/amd64`; the `.dockerignore` excluded only the root
+`target`, now `**/target` (the verifiable build of `tab_bureau` writes under
+`contracts/tab_bureau/target`); and on SIGTERM the entrypoint treated keyd's normal exit as a
+failure, exited 1 and ended the container before the service had shut down (see above).
+
+Open: the indexer took more than 10 s to stop after logging `indexer stopping` (`docker stop`
+killed it, exit 137); `cvs` (Concordium's binary as PID 1, after `exec`) did not stop on SIGTERM
+within 10 s either (137); `notary` exits at start when the facilitator is unreachable (`no supported
+payment kinds`), so the facilitator must be up first, as the deployment order above has it; the images include devDependencies (vitest, typescript, vite), because `tsx`,
+which runs every service, is a root devDependency (`node_modules` is 519 MB of the 1.08 GB); `cvs`
+has no Railway health check yet (above).
+
+### Re-check (LOCAL, 20 Nov 2026): one database, the entrypoint re-exec, keyd as its own user
+
+Nothing went to Railway or to the chain; the services only read the public testnet node. Same Mac.
+
+- **Images.** A full rebuild of `facilitator` and `indexer` (`docker buildx bake`, with the same LOCAL
+  fetch settings as above) stalled in `pnpm install` on this link (63 of 287 packages after 14
+  minutes, downloads failing with `error (23)` and `UND_ERR_BODY_TIMEOUT`) and was stopped. The two
+  images were instead built FROM the 19 Nov images with the current repository sources copied over
+  (`COPY . /repo/`). `pnpm-lock.yaml` and both services' `package.json` were byte-identical to the
+  ones those images were installed from, so the dependencies are the same.
+- **One database.** One `postgres:17` container with one database (`opentab`; no other database was
+  created). Both services got the same `DATABASE_URL`, and THROWAWAY wallet exports (random keys,
+  the public addresses of SPONSOR and SPONSOR2) as `SECRET_FILE__*` variables.
+- **First start.** The facilitator logged `ledger migrated` (schema `facilitator`, version 1), the
+  indexer `database migrated` (schema `indexer`, version 1); `/healthz` answered 200 on both (the
+  indexer `degraded` while it bootstraps). The database held 2 tables in `facilitator`, 17 in
+  `indexer` and none in `public`; each schema's `schema_migrations` held version 1.
+- **Restart.** The facilitator came back without applying a migration. The indexer's first restart
+  exited 1 at start with `Received HTTP status code 429` from the public testnet node; started again
+  70 s later, it came back without applying a migration and `/healthz` answered 200.
+- **Environment.** In both containers `/proc/1/environ` (the entrypoint, root) held no
+  `SECRET_FILE__*` or `KEYD_KEY__*` variable, and the services ran as uid 1000.
+- **keyd as its own user.** The 19 Nov `tab-gate-meter` image with the new `infra/entrypoint.mjs`
+  mounted over its own, a THROWAWAY keyd key, and a probe in place of the service: keyd ran as uid
+  1001 and the probe as uid 1000. The probe got `EACCES` reading `/proc/1/environ` and keyd's
+  `/proc/<pid>/environ` and `/proc/<pid>/mem`, listing the secrets directory, `run/` and
+  `/data/keyd-state`, and `EPERM` renaming `/data/keyd-state`; it created, renamed and deleted its
+  own file in `/data` (`01771`, `root:1000`). keyd's socket was `0660`, `1001:1000`, and keyd's
+  `status` call answered over it; the key files were gone. `docker stop` exited 0.
+- **Still open.** After logging `indexer stopping`, the indexer did not exit within
+  `docker stop -t 15` (exit 137), as on 19 Nov.
 
 ## Files
 

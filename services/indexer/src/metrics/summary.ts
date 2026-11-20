@@ -13,6 +13,9 @@
  *
  * The ledger uses measured fees only (cost at the chain's CCD/EUR rate in each transaction's block)
  * and the calls each settlement's close voucher proved; a line with no measured transaction is null.
+ * Its settlement lines exclude CI lines exactly as the usage metrics do (`NOT l.ci` on the tab's
+ * line), so nightly CI settlements never enter the per-call figures. Exact payments are not tied to
+ * a line and are counted by sponsor, as in the usage metrics.
  */
 import type { Ledger, LedgerLine, Metrics, MetricsSummary } from '@opentab/indexer-client';
 import type { Queryable } from '../db/sql.js';
@@ -157,12 +160,13 @@ export async function ledger(q: Queryable, cfg: MetricsConfig): Promise<Ledger> 
 
   const steadyAgg = (await q.query<{ n: string; eur: string; calls: string }>(
     `SELECT COUNT(*)::text AS n, COALESCE(SUM(t.cost_eur_micro), 0)::text AS eur, COALESCE(SUM(s.calls), 0)::text AS calls
-     FROM settlements s JOIN txs t ON t.hash = s.tx_hash
-     WHERE NOT s.first_for_tab AND s.calls > 0 AND t.cost_eur_micro IS NOT NULL`,
+     FROM settlements s JOIN txs t ON t.hash = s.tx_hash JOIN tabs tb ON tb.tab_id = s.tab_id JOIN lines l ON l.line_id = tb.line_id
+     WHERE NOT s.first_for_tab AND s.calls > 0 AND t.cost_eur_micro IS NOT NULL AND NOT l.ci`,
   ))[0] ?? { n: '0', eur: '0', calls: '0' };
   const steadyHashes = await q.query<{ hash: string }>(
-    `SELECT s.tx_hash AS hash FROM settlements s JOIN txs t ON t.hash = s.tx_hash
-     WHERE NOT s.first_for_tab AND s.calls > 0 AND t.cost_eur_micro IS NOT NULL ORDER BY s.block_height DESC LIMIT ${LEDGER_HASHES}`,
+    `SELECT s.tx_hash AS hash FROM settlements s JOIN txs t ON t.hash = s.tx_hash JOIN tabs tb ON tb.tab_id = s.tab_id JOIN lines l ON l.line_id = tb.line_id
+     WHERE NOT s.first_for_tab AND s.calls > 0 AND t.cost_eur_micro IS NOT NULL AND NOT l.ci
+     ORDER BY s.block_height DESC LIMIT ${LEDGER_HASHES}`,
   );
   const steadyCalls = BigInt(steadyAgg.calls);
   const steadyStateTab: LedgerLine =
@@ -185,7 +189,7 @@ export async function ledger(q: Queryable, cfg: MetricsConfig): Promise<Ledger> 
      JOIN txs ot ON ot.hash = tb.open_tx
      LEFT JOIN txs lt ON lt.hash = l.open_tx
      CROSS JOIN LATERAL (SELECT tb.tab_id = (SELECT MIN(tab_id) FROM tabs WHERE line_id = l.line_id) AS line_first) f
-     WHERE s.first_for_tab AND s.calls > 0
+     WHERE s.first_for_tab AND s.calls > 0 AND NOT l.ci
        AND st.cost_eur_micro IS NOT NULL AND ot.cost_eur_micro IS NOT NULL
        AND (NOT line_first OR lt.cost_eur_micro IS NOT NULL)
      ORDER BY s.block_height DESC`,

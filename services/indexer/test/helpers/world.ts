@@ -1,7 +1,8 @@
 /**
  * A tab_bureau scenario on the fake chain, from the bureau's init block on: one team seller, a team
  * buyer line with two settlements, exact payments, an external T1 buyer that defaults, cures and is
- * cleared, a CIS-8004 registration (a recorded testnet transaction) and a CI line.
+ * cleared, a CIS-8004 registration (a recorded testnet transaction) and a CI line. With `ciTab`, the
+ * CI line also opens a tab and settles two cycles (sponsored), as the nightly CI run does.
  */
 import { type BureauEvent, encodeClearFlagParams, type LineView, type Standing, type StandingKey, type TabView } from '@opentab/codec';
 import { BureauReader } from '../../src/bureau/reader.js';
@@ -38,6 +39,7 @@ import { recordedBlock } from './fixtures.js';
 export const START = 1_000n;
 export const DEPLOYER = '3sd3fK6BbwyKVaV3HKFX4e11tJvwKtc71R7driob1jCH1pPx7y';
 export const CI_OWNER = '3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP';
+export const CI_WALLET = '4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1';
 export const EXT_OWNER = addr('external owner');
 export const EXT_WALLET = addr('external wallet');
 export const EXT_PAYER = addr('external payer');
@@ -70,7 +72,7 @@ export interface World {
   readonly at: Readonly<Record<string, bigint>>;
 }
 
-export function buildWorld(): World {
+export function buildWorld(opts: { readonly ciTab?: boolean } = {}): World {
   const chain = new FakeChain();
   const m: Mutable = { sellers: new Map(), lines: new Map(), tabs: new Map(), standing: new Map(), caps: new Map() };
   const at: Record<string, bigint> = {};
@@ -204,6 +206,28 @@ export function buildWorld(): World {
     m.lines.set(3n, lineView({ owner: CI_OWNER, wallet: null, buyerToken: 77n, ci: true }));
     m.standing.set(CI_OWNER, { ...ZERO, openLimits: 500_000_000n });
   });
+  if (opts.ciTab === true) {
+    block('ciOpenTab', [bureauTx({ label: 'ciOpenTab', sender: CI_WALLET, sponsor: SPONSOR, entrypoint: 'openTab', cost: 70_000n, events: ev({ type: 'TabOpened', tabId: 3n, lineId: 3n, sellerToken: SELLER_TOKEN }) })], () => {
+      m.tabs.set(3n, tabView({ lineId: 3n, sellerToken: SELLER_TOKEN, sellerOwner: O1, sellerWallet: W_METER }));
+      m.lines.set(3n, { ...(m.lines.get(3n) as LineView), openTotal: 100_000_000n, openTabs: [3n] });
+    });
+    const ciSettle = (label: string, cycle: number, seq: bigint, cost: bigint): void =>
+      block(label, [
+        bureauTx({
+          label,
+          sender: CI_WALLET,
+          sponsor: SPONSOR,
+          entrypoint: 'settleTab',
+          cost,
+          amount: 1_000_000n,
+          parameter: settleParams(3n, cycle, [{ lane: 0, seq, charged: seq * 1_000_000n }]),
+          transfers: [{ to: W_METER, amount: 1_000_000n }],
+          events: ev({ type: 'TabSettled', tabId: 3n, cycle, onTime: true, acked: true }),
+        }),
+      ]);
+    ciSettle('ciSettle0', 0, 1n, 900_000n);
+    ciSettle('ciSettle1', 1, 2n, 800_000n);
+  }
 
   const relevance: Relevance = {
     watched: WATCHED,

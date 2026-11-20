@@ -26,7 +26,7 @@ import { agentBadge } from '@opentab/registry';
 import { VerificationAuditRecordV1, VerificationRequestV1 } from '@concordium/web-sdk';
 import type { BundleTx, TxKind } from '../bundle.js';
 import { type Report, ReportBuilder } from '../report.js';
-import type { TxRecord } from './chain.js';
+import type { ContractCall, TxRecord } from './chain.js';
 import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, lineOf, tabOf, type VerifyContext } from './common.js';
 import { verifyLine } from './line.js';
 import { verifySettlement } from './settlement.js';
@@ -39,6 +39,27 @@ const REGISTRY_ENTRYPOINTS: Partial<Record<TxKind, string>> = {
   registerExternalKey: 'CIS-8.registerExternalKey',
 };
 const BUREAU_KINDS: readonly TxKind[] = ['registerSeller', 'openLine', 'openTab', 'settleTab', 'reportDefault', 'closeTab', 'closeLine'];
+
+/** The call into the registry entrypoint of `kind` on its registry, if any (the outermost when several). */
+function registryCall(tx: TxRecord, kind: TxKind): ContractCall | undefined {
+  const name = REGISTRY_ENTRYPOINTS[kind];
+  if (name === undefined) return undefined;
+  const contract = kind === 'registerExternalKey' ? TESTNET_CIS8 : TESTNET_CIS8004;
+  return tx.calls.findLast((c) => c.receiveName === name && contractAddressEqual(c.contract, contract));
+}
+
+/**
+ * What the transaction moved, for `expect.amountMicroCcd`: the amount attached to the call of `kind`
+ * itself (the bureau or registry entrypoint), or a transfer's amount. A node lists calls in trace
+ * order, the outermost last, so nested registry reads can come before the bureau call. Null when
+ * the transaction has no call of that kind.
+ */
+function movedAmount(ctx: VerifyContext, tx: TxRecord, kind: TxKind): bigint | null {
+  if ((BUREAU_KINDS as readonly string[]).includes(kind)) return bureauCall(ctx, tx, kind)?.amount ?? null;
+  if (REGISTRY_ENTRYPOINTS[kind] !== undefined) return registryCall(tx, kind)?.amount ?? null;
+  if (kind === 'exactPayment') return tx.accountTransfer?.amount ?? null;
+  return tx.accountTransfer?.amount ?? tx.calls.at(-1)?.amount ?? 0n;
+}
 
 /**
  * The kind a transaction's calls or type imply: the first known registry or bureau entrypoint among
@@ -127,7 +148,7 @@ async function verifyKind(ctx: VerifyContext, tx: TxRecord, kind: TxKind, rb: Re
   if (registryName !== undefined) {
     const isCis8 = kind === 'registerExternalKey';
     const contract = isCis8 ? TESTNET_CIS8 : TESTNET_CIS8004;
-    const call = tx.calls.find((c) => c.receiveName === registryName && contractAddressEqual(c.contract, contract));
+    const call = registryCall(tx, kind);
     if (!rb.check(`calls ${registryName} on <${contract.index},${contract.subindex}>`, call !== undefined) || call === undefined) return;
     if (isCis8) {
       const ev = call.events.map((e) => attempt(rb, 'CIS-8 event decodes', () => decodeCis8Event(e))).find((e) => e?.type === 'ExternalKeyRegistered');
@@ -220,8 +241,8 @@ export async function verifyTx(ctx: VerifyContext, hash: string, entry?: Pick<Bu
   const expect = entry?.expect;
   if (expect?.sender !== undefined) rb.check('sent by the expected account', tx.sender === expect.sender, tx.sender);
   if (expect?.amountMicroCcd !== undefined) {
-    const amount = tx.accountTransfer?.amount ?? tx.calls[0]?.amount ?? 0n;
-    rb.check('moved the expected amount', amount.toString() === expect.amountMicroCcd, ccd(amount));
+    const amount = movedAmount(ctx, tx, kind);
+    rb.check('moved the expected amount', amount !== null && amount.toString() === expect.amountMicroCcd, amount === null ? `no ${kind} call` : ccd(amount));
   }
   if (expect?.tabId !== undefined || expect?.lineId !== undefined) {
     const events = attempt(rb, 'bureau events decode', () => bureauEvents(ctx, tx)) ?? [];

@@ -6,6 +6,7 @@ import { BadgeParamsSchema, type BadgeParams, EnvError, envFields, loadEnv, type
 import { type ContractAddress, parseContractAddress } from '@opentab/codec';
 import { TESTNET_GRPC_HOST, TESTNET_GRPC_PORT } from '@opentab/registry';
 import { z } from 'zod';
+import { DEFAULT_DRP_NONCE_DB } from './drp.js';
 
 export interface BureauConfig {
   readonly port: number;
@@ -23,6 +24,8 @@ export interface BureauConfig {
   /** Onboarding's card directory and the pinned card's hash; null: the development card. */
   readonly cards: { readonly dir: string; readonly sha256: string } | null;
   readonly patternMinAccounts: number;
+  /** The SQLite file of DRP-1's single-use nonces, or null when `DRP_NONCE_DB=memory`. */
+  readonly drpNonceDb: string | null;
   readonly logLevel: LogLevel;
 }
 
@@ -42,6 +45,7 @@ const shape = {
   CARDS_DIR: envFields.cardsDir(),
   CARD_SHA256: envFields.cardSha256(),
   DRP_PATTERN_MIN_ACCOUNTS: envFields.int(2, 1_000, 2),
+  DRP_NONCE_DB: z.string().min(1).max(4_096).default(DEFAULT_DRP_NONCE_DB),
   LOG_LEVEL: envFields.logLevel(),
 };
 
@@ -83,6 +87,7 @@ export function loadBureauConfig(env: Readonly<Record<string, string | undefined
     badge,
     cards: e.CARDS_DIR !== undefined && e.CARD_SHA256 !== undefined ? { dir: e.CARDS_DIR, sha256: e.CARD_SHA256 } : null,
     patternMinAccounts: e.DRP_PATTERN_MIN_ACCOUNTS,
+    drpNonceDb: e.DRP_NONCE_DB === 'memory' ? null : e.DRP_NONCE_DB,
     logLevel: e.LOG_LEVEL,
   };
 }

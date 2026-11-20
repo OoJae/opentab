@@ -4,14 +4,23 @@
 # infra/entrypoint.mjs turns into 0600 files on /dev/shm (and keyd's key), never as files in the
 # workspace, and never in logs.
 #
-#   CI_OWNER_EXPORT_B64   CI_OWNER's Browser Wallet export (docs/provenance.md), base64
-#   CI_WALLET_EXPORT_B64  CI_WALLET's Browser Wallet export, base64
-#   CI_KEYD_KEY_B64       the CI line's keyd session key file (<name>.key.json), base64
+#   CI_OWNER_EXPORT_B64            CI_OWNER's Browser Wallet export (docs/provenance.md), base64
+#   CI_WALLET_EXPORT_B64           CI_WALLET's Browser Wallet export, base64
+#   CI_KEYD_KEY_B64                the CI line's keyd session key file (ci-probe.key.json), base64
+#   SPONSOR_EXPORT_B64             SPONSOR's export: the golden path's local facilitator sponsor
+#   RELAY_EXPORT_B64               SPONSOR2's export: the local facilitator's relay (reportDefault)
+#   CI_SELLER1_WALLET_EXPORT_B64   CI_SELLER1_WALLET's export: closes the run's tabs (closeTab)
+#   CI_SELLER1_KEYD_KEY_B64        keyd key file ci-seller-1.key.json (seller 1's session key)
+#   CI_SELLER2_KEYD_KEY_B64        keyd key file ci-seller-2.key.json (seller 2's session key)
+#
+# The CI sellers and the CI line (valid 180 days) are set up by a local run of the golden path
+# (e2e/testnet/README.md) and recorded in docs/deployments/testnet-ci.json; CI re-checks them on
+# chain and never sets them up, so CI_OWNER's export is not used by a run on a set-up chain.
 #
 # What it runs: the live read-only suites against the public testnet node (registry, indexer, CLI),
-# the local agents run, the golden-path runner once e2e/testnet/golden-path.ts exists (it writes
-# e2e/runs/<ts>.json), `opentab verify demo` on the newest run record, and the online link check of
-# every CCDExplorer URL in e2e/runs/*.json.
+# the local agents run, the golden-path runner (e2e/testnet/golden-path.ts --execute; it writes
+# e2e/runs/<UTC date>-golden-path-<HHMMSS>Z.json and a .md companion), `opentab verify demo` on the
+# newest run record, and the online link check of every CCDExplorer URL in e2e/runs/*.json.
 name: nightly-testnet
 
 on:
@@ -37,12 +46,18 @@ jobs:
           OWNER: ${{ secrets.CI_OWNER_EXPORT_B64 }}
           WALLET: ${{ secrets.CI_WALLET_EXPORT_B64 }}
           KEY: ${{ secrets.CI_KEYD_KEY_B64 }}
+          SPONSOR: ${{ secrets.SPONSOR_EXPORT_B64 }}
+          RELAY: ${{ secrets.RELAY_EXPORT_B64 }}
+          SELLER_WALLET: ${{ secrets.CI_SELLER1_WALLET_EXPORT_B64 }}
+          SELLER1_KEY: ${{ secrets.CI_SELLER1_KEYD_KEY_B64 }}
+          SELLER2_KEY: ${{ secrets.CI_SELLER2_KEYD_KEY_B64 }}
         run: |
-          if [ -n "$OWNER" ] && [ -n "$WALLET" ] && [ -n "$KEY" ]; then
+          if [ -n "$OWNER" ] && [ -n "$WALLET" ] && [ -n "$KEY" ] && [ -n "$SPONSOR" ] && [ -n "$RELAY" ] \
+             && [ -n "$SELLER_WALLET" ] && [ -n "$SELLER1_KEY" ] && [ -n "$SELLER2_KEY" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::nightly testnet run disabled: CI_OWNER_EXPORT_B64, CI_WALLET_EXPORT_B64 and CI_KEYD_KEY_B64 are not all set"
+            echo "::notice::nightly testnet run disabled: CI_OWNER_EXPORT_B64, CI_WALLET_EXPORT_B64, CI_KEYD_KEY_B64, SPONSOR_EXPORT_B64, RELAY_EXPORT_B64, CI_SELLER1_WALLET_EXPORT_B64, CI_SELLER1_KEYD_KEY_B64 and CI_SELLER2_KEYD_KEY_B64 are not all set"
           fi
 
   golden-path:
@@ -70,10 +85,20 @@ jobs:
         env:
           SECRET_FILE__CI_OWNER_KEY_FILE: ${{ secrets.CI_OWNER_EXPORT_B64 }}
           SECRET_FILE__CI_WALLET_KEY_FILE: ${{ secrets.CI_WALLET_EXPORT_B64 }}
+          SECRET_FILE__SPONSOR_KEY_FILE: ${{ secrets.SPONSOR_EXPORT_B64 }}
+          SECRET_FILE__RELAY_KEY_FILE: ${{ secrets.RELAY_EXPORT_B64 }}
+          SECRET_FILE__CI_SELLER1_WALLET_KEY_FILE: ${{ secrets.CI_SELLER1_WALLET_EXPORT_B64 }}
           KEYD_KEY__CI: ${{ secrets.CI_KEYD_KEY_B64 }}
+          KEYD_KEY__CI_SELLER1: ${{ secrets.CI_SELLER1_KEYD_KEY_B64 }}
+          KEYD_KEY__CI_SELLER2: ${{ secrets.CI_SELLER2_KEYD_KEY_B64 }}
           KEYD_BUREAU: '<13064,0>'
           KEYD_STATE_DIR: ${{ runner.temp }}/keyd-state
-        run: node infra/entrypoint.mjs pnpm exec tsx e2e/testnet/golden-path.ts
+          # The runner is not root, so the entrypoint cannot give keyd a user of its own; this
+          # allows keyd under the runner's uid (as before). On a disposable runner whose user has
+          # passwordless sudo and whose step already holds every CI export, a separate uid would
+          # add nothing. Railway services never set it (infra/test/topology.test.ts).
+          OPENTAB_KEYD_SHARED_UID: '1'
+        run: node infra/entrypoint.mjs pnpm exec tsx e2e/testnet/golden-path.ts --execute
       - name: Verify the newest run record
         run: |
           latest="$(ls -1 e2e/runs/*.json 2>/dev/null | grep -v '\.tmp\.json$' | sort | tail -n 1 || true)"

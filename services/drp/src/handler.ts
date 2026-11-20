@@ -34,6 +34,11 @@ export interface DrpHandlerOptions {
   readonly network?: string;
   /** Anchors each pack's root with RegisterData when set. */
   readonly anchor?: AnchorSigner;
+  /**
+   * Single-use nonces. Default: in memory (tests and one-off use), which a restart forgets; a
+   * server passes a `SqliteNonceStore` (nonces.ts) on durable storage so a request accepted before a
+   * restart is still refused after it.
+   */
   readonly nonces?: NonceStore;
   readonly now?: () => number;
   /** A fresh 32-byte pack key per request. Default: crypto random. */

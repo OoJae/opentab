@@ -318,7 +318,9 @@ Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, defaults
 ### `GET /v1/metrics/ledger`
 
 Per-call EUR cost from measured fees only; a line is null (with a reason) until a transaction of its
-kind has been measured.
+kind has been measured. `steadyStateTab` and `firstCycleAllIn` exclude tabs on CI lines (opened with
+a flagged CI attestor), as the summary does, so the nightly CI run's settlements never enter them.
+`exact` counts sponsored transfers by sponsor; they are not tied to a line.
 
 ```json
 {

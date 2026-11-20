@@ -14,6 +14,8 @@ export type Answer =
 export interface MeterServiceDeps {
   readonly data: MeterData;
   readonly badges: BadgeCache;
+  /** The on-chain agentWallet read the payment check makes before answering ok from the cache. */
+  readonly walletOnChain?: (token: bigint) => Promise<string | null>;
   readonly now?: () => number;
 }
 
@@ -62,7 +64,12 @@ export class MeterService {
   }
 
   async check(token: bigint, payTo: string): Promise<Answer> {
-    const result = await checkPayment({ data: this.#deps.data, badges: this.#deps.badges, ...(this.#deps.now === undefined ? {} : { now: this.#deps.now }) }, token, payTo);
+    const { data, badges, walletOnChain, now } = this.#deps;
+    const result = await checkPayment(
+      { data, badges, ...(walletOnChain === undefined ? {} : { walletOnChain }), ...(now === undefined ? {} : { now }) },
+      token,
+      payTo,
+    );
     return { status: 200, body: { ...result } };
   }
 }

@@ -94,7 +94,8 @@ gate.stop();
 Environment variables, listed in [.env.example](.env.example): `PUBLIC_URL`, `UPSTREAM_URL`,
 `SELLER_TOKEN`, `BUREAU`, `PRICES` (JSON, `"[METHOD ]PATH"` → microCCD), `FACILITATOR_URL`,
 `KEYD_SOCKET`, `KEYD_SELLER_KEY`, `MODE`, `PASSTHROUGH_SECRET_FILE`, `EXACT_PRICE_MICROCCD`,
-`PAY_TO`, `STORE_PATH`, `HOST`, `PORT` (8403), `GRPC_*`, `REPORT_INTERVAL_MS`,
+`PAY_TO`, `STORE_PATH`, `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
+`GRPC_STREAM_TIMEOUT_MS`, default 24 h, because the web-sdk applies a client's call deadline to streams too), `REPORT_INTERVAL_MS`,
 `UPSTREAM_TIMEOUT_MS`, `MAX_REQUEST_BYTES` (1 MiB; larger bodies get 413, also on unpaid passthrough calls). At start it checks the node is testnet and the seller is registered, and
 takes `payTo` from the seller's registered snapshot wallet.
 

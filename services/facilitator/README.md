@@ -14,6 +14,8 @@ The OpenTab facilitator, sponsor and relay for Concordium testnet:
   only, each after a dry run.
 - **Postgres EUR ledger**: every transaction's fee in NRG, microCCD and microEUR (chain exchange
   rates), daily budgets per owner and per fee payer, and the paid calls each transaction settled.
+  All of it, `schema_migrations` included, lives in the Postgres schema `facilitator`, so the
+  database can be shared with the indexer (schema `indexer`).
 
 [API.md](API.md) is the authoritative HTTP contract, including the exact transaction hex format.
 
@@ -30,7 +32,7 @@ src/
   services/            redeem (+ settlement maths), sponsorSubmit, sponsorBuild, relay
   tx/wire.ts           transaction hex wire format (web-sdk 12 AccountTransactionV1)
   chain/port.ts        ChainPort;  chain/grpc.ts  web-sdk 12 + @opentab/registry adapter
-  ledger/              Ledger, SqlClient (pg), migration runner;  migrations/001_ledger.sql
+  ledger/              Ledger, SqlClient (pg), migration runner (schema `facilitator`);  migrations/001_ledger.sql
   signer.ts            AccountTxSigner (from @opentab/keyd);  keyFileSigner.ts  keyd's key-file signer loader
   cost.ts, queue.ts, hash.ts, metrics.ts, errors.ts
 test/                  vitest: fake chain, PGlite ledger, every route and rejection path
@@ -52,6 +54,10 @@ All configuration is environment variables; [.env.example](.env.example) lists t
 `POST /sponsor/build` and `POST /sponsor/submit` from the browser; no other route sends CORS
 headers. Transaction hashes are SHA-256 of the block item, kind byte included, as the node computes
 them (`transactionHash`); web-sdk 12.0.2's `getAccountTransactionHash` omits that byte.
+`DATABASE_URL` may name a database other services use too: at start the facilitator creates the
+schema `facilitator` if it is missing and applies its migrations there, and every pooled connection
+selects it (`search_path`, set as a startup option; a `DATABASE_URL` with its own `options`
+parameter is refused). On Railway it is the project's one Postgres, shared with the indexer.
 Required: `DATABASE_URL`, `BUREAU_INDEX`, `SPONSOR_KEY_FILE`, `RELAY_KEY_FILE`. The key files are
 Browser Wallet key exports of two different single-key **testnet** accounts, stored outside the
 repository with mode 600; the service refuses relative paths, group/other-readable files, other
@@ -79,7 +85,7 @@ pnpm --dir services/facilitator typecheck
 | Part | In tests | Live |
 |---|---|---|
 | Chain (submit, dry run, finalization, account info, nonces, chain rates, tabOf / lineOf, agentWallet, PLT state) | `FakeChain`: checks nonces and every sender and sponsor signature, charges fees, records concurrency | `GrpcChain` over `ConcordiumGRPCNodeClient` and `RegistryReader` |
-| Ledger | PGlite (in-process Postgres) with the real migration | Postgres via `pg` |
+| Ledger | PGlite (in-process Postgres) with the real migration, in schema `facilitator` | Postgres via `pg`, in schema `facilitator` |
 | Signing | keyd's `KeyFileAccountSigner` with TEST-ONLY keys | keyd's `KeyFileAccountSigner` from key files (dev, CI, testnet); keyd's ccd-signer-backed `CcdSignerAccountSigner` has the same shape |
 | x402 `exact` checks | the real `@x402/concordium` 2.31.0 scheme, against the fake chain | same, against testnet |
 

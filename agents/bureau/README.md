@@ -48,6 +48,10 @@ the registry's `build_agent_badge` (`BADGE_PARAMS`).
 Logs never carry a standing key (the access log shows `/v1/standing/:key/explain`), a review reason
 or contact; the DRP route logs only codes, counts and keyed roots.
 
+DRP-1 request nonces are the Bureau's only durable state: a `SqliteNonceStore` at `DRP_NONCE_DB`
+(`src/drp.ts`). The image creates `/data` for the node user, and the Railway service has a volume
+mounted there (`infra/railway/topology.ts`), so the nonces survive a restart and a redeploy.
+
 ## Configuration
 
 | Variable | |
@@ -64,12 +68,13 @@ or contact; the DRP route logs only codes, counts and keyed roots.
 | `OPERATOR_TOKEN` | at least 32 characters; enables the memo route |
 | `BADGE_PARAMS` | JSON badge block from `build_agent_badge` |
 | `DRP_PATTERN_MIN_ACCOUNTS` | default 2 (never lower) |
+| `DRP_NONCE_DB` | default `/data/drp-nonces.sqlite`: the SQLite file of DRP-1's single-use request nonces, so a request accepted before a restart is still refused after it; its directory must exist and be writable or the Bureau does not start. `memory` keeps them in process only (development; logged as a warning) |
 | `LOG_LEVEL` | default `info` |
 
 ## Run
 
 ```sh
-pnpm --dir agents/bureau start                         # tsx src/main.ts
+pnpm --dir agents/bureau start                         # tsx src/main.ts (outside the image: set DRP_NONCE_DB)
 docker build -f agents/bureau/Dockerfile -t opentab-bureau .
 rtk proxy pnpm --dir agents/bureau exec vitest run
 pnpm --dir agents/bureau typecheck
@@ -79,10 +84,11 @@ LIVE_LLM=1 pnpm --dir agents/bureau exec vitest run test/live.test.ts   # real A
 ## Mocked vs live
 
 Tests use a scripted indexer, agent-kit's `FakeClaudeClient` and a stub or real DRP-1 handler over
-a fake chain; nothing calls the API (the `LIVE_LLM=1` test is skipped by default) or the chain.
+a fake chain (with the SQLite nonce store in a temp directory); nothing calls the API (the `LIVE_LLM=1` test is skipped by default) or the chain.
 
 ## Needs the domain, testnet or accounts
 
 - `PUBLIC_BASE_URL` (the domain) before the card is pinned on chain with the agent's registration.
 - The Bureau's registration (owner `O4`, wallet `W_bureau`) and its `BADGE_PARAMS`.
 - A deployed indexer at `INDEXER_URL`; DRP-1 reads testnet gRPC.
+- The Railway volume at `/data` for `DRP_NONCE_DB` (in the topology).

@@ -105,6 +105,20 @@ describe('ledger', () => {
     );
   });
 
+  it('excludes CI lines, as the usage metrics do', async () => {
+    // The nightly CI run opens a tab on its CI line and settles it like any buyer, with large fees.
+    const ci = await newDb();
+    await followAll(await worldFollower(ci.sql, buildWorld({ ciTab: true })));
+    const settled = await ci.sql.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM settlements WHERE tab_id = 3`);
+    expect(settled[0]?.n).toBe('2');
+    expect(await ledger(ci.sql, CFG)).toEqual(await ledger(sql, CFG));
+    // The usage metrics already left the CI tab out.
+    const m = await metricsSummary(ci.sql, CFG, null, NOW);
+    expect(m.ours.tabs).toBe('1');
+    expect(m.ours.settledCycles).toBe('2');
+    await ci.close();
+  });
+
   it('is null with a reason when nothing has been measured', async () => {
     const empty = await newDb();
     const l = await ledger(empty.sql, CFG);

@@ -5,6 +5,13 @@
  *
  * Standing is read for the owner account (the T0 standing key). T1/T2 lines use a subject key that
  * is deliberately not linkable from an agent token, so they are out of reach of this check.
+ *
+ * The badge comes from a cache (up to `BADGE_TTL_MS`), and a badge describes the agentWallet it was
+ * computed for. Before answering ok, the check confirms that wallet is still the agent's: when the
+ * cache answered, it re-reads `agent_wallet` on chain (`walletOnChain`, CIS-8004 `agentOf`); a
+ * different wallet drops the cached badge and recomputes it, and `payTo` is compared with the wallet
+ * read on chain, so a wallet change inside the TTL (or an indexer that has not followed it yet)
+ * never answers ok. When the chain cannot be read the check throws (503), never a false ok.
  */
 import type { BadgeResult } from '@opentab/indexer-client';
 import type { BadgeCache } from './badges.js';
@@ -29,6 +36,7 @@ export interface CheckResult {
   readonly agent: {
     readonly source: 'indexer' | 'registry';
     readonly owner: string;
+    /** The agentWallet the answer was decided on: the record's, or the chain's when it was re-read. */
     readonly agentWallet: string | null;
     readonly status: 'Active' | 'Revoked';
   } | null;
@@ -46,6 +54,11 @@ export interface CheckResult {
 export interface CheckDeps {
   readonly data: MeterData;
   readonly badges: BadgeCache;
+  /**
+   * The agent's current agentWallet read on chain (null when it has none or does not exist); throws
+   * `DataError` when the chain cannot be read. Default: the data source's record.
+   */
+  readonly walletOnChain?: (token: bigint) => Promise<string | null>;
   readonly now?: () => number;
 }
 
@@ -57,15 +70,29 @@ export async function checkPayment(deps: CheckDeps, token: bigint, payTo: string
   const rec = await deps.data.agent(token);
   if (rec === null) return { ...base, ok: false, reasons: ['agent_not_found'], agent: null, badge: null, standing: null };
 
-  const { owner, agentWallet, status } = rec.agent;
+  const { owner, status } = rec.agent;
+  let agentWallet = rec.agent.agentWallet;
+  let found = await deps.badges.lookup(token);
+  if (found !== null && found.result.badge?.valid === true && status === 'Active' && agentWallet === payTo && payTo !== owner) {
+    // About to answer ok: confirm the badge was computed for the agent's current wallet. A result
+    // computed just now carries the wallet its own read saw; a cached one needs a fresh read.
+    let current: string | null;
+    if (!found.fromCache && found.wallet !== undefined) current = found.wallet;
+    else current = deps.walletOnChain === undefined ? agentWallet : await deps.walletOnChain(token);
+    if (current !== found.wallet) {
+      found = await deps.badges.lookup(token, { refresh: true });
+      if (found !== null && found.wallet !== undefined) current = found.wallet;
+    }
+    agentWallet = current;
+  }
+
   const reasons: CheckReason[] = [];
   if (status !== 'Active') reasons.push('agent_revoked');
   if (agentWallet === null) reasons.push('no_agent_wallet');
   else if (agentWallet !== payTo) reasons.push('pay_to_mismatch');
   if (payTo === owner) reasons.push('wallet_is_owner');
 
-  const cached = await deps.badges.get(token);
-  const badge = cached?.badge ?? null;
+  const badge = found?.result.badge ?? null;
   if (badge === null) reasons.push('badge_unknown');
   else if (!badge.valid) reasons.push('badge_invalid');
 

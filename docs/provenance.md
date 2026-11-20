@@ -11,9 +11,10 @@
 Every account we control is listed here, so that usage metrics can separate our activity from
 external activity. External metrics exclude all of these accounts.
 
-All are testnet accounts created on 18 Nov 2026 by `scripts/testnet/accounts.ts` (see
-`docs/runbooks/testnet-accounts.md`) under four test identities from IdP 0 ("Concordium testnet IP").
-Each account's first incoming transaction is its 20,000 CCD faucet drop.
+All are testnet accounts created by `scripts/testnet/accounts.ts` (see
+`docs/runbooks/testnet-accounts.md`) under four test identities from IdP 0 ("Concordium testnet IP"),
+on 18 Nov 2026 unless the role says otherwise. Each account's first incoming transaction is its
+20,000 CCD faucet drop.
 
 | Account | Address | Identity / credential | Role |
 |---|---|---|---|
@@ -29,10 +30,13 @@ Each account's first incoming transaction is its 20,000 CCD faucet drop.
 | `O4` | `397n9BYoUymavXEc3oVQVRAdUkcCt3MiLwfHkfBXap7XY8oo5x` | ops / 0 | owner of the Bureau agent |
 | `W_bureau` | `33UQzkVBXBuG59brmjv3uA2uJCMj4QnNn97t5FPSig7GjgALj5` | ops / 7 | Bureau's agentWallet (created 19 Nov 2026) |
 | `SPONSOR` | `3DG5CPMm8SX6yFymJBs8C37ijkenDa3irdVF47pcUZ87KEkXrE` | ops / 1 | transaction sponsor (facilitator, wallet flows, relay) |
-| `SPONSOR2` | `3eATHFosYU76oJmETE3PKBmmzVSYJYfFG7QEEu9Rq5dfqwvRXn` | ops / 2 | spare sponsor |
+| `SPONSOR2` | `3eATHFosYU76oJmETE3PKBmmzVSYJYfFG7QEEu9Rq5dfqwvRXn` | ops / 2 | spare sponsor; relay account R of the golden path's local facilitator (`reportDefault`) |
 | `ANCHOR` | `4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo` | ops / 3 | verifier anchor account (CCDVRA/CCDVAA) |
 | `DEPLOYER` | `3sd3fK6BbwyKVaV3HKFX4e11tJvwKtc71R7driob1jCH1pPx7y` | ops / 4 | deploys and administers `tab_bureau` |
 | `CI_OWNER` | `3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP` | ops / 5 | nightly E2E owner |
 | `CI_WALLET` | `4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1` | ops / 6 | nightly E2E wallet |
+| `CI_SELLER_OWNER` | `3y72KbTqDiWwxMBo2uu7ytBkEzRgpoyBjLRFmPbQmogM6akNVL` | ops / 8 | owner of the two CI seller agents of the golden path (created 19 Nov 2026) |
+| `CI_SELLER1_WALLET` | `4REvxqE1oc48FXfHj6ZTiqHdFxHfmSHP6ry4KC9NjdAvk16gaq` | ops / 9 | CI seller 1's agentWallet (created 19 Nov 2026) |
+| `CI_SELLER2_WALLET` | `3UrRJHiUmYPTpac1m1Uo7kQuR71KLwCG2NBV1hmnAE4zPa6ZEZ` | ops / 10 | CI seller 2's agentWallet (created 19 Nov 2026) |
 
 Explorer: `https://ccdexplorer.io/testnet/account/<address>`.

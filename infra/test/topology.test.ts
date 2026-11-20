@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { METER_PRICES, meterPricesJson } from '../../agents/meter/src/prices.js';
 import { NOTARY_PRICES, notaryPricesJson } from '../../agents/notary/src/prices.js';
-import { renderAll, servicesJson } from '../railway/render.js';
+import { DOCKERIGNORE, renderAll, servicesJson } from '../railway/render.js';
 import { agentBaseUrl, PUBLIC_ROLES, SERVICES, UNASSIGNED_ROLES } from '../railway/topology.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -45,6 +45,23 @@ describe('topology', () => {
     }
   });
 
+  it('never sets the entrypoint’s local-test overrides (keyd as the service’s user, secrets on disk) or its own hand-over variable', () => {
+    for (const s of SERVICES) {
+      for (const name of ['OPENTAB_KEYD_SHARED_UID', 'OPENTAB_SECRETS_ALLOW_DISK', 'OPENTAB_SECRETS_DIR', 'OPENTAB_KEYD_UID', 'OPENTAB_RUN_UID']) expect(s.env[name], `${s.name}.${name}`).toBeUndefined();
+    }
+  });
+
+  it("keeps the Bureau's DRP-1 nonces on its volume, so a redeploy or restart does not forget them", async () => {
+    // The Bureau's default DRP_NONCE_DB is on /data; without a volume /data is the container's
+    // ephemeral layer, and a request accepted before a restart could be replayed after it.
+    const { DEFAULT_DRP_NONCE_DB } = await import('../../agents/bureau/src/drp.js');
+    const bureau = byName.get('bureau');
+    const db = bureau?.env.DRP_NONCE_DB ?? DEFAULT_DRP_NONCE_DB;
+    expect(db).not.toBe('memory');
+    expect(bureau?.volume).not.toBeNull();
+    expect(path.dirname(db).startsWith(String(bureau?.volume))).toBe(true);
+  });
+
   it('keeps volumes and in-process state on one replica', () => {
     for (const s of SERVICES) if (s.volume !== null) expect(s.singleReplica, s.name).toBe(true);
     for (const n of ['indexer', 'facilitator', 'notary', 'tab-gate-meter', 'tab-gate-notary']) expect(byName.get(n)?.singleReplica, n).toBe(true);
@@ -63,9 +80,11 @@ describe('topology', () => {
     expect(byName.get('tab-gate-meter')?.env.PUBLIC_URL).toBe('https://meter.${{shared.PUBLIC_DOMAIN}}');
   });
 
-  it('gives the facilitator and the indexer their own databases (both keep a schema_migrations table)', () => {
-    expect(byName.get('facilitator')?.env.DATABASE_URL).toMatch(/\/facilitator$/);
-    expect(byName.get('indexer')?.env.DATABASE_URL).toMatch(/\/indexer$/);
+  it("points the facilitator and the indexer at the project's one Postgres database (each keeps its tables in its own schema)", () => {
+    expect(byName.get('facilitator')?.env.DATABASE_URL).toBe('${{Postgres.DATABASE_URL}}');
+    expect(byName.get('indexer')?.env.DATABASE_URL).toBe('${{Postgres.DATABASE_URL}}');
+    const withDatabase = SERVICES.filter((s) => s.env.DATABASE_URL !== undefined).map((s) => s.name);
+    expect(withDatabase).toEqual(['facilitator', 'indexer']);
   });
 
   it('builds agent URLs on their subdomains (both Lapse agents on the lapse service)', () => {
@@ -87,6 +106,25 @@ describe('generated files', () => {
       expect(content, rel).not.toMatch(/^USER /m);
       expect(content, rel).not.toMatch(/^ARG /m);
     }
+  });
+
+  it('keep every Rust target directory out of the build context, not only the workspace one', () => {
+    // The verifiable build of tab_bureau writes its module and source archive under
+    // contracts/tab_bureau/target; a root-only `target` pattern would copy them into every image.
+    const lines = DOCKERIGNORE.split('\n');
+    expect(lines).toContain('**/target');
+    expect(lines).not.toContain('target');
+  });
+
+  it('pin the cvs image and its busybox to linux/amd64, the only platform the official image is published for', () => {
+    // Without the pin an arm64 builder fails ("no match for platform in manifest"), and a busybox
+    // of another architecture than the service binary could not run the entrypoint.
+    const content = renderAll().get('infra/cvs/Dockerfile') ?? '';
+    const froms = content.split('\n').filter((l) => l.startsWith('FROM '));
+    expect(froms.length).toBe(2);
+    for (const line of froms) expect(line).toMatch(/^FROM --platform=linux\/amd64 \S+/);
+    // The pin is deliberate, so BuildKit's lint rule against constant platforms is skipped (parser directive, line 2).
+    expect(content.split('\n')[1]).toBe('# check=skip=FromPlatformFlagConstDisallowed');
   });
 
   it('leave the code root-owned: the node user may write only the volume, not what root and keyd run', () => {

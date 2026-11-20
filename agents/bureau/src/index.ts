@@ -7,6 +7,7 @@
 export { type BureauAppOptions, createBureauApp, redactingLogger } from './app.js';
 export { type BureauCardInput, bureauCard } from './card.js';
 export { type BureauConfig, loadBureauConfig } from './config.js';
+export { type BureauDrp, type BureauDrpOptions, createBureauDrp, DEFAULT_DRP_NONCE_DB } from './drp.js';
 export {
   type DraftModel,
   type DraftOutcome,

@@ -52,7 +52,11 @@ DrpRequestV1 ::= "CCD-TAB/v1/drp" ‖ genesis: Hash ‖ bureau: ContractAddress 
 ```
 
 The signature must verify against the `ccdtab:session-v1` key `sellerOf(seller_token)` pins;
-`|now - issued_at| <= 60 s`; each nonce is accepted once. The case must name the signing seller and
+`|now - issued_at| <= 60 s`; each nonce is accepted once. A server keeps nonces in a
+`SqliteNonceStore` (`node:sqlite`, one file, WAL with `synchronous = FULL`, created owner-only): each
+accepted nonce is on disk before the pack is built and stays until 120 s after acceptance, so a
+request accepted just before a restart is still `409 replayed` just after it. `createDrpHandler`
+defaults to `MemoryNonceStore`, which a restart forgets; it is for tests and one-off use only. The case must name the signing seller and
 only its own tabs. Answers: `200 { pack, key, anchored }` (`cache-control: no-store`); `401
 unauthorized` (missing, malformed, expired, wrong key, unknown seller); `409 replayed`; `403
 claimant_mismatch` / `not_claimant_tab`; `400 invalid_case`; `422 unknown_seller`, `unknown_tab`,
@@ -66,18 +70,19 @@ standing key, tab id or case content (tested).
 ## API
 
 ```ts
-import { buildPack, createDrpHandler, GrpcAnchorSigner, GrpcDrpChain, parseCase, verifyPack } from '@opentab/drp';
+import { buildPack, createDrpHandler, GrpcAnchorSigner, GrpcDrpChain, parseCase, SqliteNonceStore, verifyPack } from '@opentab/drp';
 
 const chain = new GrpcDrpChain(createTestnetGrpcClient(), { bureau });       // read-only
 const { pack, bytes, root } = await buildPack(parseCase(caseJson), { chain, key, bureau });
 const result = await verifyPack(bytes, key, { expectedRoot: root, anchors: chain });
-const handler = createDrpHandler({ chain, bureau, anchor: new GrpcAnchorSigner(grpc, anchorAccount) });
+const nonces = new SqliteNonceStore({ path: '/data/drp-nonces.sqlite' });          // survives restarts
+const handler = createDrpHandler({ chain, bureau, nonces, anchor: new GrpcAnchorSigner(grpc, anchorAccount) });
 ```
 
 Also exported: the zod schemas (`CaseSchema`, `DrpPackSchema`, ...), `packFields`, `leafHash`,
 `merkleRoot`, `commitBody`, `legalChecklist`, `anchorPayload`, `anchorPack`, `withAnchor`,
 `encodeDrpRequestV1` / `decodeDrpRequestV1`, `encodeDrpAuthHeader` / `parseDrpAuthHeader`,
-`authorizeDrpRequest`, `MemoryNonceStore`, `runCli`. Ports: `DrpChain`, `AnchorReader`,
+`authorizeDrpRequest`, `MemoryNonceStore`, `SqliteNonceStore`, `runCli`. Ports: `DrpChain`, `AnchorReader`,
 `AnchorSigner`.
 
 ## CLI
@@ -107,7 +112,8 @@ pnpm --dir services/drp typecheck
 ## Mocked vs live
 
 Tests use a fake chain (TEST ONLY accounts and keys derived from public labels), fake web-sdk
-responses for the gRPC adapters and a temp directory for the CLI. Live use needs only testnet reads.
+responses for the gRPC adapters and a temp directory for the CLI and the SQLite nonce store (a
+restart is simulated by closing and reopening the file). Live use needs only testnet reads.
 
 ## Needs testnet
 

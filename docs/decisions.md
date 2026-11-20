@@ -4,12 +4,12 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
 
 | Spike | What it proves | Result | Tx / evidence | Fallback if it fails |
 |---|---|---|---|---|
-| S1 | Raw ed25519 signature over the 162-byte `setAgentWallet` message | proven 19 Nov 2026 | register `827be21c…dd2b9` (token 1307), setAgentWallet `682dee3f…d75729` (`docs/deployments/testnet-spikes.json`) | none needed (proven by others on testnet) |
-| S2 | CIS-8 `registerExternalKey` under `ccdtab:session-v1` with a `solana-ed25519` proof | proven 19 Nov 2026 | `9916e07d…48fe33`, `ownerOfKey` Active for CI_OWNER (`docs/deployments/testnet-spikes.json`) | a different namespace convention |
-| S3 | Toy contract: cross-contract `agentOf`/`ownerOfKey`, `contract_module_reference`, `ctx.policies()` in a sponsored tx, payable pass-through with `invoke_transfer` | pending | | witnessed exact-transfer settlement |
+| S1 | Raw ed25519 signature over the 162-byte `setAgentWallet` message | proven 19 Nov 2026 | register `827be21c…dd2b9` (token 1307), setAgentWallet `682dee3f…d75729` ([`docs/deployments/testnet-spikes.json`](deployments/testnet-spikes.json)) | none needed (proven by others on testnet) |
+| S2 | CIS-8 `registerExternalKey` under `ccdtab:session-v1` with a `solana-ed25519` proof | proven 19 Nov 2026 | `9916e07d…48fe33`, `ownerOfKey` Active for CI_OWNER ([`docs/deployments/testnet-spikes.json`](deployments/testnet-spikes.json)) | a different namespace convention |
+| S3 | Toy contract: cross-contract `agentOf`/`ownerOfKey`, `contract_module_reference`, `ctx.policies()` in a sponsored tx, payable pass-through with `invoke_transfer` | proven 19 Nov 2026 on `tab_bureau` itself (no toy contract), CI run | sponsored openTab `1df9cdc6…2f899a` (live cross-contract `agentOf` and `ownerOfKey` with the module-ref check); sponsored registerSeller `0ace9c2d…823682` through `/sponsor/build` (`ctx.policies()` in a sponsored tx); sponsored settleTab `7ccc00ad…46a59b` (payable pass-through with `invoke_transfer`, bureau holds 0 after); [`e2e/runs/2026-11-19-golden-path-222502Z.json`](../e2e/runs/2026-11-19-golden-path-222502Z.json) | witnessed exact-transfer settlement (not needed) |
 | S4 | V1 proof from Browser Wallet through self-hosted verifier 0.3.1 with a `contextString` (VRA + VAA) | pending | | pre-recorded labelled fallback for the video only |
 | S4b | `RevealAttribute` (idDocNo + idDocIssuer; businessNumber + registrationAuth with IdP 4) | pending | | T0 standing only |
-| S5 | x402 exact CCD payment through the self-hosted facilitator 2.31.0 with ccd-signer adapters | pending | | encrypted-file signer process |
+| S5 | x402 exact CCD payment through the self-hosted facilitator 2.31.0 with ccd-signer adapters | proven 19 Nov 2026 with key-file signers (CI run); the ccd-signer adapters are not exercised live | `3d191c87…deadee`: 0.05 CCD from CI_WALLET to seller 2's registry agentWallet (= `payTo`), sponsored by SPONSOR through the local facilitator ([`e2e/runs/2026-11-19-golden-path-222502Z.json`](../e2e/runs/2026-11-19-golden-path-222502Z.json)) | encrypted-file signer process (key-file signers in use) |
 | S6 | Browser Wallet `sendSponsoredTransaction` for an `UpdateContract` with a non-zero amount | pending | | agent wallets settle through ccd-signer only |
 | S7 | (optional) `id-app-sdk` `create_account` on testnet | pending | | second Browser Wallet account |
 
@@ -86,5 +86,56 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     edges; secrets as base64 variables that `infra/entrypoint.mjs` writes to a tmpfs, keyd beside
     every service that signs; the facilitator and the indexer in separate databases (both keep a
     `schema_migrations` table).
+- 19 Nov 2026: the P0 golden path ran on testnet (`e2e/testnet/golden-path.ts`, CI-flagged throughout). Three
+  runs passed, and their records are in `e2e/runs/` (`opentab-evidence/v1` with a `.md` companion each):
+  [`2026-11-19-golden-path-222502Z`](../e2e/runs/2026-11-19-golden-path-222502Z.json) and then two back to back,
+  [`2026-11-19-golden-path-224637Z`](../e2e/runs/2026-11-19-golden-path-224637Z.json) and
+  [`2026-11-19-golden-path-225928Z`](../e2e/runs/2026-11-19-golden-path-225928Z.json). Each later run reused the setup
+  and opened fresh tabs. Two runs failed closed and are not recorded. The first stopped on a wrong expectation of
+  the runner about `check_spend`; the next run cured its default from the kept keyd state and gate store. The
+  second stopped on a keyd timeout (below). Two CI seller agents
+  (tokens 1311 and 1312, owner `CI_SELLER_OWNER`, wallets `CI_SELLER1_WALLET` and `CI_SELLER2_WALLET`) were
+  registered wallet-first, and CI line 0 of agent 1307 was opened with the CI attestor
+  (`docs/deployments/testnet-ci.json`). The first real `openTab` / `settleTab` / `reportDefault` / `DefaultCured`
+  came from it. In run `222502Z`: 400 paid calls on 16 lanes with CI_WALLET's nonce unchanged; settleTab `7ccc00ad…46a59b`
+  OnTime and acked, forwarding exactly 0.4 CCD to seller 1's snapshot wallet; reportDefault `2ff82dcc…600da9` relayed by
+  seller 1's tab-gate from the buyer's own vouchers; seller 2 refused a fresh handshake with `403 owner_defaulted`
+  seconds after the report finalized; the cure `0b9c5946…b4ec5e` logged `DefaultCured`. `opentab verify demo` passes on the
+  record. What the live chain showed:
+  - `check_spend` answers per tab in spec §3.9 order, so the Defaulted tab itself is `TabNotActive`, and the
+    owner's other Active tabs answer `OwnerDefaulted`.
+  - Testnet fees are high at testnet rates: openTab about 46 CCD, settleTab about 30 CCD, an exact transfer
+    about 4.6 CCD, all paid by the sponsor. That is about 0.24 CCD of sponsor fees per paid call over a 400-call tab.
+  - The web-sdk applies a client's call deadline to server streams, so tab-gate's finalized-block watcher was
+    cut every `GRPC_TIMEOUT_MS`. It now streams on its own client (`GRPC_STREAM_TIMEOUT_MS`, 24 h).
+  - The verify kit failed every line opened without a verifier proof. A line attested by the flagged CI attestor
+    that names no anchors (zero `vra_tx`/`vaa_tx`) is now reported as having no anchored identity proof; any
+    other line still needs both anchors.
+  - keyd reads a new tab's terms with up to three sequential node calls (15 s deadline each, no retry) and
+    has no shared in-flight lookup, so 16 lanes opening at once during a slow spell of the public node
+    timed out a run. The runner now makes the first call of a tab alone, gives keyd's client 90 s, and
+    calls again after a keyd `unavailable` refusal (nothing was signed). Whether keyd should retry
+    transient reads itself is open.
+  - DRP-1 is not run for the CI default: one owner account (no pattern across accounts), no typed
+    `signDrpRequest` in keyd yet, and the default is cured in the same run.
+- 20 Nov 2026: deployment hardening (replaces the two-database setup above).
+  - The facilitator and the indexer share the Railway project's one Postgres database
+    (`${{Postgres.DATABASE_URL}}`): each keeps its tables, `schema_migrations` included, in its own
+    schema (`facilitator`, `indexer`), which its migration step creates and every pooled connection
+    selects (`search_path` as a startup option). No manual SQL; a test runs both migration sets
+    against one database.
+  - The container entrypoint re-executes itself (`process.execve`) once the secrets are files, so no
+    long-lived process keeps `SECRET_FILE__*` / `KEYD_KEY__*` in its initial environment. As root it
+    runs keyd as a user of its own (uid 1001) and the service as `node` (uid 1000); not root, it
+    refuses to start keyd, because keyd and the service would share a uid.
+  - The verify kit compares a bundle's `expect.amountMicroCcd` with the bureau call itself: a node
+    lists a transaction's calls in trace order with the outermost last, so nested registry reads
+    come first (the live openTab `6730e815…` lists four).
+- 20 Nov 2026: `tab_bureau` <13064,0> upgraded to the verifiable build `0e9c4127…1229`
+  (deployModule `7096e4b4…1a19`, upgrade `e2ddc385…f1c9`, by DEPLOYER). The source is unchanged since
+  b0b711c; the previous module `cca64e76…a93d` differs only in embedded build paths and build info.
+  All 28 views returned identical bytes before and after, and golden path
+  `2026-11-20-golden-path-003024Z` passed on the new module. Details: `docs/deployments/testnet.json`
+  and `docs/deployments/verifiable-build.json`.
 - Open: hosting is a Railway project `opentab` with Postgres; services are not deployed yet. The
   custom domain is pending.

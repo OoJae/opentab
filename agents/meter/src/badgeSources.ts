@@ -3,7 +3,7 @@
  * (chain read, SSRF-safe card fetch, the hosted-equivalent checks) and the hosted check-badge.
  */
 import type { BadgeResult } from '@opentab/indexer-client';
-import { agentBadge, type HostedRegistry, recomputeBadge, type RegistryReader, type SafeFetchOptions } from '@opentab/registry';
+import { agentBadge, type AgentView, type HostedRegistry, recomputeBadge, type RegistryReader, type SafeFetchOptions } from '@opentab/registry';
 import type { BadgeCheck } from './badges.js';
 import { DataError } from './data/port.js';
 
@@ -29,7 +29,24 @@ export function localBadgeCheck(reader: Pick<RegistryReader, 'agentOf'>, opts: {
       throw new DataError('unavailable', 'registry: badge recomputation failed');
     }
     if (verdict.onChain === null) return null;
-    return { badge: result(verdict.badgeValid, 'local', now(), verdict.issues) };
+    return { badge: result(verdict.badgeValid, 'local', now(), verdict.issues), agentWallet: verdict.onChain.agentWallet };
+  };
+}
+
+/**
+ * The agent's current `agent_wallet` on chain (CIS-8004 `agentOf`), null when it has none or the
+ * agent does not exist; `DataError` when the chain cannot be read. The payment check reads it before
+ * answering ok from a cached badge.
+ */
+export function chainAgentWallet(reader: Pick<RegistryReader, 'agentOf'>): (token: bigint) => Promise<string | null> {
+  return async (token) => {
+    let view: AgentView | null;
+    try {
+      view = await reader.agentOf(token);
+    } catch {
+      throw new DataError('unavailable', 'registry: agentOf failed');
+    }
+    return view?.agentWallet ?? null;
   };
 }
 

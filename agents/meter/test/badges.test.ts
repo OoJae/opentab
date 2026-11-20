@@ -1,7 +1,7 @@
 import { type AgentView, RateLimitedError } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
-import { BadgeCache, type BadgeCheck, DataError, hostedBadgeCheck, localBadgeCheck } from '../src/index.js';
-import { badge, OWNER, seeded, T0, WALLET } from './fixtures.js';
+import { BadgeCache, type BadgeCheck, chainAgentWallet, DataError, hostedBadgeCheck, localBadgeCheck } from '../src/index.js';
+import { badge, detail, OTHER, OWNER, seeded, T0, WALLET } from './fixtures.js';
 
 function clock() {
   const c = { ms: T0, now: () => c.ms };
@@ -151,6 +151,35 @@ describe('BadgeCache', () => {
     expect(calls).toBe(2);
   });
 
+  it('keeps each result with the agentWallet it was computed for, and recomputes on refresh', async () => {
+    const c = clock();
+    let wallet: string | null = WALLET;
+    let calls = 0;
+    const cache = new BadgeCache({
+      data: seeded(),
+      local: async () => {
+        calls++;
+        return { badge: badge(wallet === WALLET), agentWallet: wallet };
+      },
+      now: c.now,
+    });
+    expect(await cache.lookup(5n)).toEqual({ result: { token: '5', badge: badge(true), hosted: null }, wallet: WALLET, fromCache: false });
+    wallet = OTHER;
+    expect(await cache.lookup(5n)).toMatchObject({ wallet: WALLET, fromCache: true });
+    expect(await cache.lookup(5n, { refresh: true })).toEqual({ result: { token: '5', badge: badge(false), hosted: null }, wallet: OTHER, fromCache: false });
+    expect(await cache.get(5n)).toEqual({ token: '5', badge: badge(false), hosted: null });
+    expect(calls).toBe(2);
+  });
+
+  it('records the indexer record wallet when the indexer is the source', async () => {
+    const data = seeded();
+    const cache = new BadgeCache({ data });
+    expect((await cache.lookup(5n))?.wallet).toBe(WALLET);
+    data.agentsById.set('5', detail(5n, { agentWallet: OTHER }));
+    expect((await cache.lookup(5n))?.wallet).toBe(WALLET);
+    expect((await cache.lookup(5n, { refresh: true }))?.wallet).toBe(OTHER);
+  });
+
   it('evicts the oldest entry beyond maxEntries', async () => {
     const local = counting({ badge: badge(true) });
     const cache = new BadgeCache({ data: seeded(), local, maxEntries: 1 });
@@ -206,10 +235,44 @@ describe('localBadgeCheck', () => {
     expect(r?.badge?.reasons).toContain('card has no Concordium badge');
   });
 
+  it('reports the agentWallet it read', async () => {
+    expect((await localBadgeCheck({ agentOf: async () => view() })(5n))?.agentWallet).toBe(WALLET);
+    expect((await localBadgeCheck({ agentOf: async () => view({ agentWallet: null }) })(5n))?.agentWallet).toBeNull();
+  });
+
   it('answers null for a missing agent and DataError when the chain fails', async () => {
     expect(await localBadgeCheck({ agentOf: async () => null })(5n)).toBeNull();
     await expect(
       localBadgeCheck({
+        agentOf: async () => {
+          throw new Error('UNAVAILABLE');
+        },
+      })(5n),
+    ).rejects.toBeInstanceOf(DataError);
+  });
+});
+
+describe('chainAgentWallet', () => {
+  const view = (agentWallet: string | null): AgentView => ({
+    tokenId: 5n,
+    ownerAccount: OWNER,
+    agentUri: null,
+    metadataHash: null,
+    externalReference: null,
+    agentWallet,
+    status: 'Active',
+    registeredAt: BigInt(T0),
+    revokedAt: null,
+    revocationReason: null,
+    onChainMetadata: [],
+  });
+
+  it('reads agent_wallet from agentOf, null without a wallet or an agent, DataError when the chain fails', async () => {
+    expect(await chainAgentWallet({ agentOf: async () => view(OTHER) })(5n)).toBe(OTHER);
+    expect(await chainAgentWallet({ agentOf: async () => view(null) })(5n)).toBeNull();
+    expect(await chainAgentWallet({ agentOf: async () => null })(5n)).toBeNull();
+    await expect(
+      chainAgentWallet({
         agentOf: async () => {
           throw new Error('UNAVAILABLE');
         },

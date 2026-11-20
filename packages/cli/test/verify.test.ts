@@ -1,10 +1,23 @@
 import {
+  attestationHash,
+  type ConsentAttestationV1,
   decodeSettleTabParams,
   ed25519PublicKey,
+  ed25519Sign,
+  encodeBureauEvent,
+  encodeConsentAttestationV1,
   encodeInitParams,
+  encodeLineOfParams,
+  encodeLineOfResult,
+  encodeOpenLineParams,
   encodeSettleTabParams,
   encodeTabOfParams,
   encodeTabOfResult,
+  lineCommitment,
+  termsHash,
+  TESTNET_CIS8,
+  TESTNET_CIS8004,
+  type ContractAddress,
 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import type { Report } from '../src/report.js';
@@ -14,7 +27,8 @@ import { verifyReceipts } from '../src/verify/receipts.js';
 import { verifySettlement } from '../src/verify/settlement.js';
 import { verifyTab } from '../src/verify/tab.js';
 import { inferKind, verifyTx } from '../src/verify/tx.js';
-import { account, BUYER_WALLET, blockHash, cborAnchor, CI_ATTESTOR_SEED, GENESIS, makeWorld, SELLER_SEED, SELLER_WALLET, seed, txHash } from './world.js';
+import type { ContractCall } from '../src/verify/chain.js';
+import { account, ATTESTOR_SEED, BUYER_WALLET, blockHash, cborAnchor, CI_ATTESTOR_SEED, GENESIS, makeWorld, SELLER_SEED, SELLER_WALLET, seed, txHash } from './world.js';
 
 function failed(r: Report): string[] {
   return [...r.checks.filter((c) => !c.ok).map((c) => c.name), ...r.children.flatMap(failed)];
@@ -112,6 +126,44 @@ describe('verify line', () => {
     const w = makeWorld();
     expect(failed(await verifyLine(w.ctx, 4n, w.hashes.openLine))).toEqual(expect.arrayContaining(['logged LineOpened for this line']));
   });
+
+  /** Re-signs the world's line with no anchors (zero vra_tx and vaa_tx), by the CI or the production attestor. */
+  function withoutAnchors(w: ReturnType<typeof makeWorld>, attestorSeed: Uint8Array, ci: boolean): void {
+    const attestation: ConsentAttestationV1 = { ...w.attestation, vraTx: new Uint8Array(32), vaaTx: new Uint8Array(32) };
+    const parameter = encodeOpenLineParams({
+      terms: w.terms,
+      sessionKey: w.line.sessionKey,
+      attestation,
+      attestorKey: ed25519PublicKey(attestorSeed),
+      attestationSig: ed25519Sign(encodeConsentAttestationV1(attestation), attestorSeed),
+    });
+    const event = encodeBureauEvent({ type: 'LineOpened', lineId: w.lineId, commitment: lineCommitment(termsHash(w.terms), attestationHash(attestation)) });
+    w.patchTx(w.hashes.openLine, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, parameter, events: [event] })) }));
+    w.chain.setView('lineOf', encodeLineOfParams(w.lineId), encodeLineOfResult({ ...w.line, ci }));
+  }
+
+  it('passes a CI line that anchors no identity proof, and says so', async () => {
+    const w = makeWorld();
+    withoutAnchors(w, CI_ATTESTOR_SEED, true);
+    const r = await verifyLine(w.ctx, w.lineId, w.hashes.openLine);
+    expect(failed(r)).toEqual([]);
+    expect(r.facts.attestor).toMatch(/CI attestor/);
+    expect(r.facts['identity proof']).toMatch(/none anchored.*CI line/);
+  });
+
+  it('still requires the anchors of a line attested by the production attestor', async () => {
+    const w = makeWorld();
+    withoutAnchors(w, ATTESTOR_SEED, false);
+    expect(failed(await verifyLine(w.ctx, w.lineId, w.hashes.openLine))).toEqual(expect.arrayContaining(['CCDVRA is finalized', 'CCDVAA is finalized']));
+  });
+
+  it('requires the anchors of a CI line that names them', async () => {
+    const w = makeWorld();
+    w.chain.setView('config', new Uint8Array(), encodeInitParams({ ...w.config, attestors: [], ciAttestors: [w.config.attestors[0]!] }));
+    w.chain.setView('lineOf', encodeLineOfParams(w.lineId), encodeLineOfResult({ ...w.line, ci: true }));
+    w.chain.txs.delete(w.hashes.vaa);
+    expect(failed(await verifyLine(w.ctx, w.lineId, w.hashes.openLine))).toEqual(['CCDVAA is finalized']);
+  });
 });
 
 describe('verify tab', () => {
@@ -181,6 +233,32 @@ describe('verify tx', () => {
       'moved the expected amount',
     ]);
     expect(failed(await verifyTx(w.ctx, w.hashes.openTab, { kind: 'openTab', expect: { tabId: '8', lineId: '3' } }))).toEqual(['names the expected tab']);
+  });
+
+  it('compares an expected amount with the bureau call itself, not with the first call of the trace', async () => {
+    // A node lists a transaction's calls in trace order, the outermost last: the live openTab
+    // 6730e815… (e2e/runs/2026-11-20-golden-path-003024Z) reads CIS-8004.agentOf twice and
+    // CIS-8.ownerOfKey twice before its tab_bureau.openTab. Give the settlement the same shape.
+    const read = (receiveName: string, contract: ContractAddress): ContractCall => ({ contract, receiveName, amount: 0n, parameter: new Uint8Array(), events: [] });
+    const w = makeWorld();
+    w.patchTx(w.hashes.settle, (tx) => ({
+      ...tx,
+      calls: [read('CIS-8004.agentOf', TESTNET_CIS8004), read('CIS-8004.agentOf', TESTNET_CIS8004), read('CIS-8.ownerOfKey', TESTNET_CIS8), read('CIS-8.ownerOfKey', TESTNET_CIS8), ...tx.calls],
+    }));
+    const total = w.close.total.toString();
+    expect(failed(await verifyTx(w.ctx, w.hashes.settle, { kind: 'settleTab', expect: { amountMicroCcd: total } }))).toEqual([]);
+    expect(failed(await verifyTx(w.ctx, w.hashes.settle, { kind: 'settleTab', expect: { amountMicroCcd: '0' } }))).toEqual(['moved the expected amount']);
+
+    // A call carrying the expected amount to another contract does not stand in for the bureau's.
+    const w2 = makeWorld();
+    w2.patchTx(w2.hashes.settle, (tx) => ({ ...tx, calls: [{ ...read('CIS-8004.agentOf', TESTNET_CIS8004), amount: 1n }, ...tx.calls] }));
+    expect(failed(await verifyTx(w2.ctx, w2.hashes.settle, { kind: 'settleTab', expect: { amountMicroCcd: '1' } }))).toEqual(['moved the expected amount']);
+
+    // An expected amount on a kind whose call is missing fails instead of reading another call.
+    expect(failed(await verifyTx(w.ctx, w.hashes.register, { kind: 'openTab', expect: { amountMicroCcd: '0' } }))).toEqual([
+      'calls tab_bureau.openTab on this bureau',
+      'moved the expected amount',
+    ]);
   });
 
   it('fails a default report with a forged voucher or another evidence hash', async () => {

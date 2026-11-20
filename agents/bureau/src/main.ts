@@ -1,15 +1,18 @@
 /**
  * Starts the Bureau agent (`pnpm start`): reads the configuration, wires the indexer client, the
  * DRP-1 handler over testnet gRPC (read-only; no anchor signer is wired, so packs carry the anchor
- * payload for the claimant), the optional draft model, and serves on `PORT`.
+ * payload for the claimant) with its nonce store on `DRP_NONCE_DB` (default
+ * `/data/drp-nonces.sqlite`, so a restart does not forget them), the optional draft model, and
+ * serves on `PORT`.
  */
 import { agentCards, createClaude, createLogger, startServer } from '@opentab/agent-kit';
-import { createDrpHandler, GrpcDrpChain } from '@opentab/drp';
+import { GrpcDrpChain } from '@opentab/drp';
 import { IndexerClient } from '@opentab/indexer-client';
 import { createTestnetGrpcClient, RegistryReader, WrongNetworkError } from '@opentab/registry';
 import { createBureauApp } from './app.js';
 import { bureauCard } from './card.js';
 import { loadBureauConfig } from './config.js';
+import { createBureauDrp } from './drp.js';
 import { BureauService } from './service.js';
 
 const config = loadBureauConfig();
@@ -22,9 +25,16 @@ try {
   log('warn', 'testnet node unreachable at start; DRP-1 answers 503 until it is', { error: e instanceof Error ? e.name : 'error' });
 }
 
+const drp = createBureauDrp({
+  chain: new GrpcDrpChain(grpc, { bureau: config.bureau }),
+  bureau: config.bureau,
+  nonceDb: config.drpNonceDb,
+  patternMinAccounts: config.patternMinAccounts,
+  log,
+});
 const service = new BureauService({
   standing: new IndexerClient({ baseUrl: config.indexerUrl }),
-  drp: createDrpHandler({ chain: new GrpcDrpChain(grpc, { bureau: config.bureau }), bureau: config.bureau, patternMinAccounts: config.patternMinAccounts, log }),
+  drp: drp.handler,
   draftsPerHour: config.draftsPerHour,
   reviewsPerHour: config.reviewsPerHour,
   log,
@@ -45,10 +55,13 @@ const app = createBureauApp({
   log,
 });
 const server = await startServer(app, config.port, { log });
-log('info', 'bureau started', { drafts: config.anthropicApiKey !== null, memo: config.operatorToken !== null });
+log('info', 'bureau started', { drafts: config.anthropicApiKey !== null, memo: config.operatorToken !== null, drpNoncesDurable: drp.durable });
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
-    void server.close().finally(() => process.exit(0));
+    void server.close().finally(() => {
+      drp.close();
+      process.exit(0);
+    });
   });
 }

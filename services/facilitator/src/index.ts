@@ -19,7 +19,7 @@ export { FacilitatorError } from './errors.js';
 export { createFacilitator, type Facilitator, type FacilitatorPorts } from './facilitator.js';
 export { type KeyFileOptions, loadKeyFileSigner } from './keyFileSigner.js';
 export { Ledger, type LedgerRow, type LedgerTotals, type TxKind, type TxStatus } from './ledger/ledger.js';
-export { migrate, MIGRATIONS_DIR, pgSqlClient, type SqlClient } from './ledger/sql.js';
+export { assertSearchPath, migrate, MIGRATIONS_DIR, pgSqlClient, SCHEMA as LEDGER_SCHEMA, SEARCH_PATH_OPTION, type SqlClient } from './ledger/sql.js';
 export { jsonLogger, Metrics, silentLogger, type Logger } from './metrics.js';
 export type { AccountTxSigner, SignableTransaction, SponsoredTransaction } from './signer.js';
 export {

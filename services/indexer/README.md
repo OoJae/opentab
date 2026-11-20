@@ -5,7 +5,8 @@ The OpenTab indexer and standing API for Concordium **testnet**:
 - **Follows finalized blocks** from the tab_bureau init block and decodes tab_bureau, CIS-8 and
   CIS-8004 (incl. CIS-2) events with `@opentab/codec`, strictly: an undecodable event, an unknown
   block item or an upgraded registry halts following instead of letting the index miss a change.
-- **Postgres** (numbered migrations in `migrations/`): events idempotent per (block, tx, contract,
+- **Postgres** (numbered migrations in `migrations/`, every table in the schema `indexer`, so the
+  database can be shared with the facilitator): events idempotent per (block, tx, contract,
   event index), recorded transactions with measured fees in microCCD and microEUR, the latest
   seller/line/tab views and standing per key, settlements with the calls each close voucher proved,
   agents and CIS-8 keys recomputed from their events, badges, reviews, daily roots.
@@ -53,7 +54,10 @@ test/                        vitest with PGlite, a fake chain and recorded testn
 ## Configuration
 
 Environment variables; [.env.example](.env.example) lists all of them with defaults. Only
-`DATABASE_URL` is required. Public URLs come only from configuration: `CORS_ORIGINS` (the web app's
+`DATABASE_URL` is required. It may name a database other services use too: at start the indexer
+creates the schema `indexer` if it is missing and applies its migrations there, and every pooled
+connection selects it (`search_path`, set as a startup option; a `DATABASE_URL` with its own
+`options` parameter is refused). Public URLs come only from configuration: `CORS_ORIGINS` (the web app's
 origin), `FACILITATOR_URL`, `TAB_GATE_URLS`, `HOSTED_INDEXER_URL`; clients find the indexer through
 their own `INDEXER_URL`. Team accounts, sponsors, Notary's wallet and the ANCHOR account come from
 `docs/provenance.md` (labels `SPONSOR*`, `W_notary`, `ANCHOR`) unless overridden.
@@ -70,7 +74,7 @@ docker build -f services/indexer/Dockerfile -t opentab-indexer .   # from the re
 ```
 
 On Railway: one replica (the follower, rate limiters and SSE hub are in-process), `DATABASE_URL`
-from the project's Postgres, `TRUST_PROXY=true`, `CORS_ORIGINS` set to the web app's origin once the
+from the project's one Postgres (`${{Postgres.DATABASE_URL}}`, shared with the facilitator), `TRUST_PROXY=true`, `CORS_ORIGINS` set to the web app's origin once the
 domain is chosen. The first start resolves the start heights, bootstraps CIS-8004 (about 1 300
 history requests at concurrency 4), backfills CIS-8 and catches up from the bureau's init block
 (two node reads per block; about 1.3 blocks/s at concurrency 2 from a high-latency laptop, so

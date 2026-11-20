@@ -19,6 +19,11 @@ OpenTab lets an AI agent pay for metered API calls without a chain transaction p
 Status: **in development** for the Concordium Trusted Agents Hackathon (Encode Club, Nov–Dec 2026).
 Everything runs on Concordium **testnet**.
 
+The `tab_bureau` instance `<13064,0>` runs module `0e9c4127…1229`. This module is a verifiable build (image
+`concordium/verifiable-sc-wasm32v1:1`). With its source archive, `cargo concordium verify-build` rebuilds it and
+compares the result. The archive is not published yet. See [`docs/verify-kit.md`](docs/verify-kit.md#the-bureau-module)
+and [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
+
 ## Layout
 
 | Path | What it is |

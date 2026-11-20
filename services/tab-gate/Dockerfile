@@ -23,6 +23,6 @@ WORKDIR /repo/services/tab-gate
 ENV OPENTAB_VOLUME=/data
 EXPOSE 8403
 HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8403)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-# Starts as root so a Railway volume is writable; the entrypoint runs keyd and the service as node.
+# Starts as root so a Railway volume is writable; the entrypoint runs the service as node and keyd as its own user (uid 1001).
 ENTRYPOINT ["node", "/repo/infra/entrypoint.mjs"]
 CMD ["tsx", "src/main.ts"]

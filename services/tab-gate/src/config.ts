@@ -26,6 +26,12 @@ export interface TabGateEnv {
   /** Offer x402 `exact` at this price per call (microCCD); null to offer tabs only. */
   readonly exactPriceMicroCcd: bigint | null;
   readonly grpc: { readonly host: string; readonly port: number; readonly timeoutMs: number };
+  /**
+   * The finalized-block watcher's client. The web-sdk applies a client's call deadline to server
+   * streams too, so the stream gets its own client with a long deadline (`GRPC_STREAM_TIMEOUT_MS`,
+   * default 24 h) instead of being cut every `GRPC_TIMEOUT_MS`.
+   */
+  readonly grpcStream: { readonly host: string; readonly port: number; readonly timeoutMs: number };
   readonly reportIntervalMs: number;
   readonly upstreamTimeoutMs: number;
   /** Largest request body read and forwarded, in bytes. */
@@ -55,6 +61,7 @@ const schema = z.object({
   GRPC_HOST: z.string().min(1).default('grpc.testnet.concordium.com'),
   GRPC_PORT: int(1, 65535).default(20000),
   GRPC_TIMEOUT_MS: int(1_000, 120_000).default(15_000),
+  GRPC_STREAM_TIMEOUT_MS: int(60_000, 7 * 86_400_000).default(86_400_000),
   REPORT_INTERVAL_MS: int(1_000, 3_600_000).default(30_000),
   UPSTREAM_TIMEOUT_MS: int(100, 600_000).default(30_000),
   MAX_REQUEST_BYTES: int(1, 64 * 1024 * 1024).default(1024 * 1024),
@@ -97,6 +104,7 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
     payTo: e.PAY_TO ?? null,
     exactPriceMicroCcd: e.EXACT_PRICE_MICROCCD ?? null,
     grpc: { host: e.GRPC_HOST, port: e.GRPC_PORT, timeoutMs: e.GRPC_TIMEOUT_MS },
+    grpcStream: { host: e.GRPC_HOST, port: e.GRPC_PORT, timeoutMs: e.GRPC_STREAM_TIMEOUT_MS },
     reportIntervalMs: e.REPORT_INTERVAL_MS,
     upstreamTimeoutMs: e.UPSTREAM_TIMEOUT_MS,
     maxRequestBytes: e.MAX_REQUEST_BYTES,
