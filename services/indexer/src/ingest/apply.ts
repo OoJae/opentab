@@ -25,6 +25,7 @@ import { type BlockEnrichment, lineKeys } from './enrich.js';
 import { account, bureauData, cis8004Data, cis8004Token, cis8Data, cis8Key, type EventData } from './eventData.js';
 import type { FetchedBlock } from './fetch.js';
 import { insertEvent, type NewEvent, refreshProjections } from './insert.js';
+import { recordBureauModules } from '../bureau/module.js';
 
 /** A registry the indexer decodes was upgraded: its event layouts may have changed, so following stops. */
 export class RegistryUpgradedError extends Error {
@@ -340,6 +341,7 @@ export async function applyBlock(deps: ApplyDeps, fb: FetchedBlock, enr: BlockEn
       const ctx: BureauContext = { enr, d, settlement };
       const events = d.events.map((ev) => toNewEvent(fb, d, ev, ctx));
       await insertTx(q, fb, d, deps.watched, events);
+      await recordBureauModules(q, fb, d);
       for (const [i, ne] of events.entries()) {
         const ev = d.events[i] as DecodedEvent;
         if (ev.source === 'bureau' && ev.event.type === 'LineOpened') openTx.set(`line:${ev.event.lineId}`, d.tx.hash);

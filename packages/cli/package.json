@@ -1,34 +1,75 @@
 {
   "name": "opentab",
-  "version": "0.0.0",
-  "description": "OpenTab CLI: verify kit, init, line, tab, notary and gate commands",
+  "version": "0.1.0",
+  "description": "OpenTab CLI for Concordium testnet: the verify kit, init, line, tab, notary and gate commands",
+  "keywords": [
+    "concordium",
+    "testnet",
+    "x402",
+    "ai-agents",
+    "verify",
+    "cli"
+  ],
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/OoJae/opentab",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OoJae/opentab.git",
+    "directory": "packages/cli"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./bundle": "./src/bundle.ts",
     "./receipts": "./src/verify/receiptRules.ts"
   },
   "bin": {
-    "opentab": "./src/bin.ts"
+    "opentab": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      "./package.json": "./package.json"
+    }
   },
   "scripts": {
+    "build": "tsx build/run.ts",
+    "prepack": "tsx build/run.ts",
+    "prepublishOnly": "tsx build/run.ts --publish && vitest run",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
     "opentab": "tsx src/bin.ts"
   },
   "dependencies": {
     "@concordium/web-sdk": "12.0.2",
-    "@opentab/codec": "workspace:*",
-    "@opentab/registry": "workspace:*",
-    "@opentab/keyd": "workspace:*",
-    "@opentab/onboard": "workspace:*",
-    "@opentab/client": "workspace:*",
-    "@opentab/indexer-client": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@noble/ed25519": "3.2.0",
+    "@noble/hashes": "2.4.0",
+    "@x402/concordium": "2.31.0",
+    "@x402/core": "2.31.0",
+    "@x402/extensions": "2.31.0",
+    "canonicalize": "5.1.0",
+    "hono": "4.13.19",
+    "undici": "8.12.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@opentab/client": "workspace:*",
+    "@opentab/codec": "workspace:*",
+    "@opentab/indexer-client": "workspace:*",
+    "@opentab/keyd": "workspace:*",
+    "@opentab/onboard": "workspace:*",
+    "@opentab/registry": "workspace:*",
     "@types/node": "26.6.6",
+    "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vitest": "5.1.1"
   }

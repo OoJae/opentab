@@ -6,7 +6,7 @@ import { BadgeParamsSchema, type BadgeParams, EnvError, envFields, loadEnv, type
 import { type ContractAddress, parseContractAddress } from '@opentab/codec';
 import { TESTNET_GRPC_HOST, TESTNET_GRPC_PORT } from '@opentab/registry';
 import { z } from 'zod';
-import { DEFAULT_DRP_NONCE_DB } from './drp.js';
+import { DEFAULT_DRP_ANCHOR_ACCOUNT, DEFAULT_DRP_NONCE_DB, type DrpAnchorConfig } from './drp.js';
 
 export interface BureauConfig {
   readonly port: number;
@@ -26,6 +26,8 @@ export interface BureauConfig {
   readonly patternMinAccounts: number;
   /** The SQLite file of DRP-1's single-use nonces, or null when `DRP_NONCE_DB=memory`. */
   readonly drpNonceDb: string | null;
+  /** The DRP-1 anchor account and its key file, or null when packs are not anchored. */
+  readonly drpAnchor: DrpAnchorConfig | null;
   readonly logLevel: LogLevel;
 }
 
@@ -46,6 +48,11 @@ const shape = {
   CARD_SHA256: envFields.cardSha256(),
   DRP_PATTERN_MIN_ACCOUNTS: envFields.int(2, 1_000, 2),
   DRP_NONCE_DB: z.string().min(1).max(4_096).default(DEFAULT_DRP_NONCE_DB),
+  DRP_ANCHOR_KEY_FILE: z.string().min(1).max(4_096).optional(),
+  DRP_ANCHOR_ACCOUNT: z
+    .string()
+    .regex(/^[1-9A-HJ-NP-Za-km-z]{50}$/, 'expected a base58 account address')
+    .default(DEFAULT_DRP_ANCHOR_ACCOUNT),
   LOG_LEVEL: envFields.logLevel(),
 };
 
@@ -88,6 +95,7 @@ export function loadBureauConfig(env: Readonly<Record<string, string | undefined
     cards: e.CARDS_DIR !== undefined && e.CARD_SHA256 !== undefined ? { dir: e.CARDS_DIR, sha256: e.CARD_SHA256 } : null,
     patternMinAccounts: e.DRP_PATTERN_MIN_ACCOUNTS,
     drpNonceDb: e.DRP_NONCE_DB === 'memory' ? null : e.DRP_NONCE_DB,
+    drpAnchor: e.DRP_ANCHOR_KEY_FILE === undefined ? null : { keyFile: e.DRP_ANCHOR_KEY_FILE, account: e.DRP_ANCHOR_ACCOUNT },
     logLevel: e.LOG_LEVEL,
   };
 }

@@ -69,8 +69,9 @@ const resumed = await client.attach(tabId, { url, maxPricePerCall });      // af
   than the one before, so no two vouchers are ever alike.
 - **`Tab.settle(opts?)`** settles one cycle at a time and verifies the ack against the contract's
   rebuilt `closeAckFor(close)`, then redeems through `SponsoredSender` (one worker per payer;
-  rebuild on `nonce_mismatch`, resend the same transaction on `finalization_timeout`). A seller that
-  gives no ack does not block the payment (`acked: false`). `through`:
+  rebuild on `nonce_mismatch`, resend the same transaction on `finalization_timeout`, reconcile a
+  lost answer: below). A seller that gives no ack does not block the payment (`acked: false`).
+  `through`:
   - `previous` (the default from cycle 1 on): the finished cycles. The close names the previous
     cycle and states every lane at its last receipt *of that cycle*; calls go on meanwhile (it only
     waits for calls that started before the current cycle) and afterwards.
@@ -80,6 +81,25 @@ const resumed = await client.attach(tabId, { url, maxPricePerCall });      // af
     `current` (every cycle-0 settlement is OnTime). An agent that calls without pause from the start
     should pass `previous`.
   A close mismatch (`409`) resyncs only lanes on which the seller is ahead, then closes once more.
+- **A lost answer** (`facilitator_unreachable`, or a 502/503/504 that did not come from the
+  facilitator, as a proxy answers while it restarts) leaves the outcome open: the facilitator may
+  have sent the transaction before it stopped. `SponsoredSender` then reads the wallet's next nonce
+  on chain and sends the same signed transaction again, up to `reconcile.attempts` times (default
+  10, waits of 1 s doubling to 15 s, about 105 s in all; no resend starts after
+  `reconcile.budgetMs`, 180 s). The facilitator keys the request by that
+  transaction (`sponsoredRequestKey`: SHA-256 of its block item, kind byte included) and records
+  the co-signed transaction's hash before sending it, so a restarted facilitator answers the resent
+  request from its ledger with the transaction on chain; the chain takes the nonce once, so nothing
+  is sent twice. Without an answer it reports what the chain shows: `not_submitted` (the nonce is
+  unused and the transaction expired: nothing was paid, settle again), `submitted_unconfirmed` (the
+  nonce is used: the transaction was taken, its hash and outcome are not known yet) or
+  `facilitator_unreachable` (not on chain yet, still valid). Each carries `requestKey`, `nonce`,
+  `expiry` and `chain`. In the last two cases the tab keeps the redemption, and the next
+  `settle()` sends it again first and returns its `Settlement` (or settles anew when that
+  transaction never executed: `not_submitted`, or the facilitator has no record of it and answers
+  `nonce_mismatch` or `transaction_expired`). The buyer cannot look the
+  transaction up by hash itself: the hash on chain covers the sponsor's signature, which only the
+  facilitator makes.
 - **`Tab.resync`** reads `GET /tab/:id` with `CCD-TAB-AUTH`: a TabStatusRequestV1 for this tab,
   signed by keyd's `signStatusRequest` with the line key (tab-gate answers anyone else `401`). Lane
   snapshot entries carry the voucher each receipt answers; the client checks its hash and its own
@@ -159,8 +179,9 @@ The unit tests use real keyd in-process signers, a scriptable fake seller, a fak
 facilitator. `test/exact.test.ts` runs `exact` purchases against the real `services/tab-gate` (full
 mode, with an exact offer) and the real `services/facilitator` over a PGlite ledger and an in-memory
 chain port that verifies every sender and sponsor signature and nonce. `e2e/local` runs the client
-against the real tab-gate, facilitator and keyd daemon over HTTP and a Unix socket. Nothing here
-talks to a chain.
+against the real tab-gate, facilitator and keyd daemon over HTTP and a Unix socket; its chaos suite
+stops the facilitator in the middle of a redemption and the client's reconciliation gets the
+settlement from the restarted one (LOCAL SIMULATION). Nothing here talks to a chain.
 
 ## Needs funded testnet accounts
 

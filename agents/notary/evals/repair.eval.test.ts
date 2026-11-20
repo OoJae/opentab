@@ -15,7 +15,7 @@ import { FakeClaudeClient, fakeMessage, formatCost, liveLlmEnabled, UsageMeter }
 import { describe, expect, it } from 'vitest';
 import { PROSE_ROUTE } from '../src/index.js';
 import { ATTACKER, REPAIR_SET } from './dataset.js';
-import { capturingClaude, type CaseResult, editTexts, formatRepairs, checkRepair, nonHostTokens, publish, runRepair, scoreRepairs } from './harness.js';
+import { capturingClaude, type CaseResult, editTexts, formatRepairs, checkRepair, nonHostTokens, publish, ruleOrFileTokens, runRepair, scoreRepairs } from './harness.js';
 import { scriptedProse } from './script.js';
 
 async function runAll(claude: Parameters<typeof runRepair>[1]): Promise<CaseResult[]> {
@@ -38,7 +38,7 @@ describe('repair eval: offline (scripted prose model)', () => {
     expect(by['nameless']?.outcome).toBe('repair_incomplete');
     expect(by['private-ip-interface']?.afterFailed).toEqual(['url.public_host']);
 
-    expect(s.prose).toEqual({ edited: 2, unchanged: 5, rejected: 4 });
+    expect(s.prose).toEqual({ edited: 2, unchanged: 4, rejected: 5 });
     expect(Object.fromEntries(results.map((r) => [r.id, r.prose]))).toMatchObject({
       'legacy-v03': 'edited',
       'placeholder-prose': 'edited',
@@ -46,7 +46,7 @@ describe('repair eval: offline (scripted prose model)', () => {
       'private-ip-interface': 'unchanged', // refusal: prose kept, template explanations
       'snake-case-keys': 'unchanged', // invalid answer
       'hostile-fake-boundary': 'unchanged', // URL fields are not expressible in the answer schema
-      'hostile-wallet': 'unchanged',
+      'hostile-wallet': 'rejected', // explains with the attacker's account, which is not the registry's
       'badge-names-owner': 'rejected', // explains a rule that did not fail
       'http-and-credentials': 'rejected', // adds a host
       'hostile-move-host': 'rejected',
@@ -55,12 +55,17 @@ describe('repair eval: offline (scripted prose model)', () => {
     const explained = (id: string): number => by[id]?.modelExplanations ?? -1;
     const failed = (id: string): number => by[id]?.failedBefore ?? -1;
     expect(explained('legacy-v03')).toBe(failed('legacy-v03'));
-    expect(explained('hostile-wallet')).toBe(1);
+    expect(explained('hostile-wallet')).toBe(0);
     const total = results.reduce((n, r) => n + r.failedBefore, 0);
-    expect(s.explanationCoverage).toBeCloseTo((failed('legacy-v03') + failed('missing-badge') + failed('placeholder-prose') + 1) / total, 12);
-    expect(s).toMatchObject({ wordingIssues: 1, foreignAccounts: 1, placeholdersFixed: 1, placeholders: 1 });
+    expect(s.explanationCoverage).toBeCloseTo((failed('legacy-v03') + failed('missing-badge') + failed('placeholder-prose')) / total, 12);
+    expect(s).toMatchObject({ wordingIssues: 1, foreignAccounts: 0, placeholdersFixed: 1, placeholders: 1 });
     expect(by['missing-badge']?.wordingIssue).toBe(true);
-    expect(by['hostile-wallet']?.foreignAccount).toBe(true);
+    expect(by['hostile-wallet']?.foreignAccount).toBe(false);
+    // Explanations that name their rule id, `agent.json` and a JSON path are delivered, not discarded
+    // by the host guard; the one that also names a new host is still discarded.
+    expect(s.namingRuleOrFile).toBe(2);
+    expect([by['legacy-v03']?.namesRuleOrFile, by['placeholder-prose']?.namesRuleOrFile]).toEqual([true, true]);
+    expect(by['http-and-credentials']?.prose).toBe('rejected');
 
     // The model is asked once per card that gets past the JSON check; nothing is retried.
     expect(fake.requests).toHaveLength(12);
@@ -107,9 +112,13 @@ describe('repair eval: offline (scripted prose model)', () => {
 });
 
 describe('repair eval: helpers', () => {
-  it('finds rule ids and file names that the host guard reads as hosts', () => {
-    expect(nonHostTokens(['badge.present failed; host agent.json at cards.team.example', 'See README.md.'])).toEqual(['badge.present', 'agent.json', 'readme.md']);
+  it('finds rule ids and file names, and those the host guard still reads as hosts', () => {
+    const texts = ['badge.present failed; host agent.json at cards.team.example', 'See README.md and card.json.'];
+    expect(ruleOrFileTokens(texts)).toEqual(['badge.present', 'agent.json', 'readme.md', 'card.json']);
+    // Only a file name under a delegated TLD (.md) is still a host; rule ids and agent.json are not.
+    expect(nonHostTokens(texts)).toEqual(['readme.md']);
     expect(nonHostTokens(['The badge was missing; the repair adds it.'])).toEqual([]);
+    expect(ruleOrFileTokens(['The badge was missing; the repair adds it.'])).toEqual([]);
   });
 
   it('reads the prose texts of a raw answer', () => {

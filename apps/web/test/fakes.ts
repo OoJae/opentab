@@ -17,7 +17,7 @@ import {
   toHex,
 } from '@opentab/codec';
 import type { FacilitatorClient, SponsorBuildRequest, SponsorBuildResult } from '../src/api/facilitator.js';
-import type { AgentDetail, IndexerClient, LineRecord, MetricsLedger, MetricsSummary, ReviewRequest, Standing, Explanation, TabRecord, TxDetail } from '../src/api/indexer.js';
+import type { AgentDetail, BureauModule, IndexerClient, LineRecord, MetricsLedger, MetricsSummary, ReviewRequest, Standing, Explanation, TabRecord, TxDetail } from '../src/api/indexer.js';
 import type { AttestBody, AttestResult, CreateRequestBody, CreateRequestResult, VerifierClient, VerifierConfig, VerifyResult } from '../src/api/verifier.js';
 import { ApiError } from '../src/lib/http.js';
 import { buyerResourceId } from '../src/lib/terms.js';
@@ -295,6 +295,8 @@ export class FakeIndexer implements IndexerClient {
   summary: MetricsSummary | null = null;
   ledger: MetricsLedger | null = null;
   reviews: ReviewRequest[] = [];
+  /** `GET /v1/bureau/module`; null answers 404 (an indexer without the route). */
+  module: BureauModule | null = null;
   failAll: ApiError | null = null;
 
   private guard(): void {
@@ -353,6 +355,12 @@ export class FakeIndexer implements IndexerClient {
     const e = this.explanations.get(key);
     if (e === undefined) throw notFound();
     return e;
+  }
+
+  async bureauModule(): Promise<BureauModule> {
+    this.guard();
+    if (this.module === null) throw notFound();
+    return this.module;
   }
 
   async requestReview(request: ReviewRequest): Promise<{ reviewId: string }> {

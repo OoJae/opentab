@@ -184,5 +184,47 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     read-only InvokeInstance calls on `<13064,0>`. They cover 20 reject codes and check_spend Go and
     NoGo 1, 4 and 9, and every answer was the expected one. Results, and the codes that cannot be
     dry-run without a key: [`docs/verify-kit.md`](verify-kit.md#rejection-dry-runs).
+- 20 Nov 2026: optional legs of the golden path, run live once (CI-labelled; every account and
+  agent is a team CI one, `docs/provenance.md`). `golden-path.ts --legs <a,b>` or `--extended` adds
+  them; the default path and the nightly workflow are unchanged, and the runner refuses the legs in
+  CI. Run [`2026-11-20-golden-path-extended-082242Z`](../e2e/runs/2026-11-20-golden-path-extended-082242Z.md)
+  passed with all three legs in about 17 minutes, and `opentab verify demo` passed on its record.
+  The default path then passed on its own as
+  [`2026-11-20-golden-path-083936Z`](../e2e/runs/2026-11-20-golden-path-083936Z.md) (about 15 minutes), reusing
+  the setup and leaving seller 3 and the new agents and lines in the record. `verify demo` passed on
+  both records (55 and 23 items), and `scripts/ci/check-explorer-links.ts --online` passed on all 137
+  links in `e2e/runs`.
+  - Setup, recorded in `docs/deployments/testnet-ci.json` and reused by later runs: four new team
+    accounts (CI_OWNER2, CI_PROBE2_WALLET, CI_PROBE3_WALLET, CI_SELLER3_WALLET, each funded by its
+    faucet drop first); CI seller 3 (token 1317, tabs up to 100 CCD, registerSeller `22d65467…1ffc`);
+    CI_OWNER's second agent `ci-probe-2` (token 1318) and its cap line 1 (100 CCD, openLine
+    `4943a42b…bbb1`); CI_OWNER2's agent `ci-probe-3` (token 1319) and its CI line 2 (20 CCD,
+    openLine `578a0543…9d7c`). Both agents were registered wallet-first with keyd session keys.
+  - **Cap step.** Two 100 CCD tabs with seller 3 on the cap line, each settled in cycle 0 for exactly
+    the bureau's `min_step`. Without a CloseAck: `TabSettled` OnTime, unacked, no `CapStepped`
+    (`9bd2d856…fc24`, 2,842 NRG). With one: `CapStepped` for line 1 with k = 1 (`386fafbb…3761`,
+    3,708 NRG). The unacked settlement ran first, while every other condition of a step held. A
+    single tab cannot hold both: after a `current` settlement keyd refuses further vouchers in that
+    cycle, and in a later cycle a settlement is OnTime only within the grace period after that cycle
+    starts (or after an OnTime settlement in it).
+  - **Rejected openLine.** While CI_OWNER was flagged by the run's default, its `openLine` for
+    `ci-probe-2` finalized rejected with -7316 `Flagged` (`fe4a699d…929d`; 3,180 NRG, 23.45 CCD paid
+    by CI_OWNER). The runner sends it only after a dry run gives exactly that code, and without
+    `submitUpdate`'s dry-run gate, which refuses to send a call that would fail.
+  - **DRP-1 anchored.** CI_OWNER2's agent defaulted on tab 16 with seller 1 beside CI_OWNER's tab 15
+    (reports `166c05a5…e2ad` and `01eca7d1…dea1`). Seller 1's key signed a `DrpRequestV1` in keyd
+    and a local Bureau (nonce store in a SQLite file outside the repository) built the pack from
+    chain data: 2 owner accounts, ready for an Authority, and labelled CI. The Bureau anchored root
+    `18331bee…259a` from ANCHOR (`487719b4…36fc`, 501 NRG), and `drp verify --check-anchor` passed.
+    Both defaults were cured in the same run (`64eece15…013e`, `46b9fc8b…408f`). The pack and its key
+    stay in the runner's state directory.
+  - Code: the verify kit checks expected rejections (`expect.rejectCode`, with the owner flagged at
+    the block before for `Flagged`), `expect.capStepped` and DRP-1 anchors (`anchorDRP`,
+    `expect.drpRoot`). services/drp gained the claimant's side, `requestDrpPack`, and marks each
+    default `ci` plus an informational `no_ci_lines` checklist item. The Bureau anchors packs when
+    `DRP_ANCHOR_KEY_FILE` is set. The nightly workflow now verifies the newest default-path record,
+    so a same-day extended record cannot stand in for the CI run's own.
+  - Open: the Railway topology does not pass the Bureau its anchor key; the web app's `/verify` page
+    does not read `expect.rejectCode` yet and would look for `LineOpened` on the rejected openLine.
 - Open: hosting is a Railway project `opentab` with Postgres; services are not deployed yet. The
   custom domain is pending.

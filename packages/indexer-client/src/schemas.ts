@@ -352,8 +352,47 @@ export const healthSchema = z.object({
     halted: z.string().max(500).nullable(),
   }),
   bootstrap: z.object({ cis8004: z.string().max(64), cis8: z.string().max(64) }),
+  /** The module tab_bureau runs at the last finalized block it was read at, against the expected one. */
+  bureauModule: z.object({
+    expected: hash32Schema.nullable(),
+    live: hash32Schema.nullable(),
+    matches: z.boolean().nullable(),
+    checkedAt: isoTimeSchema.nullable(),
+  }),
 });
 export type Health = z.infer<typeof healthSchema>;
+
+// ---------------------------------------------------------------------------
+// The tab_bureau module (GET /v1/bureau/module)
+
+/** One module change of tab_bureau: the module it was created from, or an upgrade. */
+export const bureauModuleEntrySchema = z.object({
+  kind: z.enum(['init', 'upgrade']),
+  moduleRef: hash32Schema,
+  /** The module before an upgrade; null for the init. */
+  previous: hash32Schema.nullable(),
+  blockHeight: decimalSchema,
+  txHash: hash32Schema,
+  at: isoTimeSchema,
+});
+export type BureauModuleEntry = z.infer<typeof bureauModuleEntrySchema>;
+
+export const bureauModuleSchema = z.object({
+  contract: contractSchema,
+  /** The indexer's `EXPECTED_BUREAU_MODULE`; null when it is not set. */
+  expected: hash32Schema.nullable(),
+  /** The module read at the last finalized block; null before the first successful read. */
+  live: z.object({ moduleRef: hash32Schema, height: decimalSchema, checkedAt: isoTimeSchema }).nullable(),
+  /** live = expected; null when either is unknown. */
+  matches: z.boolean().nullable(),
+  /** Why the last read of the live module failed; null after a successful one. */
+  error: z.string().max(500).nullable(),
+  /** Oldest first: the init module and every upgrade the indexer has seen. */
+  history: z.array(bureauModuleEntrySchema).max(1000),
+  /** The height through which `history` is complete (the follower's height); null while it is not. */
+  historyThrough: decimalSchema.nullable(),
+});
+export type BureauModule = z.infer<typeof bureauModuleSchema>;
 
 // ---------------------------------------------------------------------------
 // SSE stream (GET /v1/events)

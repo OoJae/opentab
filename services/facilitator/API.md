@@ -96,8 +96,8 @@ preparing it again; a transaction the node does not know is released and prepare
 the service resolves such rows on its own (`recover()`: submitted ones are awaited and recorded,
 unsent ones released), so the ledger converges without a retry. When the node cannot say whether
 it has the transaction, the answer is `503 chain_unavailable` with `txHash` and nothing is
-released; retry the same request. The same holds for `/relay`. x402 `exact` payments are not
-covered (their transaction is submitted inside the x402 scheme).
+released; retry the same request. The same holds for `/relay` and for x402 `exact` payments
+(`/settle`, below).
 
 ## `GET /supported`
 
@@ -174,7 +174,7 @@ the sponsor or relay), `missing_seller_token`, `invalid_seller_token`, `missing_
 `asset_type_mismatch`, `asset_not_allowed`, `unknown_token`, `token_paused`, `account_denied`,
 `account_not_allowed`, `invalid_token_operations`, `unexpected_token_operations_count`,
 `unexpected_token_operation`, `unexpected_transaction_type`, `agent_has_no_wallet`,
-`payto_not_agent_wallet`, `energy_over_cap`, `payment_id_conflict`, `payment_in_flight`,
+`payto_not_agent_wallet`, `energy_over_cap`, `payment_id_conflict`,
 `owner_budget_exceeded`, `global_cap_exceeded`, `insufficient_float`, `chain_unavailable`,
 `payer_queue_full`. Then the official `@x402/concordium` reasons apply (for example
 `transaction_expired`, `expiry_too_far_in_future: ...`, `invalid_sender_signature`,
@@ -186,6 +186,18 @@ Idempotency: settling the same payment id with the same payload again returns th
 replay happens before any chain state is read again. The same id with another payload is
 `payment_id_conflict`, unless the earlier attempt never reached the chain (for example a stale
 nonce): a rebuilt payment may reuse the id. Settlements from one payer run one at a time.
+
+Restarts: the transfer is co-signed and submitted inside the x402 scheme's `settle`; the
+facilitator writes its hash to the ledger just before the submission. If the process stops after
+that, settling the same payment again (or `recover()` at start) asks the node for that hash: a
+transfer the node has is awaited and its `SettleResponse` recorded and returned (`success: true`
+with that `transaction`; a transfer rejected on chain answers `success: false`,
+`errorReason: "transaction_rejected"`, naming it); a transfer the node does not know is released
+and the payment is settled normally. The signed transfer can execute only once (its nonce), so
+nothing is paid twice. While the transfer is not final yet, the answer is `success: false` with
+`errorReason: "finalization_timeout"` and its `transaction`; while the node cannot say whether it
+has the transfer, `errorReason: "chain_unavailable"` with its `transaction`, and nothing is
+released. Retry the same payment in both cases.
 
 ## `POST /redeem`
 

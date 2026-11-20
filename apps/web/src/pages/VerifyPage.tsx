@@ -3,11 +3,12 @@
  * CCDExplorer link, matched against the events and values the indexer decoded; every receipt log
  * checked under the CLI's receipt rules, with its keys matched against the tab and line the indexer
  * reports; and every signed message re-verified in this browser with @opentab/codec. A bundle file
- * can also be loaded from disk.
+ * can also be loaded from disk. Above the bundle: the module tab_bureau runs, compared with the
+ * verifiable build, and every module change the indexer has seen.
  */
 import { type ChangeEvent, type ReactNode, useEffect, useMemo, useState } from 'react';
-import type { LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
-import { ErrorNotice, Facts, Loading, Notice, TxLink } from '../components/ui.js';
+import type { BureauModule, LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
+import { ErrorNotice, Facts, Hex, Loading, Notice, TxLink } from '../components/ui.js';
 import { useAsync, useTitle } from '../hooks.js';
 import {
   BundleError,
@@ -20,8 +21,9 @@ import {
   type ReceiptLogView,
   verifySignature,
 } from '../lib/bundle.js';
-import { formatCcd, formatUtc } from '../lib/format.js';
+import { formatCcd, formatUtc, shortHex } from '../lib/format.js';
 import { ApiError } from '../lib/http.js';
+import { VERIFIABLE_BUILD } from '../lib/verifiableBuild.js';
 import { useServices } from '../services.js';
 
 /** Indexer lookups run at most this many at a time. */
@@ -346,6 +348,126 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
   );
 }
 
+type ModuleVerdict = { readonly kind: 'ok' | 'bad' | 'unchecked'; readonly text: string };
+
+/** Whether the module the bureau runs now is the verifiable build of docs/deployments/verifiable-build.json. */
+function moduleVerdict(m: BureauModule): ModuleVerdict {
+  if (m.live === null) {
+    return { kind: 'unchecked', text: `! The indexer has not read the live module yet${m.error === null ? '' : ` (${m.error})`}.` };
+  }
+  if (m.live.moduleRef === VERIFIABLE_BUILD.moduleRef) return { kind: 'ok', text: `✓ tab_bureau ${m.contract} runs the verifiable build.` };
+  return { kind: 'bad', text: `✗ tab_bureau ${m.contract} runs module ${m.live.moduleRef}, not the verifiable build ${VERIFIABLE_BUILD.moduleRef}.` };
+}
+
+const MODULE_CLASS: Readonly<Record<ModuleVerdict['kind'], string>> = { ok: 'status-ok', bad: 'status-bad', unchecked: 'status-warn' };
+
+/** A module reference, shortened, marked when it is the verifiable build. */
+function ModuleRef({ value }: { value: string }) {
+  return (
+    <>
+      <span className="mono" title={value}>
+        {shortHex(value)}
+      </span>
+      {value === VERIFIABLE_BUILD.moduleRef ? ' (the verifiable build)' : ''}
+    </>
+  );
+}
+
+/**
+ * The module tab_bureau runs, as the indexer reads it at the last finalized block, against the
+ * verifiable build; and every module change the indexer has seen. The admin's `upgrade` takes
+ * effect at once, so the code a demo ran on is only known from this history.
+ */
+function BureauModuleSection() {
+  const { indexer } = useServices();
+  const state = useAsync(() => indexer.bureauModule(), [indexer]);
+  let body: ReactNode;
+  if (state.status === 'loading') body = <Loading what="the bureau module" />;
+  else if (state.status === 'error') {
+    body =
+      state.error instanceof ApiError && state.error.status === 404 ? (
+        <Notice tone="info" title="The indexer does not report the bureau module." />
+      ) : (
+        <ErrorNotice error={state.error} onRetry={state.reload} />
+      );
+  } else {
+    const m = state.data;
+    const verdict = moduleVerdict(m);
+    body = (
+      <>
+        <p data-testid="module-verdict" className={MODULE_CLASS[verdict.kind]}>
+          {verdict.text}
+        </p>
+        <Facts
+          items={[
+            ['Live module', m.live === null ? 'not read yet' : <Hex key="l" value={m.live.moduleRef} testId="module-live" />],
+            ['Read at', m.live === null ? 'not read yet' : `block ${m.live.height}, ${formatUtc(m.live.checkedAt)}`],
+            ['Verifiable build', <Hex key="v" value={VERIFIABLE_BUILD.moduleRef} />],
+            [
+              'Indexer check',
+              <span key="e" data-testid="module-expected">
+                {m.expected === null
+                  ? 'not set (EXPECTED_BUREAU_MODULE)'
+                  : m.live !== null && m.live.moduleRef === m.expected
+                    ? '✓ the indexer expects this module'
+                    : `${m.live === null ? '!' : '✗'} the indexer expects ${m.expected}`}
+              </span>,
+            ],
+          ]}
+        />
+        <p className="small">
+          The verifiable build is rebuilt from its published source archive with <code>cargo concordium verify-build</code> (image{' '}
+          <code className="wrap">{VERIFIABLE_BUILD.image}</code>, see <code>docs/verify-kit.md</code>). The admin’s <code>upgrade</code> takes
+          effect at once, without a timelock on testnet.
+        </p>
+        <div className="table-scroll">
+          <table className="table table-wide">
+            <caption>Every module change of the bureau the indexer has seen, oldest first</caption>
+            <thead>
+              <tr>
+                <th scope="col">Block</th>
+                <th scope="col">Change</th>
+                <th scope="col">Transaction</th>
+              </tr>
+            </thead>
+            <tbody>
+              {m.history.map((e, i) => (
+                <tr key={`${e.txHash}-${i}`} data-testid={`module-history-${i}`}>
+                  <th scope="row">{e.blockHeight}</th>
+                  <td>
+                    {e.kind === 'init' || e.previous === null ? (
+                      <>
+                        Created from <ModuleRef value={e.moduleRef} />
+                      </>
+                    ) : (
+                      <>
+                        Upgraded from <ModuleRef value={e.previous} /> to <ModuleRef value={e.moduleRef} />
+                      </>
+                    )}
+                    , {formatUtc(e.at)}
+                  </td>
+                  <td>
+                    <TxLink hash={e.txHash} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="small muted" data-testid="module-history-note">
+          {m.historyThrough === null ? 'The indexer is still reading older blocks, so earlier changes may be missing.' : `Complete through block ${m.historyThrough}.`}
+        </p>
+      </>
+    );
+  }
+  return (
+    <section className="card" aria-labelledby="module-title">
+      <h2 id="module-title">The bureau module</h2>
+      {body}
+    </section>
+  );
+}
+
 export function VerifyPage() {
   useTitle('Verify the demo');
   const services = useServices();
@@ -388,6 +510,7 @@ export function VerifyPage() {
       {local === null && evidenceUrl === null ? <Notice tone="info" title="No evidence bundle is published for this deployment yet." /> : null}
       {local === null && published.status === 'loading' && evidenceUrl !== null ? <Loading what="the evidence bundle" /> : null}
       {local === null && published.status === 'error' ? <ErrorNotice error={published.error} onRetry={published.reload} /> : null}
+      <BureauModuleSection />
       {bundle === null ? null : <BundleReport bundle={bundle} />}
     </>
   );

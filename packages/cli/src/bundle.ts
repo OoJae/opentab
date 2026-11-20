@@ -35,6 +35,7 @@ export const TX_KINDS = [
   'closeLine',
   'anchorVRA',
   'anchorVAA',
+  'anchorDRP',
   'exactPayment',
   'other',
 ] as const;
@@ -84,7 +85,21 @@ export const bundleTxSchema = z
     kind: z.enum(TX_KINDS),
     label: z.string().max(256).optional(),
     expect: z
-      .object({ sender: address.optional(), tabId: u64.optional(), lineId: u64.optional(), amountMicroCcd: u64.optional() })
+      .object({
+        sender: address.optional(),
+        tabId: u64.optional(),
+        lineId: u64.optional(),
+        amountMicroCcd: u64.optional(),
+        /**
+         * The transaction must have failed on chain: rejected by this kind's tab_bureau entrypoint
+         * with this reject code (spec §3.11, e.g. -7316 `Flagged`).
+         */
+        rejectCode: z.number().int().min(-(2 ** 31)).max(2 ** 31 - 1).optional(),
+        /** settleTab: whether it logged `CapStepped` (a ladder step) for the tab's line. */
+        capStepped: z.boolean().optional(),
+        /** anchorDRP: the DRP-1 pack root the RegisterData anchors (`"OTDRP1" ‖ root`). */
+        drpRoot: hex32.optional(),
+      })
       .strict()
       .optional(),
   })

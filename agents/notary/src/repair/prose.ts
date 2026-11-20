@@ -5,12 +5,15 @@
  *
  * The card's text is untrusted and reaches the model only as quoted data. The model's answer is a
  * structured object validated with zod and then checked deterministically: it may only name skills
- * the card has and rules that failed, and no text may name a host the card's prose did not already
- * name. Any violation discards the whole edit (the prose stays as it was, explanations fall back to
- * templates); the repair goes on.
+ * the card has and rules that failed; no text may name a host the card's prose did not already name;
+ * explanations, which Notary shows the owner in its own voice, may name no account, badge, contract
+ * or hash outside the agent's registry record; and the card's prose may name only those and the
+ * ones it already named. Any violation discards the
+ * whole edit (the prose stays as it was, explanations fall back to templates); the repair goes on.
  */
 import { type Claude, type ClaudeClientLike, quoteUntrusted } from '@opentab/agent-kit';
 import { z } from 'zod';
+import { type AgentFacts, registryIdentifiers, textIdentifiers } from '../identifiers.js';
 import { RULES, type RuleId } from '../rules.js';
 import { textHosts } from '../urls.js';
 
@@ -76,8 +79,13 @@ export function proseOf(card: Record<string, unknown>): { name: unknown; descrip
   };
 }
 
-/** Why an edit must be discarded, or null when it may be applied. */
-export function editViolation(edit: ProseEdit, card: Record<string, unknown>, failed: readonly RuleId[]): string | null {
+/**
+ * Why an edit must be discarded, or null when it may be applied.
+ *
+ * `agent` is the registry record of the agent being repaired. Without it, explanations may name no
+ * account, badge, contract or hash at all.
+ */
+export function editViolation(edit: ProseEdit, card: Record<string, unknown>, failed: readonly RuleId[], agent: AgentFacts | null = null): string | null {
   const prose = proseOf(card);
   const ids = new Set(prose.skills.map((s) => s.id).filter((x): x is string => typeof x === 'string'));
   const seen = new Set<string>();
@@ -88,9 +96,14 @@ export function editViolation(edit: ProseEdit, card: Record<string, unknown>, fa
   }
   const allowedRules = new Set<string>(failed);
   if (edit.explanations.some((e) => !allowedRules.has(e.ruleId))) return 'an explanation names a rule that did not fail';
-  const known = textHosts(JSON.stringify(prose));
-  const texts = [edit.description ?? '', ...edit.skills.flatMap((s) => [s.description ?? '', ...(s.examples ?? [])]), ...edit.explanations.map((e) => e.text)];
-  for (const t of texts) for (const h of textHosts(t)) if (!known.has(h)) return 'the edit names a host the card did not name';
+  const proseTexts = [edit.description ?? '', ...edit.skills.flatMap((s) => [s.description ?? '', ...(s.examples ?? [])])];
+  const explanationTexts = edit.explanations.map((e) => e.text);
+  const hosts = textHosts(JSON.stringify(prose));
+  for (const t of [...proseTexts, ...explanationTexts]) for (const h of textHosts(t)) if (!hosts.has(h)) return 'the edit names a host the card did not name';
+  const registry = agent === null ? new Set<string>() : registryIdentifiers(agent);
+  for (const t of explanationTexts) for (const id of textIdentifiers(t)) if (!registry.has(id)) return "an explanation names an account or other identifier that is not in the agent's registry record";
+  const named = new Set([...registry, ...textIdentifiers(JSON.stringify(prose))]);
+  for (const t of proseTexts) for (const id of textIdentifiers(t)) if (!named.has(id)) return 'the edit names an account or other identifier the card did not name';
   return null;
 }
 
@@ -108,8 +121,15 @@ export function applyEdit(card: Record<string, unknown>, edit: ProseEdit): Recor
   return out;
 }
 
+export interface EditProseOptions {
+  /** The registry record of the agent being repaired: the only identifiers explanations may name. */
+  readonly agent?: AgentFacts | null;
+  readonly signal?: AbortSignal;
+}
+
 /** Runs the prose edit; never fails the repair. */
-export async function editProse(claude: Claude<ClaudeClientLike> | null, card: Record<string, unknown>, failed: readonly RuleId[], signal?: AbortSignal): Promise<ProseOutcome> {
+export async function editProse(claude: Claude<ClaudeClientLike> | null, card: Record<string, unknown>, failed: readonly RuleId[], options: EditProseOptions = {}): Promise<ProseOutcome> {
+  const { agent = null, signal } = options;
   const fallback = (prose: ProseOutcome['prose'], detail: string | null): ProseOutcome => ({ card, prose, explanations: templateExplanations(failed), explanationsBy: 'template', detail });
   if (claude === null) return fallback('unchanged', 'no model configured');
   const result = await claude.structured({
@@ -127,7 +147,7 @@ export async function editProse(claude: Claude<ClaudeClientLike> | null, card: R
     ...(signal === undefined ? {} : { signal }),
   });
   if (!result.ok) return fallback('unchanged', `model: ${result.reason}`);
-  const violation = editViolation(result.value, card, failed);
+  const violation = editViolation(result.value, card, failed, agent);
   if (violation !== null) return fallback('rejected', violation);
   const changed = result.value.description !== null || result.value.skills.some((s) => s.description !== null || s.examples !== null);
   const explained = new Map(result.value.explanations.map((e) => [e.ruleId, e.text]));

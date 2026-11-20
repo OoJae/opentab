@@ -83,6 +83,17 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...env, GRPC_TLS: 'maybe' }, read)).toThrow(/GRPC_TLS/);
     expect(() => loadConfig(env, (p) => (p.endsWith('.json') ? '{"network":"mainnet"}' : read(p)))).toThrow();
   });
+
+  it('reads EXPECTED_BUREAU_MODULE: a lowercase module reference, or unset/empty for no check', () => {
+    const ref = '0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229';
+    expect(loadConfig(env, read)).toMatchObject({ expectedBureauModule: null, bureauModuleCheckMs: 60_000 });
+    expect(loadConfig({ ...env, EXPECTED_BUREAU_MODULE: '' }, read).expectedBureauModule).toBeNull();
+    expect(loadConfig({ ...env, EXPECTED_BUREAU_MODULE: ref, BUREAU_MODULE_CHECK_SECONDS: '30' }, read)).toMatchObject({ expectedBureauModule: ref, bureauModuleCheckMs: 30_000 });
+    for (const bad of [ref.toUpperCase(), ref.slice(2), `${ref}00`, ` ${ref}`]) {
+      expect(() => loadConfig({ ...env, EXPECTED_BUREAU_MODULE: bad }, read)).toThrow(/EXPECTED_BUREAU_MODULE/);
+    }
+    expect(() => loadConfig({ ...env, BUREAU_MODULE_CHECK_SECONDS: '1' }, read)).toThrow(/BUREAU_MODULE_CHECK_SECONDS/);
+  });
 });
 
 describe('start heights', () => {

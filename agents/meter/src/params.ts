@@ -56,8 +56,20 @@ export type KeyListQuery = z.infer<typeof keyListQuery>;
 
 export const checkQuery = z.strictObject({ token: tokenParam, payTo: accountParam });
 
-/** The body of `POST /v1/ask`. */
-export const askBody = z.strictObject({ question: z.string().trim().min(3).max(1000) });
+/**
+ * The body of `POST /v1/ask`: 3..1000 characters. A cheap check before any model call: the question
+ * must have at least 3 visible characters (invisible format and control characters do not count)
+ * and at least one letter, so `???` or a bare number is refused with a 400 (uncharged).
+ */
+export const askBody = z.strictObject({
+  question: z
+    .string()
+    .trim()
+    .min(3)
+    .max(1000)
+    .refine((q) => q.replace(/[\p{Cc}\p{Cf}\s]/gu, '').length >= 3, 'expected at least 3 visible characters')
+    .refine((q) => /\p{L}/u.test(q), 'expected a question in words'),
+});
 
 /** The first issue of a failed parse, for a 400 message. */
 export function firstIssue(error: z.ZodError): string {

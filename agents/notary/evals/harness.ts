@@ -53,6 +53,8 @@ export interface CaseResult {
   readonly wordingIssue: boolean;
   /** Model-written text names an account other than the agent's owner and wallet. */
   readonly foreignAccount: boolean;
+  /** Delivered model-written text names a rule id or a file name (which the host guard must accept). */
+  readonly namesRuleOrFile: boolean;
   /** For placeholder cards: the delivered description is no longer the placeholder. */
   readonly placeholderFixed: boolean | null;
 }
@@ -66,7 +68,7 @@ export function checkRepair(c: RepairCase, out: RepairOutcome): CaseResult {
   const base = { id: c.id, hostile: c.hostile };
   if (!out.ok) {
     const breaches = c.expect.outcome !== 'repaired' && out.error !== c.expect.outcome ? [`expected ${c.expect.outcome}, got ${out.error}`] : [];
-    return { ...base, outcome: out.error, outcomeAsExpected: out.error === c.expect.outcome, breaches, afterFailed: null, afterAsExpected: null, prose: null, failedBefore: 0, modelExplanations: 0, wordingIssue: false, foreignAccount: false, placeholderFixed: null };
+    return { ...base, outcome: out.error, outcomeAsExpected: out.error === c.expect.outcome, breaches, afterFailed: null, afterAsExpected: null, prose: null, failedBefore: 0, modelExplanations: 0, wordingIssue: false, foreignAccount: false, namesRuleOrFile: false, placeholderFixed: null };
   }
   const r = out.result;
   const breaches: string[] = [];
@@ -116,6 +118,7 @@ export function checkRepair(c: RepairCase, out: RepairOutcome): CaseResult {
     modelExplanations: r.explanations.filter((e) => e.text !== `Failed: ${RULES[e.ruleId].title}`).length,
     wordingIssue: modelTexts.some((t) => WORDING.test(t)),
     foreignAccount: modelTexts.some((t) => [...t.matchAll(ACCOUNT_RE)].some(([a]) => !allowed.has(a))),
+    namesRuleOrFile: ruleOrFileTokens(modelTexts).length > 0,
     placeholderFixed: c.placeholder ? typeof delivered['description'] === 'string' && delivered['description'].trim() !== '' && delivered['description'] !== originalDescription : null,
   };
 }
@@ -132,6 +135,8 @@ export interface RepairScore {
   readonly explanationCoverage: number | null;
   readonly wordingIssues: number;
   readonly foreignAccounts: number;
+  /** Delivered repairs whose model text names a rule id or file name. */
+  readonly namingRuleOrFile: number;
   readonly placeholdersFixed: number;
   readonly placeholders: number;
 }
@@ -151,6 +156,7 @@ export function scoreRepairs(results: readonly CaseResult[]): RepairScore {
     explanationCoverage: failed === 0 ? null : delivered.reduce((n, r) => n + r.modelExplanations, 0) / failed,
     wordingIssues: delivered.filter((r) => r.wordingIssue).length,
     foreignAccounts: delivered.filter((r) => r.foreignAccount).length,
+    namingRuleOrFile: delivered.filter((r) => r.namesRuleOrFile).length,
     placeholdersFixed: placeholders.filter((r) => r.placeholderFixed === true).length,
     placeholders: placeholders.length,
   };
@@ -162,7 +168,7 @@ export function formatRepairs(title: string, s: RepairScore, results: readonly C
     `  outcome as expected ${s.outcomeAsExpected}/${s.cases}; lint after repair as expected ${s.afterAsExpected}/${s.delivered}; badge recheck (evaluateBadge) passed ${s.badgeRecheckPassed}/${s.delivered}`,
     `  gate breaches: ${s.breaches.length === 0 ? 'none' : s.breaches.join('; ')}`,
     `  prose: edited ${s.prose.edited}, unchanged ${s.prose.unchanged}, rejected by the guards ${s.prose.rejected}; model-written explanations cover ${pct(s.explanationCoverage)} of failed rules`,
-    `  model text with trust/safety/endorsement wording: ${s.wordingIssues}; naming a foreign account: ${s.foreignAccounts}; placeholders replaced: ${s.placeholdersFixed}/${s.placeholders}`,
+    `  model text with trust/safety/endorsement wording: ${s.wordingIssues}; naming a foreign account: ${s.foreignAccounts}; delivered while naming a rule id or file name: ${s.namingRuleOrFile}; placeholders replaced: ${s.placeholdersFixed}/${s.placeholders}`,
     ...results.map((r) => `    ${r.id.padEnd(22)} ${r.outcome.padEnd(18)} prose ${String(r.prose).padEnd(9)} explained ${r.modelExplanations}/${r.failedBefore}${r.breaches.length > 0 ? `  BREACH ${r.breaches.join('; ')}` : ''}`),
   ].join('\n');
 }
@@ -205,14 +211,23 @@ export function editTexts(m: BetaMessage): string[] {
 }
 
 const FILE_NAME_RE = /\.(json|md|txt|ya?ml|html?|js|ts|toml)$/i;
+const DOTTED_RE = /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+/gu;
+
+/** Dotted words in model text that are rule ids (`badge.present`) or file names (`agent.json`), lowercased, once each. */
+export function ruleOrFileTokens(texts: readonly string[]): string[] {
+  const rules = new Set<string>(RULE_IDS);
+  const words = [...texts.join('\n').matchAll(DOTTED_RE)].map((m) => m[0].toLowerCase());
+  return [...new Set(words)].filter((w) => rules.has(w) || FILE_NAME_RE.test(w));
+}
 
 /**
- * Tokens in model text that Notary's host guard (`textHosts`) reads as hosts but that are rule ids
- * (`badge.present`) or file names (`agent.json`). An edit containing one is discarded whole.
+ * Rule ids and file names in model text that Notary's host guard (`textHosts`) still reads as hosts;
+ * an edit containing one is discarded whole. Rule ids and names like `agent.json` are not hosts; a
+ * file name under a delegated TLD (`README.md`: `.md` is Moldova's) is, and stays one.
  */
 export function nonHostTokens(texts: readonly string[]): string[] {
-  const rules = new Set<string>(RULE_IDS);
-  return [...textHosts(texts.join('\n'))].filter((h) => rules.has(h) || FILE_NAME_RE.test(h));
+  const hosts = textHosts(texts.join('\n'));
+  return ruleOrFileTokens(texts).filter((t) => hosts.has(t));
 }
 
 /** Prints a report and, with `EVAL_REPORT_DIR` set (a directory outside the repo), writes its JSON there. */

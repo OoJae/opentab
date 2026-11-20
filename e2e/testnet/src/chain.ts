@@ -14,9 +14,11 @@ import {
 } from '@concordium/web-sdk';
 import type { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
 import {
+  type BureauConfig,
   type BureauEvent,
   contractAddressEqual,
   decodeBureauEvent,
+  decodeConfigResult,
   type LineView,
   type SellerView,
   type SpendDecision,
@@ -111,5 +113,10 @@ export class Chain {
 
   standingOf(key: StandingKey): Promise<Standing> {
     return this.registry.standingOf(key);
+  }
+
+  /** The bureau's configuration (`config` view): tier caps, `min_step`, windows. */
+  async config(): Promise<BureauConfig> {
+    return decodeConfigResult(await this.verify.bureauView('config', new Uint8Array()));
   }
 }

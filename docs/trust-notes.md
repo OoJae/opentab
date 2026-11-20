@@ -31,9 +31,31 @@ What OpenTab does and does not guarantee. These notes are shown in the README an
 - **Staged and simulated parts are labelled:** the team-owned defaulter (Lapse), compressed cycles, and
   the Privacy Guardian simulation. Lines opened by CI use a flagged attestor and are excluded from
   metrics.
-- **Operator powers.** On testnet one hardware-backed admin key can change parameters, re-pin the
-  registry module refs, clear a flag after human review, and upgrade `tab_bureau`. Every action emits
-  an event. Mainnet moves to a 2-of-3 multisig with a timelock.
+- **Operator powers.** The `tab_bureau` admin is one account, `DEPLOYER`. It can change parameters,
+  change the allow-lists (identity providers, attestors, CI attestors), re-pin the registry module
+  refs, clear a flag or resolve a default after human review, hand the admin role to another
+  account (which must accept it), and upgrade `tab_bureau`. Every one of these logs an event. On
+  testnet the admin key is not hardware-backed: every team account in `docs/provenance.md`, the
+  admin and the sponsors included, derives from one project recovery phrase kept in a file on the
+  operator's machine (`docs/runbooks/testnet-accounts.md`), and the admin signs with a key file
+  exported from it. Before mainnet the admin becomes a 2-of-3 multisig with a timelock, and its
+  keys come from separate seeds on hardware.
+- **Upgrades take effect at once on testnet.** `upgrade` has no timelock: the admin's transaction
+  switches the instance to another module in the same block, and on chain only the node's
+  `Upgraded` event and the bureau's `ParamsChanged` event record it. Off chain, the indexer compares
+  the module the bureau runs with the one in its `EXPECTED_BUREAU_MODULE` setting (the verifiable
+  build, in the Railway topology), logs an error and reports itself degraded while they differ, and
+  the web app's verify page shows the module and its upgrade history. That makes an upgrade visible
+  after the fact; it does not stop one. The timelock planned for mainnet makes an upgrade wait a
+  fixed delay, so it can be seen and reviewed before it takes effect.
+- **The CI attestor works for any owner on chain.** `openLine` accepts an attestation signed by any
+  key in the CI attestor list, for any owner, and only marks the line `ci` (metrics exclude CI
+  lines; on chain they count like other lines). The owner still sends `openLine` itself. Limiting
+  CI attestations to the team's CI owner accounts happens off chain only: keyd's CI attestor key
+  signs only for the owners in `KEYD_CI_OWNERS`, and the verifier's CI mode needs a bearer token and
+  accepts only `CI_OWNERS`. Whoever holds the CI attestor key can therefore attest a line for any
+  owner, at any tier, without an eligibility proof. No CI attestor will be allow-listed on a mainnet
+  instance.
 - **Single-operator services.** We run the facilitator, sponsor, relay, verifier, attestor and indexer.
   If the sponsor runs dry, sponsored transactions fail. Other facilitators and attestors can be
   allow-listed.

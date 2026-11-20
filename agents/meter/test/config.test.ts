@@ -10,6 +10,8 @@ describe('loadMeterEnv', () => {
     expect(e).toMatchObject({ PORT: 8080, API_PORT: 8081, PUBLIC_BASE_URL: 'https://meter.opentab.example', REGISTRY_READS: true, HOSTED_BADGE_REFRESH: true, BADGE_TTL_MS: 300_000 });
     expect(e.bureau).toEqual({ index: 13064n, subindex: 0n });
     expect(e.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(e).toMatchObject({ ASK_LIMIT_PER_MINUTE: 6, ASK_BURST: 10 });
+    expect(loadMeterEnv({ ...BASE, ASK_LIMIT_PER_MINUTE: '30', ASK_BURST: '3' })).toMatchObject({ ASK_LIMIT_PER_MINUTE: 30, ASK_BURST: 3 });
   });
 
   it('treats empty variables as unset', () => {
@@ -33,6 +35,8 @@ describe('loadMeterEnv', () => {
     [{ API_PORT: '8080' }, 'must differ'],
     [{ CARD_SHA256: 'abc', CARDS_DIR: '/c' }, 'CARD_SHA256'],
     [{ REGISTRY_READS: 'maybe' }, 'REGISTRY_READS'],
+    [{ ASK_LIMIT_PER_MINUTE: '0' }, 'ASK_LIMIT_PER_MINUTE'],
+    [{ ASK_BURST: '0' }, 'ASK_BURST'],
   ])('refuses %o', (over, message) => {
     expect(() => loadMeterEnv({ ...BASE, ...over })).toThrow(message);
   });

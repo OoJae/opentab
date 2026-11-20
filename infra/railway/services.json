@@ -30,6 +30,7 @@
       "keyd": false,
       "volume": null,
       "replicas": 1,
+      "deployTier": 1,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "services/facilitator/Dockerfile",
         "HOST": "::",
@@ -39,6 +40,7 @@
         "BUREAU_SUBINDEX": "0",
         "CORS_ORIGINS": "https://app.${{shared.PUBLIC_DOMAIN}}"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "SECRET_FILE__SPONSOR_KEY_FILE",
@@ -79,6 +81,7 @@
       "keyd": false,
       "volume": null,
       "replicas": 1,
+      "deployTier": 1,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "infra/cvs/Dockerfile",
         "PORT": "8001",
@@ -92,6 +95,7 @@
         "CREDENTIAL_VERIFICATION_GRPC_NODE_REQUEST_TIMEOUT": "15000",
         "CREDENTIAL_VERIFICATION_ACQUIRE_ACCOUNT_SEQUENCE_LOCK_TIMEOUT": "15000"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "SECRET_FILE__CREDENTIAL_VERIFICATION_SERVICE_ACCOUNT",
@@ -124,6 +128,7 @@
       "keyd": true,
       "volume": "/data",
       "replicas": 1,
+      "deployTier": 1,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "services/verifier/Dockerfile",
         "VERIFIER_HOST": "::",
@@ -135,19 +140,20 @@
         "KEYD_BUREAU": "${{shared.BUREAU}}",
         "ANCHOR_ACCOUNT": "4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo",
         "DB_PATH": "/data/verifier.sqlite",
-        "KEYD_ATTESTOR_KEY": "attestor",
+        "KEYD_ATTESTOR_KEY": "bureau-attestor",
         "KEYD_STATE_DIR": "/data/keyd-state",
         "CORS_ORIGINS": "https://app.${{shared.PUBLIC_DOMAIN}}",
         "TRUST_PROXY": "1"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "KEYD_KEY__ATTESTOR",
           "required": true,
-          "purpose": "the allow-listed attestor key (docs/deployments/testnet.json attestors[0])",
+          "purpose": "the allow-listed attestor key (docs/deployments/testnet.json attestors[0], 4caeea7e…ca49)",
           "source": {
             "kind": "keyd-key",
-            "name": "attestor"
+            "name": "bureau-attestor"
           }
         },
         {
@@ -199,6 +205,7 @@
       "keyd": false,
       "volume": null,
       "replicas": 1,
+      "deployTier": 1,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "services/indexer/Dockerfile",
         "HOST": "::",
@@ -207,15 +214,18 @@
         "TRUST_PROXY": "true",
         "CORS_ORIGINS": "https://app.${{shared.PUBLIC_DOMAIN}}",
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
-        "TAB_GATE_URLS": "http://${{tab-gate-meter.RAILWAY_PRIVATE_DOMAIN}}:8403,http://${{tab-gate-notary.RAILWAY_PRIVATE_DOMAIN}}:8403",
         "NOTARY_WALLET": "3hC6uLjLrh2SZ95XrjykJWdxAKpnAnbEGka8vbAgPcwbuCZDo1",
-        "FOLLOW_CONCURRENCY": "6"
+        "FOLLOW_CONCURRENCY": "6",
+        "EXPECTED_BUREAU_MODULE": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229"
+      },
+      "variablesAfterAgents": {
+        "TAB_GATE_URLS": "http://${{tab-gate-meter.RAILWAY_PRIVATE_DOMAIN}}:8403,http://${{tab-gate-notary.RAILWAY_PRIVATE_DOMAIN}}:8403"
       },
       "secretVariables": [
         {
           "name": "SECRET_FILE__ANCHOR_KEY_FILE",
           "required": false,
-          "purpose": "sends the daily OTSTD1 standing-root anchor (set ANCHOR_ACCOUNT too)",
+          "purpose": "sends the daily OTSTD1 standing-root anchor, a RegisterData transaction from ANCHOR (4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo, the default of ANCHOR_ACCOUNT); unset, the roots are computed and served but not anchored",
           "source": {
             "kind": "keys-file",
             "path": "ANCHOR.export"
@@ -243,6 +253,7 @@
       "keyd": true,
       "volume": "/data",
       "replicas": 1,
+      "deployTier": 2,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "services/tab-gate/Dockerfile",
         "HOST": "::",
@@ -259,6 +270,7 @@
         "KEYD_STATE_DIR": "/data/keyd-state",
         "UPSTREAM_TIMEOUT_MS": "60000"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "KEYD_KEY__METER",
@@ -291,6 +303,7 @@
       "keyd": true,
       "volume": "/data",
       "replicas": 1,
+      "deployTier": 2,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "services/tab-gate/Dockerfile",
         "HOST": "::",
@@ -306,6 +319,7 @@
         "STORE_PATH": "/data/tab-gate.sqlite",
         "KEYD_STATE_DIR": "/data/keyd-state"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "KEYD_KEY__NOTARY",
@@ -340,6 +354,7 @@
       "keyd": false,
       "volume": null,
       "replicas": "any",
+      "deployTier": 2,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "agents/meter/Dockerfile",
         "PORT": "8080",
@@ -351,6 +366,7 @@
         "CARDS_DIR": "/repo/infra/cards/meter",
         "CARD_SHA256": "<set after register-agents>"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "ANTHROPIC_API_KEY",
@@ -385,6 +401,7 @@
       "keyd": false,
       "volume": null,
       "replicas": 1,
+      "deployTier": 2,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "agents/notary/Dockerfile",
         "PORT": "8080",
@@ -398,6 +415,7 @@
         "CARDS_DIR": "/repo/infra/cards/notary",
         "CARD_SHA256": "<set after register-agents>"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "ANTHROPIC_API_KEY",
@@ -430,6 +448,7 @@
       "keyd": true,
       "volume": "/data",
       "replicas": 1,
+      "deployTier": 2,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "agents/scout/Dockerfile",
         "PORT": "8080",
@@ -451,6 +470,7 @@
         "CARDS_DIR": "/repo/infra/cards/scout",
         "CARD_SHA256": "<set after register-agents>"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "KEYD_KEY__SCOUT",
@@ -501,6 +521,7 @@
       "keyd": false,
       "volume": "/data",
       "replicas": 1,
+      "deployTier": 2,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "agents/bureau/Dockerfile",
         "PORT": "8080",
@@ -512,6 +533,7 @@
         "CARDS_DIR": "/repo/infra/cards/bureau",
         "CARD_SHA256": "<set after register-agents>"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "ANTHROPIC_API_KEY",
@@ -554,6 +576,7 @@
       "keyd": true,
       "volume": "/data",
       "replicas": 1,
+      "deployTier": 2,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "agents/lapse/Dockerfile",
         "PORT": "8080",
@@ -573,6 +596,7 @@
         "CARDS_DIR": "/repo/infra/cards/lapse",
         "CARD_SHA256": "<set after register-agents>"
       },
+      "variablesAfterAgents": {},
       "secretVariables": [
         {
           "name": "KEYD_KEY__LAPSE1",
@@ -623,6 +647,7 @@
       "keyd": false,
       "volume": null,
       "replicas": "any",
+      "deployTier": 1,
       "variables": {
         "RAILWAY_DOCKERFILE_PATH": "apps/web/Dockerfile",
         "HOST": "::",
@@ -634,6 +659,7 @@
         "NETWORK": "testnet",
         "EVIDENCE_URL": "/evidence/latest.json"
       },
+      "variablesAfterAgents": {},
       "secretVariables": []
     }
   ]

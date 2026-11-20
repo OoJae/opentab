@@ -86,6 +86,32 @@ export function bureauTx(i: BureauTxInput): RawTx {
   };
 }
 
+/**
+ * The admin's tab_bureau `upgrade` as the node reports it: the bureau logs ParamsChanged (what 4)
+ * and calls `upgrade`, so the trace is Interrupted (with that event), Upgraded, Resumed, Updated.
+ */
+export function upgradeTx(label: string, sender: string, from: string, to: string, index = 0): RawTx {
+  return {
+    hash: txHash(label),
+    index,
+    kind: 'update',
+    sender,
+    sponsor: null,
+    costMicroCcd: 11_000n,
+    sponsorCostMicroCcd: 0n,
+    traces: [
+      { tag: 'interrupted', contract: BUREAU, events: [toHex(encodeBureauEvent({ type: 'ParamsChanged', what: 4 }))] },
+      { tag: 'upgraded', contract: BUREAU, from, to },
+      { tag: 'resumed', contract: BUREAU, success: true },
+      { tag: 'updated', contract: BUREAU, receiveName: 'tab_bureau.upgrade', amount: 0n, parameter: `${to}00`, instigator: sender, events: [] },
+    ],
+    transfer: null,
+    data: null,
+    init: null,
+    rejected: null,
+  };
+}
+
 /** A CCD transfer (an x402 exact payment when sponsored). */
 export function transferTx(label: string, sender: string, to: string, amount: bigint, sponsor: string | null, cost = 5_000n): RawTx {
   return {

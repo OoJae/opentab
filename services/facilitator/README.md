@@ -12,10 +12,13 @@ The OpenTab facilitator, sponsor and relay for Concordium testnet:
   dry run; waits for finalization; idempotent on the transaction.
 - **`/sponsor/submit`**, **`/sponsor/build`**, **`/relay`**: allow-listed (bureau, entrypoint) pairs
   only, each after a dry run.
-- **Restarts**: the hash of every co-signed or relayed transaction is recorded before it is sent.
-  After a stop between submission and record, a retry of the same request (or `recover()`, which
-  `main.ts` runs at start) asks the node for that hash and records the outcome instead of preparing
-  the transaction again; rows the node never saw are released. x402 `exact` is not covered.
+- **Restarts**: the hash of every co-signed or relayed transaction is recorded before it is sent;
+  for x402 `exact`, whose transfer the scheme submits inside its own `settle`, the sponsor signer
+  adapter hands the hash to the ledger just before the submission. After a stop between
+  submission and record, a retry of the same request or payment (or `recover()`, which `main.ts`
+  runs at start) asks the node for that hash and records the outcome instead of preparing the
+  transaction again; rows the node never saw are released. `recover()` resolves each row in its
+  sender's queue, so it never races a retry of the same request (`test/restart.test.ts`).
 - **Postgres EUR ledger**: every transaction's fee in NRG, microCCD and microEUR (chain exchange
   rates), daily budgets per owner and per fee payer, and the paid calls each transaction settled.
   All of it, `schema_migrations` included, lives in the Postgres schema `facilitator`, so the

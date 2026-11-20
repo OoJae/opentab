@@ -1,8 +1,9 @@
 # @opentab/agent-bureau
 
 The Bureau agent: explains payment standing from the indexer's facts, takes human-review requests,
-and serves the claimant-only DRP-1 route. It holds no keys and moves no money; the eligibility
-attestation path (and its attestor key) lives in `services/verifier`.
+and serves the claimant-only DRP-1 route. It moves no money. Its only key, and only when
+`DRP_ANCHOR_KEY_FILE` is set, is the anchor account's key for DRP-1 anchors (RegisterData, which
+pays a fee); the eligibility attestation path (and its attestor key) lives in `services/verifier`.
 
 - **Explanations are deterministic.** One fixed template per standing state (`no_record`, `clean`,
   `climbing`, `flagged`, `flag_expired`, `flag_cleared`, `cured`), filled from the indexer's
@@ -48,6 +49,15 @@ the registry's `build_agent_badge` (`BADGE_PARAMS`).
 Logs never carry a standing key (the access log shows `/v1/standing/:key/explain`), a review reason
 or contact; the DRP route logs only codes, counts and keyed roots.
 
+**DRP-1 anchors.** With `DRP_ANCHOR_KEY_FILE` (the key export of the anchor account,
+`DRP_ANCHOR_ACCOUNT`, default ANCHOR `4HT2tWdv…EVvTh597b9aTaYXMGeo`), every issued pack's root is
+anchored with a plain RegisterData `"OTDRP1" ‖ root` from that account, which pays the fee, and the
+pack records the transaction (`anchored: true`). The key file is read once at start into keyd's
+`KeyFileAccountSigner`; a file for another account, or one that cannot be read, stops the start
+with an error naming the variable. Without it, packs carry the anchor payload only. The golden
+path's `drp` leg runs the Bureau locally this way (`e2e/testnet/README.md`); the Railway topology
+does not pass the key yet.
+
 DRP-1 request nonces are the Bureau's only durable state: a `SqliteNonceStore` at `DRP_NONCE_DB`
 (`src/drp.ts`). The image creates `/data` for the node user, and the Railway service has a volume
 mounted there (`infra/railway/topology.ts`), so the nonces survive a restart and a redeploy.
@@ -68,6 +78,8 @@ mounted there (`infra/railway/topology.ts`), so the nonces survive a restart and
 | `OPERATOR_TOKEN` | at least 32 characters; enables the memo route |
 | `BADGE_PARAMS` | JSON badge block from `build_agent_badge` |
 | `DRP_PATTERN_MIN_ACCOUNTS` | default 2 (never lower) |
+| `DRP_ANCHOR_KEY_FILE` | optional; path of the anchor account's key export (owner-only, outside the repository). Set: packs are anchored. Unset: they carry the payload only |
+| `DRP_ANCHOR_ACCOUNT` | default ANCHOR (`docs/provenance.md`); the account the key file must be for |
 | `DRP_NONCE_DB` | default `/data/drp-nonces.sqlite`: the SQLite file of DRP-1's single-use request nonces, so a request accepted before a restart is still refused after it; its directory must exist and be writable or the Bureau does not start. `memory` keeps them in process only (development; logged as a warning) |
 | `LOG_LEVEL` | default `info` |
 
@@ -84,7 +96,9 @@ LIVE_LLM=1 pnpm --dir agents/bureau exec vitest run test/live.test.ts   # real A
 ## Mocked vs live
 
 Tests use a scripted indexer, agent-kit's `FakeClaudeClient` and a stub or real DRP-1 handler over
-a fake chain (with the SQLite nonce store in a temp directory); nothing calls the API (the `LIVE_LLM=1` test is skipped by default) or the chain.
+a fake chain (with the SQLite nonce store in a temp directory, a fake anchor signer, and TEST-ONLY
+key exports for the anchor key checks); nothing calls the API (the `LIVE_LLM=1` test is skipped by
+default) or the chain.
 
 ## Needs the domain, testnet or accounts
 
@@ -92,3 +106,5 @@ a fake chain (with the SQLite nonce store in a temp directory); nothing calls th
 - The Bureau's registration (owner `O4`, wallet `W_bureau`) and its `BADGE_PARAMS`.
 - A deployed indexer at `INDEXER_URL`; DRP-1 reads testnet gRPC.
 - The Railway volume at `/data` for `DRP_NONCE_DB` (in the topology).
+- The anchor account's key (`DRP_ANCHOR_KEY_FILE`) for anchored DRP-1 packs: not in the Railway
+  topology yet.

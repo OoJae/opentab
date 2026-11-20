@@ -31,6 +31,9 @@ export const meterEnvShape = {
   /** Refresh the hosted check-badge in the background. */
   HOSTED_BADGE_REFRESH: onOff('on'),
   BADGE_TTL_MS: envFields.int(1_000, 86_400_000, 300_000),
+  /** Per tab or exact payer: `ask` model calls regained per minute, and calls allowed at once (the edge answers 429 beyond). */
+  ASK_LIMIT_PER_MINUTE: envFields.int(1, 6_000, 6),
+  ASK_BURST: envFields.int(1, 1_000, 10),
   GRPC_HOST: z.string().min(1).default(TESTNET_GRPC_HOST),
   GRPC_PORT: envFields.int(1, 65_535, TESTNET_GRPC_PORT),
   LOG_LEVEL: envFields.logLevel(),

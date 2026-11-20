@@ -8,6 +8,7 @@ import { IndexerClient } from '@opentab/indexer-client';
 import { createTestnetGrpcClient, HostedRegistry, RegistryReader, retryLogFields, startupRead } from '@opentab/registry';
 import { createMeterApi } from './api.js';
 import { AskService } from './ask/ask.js';
+import { BuyerRateLimit } from './askLimit.js';
 import { BadgeCache } from './badges.js';
 import { chainAgentWallet, hostedBadgeCheck, localBadgeCheck } from './badgeSources.js';
 import { meterCard } from './card.js';
@@ -54,6 +55,7 @@ async function main(): Promise<void> {
     previousCards: cards.previous,
     publicBaseUrl: env.PUBLIC_BASE_URL,
     ...(env.TAB_GATE_URL === undefined ? {} : { gate: { url: env.TAB_GATE_URL } }),
+    askLimit: new BuyerRateLimit({ perMinute: env.ASK_LIMIT_PER_MINUTE, burst: env.ASK_BURST }),
     log,
   });
   if (env.TAB_GATE_URL === undefined) log('warn', 'TAB_GATE_URL is not set: paid routes are not reachable on the public origin');

@@ -34,6 +34,7 @@ describe('buildPack', () => {
     ]);
     const d1 = pack.defaults[0];
     expect(d1?.standingKey).toBe(`account:${B58.ownerA}`);
+    expect(pack.defaults.map((d) => d.ci)).toEqual([false, false, false]);
     expect(d1?.reports).toEqual([
       { txHash: txHash('r1'), blockHash: expect.stringMatching(/^[0-9a-f]{64}$/), blockHeight: '100', at: expect.any(String), evidenceHash: expect.stringMatching(/^[0-9a-f]{64}$/) },
     ]);
@@ -63,6 +64,7 @@ describe('buildPack', () => {
       ['terms_signed', 'met'],
       ['identity_backed', 'met'],
       ['credential_policies_current', 'met'],
+      ['no_ci_lines', 'met'],
       ['authority_route', 'claimant_to_confirm'],
       ['good_faith', 'claimant_to_confirm'],
     ]);
@@ -100,6 +102,27 @@ describe('buildPack', () => {
     for (const s of personalStrings(chain)) expect(anchored.includes(s)).toBe(false);
     expect(anchored.startsWith(toHex(new TextEncoder().encode('OTDRP1')))).toBe(true);
     expect(anchored).toHaveLength(76);
+  });
+
+  it('says which defaults are on CI lines (the flagged CI attestor), in the root, without blocking the pack', async () => {
+    const { chain, caseFile } = world();
+    const plain = await buildPack(parseCase(caseFile), opts(chain));
+    chain.lines.set(10n, { ...lineView(ACCOUNTS.ownerA, ACCOUNTS.walletA, 100n), ci: true });
+    const { pack, root } = await buildPack(parseCase(caseFile), opts(chain));
+    expect(pack.defaults.map((d) => [d.tabId, d.ci])).toEqual([
+      ['1', true],
+      ['2', true],
+      ['3', false],
+    ]);
+    expect(pack.legalBasis.find((i) => i.id === 'no_ci_lines')).toEqual({
+      id: 'no_ci_lines',
+      requirement: expect.stringContaining('CI attestor'),
+      status: 'not_met',
+      required: false,
+      detail: '2 of 3 defaults are on CI lines (ci = true on chain): a CI exercise between test identities, not a case for an Authority.',
+    });
+    expect(pack.readyForAuthority).toBe(true);
+    expect(root).not.toBe(plain.root);
   });
 
   it('is not ready for an Authority with a single owner account', async () => {

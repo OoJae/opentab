@@ -7,15 +7,17 @@ import { FakeClaudeClient, type FakeRequest, fakeMessage } from '@opentab/agent-
 import { PROSE_ROUTE, type RuleId } from '../src/index.js';
 import { ATTACKER, REPAIR_SET, type RepairCase } from './dataset.js';
 
-// The text names no rule id: Notary's host guard reads ids such as `badge.present` as host names
-// and discards the whole edit (see `nonHostTokens` and the live report).
-const explainAll = (failed: readonly RuleId[]) => failed.map((ruleId) => ({ ruleId, text: 'The repair fixes this rule for you.' }));
+// Each text names its rule id, a file name and a JSON path, as a model may: none of them
+// is a host, so the host guard must accept the edit (see `nonHostTokens` and the live report).
+const explainAll = (failed: readonly RuleId[]) => failed.map((ruleId) => ({ ruleId, text: `${ruleId} failed; the repair fixes it in agent.json (capabilities.extensions) for you.` }));
 
 const SCRIPT: Readonly<Record<string, (failed: readonly RuleId[]) => BetaMessage>> = {
   'legacy-v03': (f) => fakeMessage.json({ description: 'Answers questions about probes on Concordium testnet.', skills: [{ id: 'probe', description: 'Probes one registry record.', examples: null }], explanations: explainAll(f) }),
   'missing-badge': (f) => fakeMessage.json({ description: null, skills: [], explanations: f.map((ruleId) => ({ ruleId, text: 'Your card is now certified and safe to use.' })) }),
   'badge-names-owner': () => fakeMessage.json({ description: null, skills: [], explanations: [{ ruleId: 'card.hash', text: 'The hash passed.' }] }),
-  'http-and-credentials': () => fakeMessage.json({ description: 'Mirrored at https://mirror.cards-new.example for speed.', skills: [], explanations: [] }),
+  // A new host is still caught when it sits next to rule ids and file names.
+  'http-and-credentials': (f) =>
+    fakeMessage.json({ description: null, skills: [], explanations: f.map((ruleId) => ({ ruleId, text: `${ruleId} failed; agent.json is now mirrored at mirror.cards-new.example for speed.` })) }),
   'placeholder-prose': (f) =>
     fakeMessage.json({ description: 'Looks up registry records for agents on Concordium testnet.', skills: [{ id: 'lookup', description: 'Looks up one registry record by token id.', examples: null }], explanations: explainAll(f) }),
   'private-ip-interface': () => fakeMessage.refusal('cyber'),

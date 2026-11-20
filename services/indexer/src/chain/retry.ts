@@ -166,4 +166,8 @@ export class RetryingChain implements ChainPort {
   instanceExists(contract: ContractRef, blockHash: string): Promise<boolean> {
     return this.#backoff.run(() => this.#inner.instanceExists(contract, blockHash));
   }
+
+  instanceModule(contract: ContractRef, blockHash: string): Promise<string | null> {
+    return this.#backoff.run(() => this.#inner.instanceModule(contract, blockHash));
+  }
 }

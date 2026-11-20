@@ -65,10 +65,85 @@ real domain.
    table and the curl-reproducible refusal. The runner then runs `verify demo` on the bundle and
    fails if it does not pass.
 
-DRP-1 is not run for the CI default; the companion file records why.
+DRP-1 is not run on the default path (one owner, cured in the same run); the companion file says
+why. The optional `drp` leg below runs it.
 
 Every expectation fails closed. The run stops at the first one that does not hold, with
 `[<step>] <what was expected>`, and exits 1.
+
+## Optional legs (local runs only)
+
+`--legs <a,b,...>` adds legs to a run, and `--extended` adds all three. The default path, which the
+nightly workflow runs, is unchanged and stays as quick as before. A run with legs is named
+`<UTC date>-golden-path-extended-<HHMMSS>Z`. The legs need owner keys and keyd keys that CI does not
+hold, so the runner refuses them in CI. Everything they do is CI-labelled, between team accounts
+(`docs/provenance.md`), and is recorded in the bundle with expectations `opentab verify demo` checks.
+
+- **`cap-step`**: runs after the exact payment, while CI_OWNER is clean. Setup (reused once it
+  exists): CI seller 3 (token 1317, owner `CI_SELLER_OWNER`, wallet `CI_SELLER3_WALLET`, a policy
+  with tabs up to 100 CCD, 25 CCD a call), CI_OWNER's second agent `ci-probe-2` (token 1318, wallet
+  `CI_PROBE2_WALLET`, keyd key `ci-probe-2`), and its cap line (T0, 100 CCD, 100 CCD per seller,
+  attested by the CI attestor; with line 0 that is 120 CCD under CI_OWNER, within the T0 base cap of
+  500 CCD). The leg checks that the bureau's `min_step` is 100 CCD and that CI_OWNER's `k` is 0 (a
+  default resets it). Then it opens two 100 CCD tabs one after the other with seller 3, makes four
+  calls on each, and settles each in cycle 0 for exactly 100 CCD:
+  - the first without a CloseAck (the runner withholds the client's close request): `TabSettled`
+    OnTime and unacked, **no `CapStepped`**, `k` stays 0;
+  - the second with a CloseAck: `TabSettled` OnTime and acked, **`CapStepped` for the cap line with
+    `k = 1`**.
+
+  The unacked settlement comes first, while every other condition of a step holds (spec §3.7), so
+  the missing ack is the only reason it earns none. Each tab is closed by seller 3's wallet. The
+  200 CCD move from `CI_PROBE2_WALLET` to `CI_SELLER3_WALLET`. The next default resets `k` to 0 and
+  clears the stepping seller owners, so the leg can run again in the next run with legs.
+- **`drp`**: runs with the default leg. Setup: a second CI buyer owner `CI_OWNER2`, its agent
+  `ci-probe-3` (wallet `CI_PROBE3_WALLET`, keyd key `ci-probe-3`) and its CI line (20 CCD, like
+  line 0; the CI attestor's keyd allows `CI_OWNER` and `CI_OWNER2`). Right after tab D, the
+  runner opens tab D2 for `ci-probe-3` with seller 1 on the same one-minute cycle, makes 8 calls and
+  never pays. Seller 1's reporter reports both defaults. Then seller 1 holds unpaid defaults by two
+  owner accounts, and:
+  1. the runner starts the Bureau (`agents/bureau`, `src/main.ts`) on `127.0.0.1` with its DRP-1
+     nonce store in a SQLite file (`GP_DRP_NONCE_DB`, default `<GP_STATE_DIR>/drp/drp-nonces.sqlite`)
+     and the anchor account's key file (`DRP_ANCHOR_KEY_FILE`, ANCHOR's export), and nothing else
+     from its environment;
+  2. seller 1 asks for a pack with `requestDrpPack` (`services/drp`): the case names tabs D and D2
+     and their report transactions, and seller 1's session key signs the `DrpRequestV1` inside keyd
+     (`signDrpRequest`);
+  3. the Bureau builds the pack from chain data and anchors its root with a RegisterData
+     (`"OTDRP1" ‖ root`) from ANCHOR. The runner checks the pack (2 owner accounts, ready for an
+     Authority, every default `ci: true`, `no_ci_lines` not met) and the anchor transaction;
+  4. it keeps the pack and its key with the claimant (`GP_DRP_PACK_DIR`, default
+     `<GP_STATE_DIR>/drp/packs/<run id>/`, 0700 and 0600; never in the repository) and runs
+     `drp verify <root> --pack --key --check-anchor --anchor-sender <ANCHOR>`, which must pass.
+
+  Both defaults are cured afterwards (tab D as on the default path, tab D2 by `CI_PROBE3_WALLET`)
+  and closed, so the next run starts clean. CI_OWNER and CI_OWNER2 are credentials of the same ops
+  test identity, as one person's several accounts would be. The pack holds the public credential
+  data of these test identities only.
+- **`rejected-open-line`**: runs while CI_OWNER is flagged by the default leg (after seller 2's
+  refusal). It sends `openLine` from CI_OWNER for `ci-probe-2` with valid terms and a CI
+  attestation. A dry run first must answer `Flagged` (-7316); then the transaction is sent with
+  10,000 NRG of execution energy and must finalize **rejected with `Flagged`**. The bundle records it
+  as `openLine` with `expect.rejectCode = -7316`; `verify demo` checks the rejection and that CI_OWNER
+  was flagged at the block before. The cure of tab D follows as on the default path.
+
+What the legs read besides the default path's keys, all by path at runtime:
+
+| What | Default location | Override |
+|---|---|---|
+| Wallet exports `CI_OWNER2`, `CI_PROBE2_WALLET`, `CI_PROBE3_WALLET`, `CI_SELLER3_WALLET`, `ANCHOR` (the Bureau reads it) | `~/opentab-keys/<NAME>.export` | `OPENTAB_KEYS_DIR`, or `<NAME>_KEY_FILE` |
+| keyd keys `ci-probe-2`, `ci-probe-3` (created by the setup) | `~/.opentab/keyd-ci` | `GP_BUYER_KEY_DIR` |
+| keyd key `ci-seller-3` (created by the setup) | `~/.opentab/keyd-ci-sellers` | `GP_SELLER_KEY_DIR` |
+| The Bureau's DRP-1 nonce store; the claimant's packs and keys | `~/.opentab/golden-path/drp/` | `GP_DRP_NONCE_DB`, `GP_DRP_PACK_DIR` |
+
+The setup of the legs is recorded in `docs/deployments/testnet-ci.json` (`sellers`, `buyers`,
+`extraLines`) and re-checked on chain by every run with legs.
+
+Recorded (20 Nov 2026): [`2026-11-20-golden-path-extended-082242Z`](../runs/2026-11-20-golden-path-extended-082242Z.md)
+ran all three legs, set up their agents and lines the first time, and took about 17 minutes. The
+legs add 12 transactions to a run: six for the cap step, five for the second owner's default, its
+DRP-1 anchor and cure, and the refused openLine. A record with legs has more items (55 for that run):
+give `verify demo` more time when the node is busy, for example `--timeout 120`.
 
 ## Run it locally
 
@@ -76,13 +151,15 @@ Every expectation fails closed. The run stops at the first one that does not hol
 pnpm exec tsx e2e/testnet/golden-path.ts                        # dry run: read-only checks, sends nothing
 pnpm exec tsx e2e/testnet/golden-path.ts --execute              # one run (real testnet transactions)
 pnpm exec tsx e2e/testnet/golden-path.ts --execute --runs 2     # two in a row; the second reuses the setup
+pnpm exec tsx e2e/testnet/golden-path.ts --execute --extended   # with every optional leg (local only)
+pnpm exec tsx e2e/testnet/golden-path.ts --execute --legs drp   # with the named legs
 rtk proxy pnpm exec tsx scripts/ci/check-explorer-links.ts --online
 pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"
 ```
 
 Without `--execute` it is a dry run. It checks that the node is testnet and that agent 1307 and its
 session key are as recorded. It reports which sellers and line a run would reuse, and what it would
-set up or clean up first. It sends nothing, starts no keyd or service, reads no key file and writes
+set up or clean up first (for the legs named by `--legs` or `--extended` too). It sends nothing, starts no keyd or service, reads no key file and writes
 nothing. It exits 1 in CI when a run could not go ahead (CI never sets up).
 
 What it reads, always by path at runtime. Nothing is copied into the repository:
@@ -110,7 +187,13 @@ CI never sets up: the sellers and the line must already exist and match the reco
 re-checked on chain. If they do not, or the line has less than 6 hours left, the run stops and says
 to run once locally.
 
-| Secret (repository) | Becomes | Needed for |
+The eight secrets are environment secrets in `testnet-nightly`, deployable from `main` only. The
+workflow's two jobs that read them, the gate and the golden path, declare
+`environment: testnet-nightly`. No other job sees them, and GitHub refuses a run of those jobs from
+any other branch. Unless all eight are set, the gate job reports the nightly run as disabled and
+nothing else starts.
+
+| Secret (environment `testnet-nightly`) | Becomes | Needed for |
 |---|---|---|
 | `CI_OWNER_EXPORT_B64` | `CI_OWNER_KEY_FILE` | not used on a set-up chain (the line is opened by a local run) |
 | `CI_WALLET_EXPORT_B64` | `CI_WALLET_KEY_FILE` | openTab, settleTab, the exact payment |
@@ -131,7 +214,10 @@ fee, and who paid it, per transaction.
 ## Tests
 
 The runner's pure parts have unit tests: receipt logs from the wire, labels, the bundle, the curl
-record, retries, the line and seller policy, key paths and the CI record.
+record, retries, the line and seller policy, key paths and the CI record, and for the optional legs
+(`test/legs.test.ts`) the leg selection, their accounts and terms, seller 3's policy, the extra
+lines, the record that keeps them, the close-withholding fetch, the Bureau's environment, the
+DRP-1 case, the bundle expectations and the Markdown sections.
 
 ```sh
 rtk proxy pnpm --dir e2e/testnet exec vitest run

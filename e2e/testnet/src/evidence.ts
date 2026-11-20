@@ -119,7 +119,18 @@ export interface TxMeasure {
   readonly feeMicroCcd: bigint;
   /** Who paid the fee: the sponsor's account name, or the sender's. */
   readonly feePayer: string;
-  readonly expect?: { sender?: string; tabId?: string; lineId?: string; amountMicroCcd?: string };
+  readonly expect?: {
+    sender?: string;
+    tabId?: string;
+    lineId?: string;
+    amountMicroCcd?: string;
+    /** The transaction must have failed on chain with this reject code (verify kit `expect.rejectCode`). */
+    rejectCode?: number;
+    /** settleTab: whether it must log CapStepped. */
+    capStepped?: boolean;
+    /** anchorDRP: the DRP-1 root it anchors. */
+    drpRoot?: string;
+  };
   /** Whether the run created it (false: reused from an earlier run and listed for completeness). */
   readonly reused?: boolean;
 }
@@ -200,10 +211,13 @@ export function evidenceBundle(o: {
   };
 }
 
-/** `YYYY-MM-DD-golden-path-HHMMSSZ`: sorts by time within a day, and the date leads the file name. */
-export function runIdFor(at: Date): string {
+/**
+ * `YYYY-MM-DD-golden-path-HHMMSSZ`, or `YYYY-MM-DD-golden-path-extended-HHMMSSZ` for a run with
+ * optional legs: the date leads the file name.
+ */
+export function runIdFor(at: Date, extended = false): string {
   const iso = at.toISOString();
-  return `${iso.slice(0, 10)}-golden-path-${iso.slice(11, 19).replace(/:/g, '')}Z`;
+  return `${iso.slice(0, 10)}-golden-path-${extended ? 'extended-' : ''}${iso.slice(11, 19).replace(/:/g, '')}Z`;
 }
 
 /** Shell-quotes one argument for a POSIX shell. */

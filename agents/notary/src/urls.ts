@@ -5,8 +5,10 @@
  * name: no IP literal (WHATWG parsing normalizes `0x7f.1` and friends to dotted quads first), no
  * single-label name, and no `localhost`, `.local`, `.internal`, `.lan` or `.home.arpa` name.
  */
+import { domainToASCII } from 'node:url';
 import { BADGE_EXTENSION_URI } from '@opentab/agent-kit';
 import { isIpLiteral } from '@opentab/registry';
+import { DELEGATED_TLDS, RESERVED_TLDS } from './tlds.js';
 
 export type UrlProblem = 'invalid' | 'not_https' | 'credentials' | 'ip_literal' | 'private_host';
 
@@ -87,18 +89,63 @@ export function cardHosts(card: unknown): Set<string> {
 }
 
 const URL_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]+/gi;
-const DOMAIN_RE = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}\b/gi;
+/** Runs of the characters a host name is written with, dots included. */
+const TOKEN_RE = /[\p{L}\p{N}\p{M}_.-]+/gu;
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+/** Defanged dots: `[.]`, `(.)`, `{.}`, `[dot]`, `(dot)`, `{dot}`, with any spacing around them. */
+const DEFANGED_DOT_RE = /\s*(?:\[\.\]|\(\.\)|\{\.\}|\[dot\]|\(dot\)|\{dot\})\s*/gi;
+/** A dot written as a word or set apart by spaces between two words (`evil dot example`, `evil . example`). */
+const SPACED_DOT_RE = /(?<=[\p{L}\p{N}])\s+(?:dot|\.)\s+(?=[\p{L}\p{N}])/giu;
 
-/** Host-like tokens in free text: URLs and bare domain names, lowercased. */
+/** Text as a reader sees it: invisible format characters (Unicode Cf) removed, then NFKC-folded (full-width forms become ASCII). */
+export function visibleText(text: string): string {
+  return text.replace(/\p{Cf}/gu, '').normalize('NFKC');
+}
+
+/** True when `label` ends a real host name: a delegated or special-use TLD, or an internationalized one. */
+function isTldLabel(label: string): boolean {
+  return DELEGATED_TLDS.has(label) || RESERVED_TLDS.has(label) || label.startsWith('xn--') || NON_ASCII_RE.test(label);
+}
+
+/** The host a dotted word names, lowercased and in ASCII (punycode), or null when it names none. */
+function wordHost(word: string): string | null {
+  const name = word.replace(/^[._-]+|[._-]+$/g, '').toLowerCase();
+  const labels = name.split('.');
+  if (labels.length < 2) return null;
+  const last = labels[labels.length - 1] as string;
+  if (!IPV4_RE.test(name) && labels[0] !== 'www' && !isTldLabel(last)) return null;
+  return domainToASCII(name) || name;
+}
+
+/**
+ * Host names in free text, lowercased: the host of every URL with a scheme (whatever it is), and
+ * every bare dotted name that ends in a real top-level domain (delegated in the root zone, special-use
+ * such as `.example`, `.local` or `.onion`, or internationalized), starts with `www.`, or is an IPv4
+ * address. Dotted words that are not host names (rule ids such as `badge.present`, file names such as
+ * `agent.json`, JSON paths such as `capabilities.extensions`, `Node.js`, `v1.0`, `e.g.`) are not
+ * returned. A name under a delegated TLD always is, even when it reads like a file name
+ * (`README.md`: `.md` is a country TLD). The text is read as a reader would see it: invisible
+ * format characters (zero-width spaces, soft hyphens, bidi controls) are dropped, full-width forms
+ * folded (NFKC), and ideographic dots, defanged dots (`[.]`, `(dot)`) and dots written as a word or
+ * set apart by spaces (`evil dot example`, `evil . example`) count as dots.
+ */
 export function textHosts(text: string): Set<string> {
   const hosts = new Set<string>();
-  for (const m of text.matchAll(URL_RE)) {
+  const normalized = visibleText(text).replace(/[。｡]/g, '.').replace(DEFANGED_DOT_RE, '.').replace(SPACED_DOT_RE, '.');
+  for (const m of normalized.matchAll(URL_RE)) {
     try {
       hosts.add(new URL(m[0]).host.toLowerCase());
     } catch {
       hosts.add(m[0].toLowerCase());
     }
   }
-  for (const m of text.matchAll(DOMAIN_RE)) hosts.add(m[0].toLowerCase());
+  for (const m of normalized.matchAll(TOKEN_RE)) {
+    // Consecutive dots cannot sit inside a host name, so they separate words.
+    for (const word of m[0].split(/\.{2,}/)) {
+      const host = wordHost(word);
+      if (host !== null) hosts.add(host);
+    }
+  }
   return hosts;
 }

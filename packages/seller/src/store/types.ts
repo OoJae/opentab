@@ -6,6 +6,10 @@
  *
  * Every call is unique by commitmentId and by (tab, lane, seq), so one voucher is served (and
  * charged) at most once and one lane position holds at most one voucher.
+ *
+ * Every claim carries the epoch of the seller process that made it ({@link SellerStore.openEpoch}).
+ * One process serves a store at a time; a process that starts over the store opens a later epoch,
+ * and the claims of earlier epochs belong to a process that is gone (they are released, not live).
  */
 
 /** A response kept so that a replayed voucher gets the identical answer. */
@@ -43,6 +47,14 @@ export interface NewCall {
   readonly voucherSig: Uint8Array;
   /** The most this call may charge, counted against the tab limit while it is in flight. */
   readonly reserved: bigint;
+  readonly claimedAt: bigint;
+  /** The epoch of the process that claimed it ({@link SellerStore.openEpoch}). */
+  readonly epoch: bigint;
+}
+
+/** Who holds an in-flight call, and since when. */
+export interface ClaimMark {
+  readonly epoch: bigint;
   readonly claimedAt: bigint;
 }
 
@@ -97,10 +109,20 @@ export interface SellerStore {
   lastReceipts(tabId: bigint, before?: bigint): Promise<ReceiptRecord[]>;
   /** Calls of a tab that are still in flight. */
   pendingCalls(tabId: bigint): Promise<CallRecord[]>;
+  /**
+   * Starts a new process epoch, later than every epoch this store has opened before; the claims of
+   * earlier epochs are then those of a process that is gone. Called once per process.
+   */
+  openEpoch(startedAt: bigint): Promise<bigint>;
+  /** How many calls are in flight under an epoch before `epoch` (claims a stopped process left). */
+  pendingBefore(epoch: bigint): Promise<number>;
   /** Records an accepted voucher as in flight, unless its commitment or lane position is taken. */
   claim(call: NewCall): Promise<ClaimResult>;
-  /** Moves the claim time of an in-flight call; false when the call is not in flight. */
-  reclaim(commitmentId: Uint8Array, claimedAt: bigint): Promise<boolean>;
+  /**
+   * Takes over an in-flight call: moves its claim from `from` to `to`, only if it is still in flight
+   * and still claimed exactly as `from` says (so two takeovers of one claim never both succeed).
+   */
+  reclaim(commitmentId: Uint8Array, from: ClaimMark, to: ClaimMark): Promise<boolean>;
   /**
    * Stores the receipt of an in-flight call. The first receipt wins: the returned record holds
    * whichever receipt is stored.

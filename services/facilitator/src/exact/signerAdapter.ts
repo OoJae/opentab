@@ -2,12 +2,32 @@
  * `FacilitatorConcordiumSigner` (@x402/concordium 2.31.0) over the chain port and the sponsor's
  * `AccountTxSigner`, instead of the package's own key-in-memory signer. It also keeps the
  * finalized outcome of each settlement so the ledger can record the actual fee.
+ *
+ * The x402 scheme co-signs and submits inside its own `settle`. A settlement that runs through
+ * {@link SponsorFacilitatorSigner.submitting} has its transaction hash (SHA-256 of the block item,
+ * `transactionHash`) handed to the caller before the transaction is sent, so the ledger holds it
+ * ahead of submission, as for every other sponsored transaction (`Pipeline.run`).
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Transaction, type AccountInfo } from '@concordium/web-sdk';
 import type { FacilitatorConcordiumSigner, SignableV1Transaction, TransactionInfo } from '@x402/concordium';
 import type { Network } from '@x402/core/types';
 import type { ChainPort, TxOutcome } from '../chain/port.js';
 import type { AccountTxSigner } from '../signer.js';
+import { transactionHash } from '../tx/wire.js';
+
+/** One settlement's submission, as {@link SponsorFacilitatorSigner.submitting} sees it. */
+export interface Submission {
+  /** Records the hash before the transaction is sent (the ledger writes it ahead). */
+  readonly beforeSubmit: (txHash: string) => Promise<void>;
+  /** The hash of the transaction about to be sent, once known. */
+  txHash: string | null;
+  /**
+   * Set when the node answered the submission with an error and then could not say whether it has
+   * the transaction: it may be on chain, so its reservation must not be released.
+   */
+  uncertain: boolean;
+}
 
 /** Outcomes kept for the ledger before they are taken; bounds memory if one is never taken. */
 const MAX_KEPT_OUTCOMES = 1024;
@@ -17,6 +37,7 @@ export class SponsorFacilitatorSigner implements FacilitatorConcordiumSigner {
   readonly #sponsor: AccountTxSigner;
   readonly #network: Network;
   readonly #outcomes = new Map<string, TxOutcome>();
+  readonly #submission = new AsyncLocalStorage<Submission>();
 
   constructor(chain: ChainPort, sponsor: AccountTxSigner, network: Network) {
     this.#chain = chain;
@@ -45,8 +66,36 @@ export class SponsorFacilitatorSigner implements FacilitatorConcordiumSigner {
     return Transaction.toJSON(Transaction.addSponsorSignature(signable, signature));
   }
 
-  submitTransaction(signedTxJSON: Transaction.JSON): Promise<string> {
-    return this.#chain.sendTransaction(Transaction.finalize(Transaction.signableFromJSON(signedTxJSON)));
+  /**
+   * Runs one x402 settlement with `submission` in scope: its transaction hash goes to
+   * `submission.beforeSubmit` before the transaction is sent.
+   */
+  submitting<T>(submission: Submission, settle: () => Promise<T>): Promise<T> {
+    return this.#submission.run(submission, settle);
+  }
+
+  async submitTransaction(signedTxJSON: Transaction.JSON): Promise<string> {
+    const finalized = Transaction.finalize(Transaction.signableFromJSON(signedTxJSON));
+    const txHash = transactionHash(finalized);
+    const submission = this.#submission.getStore();
+    if (submission !== undefined) {
+      submission.txHash = txHash;
+      await submission.beforeSubmit(txHash);
+    }
+    try {
+      return await this.#chain.sendTransaction(finalized);
+    } catch (e) {
+      // The node may have taken it although the call failed (a lost answer): ask before failing.
+      let status;
+      try {
+        status = this.#chain.transactionStatus === undefined ? 'unknown' : await this.#chain.transactionStatus(txHash);
+      } catch {
+        if (submission !== undefined) submission.uncertain = true;
+        throw e;
+      }
+      if (status !== 'unknown') return txHash;
+      throw e;
+    }
   }
 
   async waitForFinalization(txHash: string, timeoutMs?: number): Promise<TransactionInfo> {

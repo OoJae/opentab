@@ -57,6 +57,29 @@ export const lineRecordSchema = z
   .strict();
 export type LineRecord = z.infer<typeof lineRecordSchema>;
 
+/** A CI buyer agent of the optional legs (registered wallet-first; no role step: its lines are opened by the runner). */
+export const buyerRecordSchema = z
+  .object({
+    slug: z.string().max(64),
+    name: z.string().max(128),
+    tokenId: u64,
+    tokenExplorer: z.string().url(),
+    owner: address,
+    agentWallet: address,
+    agentUri: z.string().max(2048),
+    sessionKey: z.object({ keyName: z.string().max(64), publicKey: hex32 }).strict(),
+    transactions: z.object({ register: txRef.nullable(), setAgentWallet: txRef.nullable(), registerExternalKey: txRef.nullable() }).strict(),
+  })
+  .strict();
+export type BuyerRecord = z.infer<typeof buyerRecordSchema>;
+
+/** What an extra CI line is for: PROBE2's cap line, or PROBE3's line (CI_OWNER2) for the DRP leg. */
+export const EXTRA_LINE_PURPOSES = ['cap-step', 'drp-owner2'] as const;
+export type ExtraLinePurpose = (typeof EXTRA_LINE_PURPOSES)[number];
+
+export const extraLineRecordSchema = lineRecordSchema.extend({ purpose: z.enum(EXTRA_LINE_PURPOSES) }).strict();
+export type ExtraLineRecord = z.infer<typeof extraLineRecordSchema>;
+
 export const ciRecordSchema = z
   .object({
     format: z.literal(CI_RECORD_FORMAT),
@@ -67,13 +90,30 @@ export const ciRecordSchema = z
     note: z.string().max(1024),
     sellers: z.array(sellerRecordSchema).max(8),
     line: lineRecordSchema.nullable(),
+    /** The optional legs' CI buyer agents (absent until a run with those legs set them up). */
+    buyers: z.array(buyerRecordSchema).max(8).optional(),
+    /** The optional legs' CI lines. */
+    extraLines: z.array(extraLineRecordSchema).max(8).optional(),
   })
   .strict();
 export type CiRecord = z.infer<typeof ciRecordSchema>;
 
+/** Replaces the records of `updates`' slugs in `existing` and keeps every other one, in their order. */
+export function mergeBySlug<T extends { readonly slug: string }>(existing: readonly T[], updates: readonly T[]): T[] {
+  const out = existing.map((e) => updates.find((u) => u.slug === e.slug) ?? e);
+  for (const u of updates) if (!existing.some((e) => e.slug === u.slug)) out.push(u);
+  return out;
+}
+
+/** Replaces the extra line of `update.purpose` and keeps the others. */
+export function mergeExtraLine(existing: readonly ExtraLineRecord[], update: ExtraLineRecord): ExtraLineRecord[] {
+  return [...existing.filter((l) => l.purpose !== update.purpose), update];
+}
+
 export const CI_RECORD_NOTE =
-  'CI ONLY. Agents registered under https://ci.opentab.invalid/... and a line attested by the flagged CI attestor ' +
-  '(ci_attestors), so the line is ci = true on chain and excluded from metrics. The public agents are registered separately.';
+  'CI ONLY. Agents registered under https://ci.opentab.invalid/... and lines attested by the flagged CI attestor ' +
+  '(ci_attestors), so the lines are ci = true on chain and excluded from metrics. buyers and extraLines serve the ' +
+  "golden path's optional legs. The public agents are registered separately.";
 
 /** Reads the record; null when the file does not exist. */
 export async function readCiRecord(file: string): Promise<CiRecord | null> {

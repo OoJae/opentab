@@ -30,7 +30,7 @@ import type { AccountTxSigner } from '@opentab/keyd';
 import { ClientError } from './errors.js';
 import { ExactPayer, type ExactPurchase } from './exact.js';
 import type { ClientChain, FacilitatorPort } from './ports.js';
-import { SponsoredSender } from './sponsored.js';
+import { type ReconcileOptions, SponsoredSender } from './sponsored.js';
 import { Tab, type TabSigner } from './tab.js';
 import { type BatchSettlementOffer, PAYMENT_REQUIRED_HEADER, parsePaymentRequired, readBody, TERMS_PATH } from './wire.js';
 
@@ -61,6 +61,11 @@ export interface OpenTabClientOptions {
   readonly now?: () => number;
   /** Seconds a sponsored transaction stays valid. Default 300. */
   readonly expirySeconds?: number;
+  /**
+   * How a sponsored transaction whose answer was lost (the facilitator stopped or could not be
+   * reached) is reconciled: resent unchanged while the chain is read (see `SponsoredSender`).
+   */
+  readonly reconcile?: ReconcileOptions;
   /** Largest paid response accepted. Default 8 MiB. */
   readonly maxResponseBytes?: number;
   /** Most one x402 exact payment may cost, microCCD. Default 25 CCD. */
@@ -114,6 +119,7 @@ export class OpenTabClient {
       bureau: opts.bureau,
       now: this.#now,
       ...(opts.expirySeconds === undefined ? {} : { expirySeconds: opts.expirySeconds }),
+      ...(opts.reconcile === undefined ? {} : { reconcile: opts.reconcile }),
     });
   }
 

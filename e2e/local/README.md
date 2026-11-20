@@ -83,39 +83,45 @@ in-process: a hook (a `FakeNode` chain hook, or the fake upstream) holds it fore
 connections are cut (`SwitchableServer.dropConnections`) and nothing routes to it again, so it
 never runs another line. The new process starts over the same state: the facilitator over the same
 PGlite database, the tab-gate over the same SQLite file (`Loop.restartFacilitator`,
-`Loop.restartGate1`).
+`Loop.restartGate1`). Each runs its recovery at start as its `main.ts` does: the facilitator's
+`recover()`, the tab-gate's `engine.recover()` (returned for the test to check). The buyer's
+resend to a restarted facilitator is held until that recovery is done (`Loop.holdFacilitator`);
+a resend that races it waits in the sender's queue (`services/facilitator/test/restart.test.ts`).
 
 | Fault | What the test shows |
 |---|---|
-| The facilitator stops after the node took the sponsored `settleTab`, before it recorded anything | The new process's `recover()` (run at start, as `main.ts` does) finds the transaction on chain and records it as finalized with its paid calls. One `settleTab` on chain, one nonce, the seller paid the amount due once. Resending the request the buyer never got an answer to returns that transaction; the tab reads settled and a new `settle()` finds nothing due. The buyer's interrupted `settle()` itself fails with `facilitator_unreachable` (open issue below). |
-| The facilitator stops before submission | Nothing reached the chain. `recover()` releases the reservation (the node does not know its recorded hash); the buyer settles again and one `settleTab` pays the amount due. |
-| The facilitator stops while waiting for finalization | `recover()` records the outcome; nothing is submitted again. |
-| Seller 1's tab-gate restarts mid-burst, drained | Calls in flight finish on the old process, new ones wait and reach the new process, which continues every lane from the persisted receipts. 480 calls, all `200`, no voucher refused, one receipt per lane position, the settlement pays exactly the total. |
-| The tab-gate is killed with a call in flight on every lane and comes back after the seller's pending timeout | The buyer resends each unanswered voucher; the new process serves each once. Every lane resumes and nothing is charged twice. |
-| The tab-gate is killed with a call in flight on every lane and comes back at once | Nothing is charged twice, and every lane serves again once the dead calls are older than the pending timeout. Until then the new process refuses the buyer's honest vouchers with `409` (open issue below). |
+| The facilitator stops after the node took the sponsored `settleTab`, before it recorded anything | The new process's `recover()` finds the transaction on chain and records it as finalized with its paid calls. One `settleTab` on chain, one nonce, the seller paid the amount due once. The buyer's interrupted `settle()` sends the same transaction again (its first request got no answer) and returns the settlement with the transaction's hash on chain; the tab reads settled and a new `settle()` finds nothing due. |
+| The facilitator stops before submission | Nothing reached the chain. `recover()` releases the reservation (the node does not know its recorded hash). The buyer's resent request is prepared afresh and one `settleTab` pays the amount due; the interrupted `settle()` returns it. |
+| The facilitator stops while waiting for finalization | `recover()` records the outcome; nothing is submitted again, and the buyer's resend gets the recorded settlement. |
+| Seller 1's tab-gate restarts mid-burst, drained | Calls in flight finish on the old process, new ones wait and reach the new process, which continues every lane from the persisted receipts (its recovery finds no call in flight). 480 calls, all `200`, no voucher refused, one receipt per lane position, the settlement pays exactly the total. |
+| The tab-gate is killed with a call in flight on every lane and comes back after the seller's pending timeout | The new process releases the 16 dead calls at start. The buyer resends each unanswered voucher; the new process serves each once. Every lane resumes and nothing is charged twice. |
+| The tab-gate is killed with a call in flight on every lane and comes back at once | The dead calls are fresh but belong to an earlier process epoch, so the new process releases all 16 at start. Every resent voucher is served at once (`200`, no `409`, no resync), every lane goes on and nothing is charged twice. |
 | The upstream answers `429` to one call in seven, and one node read in three fails with gRPC `UNAVAILABLE` (how the public node's HTTP 429 reaches a client) while the gate's check_spend cache is dropped every ten calls | A `429` carries a zero-charge receipt and the lane moves on; a `503 chain_unavailable` carries none and keyd's lane is rewound. Only `200`, `429` and `503` occur, the API served exactly the `200`s, no lane is stuck (64 more calls all `200`), the buyer's and the seller's books agree, and the settlement pays exactly the served calls. |
 
-The chaos suite takes about 30 s; about 8 s of it is the client's own backoff while it resends a
-voucher the restarted gate still counts as in flight.
+The chaos suite took 23 s on a macOS laptop (20 Nov 2026, LOCAL SIMULATION).
 
-### Open issue: a tab-gate crash blocks the lanes it was serving for `pendingTimeoutMs`
+### Restarts: how the two issues of the first chaos run were fixed
 
-Calls the killed process had claimed but not receipted stay in the SQLite store as live claims. The
-new process treats them as live until they are `pendingTimeoutMs` old (120 s by default, seller
-clock): the buyer's resent voucher gets `409 voucher_in_flight` (the client retries for about
-8 s, then blocks the lane), and after a resync each re-signed voucher gets `409 lane_busy`. Nothing
-is charged twice, and the lane resumes once the claim is stale (a zero-charge receipt closes it).
-A restarted single-process gate could treat claims older than its own start as stale; the fix
-belongs in `@opentab/seller` (`SellerEngine`).
+- **A tab-gate crash no longer blocks its lanes for `pendingTimeoutMs`.** Every claim in the
+  seller's store carries the epoch of the process that made it (`@opentab/seller`, `SellerEngine`).
+  A new process opens a later epoch at start (`engine.recover()`, which tab-gate's `main.ts` runs
+  before it serves), and the claims of earlier epochs are released at once: a resent voucher is
+  served by the new process (taking a claim over is a compare-and-set, so it is served once), and
+  a dead call reserves nothing against the limit. Before, the new process answered every resent
+  voucher `409 voucher_in_flight` until the claim was 120 s old on the seller's clock.
+- **The buyer client reconciles a redemption cut off by a facilitator restart.** On
+  `facilitator_unreachable` (or a 502/503/504 that did not come from the facilitator)
+  `SponsoredSender` reads the wallet's next nonce on chain and sends the same signed transaction
+  again; the restarted facilitator answers it from its ledger with the transaction on chain. Before,
+  `settle()` failed although the settlement was on chain, and a later `settle()` returned null.
+  The client cannot look the transaction up by hash itself: the hash on chain covers the sponsor's
+  signature, which only the facilitator makes. When the facilitator stays away the client reports
+  what the chain shows (`not_submitted`, `submitted_unconfirmed` or `facilitator_unreachable`), and
+  the next `settle()` sends the open redemption again first (`packages/client/README.md`).
 
-### Open issue: the buyer client does not resend a redemption cut off by a facilitator restart
-
-`SponsoredSender` resends the same signed transaction after `finalization_timeout`, but not after
-a connection failure (`facilitator_unreachable`). When the facilitator stops after the node took a
-`settleTab`, the buyer's `settle()` fails although the settlement is on chain; a later `settle()`
-finds nothing due and returns null. The settlement itself is safe (the tests above resend the
-recorded request by hand and get the transaction back), but the buyer does not get its
-`Settlement` record. The fix belongs in `@opentab/client`.
+x402 `exact` payments get the same restart handling in the facilitator (the transfer's hash is
+written ahead of its submission and `recover()` resolves exact rows); those cases are tested in
+`services/facilitator/test/restart.test.ts`, not here, because this loop's gates offer no `exact`.
 
 ## The agents
 

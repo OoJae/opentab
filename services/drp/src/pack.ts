@@ -33,6 +33,11 @@ export const DefaultEntrySchema = z.strictObject({
   owner: account,
   standingKey,
   tier: z.number().int().min(0).max(255),
+  /**
+   * The line was opened with the flagged CI attestor (`lineOf(..).ci`): a CI exercise between test
+   * identities, excluded from metrics, not a customer's line.
+   */
+  ci: z.boolean(),
   status: z.enum(['Active', 'Defaulted', 'Closed']),
   limit: u64String,
   settledTotal: u64String,

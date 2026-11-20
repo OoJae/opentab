@@ -2,13 +2,16 @@
  * The default {@link SellerStore}: one SQLite file through Node's built-in `node:sqlite`.
  *
  * Receipts are money, so the database runs in WAL mode with `synchronous = FULL`: a receipt the
- * engine has handed out is on disk. Calls are unique by commitmentId and by (tab, lane, seq).
+ * engine has handed out is on disk. Calls are unique by commitmentId and by (tab, lane, seq). Process
+ * epochs come from an AUTOINCREMENT key, so a new one is always later than every earlier one; calls
+ * claimed before epochs existed read as epoch 0.
  * SQLite integers are signed 64-bit; ids, sequence numbers and times beyond 2^63 - 1 are refused
  * rather than wrapped, and amounts are stored as decimal text.
  */
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue, type StatementSync } from 'node:sqlite';
 import type {
   CallRecord,
+  ClaimMark,
   ClaimResult,
   NewCall,
   ReceiptRecord,
@@ -37,6 +40,7 @@ CREATE TABLE IF NOT EXISTS calls (
   response_status INTEGER,
   response_type TEXT,
   response_body BLOB,
+  epoch INTEGER NOT NULL DEFAULT 0,
   UNIQUE (tab_id, lane, seq)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS calls_by_voucher_time ON calls (tab_id, voucher_issued_at);
@@ -59,9 +63,13 @@ CREATE TABLE IF NOT EXISTS reports (
   error_code TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS reports_by_tab ON reports (tab_id, id);
+CREATE TABLE IF NOT EXISTS epochs (
+  epoch INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_at INTEGER NOT NULL
+) STRICT;
 `;
 
-const CALL_COLUMNS = `commitment_id, tab_id, lane, seq, voucher_issued_at, voucher, voucher_sig, reserved, claimed_at,
+const CALL_COLUMNS = `commitment_id, tab_id, lane, seq, voucher_issued_at, voucher, voucher_sig, reserved, claimed_at, epoch,
   receipt, receipt_sig, receipt_issued_at, response_status, response_type, response_body`;
 
 type Row = Record<string, SQLOutputValue>;
@@ -141,6 +149,7 @@ function callOf(row: Row): CallRecord {
     voucherSig: bytes(row, 'voucher_sig'),
     reserved: decimal(row, 'reserved'),
     claimedAt: big(row, 'claimed_at'),
+    epoch: big(row, 'epoch'),
     receipt: receiptOf(row),
     response: responseOf(row),
   };
@@ -158,6 +167,9 @@ export class SqliteSellerStore implements SellerStore {
     // Stores created before `error_code` existed get the column (NULL for their old rows).
     const columns = this.#db.prepare('PRAGMA table_info(reports)').all() as Row[];
     if (!columns.some((c) => c['name'] === 'error_code')) this.#db.exec('ALTER TABLE reports ADD COLUMN error_code TEXT');
+    // Stores created before process epochs existed: their calls read as epoch 0, before every epoch opened since.
+    const callColumns = this.#db.prepare('PRAGMA table_info(calls)').all() as Row[];
+    if (!callColumns.some((c) => c['name'] === 'epoch')) this.#db.exec('ALTER TABLE calls ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0');
   }
 
   #stmt(sql: string): StatementSync {
@@ -206,10 +218,19 @@ export class SqliteSellerStore implements SellerStore {
     ).map(callOf);
   }
 
+  async openEpoch(startedAt: bigint): Promise<bigint> {
+    return BigInt(this.#stmt('INSERT INTO epochs (started_at) VALUES (?)').run(i64(startedAt, 'epoch start')).lastInsertRowid);
+  }
+
+  async pendingBefore(epoch: bigint): Promise<number> {
+    const row = this.#get('SELECT COUNT(*) AS n FROM calls WHERE receipt IS NULL AND epoch < ?', i64(epoch, 'epoch'));
+    return row === undefined ? 0 : num(row, 'n');
+  }
+
   async claim(call: NewCall): Promise<ClaimResult> {
     const changes = this.#run(
-      `INSERT INTO calls (commitment_id, tab_id, lane, seq, voucher_issued_at, voucher, voucher_sig, reserved, claimed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+      `INSERT INTO calls (commitment_id, tab_id, lane, seq, voucher_issued_at, voucher, voucher_sig, reserved, claimed_at, epoch)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
       call.commitmentId,
       i64(call.tabId, 'tab id'),
       call.lane,
@@ -219,6 +240,7 @@ export class SqliteSellerStore implements SellerStore {
       call.voucherSig,
       call.reserved.toString(),
       i64(call.claimedAt, 'claimed_at'),
+      i64(call.epoch, 'epoch'),
     );
     if (changes === 1) return { kind: 'claimed' };
     const row =
@@ -228,12 +250,16 @@ export class SqliteSellerStore implements SellerStore {
     return { kind: 'taken', existing: callOf(row) };
   }
 
-  async reclaim(commitmentId: Uint8Array, claimedAt: bigint): Promise<boolean> {
+  async reclaim(commitmentId: Uint8Array, from: ClaimMark, to: ClaimMark): Promise<boolean> {
     return (
       this.#run(
-        'UPDATE calls SET claimed_at = ? WHERE commitment_id = ? AND receipt IS NULL',
-        i64(claimedAt, 'claimed_at'),
+        `UPDATE calls SET claimed_at = ?, epoch = ?
+         WHERE commitment_id = ? AND receipt IS NULL AND claimed_at = ? AND epoch = ?`,
+        i64(to.claimedAt, 'claimed_at'),
+        i64(to.epoch, 'epoch'),
         commitmentId,
+        i64(from.claimedAt, 'claimed_at'),
+        i64(from.epoch, 'epoch'),
       ) === 1
     );
   }

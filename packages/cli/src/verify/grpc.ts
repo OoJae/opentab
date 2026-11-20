@@ -41,6 +41,7 @@ function buffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 const bytesOf = (e: ContractEvent.Type): Uint8Array => Uint8Array.from(ContractEvent.toBuffer(e));
+type ContractAddressLike = { index: bigint; subindex: bigint };
 const addr = (a: { index: bigint; subindex: bigint }): ContractAddress => contractAddress(a.index, a.subindex);
 
 /** Reduces a finalized block item summary to a {@link TxRecord} (block fields filled by the caller). */
@@ -69,10 +70,15 @@ export function txRecordOf(summary: BlockItemSummary, block: Pick<TxRecord, 'has
   switch (summary.transactionType) {
     case TransactionKindString.Failed: {
       const reason = summary.rejectReason;
+      const receive = isKnown(reason) && reason.tag === RejectReasonTag.RejectedReceive ? reason : null;
       return {
         ...head,
         rejectReason: isKnown(reason) ? reason.tag : 'Unknown',
-        rejectCode: isKnown(reason) && reason.tag === RejectReasonTag.RejectedReceive ? reason.rejectReason : null,
+        rejectCode: receive === null ? null : receive.rejectReason,
+        rejectedCall:
+          receive === null || (receive.contractAddress as ContractAddressLike | undefined) === undefined
+            ? null
+            : { contract: addr(receive.contractAddress), receiveName: ReceiveName.toString(receive.receiveName), parameter: Uint8Array.from(Parameter.toBuffer(receive.parameter)) },
       };
     }
     case TransactionKindString.Update:

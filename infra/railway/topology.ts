@@ -67,12 +67,31 @@ export interface RailwayService {
   readonly singleReplica: boolean;
   /** Non-secret variables (Railway reference syntax allowed). */
   readonly env: Readonly<Record<string, string>>;
+  /**
+   * Non-secret variables of a first-tier service that reference second-tier services (the agents and
+   * tab-gates): set, and the service redeployed, once those exist (README, "First deployment", step 7).
+   * Railway renders a reference to a service that does not exist as an empty string, so in `env`
+   * they would break the first deployment.
+   */
+  readonly envAfterAgents?: Readonly<Record<string, string>>;
   readonly secrets: readonly SecretVar[];
 }
+
+/**
+ * The services of the first deployment (README, "First deployment", step 5), deployed before
+ * register-agents. Their `env` references only each other and Postgres.
+ */
+export const FIRST_TIER: readonly string[] = ['facilitator', 'cvs', 'verifier', 'indexer', 'web'];
 
 /** The tab_bureau instance on testnet (docs/deployments/testnet.json). */
 export const BUREAU = '<13064,0>';
 const BUREAU_INDEX = '13064';
+/**
+ * The module the bureau runs: the verifiable build (docs/deployments/verifiable-build.json, also
+ * `moduleRef` in docs/deployments/testnet.json). The indexer logs at error and reports degraded
+ * while the live module differs; change it here after a reviewed upgrade.
+ */
+export const BUREAU_MODULE = '0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229';
 /** Shared Railway variables, set once on the project. */
 export const SHARED_VARIABLES: Readonly<Record<string, string>> = {
   PUBLIC_DOMAIN: 'opentab.example',
@@ -107,6 +126,14 @@ const ANTHROPIC: SecretVar = {
   required: false,
   purpose: 'Claude calls (claude-opus-5-5); without it the agent runs its deterministic paths only',
 };
+
+/**
+ * The keyd name of the attestor key allow-listed in the bureau (`attestors[0]` in
+ * docs/deployments/testnet.json): `~/.opentab/keyd/bureau-attestor.key.json`, role `attestor`. keyd
+ * finds a key by the name inside its file, so the verifier's KEYD_ATTESTOR_KEY must be this name.
+ */
+const ATTESTOR_KEY = 'bureau-attestor';
+const ATTESTOR_PUBLIC_KEY = '4caeea7eb2e36885794559ab50a91d28b5a3c7454ed680b40f6ba8a2a6fbca49';
 
 /** The tab_bureau token of an agent, known once scripts/testnet/register-agents.ts has run. */
 const AFTER_REGISTRATION = '<set after register-agents>';
@@ -252,13 +279,18 @@ export const SERVICES: readonly RailwayService[] = [
       KEYD_BUREAU: shared('BUREAU'),
       ANCHOR_ACCOUNT: ACCOUNTS.ANCHOR,
       DB_PATH: '/data/verifier.sqlite',
-      KEYD_ATTESTOR_KEY: 'attestor',
+      KEYD_ATTESTOR_KEY: ATTESTOR_KEY,
       KEYD_STATE_DIR: '/data/keyd-state',
       CORS_ORIGINS: publicUrl('app'),
       TRUST_PROXY: '1',
     },
     secrets: [
-      { name: 'KEYD_KEY__ATTESTOR', source: { kind: 'keyd-key', name: 'attestor' }, required: true, purpose: 'the allow-listed attestor key (docs/deployments/testnet.json attestors[0])' },
+      {
+        name: 'KEYD_KEY__ATTESTOR',
+        source: { kind: 'keyd-key', name: ATTESTOR_KEY },
+        required: true,
+        purpose: `the allow-listed attestor key (docs/deployments/testnet.json attestors[0], ${ATTESTOR_PUBLIC_KEY.slice(0, 8)}…${ATTESTOR_PUBLIC_KEY.slice(-4)})`,
+      },
       { name: 'SECRET_FILE__SUBJECT_HMAC_KEY_FILE', source: { kind: 'keys-file', path: 'verifier/subject-hmac.key' }, required: true, purpose: 'k_bureau for T1/T2 subject keys (back it up; rotating it unlinks standing)' },
       { name: 'SECRET_FILE__AUDIT_KEY_FILE', source: { kind: 'keys-file', path: 'verifier/audit.key' }, required: true, purpose: 'AES-256-GCM key of the audit records' },
       { name: 'REOWN_PROJECT_ID', source: { kind: 'manual', how: 'WalletConnect (Reown) project id, if mobile wallets are offered' }, required: false, purpose: 'WalletConnect for the consent page' },
@@ -284,12 +316,22 @@ export const SERVICES: readonly RailwayService[] = [
       TRUST_PROXY: 'true',
       CORS_ORIGINS: publicUrl('app'),
       FACILITATOR_URL: privateUrl('facilitator', 8402),
-      TAB_GATE_URLS: `${privateUrl('tab-gate-meter', TAB_GATE_PORT)},${privateUrl('tab-gate-notary', TAB_GATE_PORT)}`,
       NOTARY_WALLET: ACCOUNTS.W_notary,
       FOLLOW_CONCURRENCY: '6',
+      EXPECTED_BUREAU_MODULE: BUREAU_MODULE,
+    },
+    envAfterAgents: {
+      // Scraped for metrics; the indexer rejects an empty host, which is what Railway renders while
+      // the tab-gates do not exist.
+      TAB_GATE_URLS: `${privateUrl('tab-gate-meter', TAB_GATE_PORT)},${privateUrl('tab-gate-notary', TAB_GATE_PORT)}`,
     },
     secrets: [
-      { name: 'SECRET_FILE__ANCHOR_KEY_FILE', source: { kind: 'keys-file', path: 'ANCHOR.export' }, required: false, purpose: 'sends the daily OTSTD1 standing-root anchor (set ANCHOR_ACCOUNT too)' },
+      {
+        name: 'SECRET_FILE__ANCHOR_KEY_FILE',
+        source: { kind: 'keys-file', path: 'ANCHOR.export' },
+        required: false,
+        purpose: `sends the daily OTSTD1 standing-root anchor, a RegisterData transaction from ANCHOR (${ACCOUNTS.ANCHOR}, the default of ANCHOR_ACCOUNT); unset, the roots are computed and served but not anchored`,
+      },
     ],
   },
   tabGate('meter', METER_PRICES, { UPSTREAM_TIMEOUT_MS: '60000' }),

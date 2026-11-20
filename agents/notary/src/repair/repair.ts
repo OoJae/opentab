@@ -7,7 +7,8 @@
  *    the registry wallet), cross-checked field by field against the local builder (the local block
  *    is used when the MCP is down; a disagreement fails the repair).
  * 4. Deterministic transforms (field names, A2A v1.0, URLs, interfaces, required fields, badge).
- * 5. The model edits prose only and explains the failed rules (`editProse`).
+ * 5. The model edits prose only and explains the failed rules (`editProse`); its explanations may
+ *    name no account, badge, contract or hash outside this agent's registry record.
  * 6. Guards: no host outside the badge block may differ from the original card's; the card must
  *    be a valid A2A v1.0 card of at most 64 KiB; and the local badge recomputation over the new bytes
  *    at the new agent_uri must pass (badge valid, wallet matches).
@@ -175,7 +176,8 @@ export async function repairCard(req: RepairRequest, deps: RepairDeps, signal?: 
   }
 
   const transformed = transformCard(original, badge);
-  const prose = await editProse(deps.claude, transformed.card, before.failed, signal);
+  const facts = { token, owner: agent.ownerAccount, agentWallet: agent.agentWallet, metadataHash: agent.metadataHash };
+  const prose = await editProse(deps.claude, transformed.card, before.failed, { agent: facts, ...(signal === undefined ? {} : { signal }) });
   const repaired = prose.card;
 
   const originalHosts = cardHosts(original);

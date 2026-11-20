@@ -125,6 +125,7 @@ describe('GET /v1/events', () => {
       metrics: { team: TEAM, sponsors: [SPONSOR], notaryWallet: null },
       paidCalls: () => null,
       status: () => ({ follower: { height: null, tip: null, halted: null }, cis8004: 'done', cis8: 'done' }),
+      bureauModule: () => ({ expected: null, live: null, matches: null, error: null }),
       liveTx: null,
       bureau: '<13064,0>',
       corsOrigins: [],

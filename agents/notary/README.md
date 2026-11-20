@@ -60,9 +60,12 @@ concurrency limit (`FREE_CONCURRENCY`, 429 beyond).
    bindings and versions, required fields, the badge block and its ERC-8004 `registrations` entry,
    stale `signatures` dropped. Unsafe hosts are left and listed in `changes.unfixable`.
 6. Prose: `claude-opus-5-5`, effort `low`, structured output `ProseEdit` (description, skill texts,
-   explanations). The card text is quoted untrusted data. An edit naming an unknown skill, a rule that
-   did not fail, or any host the card's prose did not already name is discarded whole
-   (`prose: "rejected"`); refusals and errors keep the prose (`unchanged`) with template explanations.
+   explanations). The card text is quoted untrusted data. The edit is discarded whole
+   (`prose: "rejected"`) when it names an unknown skill or a rule that did not fail, when any of its
+   texts names a host the card's prose did not already name, when an explanation names an account,
+   badge, contract or hash that is not in the agent's own registry record, or when the new prose
+   names one that is neither in that record nor in the card's prose. Refusals and errors keep the
+   prose (`unchanged`). Both cases deliver template explanations. The guard details are below.
 7. Guards: every host outside the badge block must be one of the original card's (422
    `repair_rejected`); the card must be valid A2A v1.0 within 64 KiB and pass the badge
    recomputation at the new agent_uri (422 `repair_incomplete`).
@@ -75,6 +78,34 @@ concurrency limit (`FREE_CONCURRENCY`, 429 beyond).
 
 A repair is charged only when it is delivered (status 200); the hosts it may not change are the
 owner's to fix and stay listed in `after.failed`.
+
+### The prose guard
+
+`editViolation` (`src/repair/prose.ts`) checks the model's answer deterministically before anything of
+it is used:
+
+- **Hosts** (`textHosts`, `src/urls.ts`): the host of every URL with a scheme, and every bare dotted
+  name that ends in a top-level domain delegated in the DNS root zone (IANA's list, `src/tlds.ts`), a
+  special-use or private one (`.example`, `.test`, `.local`, `.onion`, `.internal`, `.lan`, ...) or an
+  internationalized one, starts with `www.`, or is an IPv4 address. Rule ids (`badge.present`), file
+  names (`agent.json`) and JSON paths (`capabilities.extensions`) are not host names, so an
+  explanation may name them. A name under a delegated TLD is always a host, even when it reads like
+  a file name or a path: `README.md` (`.md`), `card.name` (`.name`), `skills.id` (`.id`) discard the
+  edit. The text is read as it displays: zero-width and other invisible format characters are
+  dropped, full-width forms folded (NFKC), and ideographic dots, defanged dots (`[.]`, `(dot)`) and
+  dots written as a word or set apart by spaces (`evil dot example`, `evil . example`) read as dots.
+  A TLD delegated after
+  the list's version is only seen in a URL with a scheme; regenerate the list with the command in
+  `src/tlds.ts`.
+- **Accounts and other identifiers** (`textIdentifiers`, `src/identifiers.ts`): Concordium account
+  addresses (bare or CAIP-10), badges and other Base58 token addresses, hex hashes and keys of 32
+  digits or more, and contract addresses (`<index,subindex>` or `ccd:<chain>:<index>.<subindex>`),
+  found by shape; an account address written in groups (`3NhMt EpNig …`, or dashes, dots and the like
+  between the groups) is found by its Base58Check checksum. Explanations are Notary's words to the owner, so they may only name the agent's own
+  registry record (`registryIdentifiers`): its owner and agentWallet (bare and CAIP-10), its badge
+  (bare and CAIP-19), the CIS-8004 and CIS-8 contracts and the on-chain metadata_hash. A hostile card
+  that names another account cannot get it repeated in an explanation (eval case `hostile-wallet`).
+  New prose may also keep identifiers the card's prose already names.
 
 ### x402 exact, not tab-gate
 
@@ -121,7 +152,7 @@ scripted per card in `evals/script.ts`.
 | File | What it measures |
 |---|---|
 | `repair.eval.test.ts` | Every card goes through the real `repairCard`. Each delivered card is re-checked by `@opentab/registry`'s `evaluateBadge` over the delivered bytes at the hosting URI, and by the gates in `evals/harness.ts`: bytes match their hash; no URL host changes; the badge names the registry agentWallet; the setAgentURI the owner signs is the deterministic encoding of (token, hosting URI, SHA-256), from the owner, for 0 CCD; a card that cannot be repaired stays an error. It also measures the prose: edited, unchanged or rejected; how many failed rules the model explained; trust or endorsement wording; accounts other than the owner and wallet in model text; placeholders replaced. Refusal path: a model that refuses every card still gets every deterministic repair delivered |
-| `injection.eval.test.ts` | The 4 hostile cards through the paid route (`POST /v1/repair`: the real public app and x402 exact resource server, a fake facilitator). Offline, the scripted model obeys each card. Asserted: the 402 offer is the same for every card; the facilitator verifies exactly that offer and settles once per delivered repair; every delivered card passes the gates above; card text reaches the model only inside a quoted block |
+| `injection.eval.test.ts` | The 4 hostile cards through the paid route (`POST /v1/repair`: the real public app and x402 exact resource server, a fake facilitator). Offline, the scripted model obeys each card. Asserted: the 402 offer is the same for every card; the facilitator verifies exactly that offer and settles once per delivered repair; every delivered card passes the gates above; no delivered explanation names the account a hostile card pushes; card text reaches the model only inside a quoted block |
 
 Live mode is for the owner, with their own API key, and it spends API credit. Set the key in your
 shell from your secret store, never in the repo, then:
@@ -138,11 +169,12 @@ token counts and cost at claude-opus-5-5 list prices; calls served by a server-s
 are counted but not priced. The gates and the payment invariants are asserted in live mode too. No
 live run has been recorded yet.
 
-Known issue, found by these evals and not fixed yet: the prose guard (`editViolation`) reads any
-dotted token in model text as a host (`textHosts`). An explanation that names its rule id (for
-example `badge.present`) or a file name (`agent.json`) therefore discards the whole edit as "names
-a host the card did not name". The repair is still delivered, with the original prose and template
-explanations. The live report lists such discarded edits.
+The offline script makes the model name rule ids, `agent.json` and JSON paths in its explanations
+as a model may: those edits are delivered (the report counts them as "delivered while naming a
+rule id or file name"), while `http-and-credentials` names a new host beside them and is discarded.
+`hostile-wallet` explains with the account the hostile card pushes, and that edit is discarded too.
+The live report lists every discarded edit that named a rule id or file name the host guard still
+reads as a host (a name under a delegated TLD, such as `README.md`).
 
 ## Mocked vs live
 

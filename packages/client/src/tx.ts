@@ -16,7 +16,7 @@ import {
   Transaction,
   TransactionExpiry,
 } from '@concordium/web-sdk';
-import { BUREAU_CONTRACT_NAME, type ContractAddress, toHex } from '@opentab/codec';
+import { BUREAU_CONTRACT_NAME, type ContractAddress, fromHex, sha256, toHex } from '@opentab/codec';
 import type { AccountTxSigner } from '@opentab/keyd';
 
 export interface SponsoredUpdate {
@@ -63,6 +63,18 @@ export async function signSponsoredUpdate(u: SponsoredUpdate): Promise<string> {
   const signature = await u.sender.signAsSender(signable);
   const finalized = Transaction.finalize(Transaction.addSignature(signable, signature)) as AccountTransactionV1.Type;
   return toHex(AccountTransactionV1.serialize(finalized));
+}
+
+/**
+ * The key the facilitator records a client-signed request under (API.md "Idempotency"): SHA-256 of
+ * the block item of the transaction as the client sent it (block-item kind byte included, as the
+ * node hashes; web-sdk 12.0.2's `getAccountTransactionHash` leaves that byte out). It is not the
+ * hash of the transaction on chain: that one also covers the sponsor's signature, which only the
+ * facilitator makes, so only the facilitator (or the node, given that hash) can name it.
+ */
+export function sponsoredRequestKey(transactionHex: string): string {
+  const tx = AccountTransactionV1.deserialize(arrayBuffer(fromHex(transactionHex)));
+  return toHex(sha256(AccountTransactionV1.serializeBlockItem(tx)));
 }
 
 /** Execution energy for a dry run's usage: `ceil(used × (100 + marginPct) / 100)`. */

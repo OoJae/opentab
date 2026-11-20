@@ -9,7 +9,7 @@ The OpenTab web app (Vite 8 + React 19) and the small Hono server that serves it
 | `/init` | The onboarding companion for `opentab init`: decodes an unsigned `InitRequestV1` from the URL fragment, shows exactly what each step signs, and sends the steps through the wallet in order. |
 | `/dashboard` | Measured figures from the indexer, ours vs external: the three-line € ledger, paid calls per sponsored transaction, registry checks per call. A null is shown as "not measured yet". |
 | `/standing`, `/standing/:key` | Payment standing of an owner account (T0) or a subject key (T1/T2), its facts and explanation, and a human review request. |
-| `/verify` | "Verify this demo": every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events, and every signed message re-verified in the browser. A bundle file can also be loaded from disk. |
+| `/verify` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events, and every signed message re-verified in the browser. A bundle file can also be loaded from disk. |
 
 The page never asks for, sees or stores a key or a recovery phrase. Every signature happens in the
 wallet, after the person approves it there.
@@ -100,6 +100,15 @@ imported from `opentab/bundle`; documented in `docs/verify-kit.md`), the same fi
 
 The page relies on the indexer for chain data. `opentab verify demo` re-checks the whole bundle
 against a Concordium node, including closes, attestations, anchors and the settled totals.
+
+Above the bundle, "The bureau module" shows the module the bureau runs, as the indexer reads it at
+the last finalized block (`GET /v1/bureau/module`), and whether it equals the verifiable build's
+module in `docs/deployments/verifiable-build.json` (bundled at build time,
+`src/lib/verifiableBuild.ts`). It also shows the module the indexer expects
+(`EXPECTED_BUREAU_MODULE`) and every module change the indexer has seen (the init module and each
+upgrade, with CCDExplorer links). The admin's `upgrade` takes effect at once, without a timelock on
+testnet, so this history is how a visitor sees which code ran. An indexer without that route gets a
+note instead.
 
 ## Server
 

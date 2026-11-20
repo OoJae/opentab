@@ -31,6 +31,13 @@ const envSchema = z.object({
   GRPC_TIMEOUT_MS: int(1_000, 120_000).default(30_000),
   DEPLOYMENT_PATH: z.string().default(join(REPO, 'docs', 'deployments', 'testnet.json')),
   PROVENANCE_PATH: z.string().default(join(REPO, 'docs', 'provenance.md')),
+  // Empty or unset: the module is read and shown, not checked.
+  EXPECTED_BUREAU_MODULE: z
+    .string()
+    .regex(/^(|[0-9a-f]{64})$/, 'must be the 64 lowercase hex characters of a module reference')
+    .default('')
+    .transform((v) => (v === '' ? null : v)),
+  BUREAU_MODULE_CHECK_SECONDS: int(10, 3_600).default(60),
   BUREAU_START_HEIGHT: u64.optional(),
   CIS8_START_HEIGHT: u64.optional(),
   SPONSOR_ACCOUNTS: csv,
@@ -75,6 +82,9 @@ export interface Config {
   readonly grpc: { readonly host: string; readonly port: number; readonly tls: boolean; readonly timeoutMs: number };
   readonly bureau: ContractRef;
   readonly bureauInitTx: string;
+  /** The module tab_bureau must run (`EXPECTED_BUREAU_MODULE`); null: not checked. */
+  readonly expectedBureauModule: string | null;
+  readonly bureauModuleCheckMs: number;
   readonly bureauStartHeight: bigint | null;
   readonly cis8StartHeight: bigint | null;
   readonly provenance: Provenance;
@@ -130,6 +140,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (path: string) => s
     grpc: { host: e.GRPC_HOST, port: e.GRPC_PORT, tls: e.GRPC_TLS, timeoutMs: e.GRPC_TIMEOUT_MS },
     bureau: { index: BigInt(deployment.instance.index), subindex: BigInt(deployment.instance.subindex) },
     bureauInitTx: deployment.initTx,
+    expectedBureauModule: e.EXPECTED_BUREAU_MODULE,
+    bureauModuleCheckMs: e.BUREAU_MODULE_CHECK_SECONDS * 1_000,
     bureauStartHeight: e.BUREAU_START_HEIGHT ?? null,
     cis8StartHeight: e.CIS8_START_HEIGHT ?? null,
     provenance,

@@ -119,6 +119,7 @@ function defaultEntry(f: TabFacts): DefaultEntry {
     owner: f.owner,
     standingKey: standingKeyText(line.standingKey),
     tier: line.tier,
+    ci: line.ci,
     status: tab.status,
     limit: tab.limit.toString(),
     settledTotal: tab.settledTotal.toString(),

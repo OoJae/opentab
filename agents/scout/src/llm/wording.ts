@@ -3,6 +3,7 @@
  * and payment standing on testnet; prose that drifts into ratings, guarantees or endorsements is
  * dropped and replaced with a fixed sentence rather than published.
  */
+import { isAccountAddress } from '@opentab/codec';
 
 const RULES: readonly { readonly re: RegExp; readonly why: string }[] = [
   { re: /\bcredit\s*(score|rating)s?\b/i, why: 'credit rating language' },
@@ -22,4 +23,132 @@ const RULES: readonly { readonly re: RegExp; readonly why: string }[] = [
 export function wordingProblem(text: string): string | null {
   for (const r of RULES) if (r.re.test(text)) return r.why;
   return null;
+}
+
+export const LINK_REMOVED = '[link removed]';
+export const ADDRESS_REMOVED = '[address removed]';
+
+/** Characters a host name label is written with (letters, digits, marks, `_`, `-`). */
+const L = String.raw`[\p{L}\p{N}\p{M}_-]`;
+/** Characters a URL runs on with, up to white space, quotes or markup. */
+const TAIL = String.raw`[^\s<>"'\x60]*`;
+const PATTERNS: readonly { readonly re: RegExp; readonly marker: string }[] = [
+  // URLs of any scheme (`hxxps://` included), and the schemes that need no `//`.
+  { re: new RegExp(String.raw`\b[a-z][a-z0-9+.-]*:\/\/${TAIL}|\b(?:mailto|javascript|vbscript|data|file|tel|sms):[^\s<>"'\x60]+`, 'giu'), marker: LINK_REMOVED },
+  // CAIP-10 account ids (`ccd:<genesis>:<address>`, `eip155:1:0x…`).
+  { re: /\b[a-z][a-z0-9-]{2,7}:[A-Za-z0-9-]{1,32}:[A-Za-z0-9]{20,}\b/g, marker: ADDRESS_REMOVED },
+  // E-mail addresses and dotted host names whose last label is a word (a TLD shape), with any port and path.
+  {
+    re: new RegExp(String.raw`(?:(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@)?(?<![\p{L}\p{N}\p{M}_.-])(?:${L}+\.)+(?:\p{L}[\p{L}\p{M}]+|xn--[a-z0-9-]+)(?!${L}|\.[\p{L}\p{N}])(?::[0-9]{1,5})?(?:[/?#]${TAIL})?`, 'giu'),
+    marker: LINK_REMOVED,
+  },
+  // IPv4 addresses, with any port and path.
+  { re: new RegExp(String.raw`(?<![\p{N}.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\p{N}]|\.[0-9])(?::[0-9]{1,5})?(?:[/?#]${TAIL})?`, 'gu'), marker: LINK_REMOVED },
+  // Hex identifiers of 32 digits or more (EVM addresses, hashes, keys).
+  { re: /(?<![\p{L}\p{N}])(?:0x)?[0-9a-f]{32,}(?![\p{L}\p{N}])/giu, marker: ADDRESS_REMOVED },
+];
+/** Base58 runs (no `0`, `O`, `I`, `l`): account addresses and their parts. */
+const BASE58_RE = /(?<![\p{L}\p{N}])[1-9A-HJ-NP-Za-km-z]{20,}(?![\p{L}\p{N}])/gu;
+
+/** Where in {@link PATTERNS} addresses written in groups are removed: after URLs and CAIP-10 ids. */
+const GROUPED_AFTER = 2;
+/** Base58 groups with one to three separators between them: where an address written in groups hides (a match starts at a group's start, so it stays linear). */
+const GROUPED_RE = /(?<![1-9A-HJ-NP-Za-km-z])[1-9A-HJ-NP-Za-km-z]+(?:[\s\p{Pd}.,/_:;|]{1,3}[1-9A-HJ-NP-Za-km-z]+)+/gu;
+const BASE58_GROUP_RE = /[1-9A-HJ-NP-Za-km-z]+/g;
+/** A Concordium account address: 50 Base58 characters, the first `3`, `4` or `5` (version byte 1). */
+const ACCOUNT_LENGTH = 50;
+
+/**
+ * Replaces the groups that spell an account address once joined (`3NhMt EpNig …`, `…-…`; its
+ * Base58Check checksum verified, so ordinary words never match) with {@link ADDRESS_REMOVED}.
+ */
+function removeGroupedAccounts(text: string): { readonly text: string; readonly removed: number } {
+  let removed = 0;
+  const out = text.replace(GROUPED_RE, (run) => {
+    const groups = [...run.matchAll(BASE58_GROUP_RE)].map((g) => ({ start: g.index, end: g.index + g[0].length, text: g[0] }));
+    const groupOf: number[] = [];
+    for (const [gi, g] of groups.entries()) for (let k = 0; k < g.text.length; k++) groupOf.push(gi);
+    const joined = groups.map((g) => g.text).join('');
+    const hit = new Array<boolean>(groups.length).fill(false);
+    for (let i = 0; i + ACCOUNT_LENGTH <= joined.length; i++) {
+      const c = joined.charAt(i);
+      if ((c !== '3' && c !== '4' && c !== '5') || !isAccountAddress(joined.slice(i, i + ACCOUNT_LENGTH))) continue;
+      for (let g = groupOf[i] as number; g <= (groupOf[i + ACCOUNT_LENGTH - 1] as number); g++) hit[g] = true;
+      i += ACCOUNT_LENGTH - 1;
+    }
+    let result = '';
+    let pos = 0;
+    for (let g = 0; g < groups.length; g++) {
+      if (hit[g] !== true) continue;
+      let last = g;
+      while (hit[last + 1] === true) last++;
+      result += run.slice(pos, (groups[g] as { start: number }).start) + ADDRESS_REMOVED;
+      pos = (groups[last] as { end: number }).end;
+      removed += 1;
+      g = last;
+    }
+    return result + run.slice(pos);
+  });
+  return { text: out, removed };
+}
+
+const OPENERS: Readonly<Record<string, string>> = { ')': '(', ']': '[', '}': '{' };
+
+/** Sentence punctuation that ends a matched link but belongs to the text around it (a closing bracket only when the link did not open it). */
+function trailingPunctuation(link: string): string {
+  let end = link.length;
+  for (;;) {
+    const c = link.charAt(end - 1);
+    const opener = OPENERS[c];
+    const count = (ch: string): number => link.slice(0, end).split(ch).length - 1;
+    if (c !== '' && ('.,;:!?'.includes(c) || (opener !== undefined && count(c) > count(opener)))) end -= 1;
+    else return link.slice(end);
+  }
+}
+
+/** Text as a reader sees it: invisible format characters removed, NFKC-folded, ideographic, defanged, worded and spaced-out dots read as dots. */
+function asDisplayed(text: string): string {
+  return text
+    .replace(/\p{Cf}/gu, '')
+    .normalize('NFKC')
+    .replace(/[。｡]/g, '.')
+    .replace(/\s*(?:\[\.\]|\(\.\)|\{\.\}|\[dot\]|\(dot\)|\{dot\})\s*/gi, '.')
+    // A dot written as a word or set apart by spaces between two words (`evil dot example`, `evil . example`).
+    .replace(/(?<=[\p{L}\p{N}])\s+(?:dot|\.)\s+(?=[\p{L}\p{N}])/giu, '.');
+}
+
+/**
+ * Removes links and account addresses from model-written text before it is published:
+ * URLs of any scheme, e-mail addresses, dotted host names whose last label is a word (`evil.example`,
+ * `Node.js` too: over-removal is the safe side), IPv4 addresses, CAIP-10 account ids, hex
+ * identifiers of 32 digits or more, Base58 runs of 40 characters or more, or of 20 or more
+ * that mix digits and letters (a Concordium address is 50; half of one is still removed), and an
+ * account address written in groups (spaces, dashes, dots and the like between them; found by its
+ * checksum). Each is replaced with `[link removed]` or `[address removed]`.
+ *
+ * The text is read as it displays (zero-width and other invisible characters dropped, full-width
+ * forms folded, `。`, `[.]`, `(dot)`, ` dot ` and ` . ` read as dots), so those cannot hide a link. Text with nothing
+ * to remove is returned exactly as given; otherwise the returned text is the displayed form.
+ */
+export function redactLinksAndAddresses(text: string): string {
+  let out = asDisplayed(text);
+  let removed = 0;
+  // URLs and CAIP-10 ids go whole first; then addresses written in groups; then the other shapes.
+  for (const [i, p] of PATTERNS.entries()) {
+    if (i === GROUPED_AFTER) {
+      const grouped = removeGroupedAccounts(out);
+      out = grouped.text;
+      removed += grouped.removed;
+    }
+    out = out.replace(p.re, (match) => {
+      removed += 1;
+      return p.marker + trailingPunctuation(match);
+    });
+  }
+  out = out.replace(BASE58_RE, (run) => {
+    if (run.length < 40 && !(/[0-9]/.test(run) && /[A-Za-z]/.test(run))) return run;
+    removed += 1;
+    return ADDRESS_REMOVED;
+  });
+  return removed === 0 ? text : out;
 }

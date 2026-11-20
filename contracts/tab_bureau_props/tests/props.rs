@@ -10,7 +10,10 @@
 //! admin's `resolveDefault` and `clearFlag`, and block-time advances. Amounts
 //! (edges next to 0 and `u64::MAX` included), lanes, cycles, times and senders
 //! are random; some calls are malformed, replayed, unauthorized or signed by
-//! the wrong key on purpose.
+//! the wrong key on purpose. The choices are biased, still from the seed, so
+//! that rare paths succeed often: the admin acts more while a tab is
+//! Defaulted (resolveDefault), and while a seller has two open tabs on one
+//! line, raiseLimit aims at the per-seller cap.
 //!
 //! After every call (successful or not) it checks:
 //! - the instance balance is 0;
@@ -32,7 +35,10 @@
 //! - `check_spend` never answers Go for a tab whose standing key (or linked
 //!   key) is flagged, and answers Go only for an open tab within its limit;
 //! - an honest settlement or default report succeeds, and a replayed
-//!   settlement, agreement, line terms or limit raise never does.
+//!   settlement, agreement, line terms or limit raise never does;
+//! - a limit raise aimed at the per-seller cap is accepted exactly when it
+//!   is within every bound, and refused with `OverLimit` otherwise;
+//!   `resolveDefault` succeeds exactly for the admin on a Defaulted tab.
 //!
 //! The bureau under test is built from the same source with
 //! `overflow-checks = true` (an unchecked overflow traps instead of
@@ -181,11 +187,19 @@ fn run_shard(shard: u64) {
             "ok:settleTab",
             "ok:reportDefault",
             "ok:closeTab",
-            "cure",
             "spend:go",
             "spend:flagged",
         ] {
             assert!(stats.get(key).copied().unwrap_or(0) > 0, "shard {shard} never reached {key}");
+        }
+        // These come only a few times per shard (the biased paths, and cures,
+        // which the admin's resolveDefault makes rarer), so a shard of another
+        // seed can miss one. The default seed (the CI run) must reach them in
+        // every shard; other seeds only count them.
+        if s.seed == DEFAULT_SEED {
+            for key in ["cure", "ok:resolveDefault", "raise:at cap ok", "raise:per-seller cap refused"] {
+                assert!(stats.get(key).copied().unwrap_or(0) > 0, "shard {shard} never reached {key} with the default seed");
+            }
         }
     }
 }
@@ -487,6 +501,17 @@ impl Case {
             .count();
         let open_tabs = self.open_tabs().len();
         let any_tab = !self.tabs.is_empty();
+        // While a tab is Defaulted the admin acts more often, so that
+        // resolveDefault succeeds in every shard of the default run (without
+        // this bias it succeeded twice in the 96 default cases).
+        let defaulted = self.prev.tabs.iter().any(|t| t.status == TabStatus::Defaulted);
+        // Likewise raiseLimit while a seller has two open tabs on one line,
+        // so that the per-seller sum decides some raises.
+        let siblings = self.prev.lines.iter().any(|l| {
+            let mut tokens: Vec<u64> = l.open_tabs.iter().filter_map(|t| self.prev.tabs.get(*t as usize)).map(|t| t.seller_token).collect();
+            tokens.sort_unstable();
+            tokens.windows(2).any(|w| w[0] == w[1])
+        });
         let w = |cond: bool, x: u64| if cond { x } else { 0 };
         let weights = [
             if registered == 0 { 30 } else { 4 },                                   // registerSeller
@@ -497,8 +522,8 @@ impl Case {
             w(any_tab, 12),                                                         // reportDefault
             w(any_tab, 3),                                                          // closeTab
             w(!self.lines.is_empty(), 1),                                           // closeLine
-            w(any_tab, 3),                                                          // raiseLimit
-            2,                                                                      // admin
+            w(any_tab, if siblings { 12 } else { 3 }),                              // raiseLimit
+            if defaulted { 10 } else { 2 },                                         // admin
             14,                                                                     // time
         ];
         match self.rng.weighted(&weights) {
@@ -713,8 +738,29 @@ impl Case {
         if si == 2 && bi != 1 && self.rng.chance(2, 3) {
             si = self.rng.below(2) as usize;
         }
+        // Sometimes a second tab with a seller that already has an open tab
+        // on this line, within the seller's remaining per_seller_max, so that
+        // raiseLimit meets the sum over a seller's tabs.
+        let sibling_sellers: Vec<usize> = match self.prev.lines.get(line_id as usize) {
+            Some(l) => (0..self.sellers.len())
+                .filter(|i| {
+                    let s = &self.sellers[*i];
+                    l.open_tabs.iter().any(|t| self.prev.tabs.get(*t as usize).is_some_and(|t| t.seller_token == s.token))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let sibling = !sibling_sellers.is_empty() && self.rng.chance(1, 2);
+        if sibling {
+            si = *self.rng.pick(&sibling_sellers);
+        }
         let s = self.sellers[si].clone();
         let line = self.line_view(line_id);
+        // What the seller's other open tabs on this line leave of per_seller_max.
+        let seller_room = match &line {
+            Some(l) => l.per_seller_max.micro_ccd.saturating_sub(self.exposure(l, &s.owner.addr, s.token, u64::MAX)),
+            None => 0,
+        };
         let policy = self.env.seller(s.token).map(|x| x.policy);
         // The largest limit and the cycle range this line and seller admit.
         let (fit, min_cycle, max_cycle) = match (&line, &policy) {
@@ -733,6 +779,18 @@ impl Case {
         self.nonce += 1;
         let r = &mut self.rng;
         let limit = match r.weighted(&[45, 20, 10, 8, 7, 5, 5]) {
+            // A tab next to the seller's other tab on this line. Half of the
+            // time at most half of what the seller's tabs leave, so a raise
+            // can still pass the cap; otherwise most of it, so that raising
+            // the other tab meets the per-seller sum before its own bounds.
+            _ if sibling && r.chance(4, 5) => {
+                let room = fit.min(seller_room).max(1);
+                if r.chance(1, 2) {
+                    r.range(1, (room / 2).max(1))
+                } else {
+                    r.range((room / 2).max(1), room)
+                }
+            }
             0 if fit > 0 => r.range(fit.min(1_000_000), fit.min(100_000_000)),
             1 => r.range(1_000_000, 100_000_000),
             2 => r.range(1, 1_000_000),
@@ -1270,6 +1328,10 @@ impl Case {
             }
             return;
         }
+        let raisable = self.raisable_tabs();
+        if !raisable.is_empty() && self.rng.chance(1, 2) {
+            return self.raise_at_cap(&raisable);
+        }
         let t = self.rng.below(self.tabs.len() as u64);
         let tab = self.tab_view(t).expect("tab");
         let now = self.now();
@@ -1302,18 +1364,149 @@ impl Case {
         }
     }
 
+    /// Tabs that only their limits can stop from being raised: Active with no
+    /// close request, on an Active, unexpired line whose standing keys are
+    /// not flagged, and with the seller that opened them still registered
+    /// under the same owner with an ed25519 session key.
+    fn raisable_tabs(&self) -> Vec<u64> {
+        let now = ts(self.now());
+        (0..self.prev.tabs.len() as u64)
+            .filter(|t| {
+                let tab = &self.prev.tabs[*t as usize];
+                let Some(line) = self.prev.lines.get(tab.line_id as usize) else {
+                    return false;
+                };
+                tab.status == TabStatus::Active
+                    && tab.close_requested_at.is_none()
+                    && line.status == LineStatus::Active
+                    && now < line.valid_until
+                    && !std::iter::once(line.standing_key).chain(linked(line)).any(|k| self.env.standing(k).is_flagged(now))
+                    && self
+                        .env
+                        .seller(tab.seller_token)
+                        .is_some_and(|s| s.owner == tab.seller_owner && s.session_key.session_ed25519().is_some())
+            })
+            .collect()
+    }
+
+    /// The limits of the line's other open tabs that count against the same
+    /// seller (same owner or same token), as the contract's
+    /// `seller_exposure` sums them.
+    fn exposure(&self, line: &Line, owner: &AccountAddress, token: u64, except: u64) -> u64 {
+        line.open_tabs
+            .iter()
+            .filter(|id| **id != except)
+            .filter_map(|id| self.prev.tabs.get(*id as usize))
+            .filter(|t| t.seller_owner == *owner || t.seller_token == token)
+            .fold(0u64, |sum, t| sum.saturating_add(t.limit.micro_ccd))
+    }
+
+    /// A valid `LimitV1` aimed at the per-seller cap: exactly at it, one
+    /// microCCD past it, or as high as the tab's other bounds allow. Mostly
+    /// on a tab whose seller has another open tab on the same line, so that
+    /// the sum over the seller's tabs decides. The outcome is predicted
+    /// exactly: accepted within every bound, `OverLimit` otherwise.
+    fn raise_at_cap(&mut self, raisable: &[u64]) {
+        // Per tab: the other tabs' exposure, what it leaves of per_seller_max
+        // and the tab's own bounds (seller policy, per_seller_max, headroom).
+        let bounds = |c: &Self, t: u64| -> (u64, u64, u64) {
+            let tab = &c.prev.tabs[t as usize];
+            let line = &c.prev.lines[tab.line_id as usize];
+            let policy = c.env.seller(tab.seller_token).expect("a raisable tab's seller is registered").policy;
+            let exposure = c.exposure(line, &tab.seller_owner, tab.seller_token, t);
+            let others = line.open_total.micro_ccd.saturating_sub(tab.limit.micro_ccd);
+            let cap = policy
+                .max_tab_limit
+                .micro_ccd
+                .min(line.per_seller_max.micro_ccd)
+                .min(line.line_limit.micro_ccd.saturating_sub(others));
+            (exposure, line.per_seller_max.micro_ccd.saturating_sub(exposure), cap)
+        };
+        // Mostly a tab whose own bounds reach past what its seller's other
+        // tabs leave, so that only the per-seller sum can refuse the raise.
+        let mut binding = Vec::new();
+        let mut with_sibling = Vec::new();
+        for t in raisable.iter().copied() {
+            let (exposure, room, cap) = bounds(self, t);
+            if exposure > 0 {
+                with_sibling.push(t);
+                if cap > room {
+                    binding.push(t);
+                }
+            }
+        }
+        let t = if !binding.is_empty() && self.rng.chance(3, 4) {
+            *self.rng.pick(&binding)
+        } else if !with_sibling.is_empty() && self.rng.chance(1, 2) {
+            *self.rng.pick(&with_sibling)
+        } else {
+            *self.rng.pick(raisable)
+        };
+        let tab = self.prev.tabs[t as usize].clone();
+        let per_seller = self.prev.lines[tab.line_id as usize].per_seller_max.micro_ccd;
+        let (exposure, room, cap) = bounds(self, t);
+        let new_limit = match self.rng.weighted(&[35, 30, 35]) {
+            0 => room,
+            1 => room.saturating_add(1),
+            _ => cap,
+        };
+        let within_own = new_limit > tab.limit.micro_ccd && new_limit <= cap;
+        let within_seller = exposure.saturating_add(new_limit) <= per_seller;
+        self.nonce += 1;
+        let m = LimitRaise {
+            genesis: HashSha2256(GENESIS),
+            bureau: self.env.bureau,
+            tab_id: t,
+            new_limit: amt(new_limit),
+            nonce: self.nonce,
+            expiry: ts(self.now() + 10 * MINUTE),
+        };
+        let p = RaiseLimitParams {
+            tab_id: t,
+            seller_sig: sign(&self.seller_signer(&tab), &m.signing_bytes()),
+            limit: m,
+        };
+        let sender = self.actor();
+        let what = format!(
+            "raiseLimit at cap: tab {t} {} -> {new_limit} (seller's other tabs {exposure}, per_seller {per_seller}, own cap {cap})",
+            tab.limit.micro_ccd
+        );
+        match self.call(&what, sender, "raiseLimit", &p, Amount::zero(), false) {
+            Ok(_) => {
+                assert!(within_own && within_seller, "{what}: accepted past a bound");
+                assert_eq!(self.tab_view(t).expect("tab").limit, amt(new_limit));
+                self.count("raise:at cap ok");
+                self.ok_raises.push((sender, p));
+            }
+            Err(code) => {
+                assert!(!(within_own && within_seller), "{what}: refused with {} within every bound", err_name(code));
+                assert_eq!(code, Error::OverLimit.code(), "{what}: {}", err_name(code));
+                if within_own {
+                    // Only the sum over the seller's tabs refused it.
+                    self.count("raise:per-seller cap refused");
+                }
+            }
+        }
+    }
+
     fn admin(&mut self) {
         let sender = if self.rng.chance(9, 10) { self.env.admin.addr } else { self.actor() };
-        if self.rng.chance(1, 2) && !self.tabs.is_empty() {
-            let defaulted: Vec<u64> = self
-                .prev
-                .tabs
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.status == TabStatus::Defaulted)
-                .map(|(i, _)| i as u64)
-                .collect();
-            let tab_id = if !defaulted.is_empty() && self.rng.chance(4, 5) {
+        let defaulted: Vec<u64> = self
+            .prev
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.status == TabStatus::Defaulted)
+            .map(|(i, _)| i as u64)
+            .collect();
+        let resolve = if defaulted.is_empty() { self.rng.chance(1, 2) } else { self.rng.chance(4, 5) };
+        if resolve && !self.tabs.is_empty() {
+            // Mostly the tabs of buyers that rarely settle, so that the other
+            // defaults are still cured by settlements.
+            let deadbeats: Vec<u64> = defaulted.iter().copied().filter(|t| self.tabs[*t as usize].deadbeat).collect();
+            let tab_id = if !deadbeats.is_empty() && self.rng.chance(3, 4) {
+                *self.rng.pick(&deadbeats)
+            } else if !defaulted.is_empty() && self.rng.chance(4, 5) {
                 *self.rng.pick(&defaulted)
             } else {
                 self.rng.below(self.tabs.len() as u64)
@@ -1322,7 +1515,17 @@ impl Case {
                 tab_id,
                 evidence_hash: h(b"reviewed"),
             };
-            if self.call(&format!("resolveDefault {tab_id}"), sender, "resolveDefault", &p, Amount::zero(), false).is_ok() {
+            let res = self.call(&format!("resolveDefault {tab_id}"), sender, "resolveDefault", &p, Amount::zero(), false);
+            // Only the admin resolves, and only a Defaulted tab.
+            let expected = if sender != self.env.admin.addr {
+                Err(Error::Unauthorized.code())
+            } else if self.prev.tabs[tab_id as usize].status != TabStatus::Defaulted {
+                Err(Error::TabNotActive.code())
+            } else {
+                Ok(())
+            };
+            assert_eq!(res.as_ref().map(|_| ()).map_err(|c| *c), expected, "resolveDefault {tab_id} by {sender:?}");
+            if res.is_ok() {
                 assert_eq!(self.tab_view(tab_id).expect("tab").status, TabStatus::Active);
             }
         } else {

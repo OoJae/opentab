@@ -20,6 +20,9 @@ One file per signed message of `spec/ccd-tab-v1.md` §2, named after the message
 
 The byte counts are asserted by the generator.
 
+`offchain/` holds vectors of signed messages the contract never sees (`DrpRequestV1`, spec §2.11).
+They are TS-generated, not written by the Rust tests; see `offchain/README.md`.
+
 ## Format
 
 Each file is a JSON array with two cases. Each case has exactly these keys, in this order:

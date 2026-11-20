@@ -148,7 +148,51 @@ describe('IndexerClient', () => {
   });
 
   it('reads health even when the service answers 503', async () => {
-    const down = { status: 'down', database: 'down', follower: { height: null, tip: null, lag: null, halted: null }, bootstrap: { cis8004: 'pending', cis8: 'pending' } };
+    const down = {
+      status: 'down',
+      database: 'down',
+      follower: { height: null, tip: null, lag: null, halted: null },
+      bootstrap: { cis8004: 'pending', cis8: 'pending' },
+      bureauModule: { expected: 'ab'.repeat(32), live: null, matches: null, checkedAt: null },
+    };
     expect(await client(() => Response.json(down, { status: 503 })).health()).toEqual(down);
+    // The bureau module is part of the contract: a body without it does not match.
+    const { bureauModule: _, ...old } = down;
+    await expect(client(() => Response.json(old, { status: 503 })).health()).rejects.toMatchObject({ code: 'invalid_response' });
+    // Its fields are checked too: module references are 64 lowercase hex characters, matches a boolean or null.
+    for (const bureauModule of [
+      { ...down.bureauModule, expected: 'AB'.repeat(32) },
+      { ...down.bureauModule, live: 'ab'.repeat(31) },
+      { ...down.bureauModule, matches: 'no' },
+      { ...down.bureauModule, checkedAt: 'yesterday' },
+    ]) {
+      await expect(client(() => Response.json({ ...down, bureauModule }, { status: 503 })).health()).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  });
+
+  it('reads the bureau module, its expected value and its history', async () => {
+    const calls: Call[] = [];
+    const body = {
+      contract: '<13064,0>',
+      expected: 'bb'.repeat(32),
+      live: { moduleRef: 'bb'.repeat(32), height: '51040000', checkedAt: '2026-11-20T10:00:00.000Z' },
+      matches: true,
+      error: null,
+      history: [
+        { kind: 'init', moduleRef: 'aa'.repeat(32), previous: null, blockHeight: '50981655', txHash: 'cd'.repeat(32), at: '2026-11-18T17:11:03.000Z' },
+        { kind: 'upgrade', moduleRef: 'bb'.repeat(32), previous: 'aa'.repeat(32), blockHeight: '51037877', txHash: 'ef'.repeat(32), at: '2026-11-20T00:25:29.000Z' },
+      ],
+      historyThrough: '51039990',
+    };
+    expect(await client(() => Response.json(body), calls).bureauModule()).toEqual(body);
+    expect(calls[0]?.url).toBe('https://indexer.opentab.example/v1/bureau/module');
+    for (const bad of [
+      { ...body, expected: 'BB'.repeat(32) },
+      { ...body, live: { ...body.live, moduleRef: 'bb'.repeat(31) } },
+      { ...body, history: [{ ...body.history[1], kind: 'migrate' }] },
+      { ...body, historyThrough: undefined },
+    ]) {
+      await expect(client(() => Response.json(bad)).bureauModule()).rejects.toMatchObject({ code: 'invalid_response' });
+    }
   });
 });

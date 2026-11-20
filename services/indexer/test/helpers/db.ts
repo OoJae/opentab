@@ -16,6 +16,7 @@ export const INDEXER_TABLES: readonly string[] = [
   'backfill_cis8',
   'badges',
   'bootstrap_agents',
+  'bureau_modules',
   'cis8_keys',
   'events',
   'kv',

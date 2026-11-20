@@ -6,6 +6,7 @@ import {
   ContractAddress,
   ContractEvent,
   Energy,
+  ModuleReference,
   Parameter,
   ReceiveName,
   RejectReasonTag,
@@ -93,7 +94,7 @@ describe('normalizeSummary', () => {
           contractInitialized: { tag: TransactionEventTag.ContractInitialized, address: bureau, amount: CcdAmount.zero(), initName: { value: 'init_tab_bureau' }, events: ['AB01'], contractVersion: 1, ref: 'cc'.repeat(32) },
         }),
       ),
-    ).toMatchObject({ kind: 'initContract', init: { contract: { index: 13064n, subindex: 0n }, initName: 'init_tab_bureau', events: ['ab01'] } });
+    ).toMatchObject({ kind: 'initContract', init: { contract: { index: 13064n, subindex: 0n }, initName: 'init_tab_bureau', events: ['ab01'], moduleRef: 'cc'.repeat(32) } });
     expect(
       normalizeSummary(
         summary({
@@ -202,5 +203,23 @@ describe('GrpcChain', () => {
     expect(await pending.finalizedTxBlock(HASH)).toBeNull();
     const broken = new GrpcChain(fakeClient({ getInstanceInfo: async () => Promise.reject(new Error('UNAVAILABLE')) }));
     await expect(broken.instanceExists({ index: 1n, subindex: 0n }, 'cd'.repeat(32))).rejects.toThrow('UNAVAILABLE');
+  });
+
+  it("reads an instance's module at a block, and null for a missing instance", async () => {
+    const notFound = Object.assign(new Error('not found'), { code: 'NOT_FOUND' });
+    const asked: string[] = [];
+    const chain = new GrpcChain(
+      fakeClient({
+        getInstanceInfo: async (c, b) => {
+          asked.push(`${c.index}@${b === undefined ? 'last' : BlockHash.toHexString(b)}`);
+          return c.index === 13064n ? ({ sourceModule: ModuleReference.fromHexString('0E'.repeat(32)) } as never) : Promise.reject(notFound);
+        },
+      }),
+    );
+    expect(await chain.instanceModule({ index: 13064n, subindex: 0n }, 'cd'.repeat(32))).toBe('0e'.repeat(32));
+    expect(await chain.instanceModule({ index: 2n, subindex: 0n }, 'cd'.repeat(32))).toBeNull();
+    expect(asked).toEqual([`13064@${'cd'.repeat(32)}`, `2@${'cd'.repeat(32)}`]);
+    const broken = new GrpcChain(fakeClient({ getInstanceInfo: async () => Promise.reject(new Error('UNAVAILABLE')) }));
+    await expect(broken.instanceModule({ index: 13064n, subindex: 0n }, 'cd'.repeat(32))).rejects.toThrow('UNAVAILABLE');
   });
 });

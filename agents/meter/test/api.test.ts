@@ -1,7 +1,7 @@
 import { createClaude } from '@opentab/agent-kit';
 import { FakeClaudeClient, fakeMessage } from '@opentab/agent-kit/testing';
 import { describe, expect, it } from 'vitest';
-import { ASK_ROUTE, AskService, BadgeCache, createMeterApi, MeterService } from '../src/index.js';
+import { ASK_ROUTE, AskService, BadgeCache, createMeterApi, MeterService, MODEL_CALL_HEADER } from '../src/index.js';
 import { detail, key, OWNER, seeded, T0, WALLET } from './fixtures.js';
 
 function api(opts: { script?: Parameters<FakeClaudeClient['script']>[1][]; withAsk?: boolean } = {}) {
@@ -103,7 +103,36 @@ describe('Meter paid API', () => {
     expect((await post(app, '/v1/ask', JSON.stringify({ question: 'x'.repeat(1001) }))).status).toBe(400);
     expect((await post(app, '/v1/ask', JSON.stringify({ question: 'what?', model: 'other' }))).status).toBe(400);
     expect((await post(app, '/v1/ask', JSON.stringify({ question: 'x'.repeat(20_000) }))).status).toBe(413);
+    // Cheap pre-checks: a question needs a letter, and invisible characters do not count.
+    for (const question of ['???', '12345', '?!?! 42', '\u200b\u200b\u200b\u200b', 'a\u200b\u200b\u200b']) {
+      const res = await post(app, '/v1/ask', JSON.stringify({ question }));
+      expect(res.status, JSON.stringify(question)).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'bad_request' });
+    }
     expect(fake.requests).toHaveLength(0);
+  });
+
+  it('marks the answers that called the model, and only those', async () => {
+    const { app, data, fake } = api({ script: [fakeMessage.json({ query: { kind: 'agent', token: '5' } }), fakeMessage.refusal('cyber'), fakeMessage.json({ query: { kind: 'agents', status: null, owner: null, limit: 20 } })] });
+    const answered = await post(app, '/v1/ask', JSON.stringify({ question: 'What is the history of agent 5?' }));
+    expect([answered.status, answered.headers.get(MODEL_CALL_HEADER)]).toEqual([200, '1']);
+    const refused = await post(app, '/v1/ask', JSON.stringify({ question: 'Something the model declines' }));
+    expect([refused.status, refused.headers.get(MODEL_CALL_HEADER)]).toEqual([422, '1']);
+    // The same question again is answered from the cache: no model call, no mark.
+    const cached = await post(app, '/v1/ask', JSON.stringify({ question: 'What is the history of agent 5?' }));
+    expect([cached.status, cached.headers.get(MODEL_CALL_HEADER)]).toEqual([200, null]);
+    expect(await cached.json()).toMatchObject({ query: { kind: 'agent', token: '5' }, result: { agent: { token: '5' } } });
+    const again = await post(app, '/v1/ask', JSON.stringify({ question: 'Something the model declines' }));
+    expect([again.status, again.headers.get(MODEL_CALL_HEADER)]).toEqual([422, null]);
+    // A model call whose query then finds the data source down is still marked.
+    data.down = true;
+    const down = await post(app, '/v1/ask', JSON.stringify({ question: 'List the agents' }));
+    expect([down.status, down.headers.get(MODEL_CALL_HEADER)]).toEqual([503, '1']);
+    expect(await down.json()).toMatchObject({ error: 'data_unavailable' });
+    const pre = await post(app, '/v1/ask', JSON.stringify({ question: '???' }));
+    expect([pre.status, pre.headers.get(MODEL_CALL_HEADER)]).toEqual([400, null]);
+    expect((await app.request('/v1/agents/5')).headers.get(MODEL_CALL_HEADER)).toBeNull();
+    expect(fake.requests).toHaveLength(3);
   });
 
   it('answers 503 for ask when no API key is configured', async () => {

@@ -41,3 +41,36 @@ export function processIo(): CliIo {
     },
   };
 }
+
+/**
+ * Calls `exit(code)` once everything already written to `streams` has been flushed, or after
+ * `timeoutMs` at the latest. `process.exit` drops output still queued for a pipe (Node writes to
+ * pipes asynchronously on macOS), which cut long `verify demo` reports after 64 KiB. Writes are
+ * handled in order, so an empty write's callback means every earlier chunk is out.
+ */
+export async function exitAfterFlush(
+  code: number,
+  streams: readonly Pick<NodeJS.WritableStream, 'write'>[],
+  exit: (code: number) => void,
+  timeoutMs = 10_000,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+    timer.unref?.();
+  });
+  const flushed = streams.map(
+    (s) =>
+      new Promise<void>((resolve) => {
+        try {
+          // The callback also runs (with an error) on a destroyed or closed stream.
+          s.write('', () => resolve());
+        } catch {
+          resolve();
+        }
+      }),
+  );
+  await Promise.race([Promise.all(flushed), limit]);
+  if (timer !== undefined) clearTimeout(timer);
+  exit(code);
+}

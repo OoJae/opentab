@@ -37,6 +37,15 @@ describe('httpIndexerClient', () => {
     expect(calls[0]?.url).toBe('https://indexer.opentab.example/v1/metrics/summary');
   });
 
+  it('reads the bureau module from /v1/bureau/module and validates it', async () => {
+    const record = { contract: '<13064,0>', expected: null, live: null, matches: null, error: null, history: [], historyThrough: null };
+    const { calls, fetchFn } = recorder(record);
+    await expect(httpIndexerClient('https://indexer.opentab.example', fetchFn).bureauModule()).resolves.toEqual(record);
+    expect(calls[0]?.url).toBe('https://indexer.opentab.example/v1/bureau/module');
+    const bad = recorder({ ...record, live: { moduleRef: 'XYZ', height: '1', checkedAt: '2026-11-19T12:00:00Z' } });
+    await expect(httpIndexerClient('https://indexer.opentab.example', bad.fetchFn).bureauModule()).rejects.toBeInstanceOf(ApiError);
+  });
+
   it('validates path parameters before building a URL', async () => {
     const { calls, fetchFn } = recorder({});
     const client = httpIndexerClient('https://indexer.opentab.example', fetchFn);

@@ -1,0 +1,206 @@
+/**
+ * Builds the CLI that npm publishes: one ES module, `dist/bin.js`, run by plain Node.
+ *
+ * The workspace packages it uses (`@opentab/codec`, `registry`, `keyd`, `onboard`, `client`,
+ * `indexer-client` and what they import) are private and TypeScript source, which Node does not run
+ * from `node_modules`, so they are bundled in. Every third-party package stays an `import`, and npm
+ * installs it from the `dependencies` of package.json. The build fails unless those dependencies are
+ * exactly the packages the bundle imports, each pinned to the version the workspace resolves (so the
+ * published CLI runs the dependency versions the tests ran), and unless the output holds no
+ * absolute path of this machine and no source map.
+ */
+import { readFileSync } from 'node:fs';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import { isBuiltin } from 'node:module';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { build, type Metafile, type Plugin } from 'esbuild';
+
+/** packages/cli */
+export const PACKAGE_DIR = path.resolve(import.meta.dirname, '..');
+/** The repository root: bundle comments name sources relative to it (`packages/codec/src/…`). */
+export const REPO_ROOT = path.resolve(PACKAGE_DIR, '..', '..');
+export const ENTRY = path.join(PACKAGE_DIR, 'src', 'bin.ts');
+export const SHEBANG = '#!/usr/bin/env node\n';
+const WORKSPACE_SCOPE = '@opentab/';
+const EXACT_VERSION = /^\d+\.\d+\.\d+$/;
+
+export interface PackageManifest {
+  readonly name: string;
+  readonly version: string;
+  readonly engines?: { readonly node?: string };
+  readonly bin?: Readonly<Record<string, string>>;
+  readonly files?: readonly string[];
+  readonly dependencies?: Readonly<Record<string, string>>;
+  readonly devDependencies?: Readonly<Record<string, string>>;
+  readonly publishConfig?: Readonly<Record<string, unknown>>;
+  readonly private?: boolean;
+}
+
+export function readManifest(dir: string = PACKAGE_DIR): PackageManifest {
+  return JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as PackageManifest;
+}
+
+/** `@scope/name/sub/path` → `@scope/name`; `name/sub` → `name`. */
+export function packageName(specifier: string): string {
+  const parts = specifier.split('/');
+  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!;
+}
+
+/** `>=22.19.0` → `node22.19.0` (esbuild's target, so no syntax newer than the engines floor is emitted). */
+export function nodeTarget(engines: string | undefined): string {
+  const m = /^>=\s*(\d+\.\d+\.\d+)$/.exec(engines?.trim() ?? '');
+  if (m === null) throw new Error(`package.json engines.node must be ">=x.y.z", got ${JSON.stringify(engines)}`);
+  return `node${m[1]}`;
+}
+
+/** The version of `name` that Node resolves from `importer` (a file): the nearest node_modules copy. */
+export function installedVersion(name: string, importer: string): string {
+  for (let dir = path.dirname(importer); ; dir = path.dirname(dir)) {
+    try {
+      const pkg = JSON.parse(readFileSync(path.join(dir, 'node_modules', name, 'package.json'), 'utf8')) as { version?: unknown };
+      if (typeof pkg.version === 'string') return pkg.version;
+    } catch {
+      // not installed at this level
+    }
+    if (path.dirname(dir) === dir) throw new Error(`${name} (imported by ${path.relative(REPO_ROOT, importer)}) is not installed`);
+  }
+}
+
+/** Every bare specifier outside the workspace is left as an import (npm installs it). */
+const keepThirdPartyExternal: Plugin = {
+  name: 'opentab-externals',
+  setup(b) {
+    b.onResolve({ filter: /^[^./]/ }, (args) => {
+      if (isBuiltin(args.path) || args.path.startsWith(WORKSPACE_SCOPE)) return undefined;
+      return { path: args.path, external: true };
+    });
+  },
+};
+
+export interface ExternalImport {
+  /** The package npm must install, e.g. `@concordium/web-sdk`. */
+  readonly name: string;
+  /** The version the workspace resolves for every bundled file that imports it. */
+  readonly version: string;
+  /** Specifiers as imported, e.g. `@concordium/web-sdk/nodejs`. */
+  readonly specifiers: readonly string[];
+}
+
+/**
+ * The third-party packages the output imports, with the version the workspace resolves for each.
+ * Throws when two bundled files resolve one package to different versions (the bundle would then
+ * run a version some tests did not).
+ */
+export function externalImports(meta: Metafile, outFile: string): ExternalImport[] {
+  const output = meta.outputs[outFile];
+  if (output === undefined) throw new Error(`no output ${outFile} in the metafile`);
+  const kept = new Set(output.imports.filter((i) => i.external && !isBuiltin(i.path)).map((i) => i.path));
+  const byName = new Map<string, { versions: Map<string, string[]>; specifiers: Set<string> }>();
+  for (const [input, info] of Object.entries(meta.inputs)) {
+    for (const imp of info.imports) {
+      if (!imp.external || !kept.has(imp.path)) continue;
+      const name = packageName(imp.path);
+      const entry = byName.get(name) ?? { versions: new Map<string, string[]>(), specifiers: new Set<string>() };
+      byName.set(name, entry);
+      entry.specifiers.add(imp.path);
+      const version = installedVersion(name, path.join(REPO_ROOT, input));
+      entry.versions.set(version, [...(entry.versions.get(version) ?? []), input]);
+    }
+  }
+  return [...byName.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, { versions, specifiers }]) => {
+      if (versions.size !== 1) {
+        const seen = [...versions].map(([v, files]) => `${v} (${files.join(', ')})`).join('; ');
+        throw new Error(`${name} resolves to more than one version in the workspace: ${seen}`);
+      }
+      return { name, version: [...versions.keys()][0]!, specifiers: [...specifiers].sort() };
+    });
+}
+
+/**
+ * Problems with the published manifest's `dependencies` for the bundle's imports: each import must
+ * be a dependency pinned to exactly the workspace version, and each dependency must be imported.
+ */
+export function dependencyProblems(externals: readonly ExternalImport[], dependencies: Readonly<Record<string, string>>): string[] {
+  const problems: string[] = [];
+  const imported = new Set(externals.map((e) => e.name));
+  for (const e of externals) {
+    const declared = dependencies[e.name];
+    if (declared === undefined) problems.push(`the bundle imports ${e.name} but package.json dependencies lack it (add "${e.name}": "${e.version}")`);
+    else if (declared !== e.version) problems.push(`dependencies.${e.name} is ${JSON.stringify(declared)}; the workspace resolves ${e.version}`);
+  }
+  for (const [name, range] of Object.entries(dependencies)) {
+    if (!imported.has(name)) problems.push(`dependencies.${name} is not imported by the bundle (remove it, or move it to devDependencies)`);
+    if (!EXACT_VERSION.test(range)) problems.push(`dependencies.${name} must be an exact version, got ${JSON.stringify(range)}`);
+  }
+  return problems;
+}
+
+/** Problems with the output text itself: local paths, source maps, unbundled workspace imports. */
+export function outputProblems(code: string): string[] {
+  const problems: string[] = [];
+  const local = [REPO_ROOT, PACKAGE_DIR, homedir()].filter((p) => p.length > 1);
+  for (const p of local) if (code.includes(p)) problems.push(`the bundle contains the local path ${p}`);
+  if (/sourceMappingURL/.test(code)) problems.push('the bundle references a source map');
+  if (/from\s*["']@opentab\/|import\(\s*["']@opentab\//.test(code)) problems.push('the bundle still imports an @opentab/ workspace package');
+  if (!code.startsWith(SHEBANG)) problems.push('the bundle does not start with the node shebang');
+  return problems;
+}
+
+/**
+ * Why a publish must not go ahead with this package manager (`npm_config_user_agent`), or null.
+ * Only pnpm applies `publishConfig.exports` and replaces `workspace:` ranges; `npm publish` in this
+ * directory would publish the development `exports`, which point at TypeScript source the tarball
+ * does not hold.
+ */
+export function publishRefusal(userAgent: string | undefined): string | null {
+  if (userAgent?.startsWith('pnpm/') === true) return null;
+  return 'publish with pnpm (`pnpm publish` in packages/cli, or `pnpm pack` and then `npm publish <tarball>`); npm would publish the development exports and workspace: ranges';
+}
+
+export interface BuildResult {
+  readonly outFile: string;
+  readonly bytes: number;
+  readonly externals: readonly ExternalImport[];
+  /** Bundled source files, relative to the repository root. */
+  readonly inputs: readonly string[];
+}
+
+/** Bundles src/bin.ts into `<outDir>/bin.js` (the directory is emptied first) and checks the result. */
+export async function buildCli(opts: { readonly outDir: string; readonly manifest?: PackageManifest }): Promise<BuildResult> {
+  const manifest = opts.manifest ?? readManifest();
+  const outFile = path.join(opts.outDir, 'bin.js');
+  const result = await build({
+    absWorkingDir: REPO_ROOT,
+    entryPoints: [ENTRY],
+    outfile: outFile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: nodeTarget(manifest.engines?.node),
+    sourcemap: false,
+    minify: false,
+    legalComments: 'eof',
+    metafile: true,
+    write: false,
+    logLevel: 'silent',
+    plugins: [keepThirdPartyExternal],
+  });
+  if (result.warnings.length > 0) throw new Error(`esbuild warnings:\n${result.warnings.map((w) => `  ${w.text}`).join('\n')}`);
+  const out = result.outputFiles.find((f) => f.path === outFile);
+  if (out === undefined || result.outputFiles.length !== 1) throw new Error(`expected one output file, got ${result.outputFiles.map((f) => f.path).join(', ')}`);
+  // src/bin.ts starts with a tsx shebang for development; the published file runs on node.
+  const body = out.text.startsWith('#!') ? out.text.slice(out.text.indexOf('\n') + 1) : out.text;
+  const code = SHEBANG + body;
+  const outRel = path.relative(REPO_ROOT, outFile);
+  const externals = externalImports(result.metafile, outRel);
+  const problems = [...dependencyProblems(externals, manifest.dependencies ?? {}), ...outputProblems(code)];
+  if (problems.length > 0) throw new Error(`the CLI bundle is not publishable:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+  await rm(opts.outDir, { recursive: true, force: true });
+  await mkdir(opts.outDir, { recursive: true });
+  await writeFile(outFile, code, { mode: 0o755 });
+  await chmod(outFile, 0o755);
+  return { outFile, bytes: Buffer.byteLength(code), externals, inputs: Object.keys(result.metafile.inputs).sort() };
+}

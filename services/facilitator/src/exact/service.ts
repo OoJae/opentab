@@ -2,6 +2,14 @@
  * x402 `exact` on Concordium testnet: @x402/core 2.31.0's `x402Facilitator` with
  * @x402/concordium 2.31.0's `ExactConcordiumScheme`, behind the OpenTab policy layer, the
  * per-payer queue, payment-identifier idempotency and the EUR budgets.
+ *
+ * Restarts: the scheme submits inside its own `settle`, so the transaction hash is written to the
+ * ledger row from inside it, just before submission (`SponsorFacilitatorSigner.submitting`). A
+ * process that stops after the node took the transfer leaves a `reserved` row with that hash; a
+ * retry of the same payment (in the payer's queue) or `recover()` at start asks the node and
+ * records the settlement instead of settling again, and a row the node never saw is released so the
+ * payment can be settled. One signed transfer executes at most once (its nonce), so nothing is
+ * transferred twice.
  */
 import { ExactConcordiumScheme } from '@x402/concordium/exact/facilitator';
 import { x402Facilitator } from '@x402/core/facilitator';
@@ -10,7 +18,7 @@ import { microCcdToMicroEur } from '../cost.js';
 import { FacilitatorError, messageOf } from '../errors.js';
 import type { Pipeline } from '../pipeline.js';
 import { checkExactPolicy, paymentKey, type ExactCheck, type PaymentKey } from './policy.js';
-import { SponsorFacilitatorSigner } from './signerAdapter.js';
+import { SponsorFacilitatorSigner, type Submission } from './signerAdapter.js';
 
 function isNetwork(value: string): value is Network {
   return /^[a-z0-9-]+:[A-Za-z0-9*_-]+$/.test(value);
@@ -119,11 +127,11 @@ export class ExactService {
     const replay = await this.#replay(check);
     if (replay !== null) return replay;
     const existing = await ledger.find(check.requestKey);
-    if (existing !== null) {
-      if (existing.status === 'submitted') {
-        throw new FacilitatorError('payment_in_flight', 409, `payment ${check.requestKey} was submitted as ${existing.txHash}`);
-      }
-      if (existing.status === 'reserved') await ledger.release(existing.id, 'abandoned');
+    if (existing !== null && (existing.status === 'reserved' || existing.status === 'submitted')) {
+      // An earlier attempt (a stopped process) left this payment unfinished: follow its transaction
+      // to the outcome. Only a reservation the node never saw is released and settled again.
+      const resumed = await this.#resume(check, existing.id);
+      if (resumed !== null) return resumed;
     }
     const quote = await this.#pipeline.quote(check.totalEnergy, sponsor.address);
     const id = await ledger.reserve(
@@ -143,14 +151,25 @@ export class ExactService {
       },
       this.#pipeline.caps(sponsor.address),
     );
+    const submission: Submission = { beforeSubmit: (txHash) => ledger.sending(id, txHash), txHash: null, uncertain: false };
     let result: SettleResponse;
     try {
-      result = await this.#facilitator.settle(payload, requirements);
+      result = await this.#signer.submitting(submission, () => this.#facilitator.settle(payload, requirements));
     } catch (e) {
-      await ledger.release(id, 'settle_failed');
+      // Once the hash is written the transfer may be on chain: the row stays for a retry or recover().
+      if (submission.txHash === null) await ledger.release(id, 'settle_failed');
       throw e;
     }
     if (result.transaction === '') {
+      if (submission.uncertain && submission.txHash !== null) {
+        // The node refused to answer whether it took the transfer: keep the reservation and its hash.
+        return {
+          ...result,
+          errorReason: 'chain_unavailable',
+          errorMessage: `the submission failed and the node cannot say whether it has ${submission.txHash}; retry the same payment`,
+          transaction: submission.txHash,
+        };
+      }
       await ledger.release(id, result.errorReason ?? 'settle_failed');
       metrics.inc('facilitator_transactions_total', { kind: 'exact', outcome: 'not_submitted' });
       return result;
@@ -179,6 +198,25 @@ export class ExactService {
     metrics.inc('facilitator_transactions_total', { kind: 'exact', outcome: result.success ? 'finalized' : 'failed' });
     if (result.success) metrics.inc('facilitator_paid_calls_total', { kind: 'exact' });
     return result;
+  }
+
+  /**
+   * Resolves the unfinished row of this payment (run in the payer's queue): the recorded
+   * SettleResponse once its transaction is final, a failure naming the transaction while it is not
+   * final yet, or null when the row was released (the node never saw it).
+   */
+  async #resume(check: ExactCheck, id: bigint): Promise<SettleResponse | null> {
+    const row = await this.#pipeline.deps.ledger.find(check.requestKey);
+    if (row === null || row.id !== id) return null;
+    let reply;
+    try {
+      reply = await this.#pipeline.resume(row);
+    } catch (e) {
+      const txHash = e instanceof FacilitatorError ? e.details['txHash'] : undefined;
+      if (typeof txHash !== 'string') throw e;
+      return { ...failure(this.#network, e, check.payer), transaction: txHash };
+    }
+    return reply === null ? null : (reply.body as unknown as SettleResponse);
   }
 
   /** Read-only budget check for /verify (the reservation happens in /settle). */

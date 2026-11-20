@@ -38,8 +38,10 @@ export interface DecodedTx {
   readonly bureauCall: BureauCall | null;
   /** CCD the bureau forwarded to accounts in this transaction (settleTab). */
   readonly bureauTransfers: readonly { readonly to: string; readonly amount: bigint }[];
-  /** Upgrades of watched contracts. */
+  /** Upgrades of watched contracts (the node's `Upgraded` trace elements), in trace order. */
   readonly upgrades: readonly { readonly source: EventSource; readonly from: string; readonly to: string }[];
+  /** The watched contract this transaction created, with its module (null in older fixtures). */
+  readonly initialized: { readonly source: EventSource; readonly moduleRef: string | null } | null;
   /** Watched contracts this transaction touched (also when it was rejected). */
   readonly touches: ReadonlySet<EventSource>;
 }
@@ -75,6 +77,7 @@ export function decodeTx(tx: RawTx, watched: WatchedContracts, include: (source:
   const upgrades: { source: EventSource; from: string; to: string }[] = [];
   const bureauTransfers: { to: string; amount: bigint }[] = [];
   let bureauCall: BureauCall | null = null;
+  let initialized: DecodedTx['initialized'] = null;
 
   const take = (source: EventSource, logged: readonly string[]): void => {
     for (const hex of logged) {
@@ -127,11 +130,12 @@ export function decodeTx(tx: RawTx, watched: WatchedContracts, include: (source:
     if (s !== null) {
       touches.add(s);
       take(s, tx.init.events);
+      initialized = { source: s, moduleRef: tx.init.moduleRef };
     }
   }
   if (tx.rejected?.contract != null) {
     const s = watchedSource(tx.rejected.contract);
     if (s !== null) touches.add(s);
   }
-  return { tx, events, bureauCall, bureauTransfers, upgrades, touches };
+  return { tx, events, bureauCall, bureauTransfers, upgrades, initialized, touches };
 }

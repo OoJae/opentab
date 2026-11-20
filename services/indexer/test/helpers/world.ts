@@ -4,7 +4,7 @@
  * cleared, a CIS-8004 registration (a recorded testnet transaction) and a CI line. With `ciTab`, the
  * CI line also opens a tab and settles two cycles (sponsored), as the nightly CI run does.
  */
-import { type BureauEvent, encodeClearFlagParams, type LineView, type Standing, type StandingKey, type TabView } from '@opentab/codec';
+import { type BureauEvent, encodeClearFlagParams, type LineView, sha256, type Standing, type StandingKey, type TabView, toHex, utf8 } from '@opentab/codec';
 import { BureauReader } from '../../src/bureau/reader.js';
 import { formatStandingKey } from '../../src/bureau/views.js';
 import type { EventSource } from '../../src/chain/types.js';
@@ -13,7 +13,7 @@ import type { StreamItem } from '../../src/db/rows.js';
 import type { Sql } from '../../src/db/sql.js';
 import type { Relevance } from '../../src/ingest/fetch.js';
 import { Follower } from '../../src/ingest/follower.js';
-import { silentLogger } from '../../src/log.js';
+import { type Logger, silentLogger } from '../../src/log.js';
 import {
   accountBytes,
   addr,
@@ -29,6 +29,7 @@ import {
   tabView,
   TEAM,
   transferTx,
+  upgradeTx,
   W_METER,
   W_NOTARY,
   W_SCOUT,
@@ -50,6 +51,8 @@ export const SELLER_TOKEN = 7n;
 export const FLAG_UNTIL = 1_900_000_000_000n;
 /** The cut-over: CIS-8004 events above it come from the follower. */
 export const CUTOVER = START + 11n;
+/** The module the world's bureau is initialized with (synthetic). */
+export const INIT_MODULE = toHex(sha256(utf8('module: tab_bureau at init')));
 
 const ZERO: Standing = { k: 0, openLimits: 0n, openDefaults: 0, flagUntil: 0n, defaultsTotal: 0, onTimeCycles: 0 };
 
@@ -72,7 +75,11 @@ export interface World {
   readonly at: Readonly<Record<string, bigint>>;
 }
 
-export function buildWorld(opts: { readonly ciTab?: boolean } = {}): World {
+/**
+ * `upgradeTo`: after everything else, DEPLOYER upgrades the bureau from {@link INIT_MODULE} to this
+ * module (block `upgrade`).
+ */
+export function buildWorld(opts: { readonly ciTab?: boolean; readonly upgradeTo?: string } = {}): World {
   const chain = new FakeChain();
   const m: Mutable = { sellers: new Map(), lines: new Map(), tabs: new Map(), standing: new Map(), caps: new Map() };
   const at: Record<string, bigint> = {};
@@ -86,7 +93,7 @@ export function buildWorld(opts: { readonly ciTab?: boolean } = {}): World {
   };
   const ev = (...e: BureauEvent[]): BureauEvent[] => e;
 
-  block('init', [{ ...bureauTx({ label: 'init', sender: DEPLOYER, entrypoint: 'init' }), kind: 'initContract', traces: [], init: { contract: WATCHED.bureau, initName: 'init_tab_bureau', events: [] } }]);
+  block('init', [{ ...bureauTx({ label: 'init', sender: DEPLOYER, entrypoint: 'init' }), kind: 'initContract', traces: [], init: { contract: WATCHED.bureau, initName: 'init_tab_bureau', events: [], moduleRef: INIT_MODULE } }]);
   block('registerSeller', [bureauTx({ label: 'registerSeller', sender: O1, entrypoint: 'registerSeller', events: ev({ type: 'SellerRegistered', tokenId: SELLER_TOKEN, policyHash: bytes('policy') }) })], () => {
     m.sellers.set(SELLER_TOKEN, sellerView(O1, W_METER));
   });
@@ -228,6 +235,7 @@ export function buildWorld(opts: { readonly ciTab?: boolean } = {}): World {
     ciSettle('ciSettle0', 0, 1n, 900_000n);
     ciSettle('ciSettle1', 1, 2n, 800_000n);
   }
+  if (opts.upgradeTo !== undefined) block('upgrade', [upgradeTx('upgrade', DEPLOYER, INIT_MODULE, opts.upgradeTo)]);
 
   const relevance: Relevance = {
     watched: WATCHED,
@@ -243,11 +251,18 @@ export async function worldFollower(
   sql: Sql,
   w: World,
   published: StreamItem[] = [],
-  opts: { concurrency?: number; window?: number; resume?: boolean } = {},
+  opts: { concurrency?: number; window?: number; resume?: boolean; log?: Logger } = {},
 ): Promise<Follower> {
   if (opts.resume !== true) await setKv(sql, KV.followHeight, (START - 1n).toString());
   return new Follower(
-    { sql, chain: w.chain, reader: new BureauReader(w.chain, WATCHED.bureau), relevance: w.relevance, log: silentLogger, publish: (items) => published.push(...items) },
+    {
+      sql,
+      chain: w.chain,
+      reader: new BureauReader(w.chain, WATCHED.bureau),
+      relevance: w.relevance,
+      log: opts.log ?? silentLogger,
+      publish: (items) => published.push(...items),
+    },
     { concurrency: opts.concurrency ?? 3, window: opts.window ?? 100, pollMs: 1, errorDelayMs: 1 },
   );
 }

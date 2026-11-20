@@ -22,7 +22,7 @@ wallet signer signs the transactions.
    | Tool | What it does |
    |---|---|
    | `meter_catalog` | Probes each allow-listed seller unpaid and lists both accepts of its 402 (tab and exact), the vetting result, any held tab and the budget left. |
-   | `choose_payment` | `tab`, `exact` or `refuse` for one seller, with a reason. `decidePayment` accepts or refuses it; `tab` opens a tab when none is held. Every decision is logged with its rule and reason. |
+   | `choose_payment` | `tab`, `exact` or `refuse` for one seller, with a reason. `decidePayment` accepts or refuses it; `tab` opens a tab when none is held. Every decision is logged with its rule and reason. The public report publishes the reason with links and account addresses removed, and withholds it when it fails the wording check (below). |
    | `meter_query` | Buys `agent_detail`, `wallet_history` or `owner_keys` for in-scope agents, through the worker pool (one worker per lane). Paths are built by Scout, never by the model; answers are Meter's answer envelopes (`{source, agent}`, `{source, token, items}`, `{source, items, next}`) validated with @opentab/indexer-client's schemas, and a registry-fallback answer (`source: "registry"`, no history) is reported as `registry_fallback`. |
    | `fetch_card_safe` | Fetches an agent's card with the SSRF-safe fetch and returns facts plus a quoted excerpt. |
    | `notary_lint` | Notary's free lint, when `NOTARY_URL` is set. |
@@ -46,6 +46,17 @@ wallet signer signs the transactions.
    deterministic wording check replaces any section that drifts into ratings, guarantees or
    endorsements. Every call checks `stop_reason` (refusal first); a failed call falls back to fixed
    text and the report is still produced.
+
+   Published model text (the prose sections and the planner's decision reasons) first goes through
+   `redactLinksAndAddresses` (`src/llm/wording.ts`). It replaces URLs of any scheme, e-mail
+   addresses, dotted host names whose last label is a word, IPv4 addresses, CAIP-10 account ids,
+   hex identifiers of 32 digits or more, Base58 runs that look like (part of) an account address,
+   and an account address written in groups (`3NhMt EpNig …`, or dashes, dots and the like between
+   the groups; found by its Base58Check checksum) with `[link removed]` or `[address removed]`. The
+   text is read as it displays: zero-width characters, full-width forms, defanged dots (`[.]`,
+   `(dot)`) and dots written as a word or set apart by spaces (`evil dot example`,
+   `evil . example`) cannot hide a link. The check errs on the side of removal: a dotted word such as `Node.js` is removed too. A hijacked planner
+   therefore cannot publish a link or an account through a decision reason (at most 300 characters).
 6. **Files.** `report.json` (canonical RFC 8785 JSON; its SHA-256 is the report hash) and
    `report.md` hold aggregates only. Per-agent detail goes to `private/<owner>.json|.md`, one per
    owner, in a 0700 directory with 0600 files; Scout never serves or publishes them. The hash is

@@ -38,7 +38,7 @@ tab-gate's `PRICES` to `meterPricesJson()`.
 | `GET /v1/cis8/keys?owner=&namespace=&status=&limit=&cursor=` | 1 CCD | `{ source: 'indexer', items: Cis8Key[], next }` |
 | `GET /v1/cis8/keys/:namespace/:keyId?keyType=ed25519` | 1 CCD | `{ source, key }` (exact ExternalKeyId; registry fallback) |
 | `GET /v1/check?token=&payTo=` | 1 CCD | `CheckResult`: `ok` only if the agent is Active, `payTo` is its current agentWallet (re-read on chain before an `ok` from a cached badge) and not its owner, its badge is valid for that wallet and its owner account is not flagged; `reasons[]` otherwise |
-| `POST /v1/ask` `{ question }` (3..1000 chars) | 3 CCD | `{ query, result }` |
+| `POST /v1/ask` `{ question }` (3..1000 chars, at least one letter) | 3 CCD | `{ query, result }` |
 
 Types are the indexer contract's (`@opentab/indexer-client`). Every input is parsed strictly
 (unknown query parameters are a 400). tab-gate charges an answer only when its status is below
@@ -47,7 +47,8 @@ Types are the indexer contract's (`@opentab/indexer-client`). Every input is par
 - `400 bad_request`, `404 not_found`, `413 payload_too_large`, `415`;
 - `503 data_unavailable`: the indexer (and, for single lookups, the chain fallback) could not answer;
 - `ask`: `422 ask_refused` (`stop_reason: "refusal"`), `422 ask_unanswerable` (invalid or truncated
-  model output), `422 unsupported_question`, `503 llm_unavailable`, `503 ask_unavailable` (no key).
+  model output), `422 unsupported_question`, `503 llm_unavailable`, `503 ask_unavailable` (no key);
+  and from the public edge, `429 rate_limited` (below), which never reaches tab-gate.
 
 ### ask
 
@@ -59,6 +60,32 @@ One Messages API call per request through `@opentab/agent-kit`'s `createClaude`:
 `badge`, `cis8Keys`, `cis8Key`, `check`, `unsupported`). It is validated again with the same zod
 schema and run by `runQuery`. The question reaches the model only inside a quoted untrusted-data
 block; the model has no tools.
+
+Uncharged answers (400 and above) still cost a model call, so `ask` refuses what it can before one:
+
+- **Pre-checks** (400 `bad_request`, no model call): the question needs at least 3 visible
+  characters (invisible format and control characters do not count) and at least one letter.
+- **Recent questions** (`AskService`, 1000 questions for 10 minutes): the question as displayed
+  (invisible characters removed, NFKC, spacing collapsed; case kept, since account addresses are
+  case-sensitive) is looked up first. A hit reuses the model's query (run again against current
+  data) or its refusal, invalid output or `unsupported` verdict. API errors are not kept.
+  Concurrent identical questions share one model call.
+- **Per-buyer limit** (`src/askLimit.ts`, at the public edge): each tab (`tab:<id>`, from the
+  voucher in `PAYMENT-SIGNATURE`) and each exact payer (`payer:<account>`, the sponsored
+  transaction's sender; all aliases of an account count as one payer, named by its alias whose last
+  three bytes are zero) may make `ASK_BURST` (10) model calls at once, then
+  `ASK_LIMIT_PER_MINUTE` (6) per minute. Beyond that the edge answers
+  `429 rate_limited` with `Retry-After` and `retryAfterSeconds`, before tab-gate: the voucher or
+  exact payment is not used, nothing is charged, and the buyer's client rewinds its lane. Only
+  answers that called the model count: the paid API marks them with `x-meter-model-call`, which the
+  edge counts and removes. The edge reads the payment header unverified, but nothing reaches the
+  model unless tab-gate verified that header (it refuses a `tabId` that disagrees with the signed
+  voucher, and the facilitator checks the exact sender's signature). So a forged header cannot use
+  up another buyer's budget. Cached answers and pre-check refusals are not counted. Calls already
+  in flight when a budget runs out are still served and counted, at most one per lane of a tab, and
+  the next call waits longer. A buyer with many tabs or payer accounts gets a budget for each: the
+  limit bounds one buyer's rate, not the total. The workspace spend limit in the Claude Console
+  (`infra/railway/README.md`) remains the overall bound.
 
 ### Badge cache
 
@@ -90,7 +117,8 @@ See [.env.example](.env.example). `PORT` (8080), `API_PORT` (8081), `PUBLIC_BASE
 onboarded cards: every `<sha256>.json` in the directory is checked against its name and served;
 without them an unbadged development card is built from config), `ANTHROPIC_API_KEY` (optional;
 enables `ask`), `REGISTRY_READS` (on), `HOSTED_BADGE_REFRESH` (on), `BADGE_TTL_MS` (300000),
-`GRPC_HOST`, `GRPC_PORT`, `LOG_LEVEL`. Logs are JSON lines without secrets.
+`ASK_LIMIT_PER_MINUTE` (6) and `ASK_BURST` (10) (the per-buyer `ask` limit), `GRPC_HOST`,
+`GRPC_PORT`, `LOG_LEVEL`. Logs are JSON lines without secrets.
 
 tab-gate for Meter: `UPSTREAM_URL=http://<meter private host>:<API_PORT>`,
 `PUBLIC_URL=<PUBLIC_BASE_URL>`, `PRICES=<meterPricesJson()>`, `UPSTREAM_TIMEOUT_MS=60000` (an
@@ -113,7 +141,8 @@ Tests use an in-memory data source, a scripted `FakeClaudeClient` and data: URI 
 calls the API, the chain or the hosted registry. `test/roundtrip.test.ts` runs a buyer `Tab`
 (`@opentab/client`, keyd LocalSigners) through the public edge, the real tab-gate (seller engine,
 SQLite receipts) and the paid API, with only the bureau faked: a 1 CCD data call, a 3 CCD `ask`, a
-refused `ask` and a 404 receipted at 0, and 12 concurrent calls over the lanes.
+refused `ask` and a 404 receipted at 0, an `ask` over the per-tab limit answered 429 at the edge
+(the lane goes on with the next paid call), and 12 concurrent calls over the lanes.
 
 ## Needs the domain or funded testnet accounts
 

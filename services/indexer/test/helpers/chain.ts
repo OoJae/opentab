@@ -71,6 +71,8 @@ export class FakeChain implements ChainPort {
   readonly cis8: { readonly from: bigint; readonly reg: Registration }[] = [];
   /** Heights from which a contract exists. */
   readonly instances: { readonly contract: ContractRef; readonly from: bigint }[] = [];
+  /** The module a contract runs from a height on (the latest entry at or below a height applies). */
+  readonly modules: { readonly contract: ContractRef; readonly from: bigint; readonly moduleRef: string }[] = [];
   tip = 0n;
   rateTable: ChainRates = RATES;
   readonly calls: string[] = [];
@@ -204,6 +206,15 @@ export class FakeChain implements ChainPort {
   async instanceExists(contract: ContractRef, blockHash: string): Promise<boolean> {
     const h = this.#heightOf(blockHash);
     return this.instances.some((i) => contractEq(i.contract, contract) && h >= i.from);
+  }
+
+  async instanceModule(contract: ContractRef, blockHash: string): Promise<string | null> {
+    this.calls.push('instanceModule');
+    this.#maybeFail('instanceModule');
+    const h = this.#heightOf(blockHash);
+    let best: { from: bigint; moduleRef: string } | null = null;
+    for (const m of this.modules) if (contractEq(m.contract, contract) && m.from <= h && (best === null || m.from >= best.from)) best = m;
+    return best?.moduleRef ?? null;
   }
 }
 

@@ -5,7 +5,7 @@ The OpenTab command line, for Concordium **testnet**.
 - **The verify kit** (`opentab verify …`) re-checks OpenTab transactions, credit lines, tabs,
   settlements, receipt logs and whole evidence bundles from public chain data and signed bytes,
   decoded with `@opentab/codec`. Nothing is taken on trust: the indexer, when configured, only
-  locates transaction hashes. See [docs/verify-kit.md](../../docs/verify-kit.md).
+  locates transaction hashes. See [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md).
 - `opentab init` onboards an agent wallet-first through `@opentab/onboard`.
 - `opentab line`, `opentab tab`, `opentab notary repair` and `opentab gate up`.
 
@@ -13,16 +13,33 @@ Every command prints a report (`PASS`/`FAIL` per check, then facts); `--json` pr
 Exit codes: `0` passed, `1` a check failed or an error, `2` usage, `3` run again (`init` is waiting
 for a signature or for the card to be hosted).
 
+## Install
+
+`opentab` 0.1.0 is packaged for npm but **not published yet**. After publication:
+
+```sh
+npx opentab verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
+npx opentab verify tx <hash>
+npx opentab --help
+```
+
+It needs Node.js 22.19 or later (the floor of its dependency `undici` 8). The package is one
+JavaScript file, `dist/bin.js`: the OpenTab workspace packages it uses are bundled into it, and npm
+installs the third-party packages (`@concordium/web-sdk` and ten others) at the exact versions the
+repository's tests ran with. Most of the install is `@concordium/web-sdk` and its Rust bindings
+(about 375 MB of `node_modules` in total, LOCAL, 20 Nov 2026). It is a command line only: the
+published package exports no library entry points.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `verify tx <hash>` | Decodes any transaction (calls, events, transfers, anchors) and runs the checks of its kind (inferred from the entrypoint) |
+| `verify tx <hash>` | Decodes any transaction (calls, events, transfers, anchors) and runs the checks of its kind (inferred from the entrypoint; a DRP-1 anchor, `"OTDRP1" ‖ root` from the anchor account, is `anchorDRP`) |
 | `verify settlement <txHash>` | settleTab on this bureau; close signed by the line key; `TabSettled`; attached = total − settled before; exactly one transfer of that amount to the tab's snapshot seller wallet; bureau balance 0 after the block; `acked` matches the CloseAck signature |
 | `verify line <id> [--tx <openLine>]` | `LineOpened` commitment = H(terms_hash ‖ H(attestation)); terms pin the session key; attestation signed by an allow-listed attestor (CI attestor flagged); CCDVRA/CCDVAA anchors are RegisterData from the anchor account, decode, and precede the line (a line attested by the flagged CI attestor that names no anchors, both hashes zero, is reported as "no anchored identity proof" instead); lineOf matches |
 | `verify tab <id> [--tx <openTab>] [--settlement <hash>]…` | `TabOpened`; agreement hash = tab's; buyer and seller signatures; tabOf matches the agreement; then each settlement |
 | `verify receipts <file> [--offline]` | Every voucher (buyer key) and receipt (seller key) signature; receipt answers its voucher; charged ≤ max_price; cumulative arithmetic; per-lane seq 1, 2, 3…, ack and `prev_receipt_hash` chain; request/response hashes; on chain: the keys are the line's and the tab's, settled lanes are covered |
-| `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `<PUBLIC_BASE_URL>/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below) |
+| `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `<PUBLIC_BASE_URL>/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below). A bundle can also expect an on-chain rejection (`expect.rejectCode`: failed, rejected by that entrypoint with that code; for a `Flagged` openLine, the owner flagged at the block before), a ladder step or none (`expect.capStepped`) and a DRP-1 anchor's root (`expect.drpRoot`); see [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md) |
 | `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. Checks the owner's balance and prompts for the faucet before any transaction, then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`; without `--owner-key` it prints unsigned payloads, and `--step <s> --tx <hash>` (or `--wallet-signature <hex>`) resumes |
 | `line open --token --owner --session-key` | Prints the web consent URL (`<PUBLIC_BASE_URL>/line/<token>#p=<LineProposalV1>`, default terms 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days); the owner signs openLine in Browser Wallet there |
 | `line status <id>` | lineOf and the standing of its key |
@@ -67,7 +84,7 @@ LB pick"). Every chain read of the verify kit (`src/verify/grpc.ts`, with `retry
 
 LOCAL, 20 Nov 2026 (laptop, public node, read-only): 8 consecutive `verify demo --bundle
 e2e/runs/<id>.json` runs over the four recorded bundles all passed in 3.8–26.6 s (as the report
-measures it); three of them retried 36–68 reads. Details: [docs/verify-kit.md](../../docs/verify-kit.md#when-the-node-is-busy).
+measures it); three of them retried 36–68 reads. Details: [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md#when-the-node-is-busy).
 
 ## Run
 
@@ -78,11 +95,43 @@ LIVE=1 rtk proxy pnpm --dir packages/cli exec vitest run test/live.test.ts   # r
 pnpm --dir packages/cli typecheck
 ```
 
+## Build and publish
+
+```sh
+rtk proxy pnpm --dir packages/cli build      # dist/bin.js (tsx build/run.ts); `prepack` runs it too
+pnpm --dir packages/cli publish              # prepublishOnly: build, then every test of this package
+```
+
+`build/build.ts` bundles `src/bin.ts` with esbuild (already in the lockfile through tsx and Vite)
+into `dist/bin.js`, with a `#!/usr/bin/env node` line, no source map and no minification. Each
+`@opentab/*` package is bundled. Every other package stays an import. The build fails unless:
+
+- `dependencies` lists exactly the packages the bundle imports;
+- each of them is pinned to the version the workspace resolves;
+- the output holds no absolute path of the machine that built it.
+
+`build/build.test.ts` builds the bundle and runs it with plain `node`, so it resolves its imports
+only from this package's own dependencies.
+
+In this repository the package's `exports` point at the TypeScript source, for the workspace
+(`e2e/*`, `apps/web`). `publishConfig.exports` replaces them with `./package.json` only, and pnpm
+replaces the `workspace:` ranges of the bundled `@opentab/*` devDependencies. Only `pnpm publish`
+or `pnpm pack` does both, so `prepublishOnly` refuses `npm publish` in this directory. To publish
+with npm, pack with pnpm first: `pnpm pack`, then `npm publish opentab-0.1.0.tgz`. `npm pack` also
+yields a working CLI, but its manifest keeps the development `exports`.
+
+A fresh checkout prints `Failed to create bin … packages/cli/dist/bin.js` warnings during
+`pnpm install` for the workspace packages that depend on `opentab`, because `dist/` is built and
+not committed. They are harmless. In development, run the source with
+`pnpm --dir packages/cli opentab …`.
+
 ## Mocked vs live
 
 Unit tests build a fully signed history (seller, line with attestation and anchors, tab, settlement,
 receipts on two lanes, a default report) with the codec and real ed25519 signatures, served by a fake
-chain, and tamper with it to hit every failing check. An injected flaky node client (HTTP 429,
+chain, and tamper with it to hit every failing check. `test/expectations.test.ts` adds an openLine
+refused with `Flagged`, settlements with and without `CapStepped`, and a DRP-1 anchor, each with the
+ways it can fail. An injected flaky node client (HTTP 429,
 deadline exceeded, NOT_FOUND, a failed view) tests the retries, the final `node_unavailable` error
 and the `verify demo` deadline. `init` runs end to end against the onboarding
 fake node with real key files. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
@@ -92,7 +141,7 @@ view equals `docs/deployments/testnet.json` and that `verify tx` passes the S1/S
 
 - `verify demo` with no `--bundle` needs `PUBLIC_BASE_URL` serving `/evidence/latest.json` (the web
   app serves `apps/web/public/evidence/latest.json` there). The bundle schema is also exported as
-  `opentab/bundle` (codec and zod only), which the web app's `/verify` page uses.
+  `opentab/bundle` (codec and zod only) inside this repository, which the web app's `/verify` page uses.
 - `verify line`/`tab` without `--tx` need the indexer (`INDEXER_URL`).
 - `tab settle` needs a live tab, keyd serving the line key, the buyer wallet's key export and the
   facilitator; `line close` and `init` need funded owners; `notary repair` needs the Notary API.

@@ -11,6 +11,8 @@ import { type Logger, silentLogger } from '@opentab/agent-kit';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { AskService } from './ask/ask.js';
+import { runQuery } from './ask/query.js';
+import { MODEL_CALL_HEADER } from './askLimit.js';
 import { DataError } from './data/port.js';
 import { agentListQuery, askBody, checkQuery, firstIssue, keyIdParam, keyListQuery, keyTypeParam, namespaceParam, tokenParam } from './params.js';
 import type { Answer, MeterService } from './service.js';
@@ -103,10 +105,13 @@ export function createMeterApi(deps: MeterApiDeps): Hono {
     }
     const body = askBody.safeParse(raw);
     if (!body.success) return problem(c, 400, 'bad_request', firstIssue(body.error));
-    const outcome = await deps.ask.ask(body.data.question, c.req.raw.signal);
-    if (!outcome.ok) return problem(c, outcome.status, outcome.error, outcome.message);
-    if (outcome.answer.status !== 200) return answer(c, outcome.answer);
-    return c.json({ query: outcome.query, result: outcome.answer.body }, 200);
+    const resolved = await deps.ask.resolve(body.data.question, c.req.raw.signal);
+    // The edge counts marked answers against the buyer's limit (askLimit.ts).
+    if (resolved.modelCalled) c.header(MODEL_CALL_HEADER, '1');
+    if (!resolved.ok) return problem(c, resolved.status, resolved.error, resolved.message);
+    const result = await runQuery(service, resolved.query);
+    if (result.status !== 200) return answer(c, result);
+    return c.json({ query: resolved.query, result: result.body }, 200);
   });
 
   app.notFound((c) => problem(c, 404, 'not_found', 'no such route'));

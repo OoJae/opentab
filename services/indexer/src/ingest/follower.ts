@@ -6,6 +6,8 @@
  *
  * Errors that a retry cannot fix (an undecodable event, an SDK that cannot read a block, an upgraded
  * registry) halt the follower; the API keeps serving what is stored and /healthz reports the reason.
+ * An upgrade of tab_bureau itself does not halt it: the block records it in `bureau_modules`, and a
+ * warning names it (src/bureau/module.ts compares the live module with the expected one).
  *
  * `stop()` returns within moments: no new block is started, a block still being read is dropped
  * (it is read again after a restart), and a block already being written is finished first, so the
@@ -119,6 +121,11 @@ export class Follower {
       // From here the block is written in full, even if a stop arrives meanwhile.
       const items = await applyBlock({ sql, watched: relevance.watched }, fb, enr, { cursorKey: KV.followHeight });
       this.#height = fb.height;
+      for (const d of fb.txs) {
+        for (const u of d.upgrades) {
+          if (u.source === 'bureau') this.#deps.log('warn', 'tab_bureau upgrade recorded', { from: u.from, to: u.to, height: fb.height.toString(), tx: d.tx.hash });
+        }
+      }
       applied += 1;
       if (items.length > 0) publish(items);
     }

@@ -16,6 +16,15 @@
  * 7. check_spend (cached, spec §3.9), then under a per-tab lock: the lane continues the seller's
  *    receipts (else a corrective snapshot), PastDue from receipts (spec §4), and the tab total after
  *    the call (receipts + live in-flight reservations on other lanes + this price) within the limit.
+ *
+ * Restarts: every claim carries the epoch of the process that made it. An engine opens a new epoch
+ * in the store when it starts ({@link SellerEngine.recover}, or its first call), so the claims of an
+ * earlier epoch belong to a process that is gone: they are released at once instead of after
+ * `pendingTimeoutMs`. A replay of such a voucher is served by this process (once: taking a claim
+ * over is a compare-and-set on its epoch and claim time), another voucher on its lane closes it with
+ * a zero-charge receipt first, and it reserves nothing against the limit. The store must be served
+ * by one process at a time (a drained restart stops the old process first); claims of a later epoch
+ * than this engine's stay live for it.
  */
 import {
   bytesEqual,
@@ -139,6 +148,14 @@ export interface TabStatusReport {
   readonly lanes: readonly SignedReceipt[];
 }
 
+/** What {@link SellerEngine.recover} found at start. */
+export interface SellerRecovery {
+  /** This process's epoch. */
+  readonly epoch: bigint;
+  /** Calls a previous process claimed and never receipted: no longer in flight for this one. */
+  readonly released: number;
+}
+
 export interface SellerEngineDeps {
   readonly config: SellerConfig;
   readonly gate: SpendGate;
@@ -168,6 +185,7 @@ export class SellerEngine {
   readonly #signer: SellerSigner;
   readonly #clock: Clock;
   readonly #lock = new KeyedMutex();
+  #epoch: Promise<bigint> | undefined;
 
   constructor(deps: SellerEngineDeps) {
     this.config = deps.config;
@@ -175,6 +193,33 @@ export class SellerEngine {
     this.#store = deps.store;
     this.#signer = deps.signer;
     this.#clock = deps.clock ?? systemClock;
+  }
+
+  /**
+   * Opens this process's epoch in the store (once; the first call opens it otherwise) and reports
+   * the calls a previous process left in flight. They are released: a replay of one of their
+   * vouchers is served here, and they no longer hold their lane or reserve part of the limit. Run it
+   * at start, before serving.
+   */
+  async recover(): Promise<SellerRecovery> {
+    const epoch = await this.#currentEpoch();
+    return { epoch, released: await this.#store.pendingBefore(epoch) };
+  }
+
+  #currentEpoch(): Promise<bigint> {
+    this.#epoch ??= this.#store.openEpoch(this.#clock()).catch((e: unknown) => {
+      this.#epoch = undefined;
+      throw e;
+    });
+    return this.#epoch;
+  }
+
+  /**
+   * Whether an in-flight call still holds its voucher and lane: claimed by this process (or a later
+   * one) less than `pendingTimeoutMs` ago. A claim of an earlier epoch is a stopped process's.
+   */
+  #live(call: CallRecord, epoch: bigint, now: bigint): boolean {
+    return call.epoch >= epoch && now - call.claimedAt < this.config.pendingTimeoutMs;
   }
 
   /**
@@ -192,6 +237,7 @@ export class SellerEngine {
       throw new SellerError(402, 'request_hash_mismatch', 'the voucher does not bind this request');
     }
     const id = sha256(payment.voucherBytes);
+    const epoch = await this.#currentEpoch();
     const now = this.#clock();
     const existing = await this.#store.findCall(id);
     if (existing !== null) {
@@ -201,7 +247,7 @@ export class SellerEngine {
       if (existing.receipt !== null) {
         return { kind: 'replay', receipt: signedReceiptOf(existing.receipt), response: existing.response };
       }
-      if (now - existing.claimedAt < cfg.pendingTimeoutMs) {
+      if (this.#live(existing, epoch, now)) {
         throw new SellerError(409, 'voucher_in_flight', 'this voucher is being served; retry shortly');
       }
     } else if (abs(now - v.issuedAt) > cfg.maxClockSkewMs) {
@@ -232,7 +278,7 @@ export class SellerEngine {
       const pending = await this.#store.pendingCalls(v.tabId);
       for (const p of pending) {
         if (p.lane !== v.lane || bytesEqual(p.commitmentId, id)) continue;
-        if (now - p.claimedAt < cfg.pendingTimeoutMs) {
+        if (this.#live(p, epoch, now)) {
           throw new SellerError(409, 'lane_busy', 'another call is in flight on this lane');
         }
         await this.#abandon(p, now);
@@ -256,16 +302,17 @@ export class SellerEngine {
           graceEndedAt: pastDue.graceEndsAt.toString(),
         });
       }
-      // Live calls on other lanes reserve their price; a stale one is presumed dead and does not.
+      // Live calls on other lanes reserve their price; a stale one, or one a stopped process left, does not.
       const inFlight = pending
-        .filter((p) => p.lane !== v.lane && now - p.claimedAt < cfg.pendingTimeoutMs)
+        .filter((p) => p.lane !== v.lane && this.#live(p, epoch, now))
         .reduce((sum, p) => sum + p.reserved, 0n);
       const amountAfter = totalOf(receipts) + inFlight + price;
       const decision = await this.#read(() => this.#gate.decision(v.tabId, amountAfter));
       if (!decision.go) throw noGoError(decision.reason);
 
       if (existing !== null) {
-        if (!(await this.#store.reclaim(id, now))) {
+        // Taken over only as it was read: of two replays of one stale claim, one is served.
+        if (!(await this.#store.reclaim(id, { epoch: existing.epoch, claimedAt: existing.claimedAt }, { epoch, claimedAt: now }))) {
           throw new SellerError(409, 'voucher_in_flight', 'this voucher is being served; retry shortly');
         }
       } else {
@@ -279,6 +326,7 @@ export class SellerEngine {
           voucherSig: payment.sig,
           reserved: price,
           claimedAt: now,
+          epoch,
         });
         if (claim.kind === 'taken') {
           throw bytesEqual(claim.existing.commitmentId, id)

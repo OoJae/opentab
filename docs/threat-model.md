@@ -219,8 +219,8 @@ recorded yet.
 
 | | Threat | Impact | Mitigation now | Residual | Before mainnet |
 |---|---|---|---|---|---|
-| S | Someone other than the claimant seller builds a pack | Linkage data assembled for a third party | `CCD-TAB-DRP` header: a `DrpRequestV1` over the exact body, signed by the `ccdtab:session-v1` key `sellerOf(seller_token)` pins, within 60 s; each nonce once, kept in SQLite on the Bureau's volume (`services/drp/src/request.ts`, `src/nonces.ts`, `agents/bureau/src/drp.ts`); the case may name only the claimant's own tabs. keyd has no typed `signDrpRequest` at this revision (`services/drp/README.md`), so a claimant whose seller key lives in keyd cannot sign a request yet | A seller with a proven default can obtain a pack about that defaulter | Per-claimant quotas and an audit trail of requests; a seller-only `signDrpRequest` in keyd |
-| T | A pack is altered after delivery | False evidence | Every scalar is a keyed leaf of one Merkle root (`src/merkle.ts`); the root can be anchored with `RegisterData` `"OTDRP1" ‖ root` (`src/anchor.ts`); `drp verify` recomputes it | No anchor signer is wired in the Bureau yet | Wire the anchor |
+| S | Someone other than the claimant seller builds a pack | Linkage data assembled for a third party | `CCD-TAB-DRP` header: a `DrpRequestV1` over the exact body, signed by the `ccdtab:session-v1` key `sellerOf(seller_token)` pins, within 60 s; each nonce once, kept in SQLite on the Bureau's volume (`services/drp/src/request.ts`, `src/nonces.ts`, `agents/bureau/src/drp.ts`); the case may name only the claimant's own tabs. keyd signs `DrpRequestV1` for seller keys only (`signDrpRequest`), and `requestDrpPack` (`services/drp/src/claimant.ts`) is the claimant's side; the golden path's `drp` leg ran it live (CI) | A seller with a proven default can obtain a pack about that defaulter | Per-claimant quotas and an audit trail of requests |
+| T | A pack is altered after delivery | False evidence | Every scalar is a keyed leaf of one Merkle root (`src/merkle.ts`); the Bureau anchors the root with `RegisterData` `"OTDRP1" ‖ root` from the anchor account when `DRP_ANCHOR_KEY_FILE` is set (`agents/bureau/src/drp.ts`); `drp verify` recomputes it; the verify kit checks the anchor (`anchorDRP`) | The Railway topology does not pass the anchor key to the Bureau yet, so a deployed Bureau issues unanchored packs; the anchor account is the same key-file account the verifier and the indexer anchor from | Pass the anchor key in the topology; a hardware-held anchor key |
 | I | The pack exposes more than needed | Privacy harm | Only public testnet data; values salted with a per-pack key; delivered only to the claimant; logs carry only codes, counts and keyed roots (`src/log.ts`); a pattern across at least 2 owner accounts is required and can only be raised (`src/legal.ts`) | Public data is still assembled into one document | Legal review of contents and retention |
 | E | DRP-1 is used to identify a person | Disclosure outside the lawful route | Not possible here: disclosure needs an Authority, a court order, two of three Privacy Guardians and the identity provider. The demo shows a LOCAL SIMULATION of that step | None | Same |
 | D | Floods | Bureau unavailable | Bodies at most 16 KiB and 32 reports; 429 on limits | One replica | Same |
@@ -259,7 +259,10 @@ document.
    `agents/notary/evals` (§5.10).
 8. **Scout's published decision reasons can carry a URL** written by a hijacked planner (§5.10).
 9. **DRP-1 cannot be signed through keyd yet**: keyd has no typed `signDrpRequest`
-   (`services/drp/README.md`), and seller keys sign typed messages only.
+   (`services/drp/README.md`), and seller keys sign typed messages only. *Update 20 Nov 2026:* keyd
+   has signed `DrpRequestV1` for seller keys since 703bb86, `services/drp` has the claimant's side
+   (`requestDrpPack`), and the golden path's `drp` leg ran the route live with an anchored pack (CI).
+   Open: the Railway topology does not give the Bureau its anchor key (§5.11).
 
 ## 7. Not assessed
 

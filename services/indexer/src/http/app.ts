@@ -6,12 +6,13 @@
 import { randomUUID } from 'node:crypto';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { isAccountAddress, U64_MAX } from '@opentab/codec';
-import { BUREAU_EVENT_KINDS, type Health, reviewRequestSchema } from '@opentab/indexer-client';
+import { BUREAU_EVENT_KINDS, type BureauModule, type Health, reviewRequestSchema } from '@opentab/indexer-client';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
+import { type BureauModuleStatus, bureauModuleHistory, moduleEntryJson, moduleHistoryComplete } from '../bureau/module.js';
 import { parseStandingKey } from '../bureau/views.js';
 import type { Sql } from '../db/sql.js';
 import type { FollowerStatus } from '../ingest/follower.js';
@@ -50,6 +51,8 @@ export interface AppDeps {
   readonly metrics: MetricsConfig;
   readonly paidCalls: () => PaidCallReading | null;
   readonly status: () => { readonly follower: FollowerStatus; readonly cis8004: string; readonly cis8: string };
+  /** The module tab_bureau runs, against `EXPECTED_BUREAU_MODULE` (src/bureau/module.ts). */
+  readonly bureauModule: () => BureauModuleStatus;
   /** Reads unrecorded transactions from the node; null disables it. */
   readonly liveTx: LiveTxLookup | null;
   /** `<index,subindex>` of tab_bureau, quoted in explanations. */
@@ -227,6 +230,21 @@ export function createApp(deps: AppDeps): Hono {
     return c.json(r);
   });
 
+  app.get('/v1/bureau/module', async (c) => {
+    const m = deps.bureauModule();
+    const height = deps.status().follower.height;
+    const body: BureauModule = {
+      contract: deps.bureau,
+      expected: m.expected,
+      live: m.live === null ? null : { moduleRef: m.live.moduleRef, height: m.live.height.toString(), checkedAt: new Date(m.live.checkedAtMs).toISOString() },
+      matches: m.matches,
+      error: m.error,
+      history: (await bureauModuleHistory(deps.sql)).map(moduleEntryJson),
+      historyThrough: height !== null && (await moduleHistoryComplete(deps.sql)) ? height.toString() : null,
+    };
+    return c.json(body);
+  });
+
   app.get('/v1/bureau/events', async (c) => {
     const q = query(c, z.object({ since: z.string().max(512).optional(), kind: z.enum(BUREAU_EVENT_KINDS).optional(), limit: limitSchema }));
     let after: [string, string, string] = ['-1', '0', '0'];
@@ -327,9 +345,15 @@ export function createApp(deps: AppDeps): Hono {
       database = 'down';
     }
     const s = deps.status();
+    const m = deps.bureauModule();
     const lag = s.follower.height !== null && s.follower.tip !== null ? s.follower.tip - s.follower.height : null;
     const degraded =
-      s.follower.halted !== null || lag === null || lag > BigInt(deps.maxLagBlocks ?? 120) || s.cis8004.startsWith('failed') || s.cis8.startsWith('failed');
+      s.follower.halted !== null ||
+      lag === null ||
+      lag > BigInt(deps.maxLagBlocks ?? 120) ||
+      s.cis8004.startsWith('failed') ||
+      s.cis8.startsWith('failed') ||
+      m.matches === false;
     const body: Health = {
       status: database === 'down' ? 'down' : degraded ? 'degraded' : 'ok',
       database,
@@ -340,6 +364,12 @@ export function createApp(deps: AppDeps): Hono {
         halted: s.follower.halted,
       },
       bootstrap: { cis8004: s.cis8004.slice(0, 64), cis8: s.cis8.slice(0, 64) },
+      bureauModule: {
+        expected: m.expected,
+        live: m.live?.moduleRef ?? null,
+        matches: m.matches,
+        checkedAt: m.live === null ? null : new Date(m.live.checkedAtMs).toISOString(),
+      },
     };
     return c.json(body, database === 'down' ? 503 : 200);
   });

@@ -20,7 +20,7 @@ import type { RunConfig } from './config.js';
 import { agreement, type Agreement, extractRisk, type RiskRecord } from './llm/extract.js';
 import { type PlannerClient, type PlannerOutcome, runPlanner } from './llm/planner.js';
 import { synthesize } from './llm/synthesize.js';
-import { wordingProblem } from './llm/wording.js';
+import { redactLinksAndAddresses, wordingProblem } from './llm/wording.js';
 import { plannerTools } from './llm/tools.js';
 import type { PaymentsPort, SettlementSummary } from './money/payments.js';
 import { runPool } from './money/pool.js';
@@ -225,8 +225,12 @@ export async function runReport(deps: ScoutDeps, opts: RunOptions): Promise<RunR
   };
 
   const checks = countChecks(outcomes.map((o) => o.checks));
-  // The model's stated reasons are published, so they pass the same wording check as the prose.
-  const decisions = session.decisions.map((d) => (wordingProblem(d.reason) === null ? d : { ...d, reason: '(reason withheld by the wording check)' }));
+  // The model's stated reasons are published: links and account addresses are removed, then they
+  // pass the same wording check as the prose.
+  const decisions = session.decisions.map((d) => {
+    const reason = redactLinksAndAddresses(d.reason);
+    return { ...d, reason: wordingProblem(reason) === null ? reason : '(reason withheld by the wording check)' };
+  });
   const payments: PublicReport['payments'] = { decisions, sellers: sellerSpend(session), paidCalls: session.ledger.calls, openTabTxs: session.openTxs };
   const scope = { owners: new Set(inScope.map((a) => a.owner)).size, agents: inScope.length };
   const untrusted = [

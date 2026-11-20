@@ -17,6 +17,7 @@ const agent = await indexer.agent(1004n);                                      /
 await indexer.walletHistory(1004n); await indexer.owners();
 await indexer.cis8Keys({ namespace: 'ccdtab:session-v1' }); await indexer.cis8Key(ns, keyHex);
 await indexer.seller(7n); await indexer.line(1n); await indexer.tab(1n);
+await indexer.bureauModule();                                                  // live vs expected module, history
 await indexer.bureauEvents({ since: '51039000', kind: 'DefaultReported' });
 await indexer.standing(key); await indexer.explain(key);
 await indexer.requestReview({ key, reason: '…', contact: '…' });               // { reviewId }
@@ -44,6 +45,7 @@ sub.close();
 Schemas: `agentSummarySchema`, `agentDetailSchema`, `agentEventSchema`, `badgeResultSchema`,
 `cis8KeySchema`, `ownerRowSchema`, `walletHistorySchema`, `bureauEventSchema`,
 `sellerRecordSchema`/`lineRecordSchema`/`tabRecordSchema` (with the view schemas),
+`bureauModuleSchema` and `bureauModuleEntrySchema`,
 `standingSchema`, `explainSchema`, `reviewRequestSchema`, `reviewAcceptedSchema`, `txDetailSchema`,
 `metricsSchema`, `metricsSummarySchema`, `ledgerSchema`, `anchorsSchema`, `healthSchema`, the SSE
 event schemas, `pageSchema(item)`, and the scalars (`decimalSchema`, `ratioSchema`, `hexSchema`,

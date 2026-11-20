@@ -14,7 +14,7 @@ the identity provider. A labelled LOCAL SIMULATION of that step is planned separ
 | Section | From |
 |---|---|
 | `claimant` | `sellerOf(claimantSellerToken)`: owner, wallet, pinned session key |
-| `defaults[]` | per tab: `tabOf` (limit, settled, reported, status, cycle, grace, agreement hash) and `lineOf` (buyer token, owner, standing key, tier, terms hash), plus each `DefaultReported` transaction the case names (finalized, logged by the bureau, naming that tab: tx hash, block, time, evidence hash) |
+| `defaults[]` | per tab: `tabOf` (limit, settled, reported, status, cycle, grace, agreement hash) and `lineOf` (buyer token, owner, standing key, tier, terms hash, and `ci`: the line was opened with the flagged CI attestor), plus each `DefaultReported` transaction the case names (finalized, logged by the bureau, naming that tab: tx hash, block, time, evidence hash) |
 | `subjects[]` | per line owner: `getAccountInfo` credential evidence (credential id, identity provider, policy `createdAt`/`validTo`, revocation threshold, each AR's `encIdCredPubShare`), the lines, and each buyer agent's current `agentOf` owner and status |
 | `pattern` | unpaid defaults, distinct owner accounts, standing keys (and subject keys shared across accounts), identity providers, unpaid microCCD, first and last report |
 | `legalBasis[]` | the checklist below; `readyForAuthority` is true when no required item is `not_met` |
@@ -22,8 +22,13 @@ the identity provider. A labelled LOCAL SIMULATION of that step is planned separ
 
 Legal-basis checklist (a checklist, not a legal opinion): `proven_default`, `claimant_is_seller`,
 `still_unpaid`, `pattern_across_accounts` (at least 2 distinct owner accounts, configurable upwards
-only), `terms_signed` (all required, computed); `identity_backed`, `credential_policies_current`
-(informational, computed); `authority_route`, `good_faith` (required, `claimant_to_confirm`).
+only), `terms_signed` (all required, computed); `identity_backed`, `credential_policies_current`,
+`no_ci_lines` (informational, computed); `authority_route`, `good_faith` (required,
+`claimant_to_confirm`).
+
+`no_ci_lines` is `not_met` when any default is on a CI line, with the count in its detail: such a
+pack is a CI exercise between test identities, not a case for an Authority. It is informational so
+that the CI exercise still produces a pack; the `ci` flag of each default is part of the root.
 
 ### Salting and the root
 
@@ -67,6 +72,32 @@ like `TabStatusRequestV1`; no other ccd-tab/v1 tag is a prefix of its tag or has
 Logs carry only error codes, counts and the keyed root: never an account, credential id, AR share,
 standing key, tab id or case content (tested).
 
+## Claimant side
+
+`requestDrpPack({ url, case, signer, bureau })` is the claimant seller's request to that route
+(`src/claimant.ts`). It sends the RFC 8785 bytes of the case as the body, has `signer` sign a
+`DrpRequestV1` over them with a fresh random nonce, and checks the answer before returning it: the
+pack must verify against the key it came with, answer this case (`caseHash`) and claimant, and its
+`anchored` flag must match its anchor transaction. The signer is a port with keyd's shape:
+`new KeydClient({ socketPath }).seller(<key name>)` signs with `signDrpRequest`, for seller keys
+only, so the seller key stays in keyd. A refusal comes back as `DrpClaimantError` with the route's
+code and status (`unauthorized`, `replayed`, `no_malpractice_pattern`, ...), or `invalid_case`
+(nothing signed or sent), `route_unreachable`, `invalid_response` or `invalid_pack`.
+
+```ts
+import { KeydClient } from '@opentab/keyd';
+const keyd = new KeydClient({ socketPath });
+const { pack, key, root, anchored } = await requestDrpPack({
+  url: 'https://bureau.<domain>/v1/drp/packs',
+  case: caseJson,
+  signer: keyd.seller('<seller key name>'),
+  bureau,
+});
+```
+
+The golden path's `drp` leg (`e2e/testnet`) runs it live against a local Bureau. This package has no
+`drp request` command: services/drp does not depend on keyd (keyd's tests depend on it).
+
 ## API
 
 ```ts
@@ -79,7 +110,7 @@ const nonces = new SqliteNonceStore({ path: '/data/drp-nonces.sqlite' });       
 const handler = createDrpHandler({ chain, bureau, nonces, anchor: new GrpcAnchorSigner(grpc, anchorAccount) });
 ```
 
-Also exported: the zod schemas (`CaseSchema`, `DrpPackSchema`, ...), `packFields`, `leafHash`,
+Also exported: `requestDrpPack`, `DrpClaimantError`, the zod schemas (`CaseSchema`, `DrpPackSchema`, ...), `packFields`, `leafHash`,
 `merkleRoot`, `commitBody`, `legalChecklist`, `anchorPayload`, `anchorPack`, `withAnchor`,
 `encodeDrpRequestV1` / `decodeDrpRequestV1`, `encodeDrpAuthHeader` / `parseDrpAuthHeader`,
 `authorizeDrpRequest`, `MemoryNonceStore`, `SqliteNonceStore`, `runCli`. Ports: `DrpChain`, `AnchorReader`,
@@ -115,11 +146,18 @@ Tests use a fake chain (TEST ONLY accounts and keys derived from public labels),
 responses for the gRPC adapters and a temp directory for the CLI and the SQLite nonce store (a
 restart is simulated by closing and reopening the file). Live use needs only testnet reads.
 
+## Live on testnet (CI)
+
+The golden path's `drp` leg (`e2e/testnet`, run
+[`2026-11-20-golden-path-extended-082242Z`](../../e2e/runs/2026-11-20-golden-path-extended-082242Z.md))
+ran the whole route once, CI-labelled, between team test identities: seller 1 (token 1311) signed
+its `DrpRequestV1` in keyd and called `requestDrpPack`; a local Bureau built the pack with
+`GrpcDrpChain` from two real `DefaultReported` transactions by two owner accounts (CI_OWNER and
+CI_OWNER2) and their `getAccountInfo` evidence, and anchored root `18331bee…259a` with
+`GrpcAnchorSigner` from ANCHOR
+([`487719b4…36fc`](https://ccdexplorer.io/testnet/transaction/487719b482271ade03f92cddd6b1ba3baf5b33014278ccd7d32a9a3dc66436fc));
+`drp verify --check-anchor --anchor-sender <ANCHOR>` passed. Both defaults were cured in the same run.
+
 ## Needs testnet
 
-- `GrpcDrpChain` against the deployed bureau: real `DefaultReported` transactions (Lapse-1's drill
-  produces the first) and real `getAccountInfo` evidence.
-- `GrpcAnchorSigner`: one RegisterData from a funded anchor account (not executed; no signer is
-  wired in the Bureau yet).
-- The claimant's seller key signing `DrpRequestV1` needs a typed `signDrpRequest` in keyd (seller
-  keys sign typed messages only).
+- A deployed Bureau's anchor: the Railway topology does not pass `DRP_ANCHOR_KEY_FILE` yet.

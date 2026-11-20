@@ -6,6 +6,7 @@
  */
 import {
   agentDetailSchema,
+  bureauModuleSchema,
   explainSchema,
   ledgerSchema,
   lineRecordSchema,
@@ -17,6 +18,7 @@ import {
   tabRecordSchema,
   txDetailSchema,
   type AgentDetail,
+  type BureauModule,
   type Explain,
   type Ledger,
   type LineRecord,
@@ -36,6 +38,8 @@ export {
   type AgentEvent,
   type AgentSummary,
   type BureauEvent,
+  type BureauModule,
+  type BureauModuleEntry,
   type Cis8Key,
   type LedgerLine,
   type LineRecord,
@@ -67,6 +71,8 @@ export interface IndexerClient {
   tab(tabId: string): Promise<TabRecord>;
   /** A line's decoded `lineOf` view and events (`GET /v1/bureau/lines/:lineId`). */
   line(lineId: string): Promise<LineRecord>;
+  /** The module tab_bureau runs, the indexer's expected one and the module history (`GET /v1/bureau/module`). */
+  bureauModule(): Promise<BureauModule>;
   metricsSummary(): Promise<MetricsSummary>;
   metricsLedger(): Promise<MetricsLedger>;
   standing(key: string): Promise<Standing>;
@@ -97,6 +103,7 @@ export function httpIndexerClient(baseUrl: string, fetchFn: FetchFn = (i, init) 
     tx: async (hash) => requestJson(fetchFn, url(`/v1/tx/${checked(hash, TX.test(hash), 'transaction hash')}`), txDetailSchema),
     tab: async (tabId) => requestJson(fetchFn, url(`/v1/bureau/tabs/${checked(tabId, TOKEN.test(tabId), 'tab id')}`), tabRecordSchema, LARGE),
     line: async (lineId) => requestJson(fetchFn, url(`/v1/bureau/lines/${checked(lineId, TOKEN.test(lineId), 'line id')}`), lineRecordSchema, LARGE),
+    bureauModule: () => requestJson(fetchFn, url('/v1/bureau/module'), bureauModuleSchema, LARGE),
     metricsSummary: () => requestJson(fetchFn, url('/v1/metrics/summary'), metricsSummarySchema),
     metricsLedger: () => requestJson(fetchFn, url('/v1/metrics/ledger'), ledgerSchema),
     standing: async (key) => requestJson(fetchFn, url(`/v1/standing/${checked(key, isStandingKey(key), 'standing key')}`), standingSchema, LARGE),

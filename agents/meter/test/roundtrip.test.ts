@@ -15,7 +15,7 @@ import { createLocalSigners, KeyFileAccountSigner, type LocalSigners, parseWalle
 import { type BureauPort, SqliteSellerStore } from '@opentab/seller';
 import { createTabGate, parsePrices, type TabGate } from '@opentab/tab-gate';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ASK_ROUTE, AskService, BadgeCache, CCD, createMeterApi, createMeterPublic, MeterService, meterCard, meterPricesJson } from '../src/index.js';
+import { ASK_ROUTE, AskService, BadgeCache, BuyerRateLimit, CCD, createMeterApi, createMeterPublic, MeterService, meterCard, meterPricesJson } from '../src/index.js';
 import { seeded, T0, testAccount, WALLET } from './fixtures.js';
 
 const seed = (label: string) => sha256(utf8(`opentab meter round trip TEST-ONLY seed: ${label}`));
@@ -206,6 +206,32 @@ describe('buyer → Meter edge → tab-gate → Meter API', () => {
     expect(charged(refused)).toBe('0');
     expect(await refused.json()).toMatchObject({ error: 'ask_refused' });
     expect(tab.status()).toMatchObject({ receiptedTotal: 3n * CCD, calls: 2 });
+  });
+
+  it('refuses an ask over the per-tab limit with 429 before tab-gate and the model, and the lane goes on', async () => {
+    publicApp = createMeterPublic({
+      card: meterCard({ publicBaseUrl: PUBLIC, bureau: BUREAU }),
+      publicBaseUrl: PUBLIC,
+      log: silentLogger,
+      gate: { url: 'http://tab-gate-meter.internal:8403', fetch: async (input, init) => gate.app.fetch(new Request(input, init)) },
+      askLimit: new BuyerRateLimit({ perMinute: 1, burst: 1, now: () => T0 }),
+    });
+    fake.script(ASK_ROUTE, fakeMessage.refusal('cyber'), fakeMessage.json({ query: { kind: 'agent', token: '5' } }));
+    const ask = (question: string) => tab.fetch(`${PUBLIC}/v1/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question }) });
+
+    const refused = await ask('Something the model declines');
+    expect([refused.status, charged(refused)]).toEqual([422, '0']);
+    const limited = await ask('History of agent 5?');
+    expect(limited.status).toBe(429);
+    expect(charged(limited)).toBeNull();
+    expect(limited.headers.get('retry-after')).toBe('60');
+    expect(await limited.json()).toMatchObject({ error: 'rate_limited' });
+    expect(fake.requests).toHaveLength(1);
+
+    // keyd's lane was rewound: paid data calls go on, receipted as usual.
+    const data = await tab.fetch(`${PUBLIC}/v1/agents/5`);
+    expect([data.status, charged(data)]).toEqual([200, '1000000']);
+    expect(tab.status()).toMatchObject({ receiptedTotal: CCD, calls: 2 });
   });
 
   it('charges 0 for a lookup of an agent that does not exist', async () => {

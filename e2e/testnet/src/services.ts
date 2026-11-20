@@ -117,6 +117,8 @@ export interface GateHandle {
 
 /** Starts seller `sellerToken`'s tab-gate in full mode in front of `upstreamUrl`. */
 export async function startGate(o: {
+  /** The gate's price table (default PRICES; seller 3 uses CAP_PRICES). */
+  readonly prices?: Readonly<Record<string, string>>;
   readonly grpc: ConcordiumGRPCNodeClient;
   /**
    * The client the finalized-block watcher streams over. The web-sdk applies a client's call
@@ -142,7 +144,7 @@ export async function startGate(o: {
       publicUrl: server.url,
       payTo: o.payTo,
       upstream: new URL(o.upstreamUrl),
-      prices: parsePrices(JSON.stringify(PRICES)),
+      prices: parsePrices(JSON.stringify(o.prices ?? PRICES)),
       mode: 'full',
     },
     signer: o.signer,
@@ -171,6 +173,24 @@ export async function startGate(o: {
       await server.close();
       store.close();
     },
+  };
+}
+
+/** Whether `req` is a buyer's `POST /tab/:id/close` (the request that collects a CloseAck). */
+export function isCloseRequest(req: Request): boolean {
+  return req.method === 'POST' && /^\/tab\/(0|[1-9][0-9]*)\/close$/.test(new URL(req.url).pathname);
+}
+
+/**
+ * A fetch that, while `withhold()` is true, never sends a buyer's `POST /tab/:id/close` and fails it
+ * as a network error instead; every other request goes to `inner`. The client then settles without
+ * a CloseAck (it never depends on one), which is how the cap-step leg makes an unacked settlement.
+ */
+export function withholdingFetch(inner: typeof fetch, withhold: () => boolean): typeof fetch {
+  return async (input, init) => {
+    const req = new Request(input, init);
+    if (withhold() && isCloseRequest(req)) throw new TypeError('close withheld by the runner: this settlement goes without a CloseAck');
+    return inner(req);
   };
 }
 
@@ -217,24 +237,35 @@ export interface BuyerHandle {
   readonly wallet: KeyFileAccountSigner;
   readonly wire: WireRecord[];
   readonly handshakes: HandshakeExchange[];
+  /** While set, the client's close requests are withheld, so its settlements carry no CloseAck. */
+  withholdCloseAck: boolean;
 }
 
-/** The buyer client of line `lineId`: keyd's line key, CI_WALLET's key file, the local facilitator. */
+/**
+ * The buyer client of line `lineId`: keyd's line key, the agent wallet's key file, the local
+ * facilitator. The buyer is the CI probe 1307 (CI_WALLET) unless `buyer` names another CI agent.
+ */
 export async function startBuyer(o: {
   readonly grpc: ConcordiumGRPCNodeClient;
   readonly lineId: bigint;
   readonly signer: KeydBuyerSigner;
   readonly walletKeyFile: string;
   readonly facilitatorUrl: string;
+  readonly buyer?: { readonly token: bigint; readonly wallet: string };
 }): Promise<BuyerHandle> {
+  const buyer = o.buyer ?? { token: BUYER.token, wallet: BUYER.wallet };
   const wallet = await KeyFileAccountSigner.fromFile(o.walletKeyFile);
-  if (wallet.address !== BUYER.wallet) throw new Error(`the wallet key file is not CI_WALLET's (${wallet.address})`);
+  if (wallet.address !== buyer.wallet) {
+    wallet.destroy();
+    throw new Error(`the wallet key file is not the buyer wallet's (${wallet.address})`);
+  }
   const wire: WireRecord[] = [];
   const handshakes: HandshakeExchange[] = [];
+  const handle: { withholdCloseAck: boolean } = { withholdCloseAck: false };
   const client = new OpenTabClient({
     genesis: testnetGenesis(),
     bureau: BUREAU,
-    buyerToken: BUYER.token,
+    buyerToken: buyer.token,
     lineId: o.lineId,
     signer: o.signer,
     wallet,
@@ -242,10 +273,10 @@ export async function startBuyer(o: {
     facilitator: new HttpFacilitator({ baseUrl: o.facilitatorUrl, timeoutMs: 180_000 }),
     handshakeChain: registryChain({ client: o.grpc, bureau: BUREAU }),
     handshakeTransport: recordingTransport(fetchTransport({ allowPrivateHosts: true }), handshakes),
-    fetch: recordingFetch(wire),
+    fetch: withholdingFetch(recordingFetch(wire), () => handle.withholdCloseAck),
     maxExactAmount: EXACT_PRICE,
   });
-  return { client, wallet, wire, handshakes };
+  return Object.assign(handle, { client, wallet, wire, handshakes });
 }
 
 /** A sender of sponsored bureau updates for another wallet (the seller wallet's closeTab). */

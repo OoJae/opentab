@@ -86,6 +86,40 @@ from the fake (every request's URL, headers and body are kept in `.calls`), and 
 builds a `tool_use` turn: Scout's planner tests and the agents' end-to-end run (`e2e/agents`) use
 both.
 
+### Eval helpers
+
+`@opentab/agent-kit/testing` also exports what the agents' LLM evals (`agents/scout/evals`,
+`agents/notary/evals`) share (`src/testingEvals.ts`, unit-tested in `test/testingEvals.test.ts`).
+Test code only; nothing here calls the API.
+
+```ts
+import { formatCost, liveLlmEnabled, pct, prf, UsageMeter } from '@opentab/agent-kit/testing';
+
+describe.skipIf(!liveLlmEnabled())('live eval', () => { /* ... */ });
+const meter = new UsageMeter();
+const claude = createClaude({ maxRetries: 1, onUsage: meter.onUsage });  // every call with a response is recorded
+meter.recordMessage('scout.plan', turn);                                  // a raw response, e.g. a tool-runner turn
+console.log(formatCost(meter.summary()));
+const { precision, recall, f1 } = prf(tp, fp, fn);                        // null where a denominator is 0
+pct(recall);                                                              // "91.7%", or "n/a" for null
+```
+
+| Export | What it does |
+|---|---|
+| `liveLlmEnabled(env = process.env)` | True only with `LIVE_LLM=1` and a non-empty `ANTHROPIC_API_KEY`; live blocks are skipped otherwise, so CI never spends API credit |
+| `UsageMeter` | `onUsage` (pass to `createClaude`), `record(usage)`, `recordMessage(route, message)`, and `summary(prices?)`: calls, fallback-served calls, unpriced calls, token totals, USD over priced calls, and calls and USD per route |
+| `usageCostUsd(usage, prices?)` | One call's cost in USD, or null when it cannot be priced |
+| `LLM_PRICES_USD_PER_MTOK` | List prices in USD per million tokens for `claude-opus-5-5` only (checked Nov 2026): input 4, output 20, cache read 0.2, 5-minute cache write 5 |
+| `prf(tp, fp, fn)` | Precision, recall and F1 from counts; null where a denominator is 0 |
+| `pct(x)` | A share with one decimal (`"91.7%"`), `"n/a"` for null |
+| `formatCost(summary)` | The plain-text cost block the eval reports print |
+
+A call served by a server-side fallback model, or by a model that is not in the table, is counted
+and its tokens are reported, but it is left out of the USD total. A fallback bills at the fallback
+model's rates, and its usage sums the declined attempt and the fallback without saying which tokens
+belong to which model. Calls that got no response (an API error) are not recorded. The prices are
+for cost reports only and change when the provider changes them.
+
 ## Untrusted content
 
 `quoteUntrusted(label, text, { maxBytes = 16 KiB })` returns

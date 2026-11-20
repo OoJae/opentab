@@ -51,6 +51,7 @@ function deps(over: Partial<AppDeps> = {}): AppDeps {
     metrics: { team: TEAM, sponsors: [SPONSOR], notaryWallet: W_NOTARY },
     paidCalls: () => null,
     status: () => ({ follower: { height: 10n, tip: 10n, halted: null }, cis8004: 'done', cis8: 'done' }),
+    bureauModule: () => ({ expected: null, live: null, matches: null, error: null }),
     liveTx: null,
     bureau: '<13064,0>',
     corsOrigins: ['https://opentab.example'],

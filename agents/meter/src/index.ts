@@ -6,12 +6,14 @@
  * - public      the public app: card, A2A, catalog, and the edge to tab-gate
  * - service     read operations shared by the routes and `ask`
  * - ask/        `POST /v1/ask`: Claude turns a question into a validated query
+ * - askLimit    the per-buyer limit on `ask` model calls, applied at the edge
  * - data/       the indexer source, the registry fallback for single lookups
  * - badges      the badge cache (local recomputation, background hosted refresh)
  * - check       the per-payment check for guard teams
  */
 export { createMeterApi, type MeterApiDeps } from './api.js';
-export { ASK_ROUTE, ASK_SYSTEM, type AskOptions, type AskOutcome, AskService } from './ask/ask.js';
+export { ASK_ROUTE, ASK_SYSTEM, type AskOptions, type AskOutcome, type AskResolution, AskService, questionKey } from './ask/ask.js';
+export { BuyerRateLimit, type BuyerRateLimitOptions, MODEL_CALL_HEADER, payerOf, type RateCheck } from './askLimit.js';
 export { AskOutput, Query, type RunnableQuery, runQuery } from './ask/query.js';
 export { BadgeCache, type BadgeCacheOptions, type BadgeCheck, type BadgeLookup, type CachedBadge } from './badges.js';
 export { chainAgentWallet, hostedBadgeCheck, localBadgeCheck } from './badgeSources.js';
@@ -35,5 +37,5 @@ export {
 export { chainAgent, RegistryData, type RegistryReads } from './data/registry.js';
 export { type AgentListQuery, type KeyListQuery } from './params.js';
 export { type Catalog, type CatalogEndpoint, CCD, METER_ENDPOINTS, METER_PRICES, meterCatalog, meterPricesJson } from './prices.js';
-export { createMeterPublic, type MeterPublicOptions } from './public.js';
+export { createMeterPublic, DEFAULT_ASK_LIMIT, type MeterPublicOptions } from './public.js';
 export { type Answer, MeterService, type MeterServiceDeps } from './service.js';

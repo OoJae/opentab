@@ -38,5 +38,25 @@ on 18 Nov 2026 unless the role says otherwise. Each account's first incoming tra
 | `CI_SELLER_OWNER` | `3y72KbTqDiWwxMBo2uu7ytBkEzRgpoyBjLRFmPbQmogM6akNVL` | ops / 8 | owner of the two CI seller agents of the golden path (created 19 Nov 2026) |
 | `CI_SELLER1_WALLET` | `4REvxqE1oc48FXfHj6ZTiqHdFxHfmSHP6ry4KC9NjdAvk16gaq` | ops / 9 | CI seller 1's agentWallet (created 19 Nov 2026) |
 | `CI_SELLER2_WALLET` | `3UrRJHiUmYPTpac1m1Uo7kQuR71KLwCG2NBV1hmnAE4zPa6ZEZ` | ops / 10 | CI seller 2's agentWallet (created 19 Nov 2026) |
+| `CI_OWNER2` | `4dD7MvbsUqZnzZ4bCd3jiZtajkr6KZeC46YnMiVZ9vpVbMyjXu` | ops / 11 | second CI buyer owner, the golden path's `drp` leg (created 20 Nov 2026) |
+| `CI_PROBE2_WALLET` | `4o348rE1sqhuFqtmu7Sbko81SZaoT5g4j8a5jDKguSbdT1tcLE` | ops / 12 | agentWallet of CI_OWNER's second agent `ci-probe-2` (`rejected-open-line`, `cap-step`; created 20 Nov 2026) |
+| `CI_PROBE3_WALLET` | `417CrsgifeQtAWKPZF6r2PgxRigGBKUTfwLGrpKmAQ2ESNvwLA` | ops / 13 | agentWallet of CI_OWNER2's agent `ci-probe-3` (`drp`; created 20 Nov 2026) |
+| `CI_SELLER3_WALLET` | `3NhMtEpNigfuZDrPR9KD2rmdfPVy6RQTePpnNw1zdNdic4muXt` | ops / 14 | CI seller 3's agentWallet (`cap-step`; created 20 Nov 2026) |
 
 Explorer: `https://ccdexplorer.io/testnet/account/<address>`.
+
+## Accounts created on 20 Nov 2026
+
+The four accounts created on 20 Nov 2026 for the golden path's optional legs
+(`e2e/testnet/README.md`), with their credential deployment and their faucet drop, which was each
+account's first incoming transaction:
+
+| Account | Credential deployment | Faucet drop (20,000 CCD) |
+|---|---|---|
+| `CI_OWNER2` | `609a3e1b34b88be1357d2e2a02f1b767ac78829fe9bab1c5023c990f9dcccf94` | `c31f3614a953bd4ec59b0758ca8cfc55a30d5aedeacd7f9a3ab31647987e9c13` |
+| `CI_PROBE2_WALLET` | `36243363db3fdbce5b446bc4e9b9d61a6310057042ee57330985b93a0b825b59` | `3e02963102c2b1ac86ae10204aeda4c01843abec6552a1da277195a8e53333f1` |
+| `CI_PROBE3_WALLET` | `ae3f3b20351aa577439f2c7624ff86e620e9709eab8288ed8349b386afbb3026` | `eacdab6f4f368d751050cccda973479ff887485fb4d7dbf31dc663f065cd631c` |
+| `CI_SELLER3_WALLET` | `af60853d1e379af486843814d1851b272a34e744db2ee791667a549788719a3c` | `1006ffcd6dee4b029024e0710a1cc9bcf131ee771705f4db995bfb9f4bac4232` |
+
+CI_OWNER and CI_OWNER2 are credentials of the same ops test identity. In the `drp` leg they stand
+for one person with two owner accounts, the pattern DRP-1 is about; both are test identities.

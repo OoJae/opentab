@@ -12,6 +12,8 @@ export const KV = Object.freeze({
   cis8004Bootstrap: 'bootstrap.cis8004',
   /** Targeted CIS-8 backfill: JSON { status }. */
   cis8Backfill: 'backfill.cis8',
+  /** The one-off re-read of the bureau's module history: JSON { status, through }. */
+  bureauModules: 'bureau.modules',
 } as const);
 
 export async function getKv(q: Queryable, key: string): Promise<string | null> {

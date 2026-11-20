@@ -1,7 +1,8 @@
 /**
  * Deterministic Markdown rendering of the report documents. Every table and number comes from the
- * JSON documents; the only model-written text is the four prose sections (already wording-checked)
- * and, in private documents, the extracted RiskRecord fields. All of it is escaped so it renders as
+ * JSON documents; the only model-written text is the four prose sections and the planner's
+ * decision reasons (links and account addresses already removed, wording-checked) and, in private
+ * documents, the extracted RiskRecord fields. All of it is escaped so it renders as
  * text: no markup, links or table breaks can come from a model or a card.
  */
 import { CHECK_IDS, type CheckStatus } from '../checks/types.js';

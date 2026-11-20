@@ -129,3 +129,17 @@ export function seeded(): MemoryData {
   d.standings.set(OWNER, standing());
   return d;
 }
+
+const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v), 'utf8').toString('base64');
+const PAYMENT_NETWORK = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+
+/** A ccd-tab/v1 PAYMENT-SIGNATURE naming `tabId` (the voucher bytes do not matter to the edge). */
+export function tabHeader(tabId: string | number, form: 'flat' | 'accepted' = 'flat'): string {
+  const payload = { tabId, lane: 0, voucher: '00', sig: '11'.repeat(64) };
+  return b64(form === 'flat' ? { x402Version: 2, scheme: 'batch-settlement', network: PAYMENT_NETWORK, payload } : { x402Version: 2, accepted: { scheme: 'batch-settlement', network: PAYMENT_NETWORK }, payload });
+}
+
+/** An x402 exact PAYMENT-SIGNATURE whose sponsored transaction is sent by `sender`. */
+export function exactHeader(sender: string): string {
+  return b64({ x402Version: 2, accepted: { scheme: 'exact', network: PAYMENT_NETWORK }, payload: { signedTransaction: { version: 1, header: { sender, nonce: 1, expiry: 1, numSignatures: 1 } } } });
+}

@@ -1,15 +1,19 @@
 import { createClaude, outputFormatFor, UNTRUSTED_CONTENT_POLICY } from '@opentab/agent-kit';
 import { FakeClaudeClient, fakeApiError, fakeMessage } from '@opentab/agent-kit/testing';
 import { describe, expect, it } from 'vitest';
-import { ASK_ROUTE, ASK_SYSTEM, AskOutput, AskService, BadgeCache, DataError, MeterService, Query } from '../src/index.js';
+import { ASK_ROUTE, ASK_SYSTEM, type AskOptions, AskOutput, AskService, BadgeCache, DataError, MeterService, Query } from '../src/index.js';
 import { OWNER, seeded, T0, WALLET } from './fixtures.js';
 
 function setup(...steps: Parameters<FakeClaudeClient['script']>[1][]) {
+  return setupWith({}, ...steps);
+}
+
+function setupWith(opts: AskOptions, ...steps: Parameters<FakeClaudeClient['script']>[1][]) {
   const fake = new FakeClaudeClient({ [ASK_ROUTE]: steps });
   const claude = createClaude({ client: fake, maxRetries: 0, sleep: async () => undefined });
   const data = seeded();
   const service = new MeterService({ data, badges: new BadgeCache({ data }), now: () => T0 });
-  return { fake, data, ask: new AskService(claude, service) };
+  return { fake, data, ask: new AskService(claude, service, opts) };
 }
 
 const q = (query: unknown) => fakeMessage.json({ query });
@@ -99,6 +103,72 @@ describe('AskService', () => {
     const { ask, data } = setup(q({ kind: 'agents', status: null, owner: null, limit: 20 }));
     data.down = true;
     await expect(ask.ask('list agents')).rejects.toBeInstanceOf(DataError);
+  });
+});
+
+describe('AskService cache', () => {
+  it('answers a repeated question without a second model call, running the query again', async () => {
+    const { ask, fake, data } = setup(q({ kind: 'agent', token: '5' }));
+    const first = await ask.ask('History of agent 5?');
+    expect(first).toMatchObject({ ok: true, modelCalled: true, query: { kind: 'agent', token: '5' }, answer: { status: 200 } });
+    // The same question as displayed: spacing and invisible characters do not make it new.
+    data.agentsById.delete('5');
+    const again = await ask.ask('  History of\u200b agent   5? ');
+    expect(again).toMatchObject({ ok: true, modelCalled: false, query: { kind: 'agent', token: '5' }, answer: { status: 404 } });
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it('keeps refusals, invalid output and unsupported questions, but not API errors', async () => {
+    const { ask, fake } = setup(fakeMessage.refusal('cyber'), fakeMessage.raw('not json'), q({ kind: 'unsupported', reason: 'a price forecast' }), fakeApiError(529, { type: 'overloaded_error' }), q({ kind: 'agent', token: '5' }));
+    for (const [question, error] of [
+      ['Something declined', 'ask_refused'],
+      ['Something garbled', 'ask_unanswerable'],
+      ['Will CCD go up?', 'unsupported_question'],
+    ] as const) {
+      expect(await ask.ask(question)).toMatchObject({ ok: false, error, modelCalled: true });
+      expect(await ask.ask(question)).toMatchObject({ ok: false, error, modelCalled: false });
+    }
+    expect(await ask.ask('History of agent 5?')).toMatchObject({ ok: false, error: 'llm_unavailable', modelCalled: true });
+    expect(await ask.ask('History of agent 5?')).toMatchObject({ ok: true, modelCalled: true });
+    expect(fake.requests).toHaveLength(5);
+  });
+
+  it('tells questions apart by case, so account addresses stay distinct', async () => {
+    const { ask, fake } = setup(q({ kind: 'agents', status: null, owner: OWNER, limit: 20 }), q({ kind: 'unsupported', reason: 'unknown account' }));
+    await ask.ask(`Agents of ${OWNER}?`);
+    await ask.ask(`Agents of ${OWNER.toLowerCase()}?`);
+    expect(fake.requests).toHaveLength(2);
+  });
+
+  it('forgets answers after the TTL and keeps a bounded number of questions', async () => {
+    let t = 0;
+    const { ask, fake } = setupWith({ cacheTtlMs: 1000, cacheSize: 2, now: () => t }, ...Array.from({ length: 6 }, () => q({ kind: 'agent', token: '5' })));
+    await ask.ask('History of agent 5?');
+    t = 999;
+    await ask.ask('History of agent 5?');
+    expect(fake.requests).toHaveLength(1);
+    t = 1000;
+    await ask.ask('History of agent 5?');
+    expect(fake.requests).toHaveLength(2);
+    await ask.ask('Owner of agent 5?');
+    await ask.ask('Wallet of agent 5?');
+    await ask.ask('History of agent 5?'); // pushed out by the two newer questions
+    expect(fake.requests).toHaveLength(5);
+  });
+
+  it('makes one model call for the same question asked concurrently', async () => {
+    const { ask, fake } = setup(q({ kind: 'agent', token: '5' }));
+    const outs = await Promise.all([ask.ask('History of agent 5?'), ask.ask('History of agent 5?'), ask.ask('History of agent 5?')]);
+    expect(outs.map((o) => o.ok)).toEqual([true, true, true]);
+    expect(outs.filter((o) => o.modelCalled)).toHaveLength(1);
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it('can be turned off', async () => {
+    const { ask, fake } = setupWith({ cacheSize: 0 }, q({ kind: 'agent', token: '5' }), q({ kind: 'agent', token: '5' }));
+    await ask.ask('History of agent 5?');
+    await ask.ask('History of agent 5?');
+    expect(fake.requests).toHaveLength(2);
   });
 });
 

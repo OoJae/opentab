@@ -3,9 +3,13 @@
  * runner, as the non-root `runner` user, with keyd keys (`KEYD_KEY__*`). These tests start the
  * entrypoint the same way, with the step's own variables (every secret replaced by a TEST-ONLY
  * value), so a change to the entrypoint that the workflow does not follow fails here, not at night.
+ *
+ * The eight secrets are environment secrets of `testnet-nightly`, which admits deployments from
+ * main only; a job sees them only when it declares that environment. The gate job's shell check is
+ * run here with the secrets present and absent (TEST-ONLY values).
  */
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -30,30 +34,65 @@ interface Step {
   readonly run: string;
 }
 
-/** The `env:` and `run:` of the step named `name` (the workflow's own two-space YAML layout). */
-function stepNamed(yaml: string, name: string): Step {
+/**
+ * The `env:` and `run:` of the step whose first line is `- <header>` (`name: …` or `id: …`), in the
+ * workflow's own two-space YAML layout. A `run: |` block comes back as its lines, de-indented.
+ */
+function step(yaml: string, header: string): Step {
   const lines = yaml.split('\n');
-  const start = lines.findIndex((l) => l.trim() === `- name: ${name}`);
-  if (start < 0) throw new Error(`no step named ${name}`);
+  const start = lines.findIndex((l) => l.trim() === `- ${header}`);
+  if (start < 0) throw new Error(`no step with ${header}`);
   const indent = lines[start]!.indexOf('-') + 2;
   const env: Record<string, string> = {};
   let run = '';
-  let inEnv = false;
+  const block: string[] = [];
+  let section: 'env' | 'run' | null = null;
   for (const line of lines.slice(start + 1)) {
     if (line.trim() === '') continue;
     const depth = line.length - line.trimStart().length;
     if (depth < indent || (depth === indent - 2 && line.trimStart().startsWith('- '))) break;
     if (depth === indent) {
-      inEnv = line.trim() === 'env:';
-      if (line.trim().startsWith('run: ')) run = line.trim().slice('run: '.length);
+      section = line.trim() === 'env:' ? 'env' : line.trim() === 'run: |' ? 'run' : null;
+      if (line.trim().startsWith('run: ') && section !== 'run') run = line.trim().slice('run: '.length);
       continue;
     }
-    if (inEnv) {
+    if (section === 'run') block.push(line.slice(indent + 2));
+    if (section === 'env') {
       const m = /^([A-Z][A-Z0-9_]*):\s*(.*)$/.exec(line.trim());
       if (m !== null) env[m[1]!] = m[2]!.replace(/^'(.*)'$/, '$1');
     }
   }
-  return { env, run };
+  return { env, run: block.length > 0 ? `${block.join('\n')}\n` : run };
+}
+
+function stepNamed(yaml: string, name: string): Step {
+  return step(yaml, `name: ${name}`);
+}
+
+/** The workflow's jobs: id → the job's lines (job keys at four spaces). */
+function jobs(yaml: string): Map<string, string[]> {
+  const lines = yaml.split('\n');
+  const start = lines.indexOf('jobs:');
+  if (start < 0) throw new Error('no jobs');
+  const out = new Map<string, string[]>();
+  let current: string[] | undefined;
+  for (const line of lines.slice(start + 1)) {
+    if (/^\S/.test(line)) break;
+    const id = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (id !== null) out.set(id[1]!, (current = []));
+    else current?.push(line);
+  }
+  return out;
+}
+
+/** Names of the secrets a piece of the workflow reads (`${{ secrets.NAME }}`), comments excluded. */
+function secretsRead(lines: readonly string[]): Set<string> {
+  const names = new Set<string>();
+  for (const line of lines) {
+    if (line.trimStart().startsWith('#')) continue;
+    for (const m of line.matchAll(/\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}/g)) names.add(m[1]!);
+  }
+  return names;
 }
 
 /** A fresh TEST-ONLY keyd key file (keyd keygen into a temporary directory), base64-encoded. */
@@ -110,4 +149,96 @@ describe('the nightly golden-path step', () => {
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout.slice(r.stdout.lastIndexOf('{"socket"')))).toEqual({ socket: true, wallet: true });
   }, 60_000);
+});
+
+describe('the nightly secrets', () => {
+  const ENVIRONMENT = 'testnet-nightly';
+
+  it('are read only in jobs that declare the testnet-nightly environment', async () => {
+    const yaml = await readFile(WORKFLOW, 'utf8');
+    const lines = yaml.split('\n');
+    // Nothing above `jobs:` (workflow-level env, for one) may read a secret.
+    expect([...secretsRead(lines.slice(0, lines.indexOf('jobs:')))]).toEqual([]);
+    const readers = [...jobs(yaml)].filter(([, body]) => secretsRead(body).size > 0);
+    expect(readers.map(([id]) => id)).toEqual(['gate', 'golden-path']);
+    for (const [id, body] of readers) {
+      expect(body.filter((l) => /^ {4}environment:/.test(l)), id).toEqual([`    environment: ${ENVIRONMENT}`]);
+    }
+  });
+
+  it('are all eight checked by the gate, and the golden path runs only when the gate enabled it', async () => {
+    const yaml = await readFile(WORKFLOW, 'utf8');
+    const all = secretsRead(yaml.split('\n'));
+    const gate = secretsRead(jobs(yaml).get('gate') ?? []);
+    expect(all.size).toBe(8);
+    expect([...gate].sort()).toEqual([...all].sort());
+    const golden = jobs(yaml).get('golden-path') ?? [];
+    expect(golden).toContain('    needs: gate');
+    expect(golden).toContain("    if: needs.gate.outputs.enabled == 'true'");
+  });
+
+  /** Runs the gate's check with the given variables set (TEST-ONLY values); returns its outputs. */
+  async function gateCheck(set: readonly string[]): Promise<{ status: number | null; output: string; stdout: string }> {
+    const check = step(await readFile(WORKFLOW, 'utf8'), 'id: check');
+    const out = path.join(await tempDir(), 'github-output');
+    const env: Record<string, string> = { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: out };
+    for (const name of set) env[name] = Buffer.from(`TEST-ONLY ${name}`).toString('base64');
+    const r = spawnSync('bash', ['-e', '-c', check.run], { env, encoding: 'utf8' });
+    return { status: r.status, output: await readFile(out, 'utf8').catch(() => ''), stdout: r.stdout };
+  }
+
+  it('enable the run only when all eight are set (the gate keeps working under the environment)', async () => {
+    const check = step(await readFile(WORKFLOW, 'utf8'), 'id: check');
+    const vars = Object.keys(check.env);
+    expect(vars).toHaveLength(8);
+    for (const value of Object.values(check.env)) expect(value).toMatch(/^\$\{\{ secrets\.[A-Z0-9_]+ \}\}$/);
+
+    const all = await gateCheck(vars);
+    expect(all.status).toBe(0);
+    expect(all.output).toBe('enabled=true\n');
+
+    for (const missing of vars) {
+      const r = await gateCheck(vars.filter((v) => v !== missing));
+      expect(r.status, missing).toBe(0);
+      expect(r.output, missing).toBe('enabled=false\n');
+      expect(r.stdout, missing).toMatch(/^::notice::nightly testnet run disabled: /);
+    }
+    const none = await gateCheck([]);
+    expect(none.output).toBe('enabled=false\n');
+    expect(none.stdout).toContain(ENVIRONMENT);
+  });
+});
+
+describe('the nightly verify step', () => {
+  /** Runs the step's script in a directory holding `records` under e2e/runs, with a `pnpm` that only echoes. */
+  async function verifyStep(records: readonly string[]): Promise<{ status: number | null; stdout: string; cwd: string }> {
+    const verify = stepNamed(await readFile(WORKFLOW, 'utf8'), 'Verify the newest run record');
+    const cwd = await realpath(await tempDir());
+    await mkdir(path.join(cwd, 'e2e', 'runs'), { recursive: true });
+    for (const f of records) await writeFile(path.join(cwd, 'e2e', 'runs', f), '{}');
+    const bin = await tempDir();
+    await writeFile(path.join(bin, 'pnpm'), '#!/bin/sh\necho "pnpm $*"\n', { mode: 0o755 });
+    const r = spawnSync('bash', ['-e', '-c', verify.run], { cwd, env: { PATH: `${bin}:${process.env.PATH ?? ''}` }, encoding: 'utf8' });
+    return { status: r.status, stdout: r.stdout, cwd };
+  }
+
+  it('verifies the newest default-path record, not a same-day record with optional legs', async () => {
+    const r = await verifyStep([
+      '2026-11-19-golden-path-235959Z.json',
+      '2026-11-20-golden-path-083936Z.json',
+      '2026-11-20-golden-path-083936Z.md',
+      // Sorts after the default-path record of the same day.
+      '2026-11-20-golden-path-extended-082242Z.json',
+      // A record the runner is still writing (record.ts writes `.<name>.tmp`, then renames it).
+      '.2026-11-20-golden-path-100000Z.json.tmp',
+    ]);
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe(`pnpm --dir packages/cli opentab verify demo --bundle ${r.cwd}/e2e/runs/2026-11-20-golden-path-083936Z.json`);
+  });
+
+  it('says so when there is no default-path record yet', async () => {
+    const r = await verifyStep(['2026-11-20-golden-path-extended-082242Z.json']);
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe('no run record yet');
+  });
 });

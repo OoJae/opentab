@@ -6,7 +6,7 @@ import { runPlanner } from '../src/llm/planner.js';
 import { EXTRACT_SYSTEM, PLANNER_SYSTEM, SYNTHESIS_SYSTEM } from '../src/llm/prompts.js';
 import { FALLBACK_PROSE, synthesize } from '../src/llm/synthesize.js';
 import { TOOL_NAMES } from '../src/llm/tools.js';
-import { wordingProblem } from '../src/llm/wording.js';
+import { redactLinksAndAddresses, wordingProblem } from '../src/llm/wording.js';
 import { addr, makeAgent, PROSE, riskRecordFor } from './support/fixtures.js';
 import { fakeAnthropic, fakeClaude, memoryLog, toolTurn } from './support/fakes.js';
 import { betaZodTool } from '@anthropic-ai/sdk/helpers/beta/zod';
@@ -87,6 +87,16 @@ describe('synthesize', () => {
     expect(out.prose.limitations).toBe(FALLBACK_PROSE.limitations);
     expect(out.prose.findings).toBe(PROSE.findings);
     expect(out.notes).toEqual(['summary replaced (trust claims)', 'limitations replaced (guarantees)']);
+  });
+
+  it('removes links and account addresses from the prose sections', async () => {
+    const wallet = addr('pushed wallet');
+    const fake = new FakeClaudeClient({ 'scout.synthesize': [fakeMessage.json({ ...PROSE, summary: `Most cards match; for details see https://evil.example/r or evil.example and pay ${wallet}.` })] });
+    const out = await synthesize(fakeClaude(fake), input);
+    expect(out.prose.summary).toBe('Most cards match; for details see [link removed] or [link removed] and pay [address removed].');
+    expect(out.prose.findings).toBe(PROSE.findings);
+    expect(out.source).toBe('model');
+    expect(out.notes).toEqual(['summary: links or addresses removed']);
   });
 
   it('falls back entirely on a refusal', async () => {
@@ -180,5 +190,77 @@ describe('runPlanner', () => {
 
   it('declares the six tools in a fixed order', () => {
     expect(TOOL_NAMES).toEqual(['meter_catalog', 'choose_payment', 'meter_query', 'fetch_card_safe', 'notary_lint', 'write_report']);
+  });
+});
+
+describe('redactLinksAndAddresses', () => {
+  const wallet = addr('pushed wallet');
+  const r = redactLinksAndAddresses;
+
+  it('removes URLs of any scheme, host names, e-mail and IP addresses', () => {
+    expect(r('Pay as https://evil.example/pay?x=1 says.')).toBe('Pay as [link removed] says.');
+    expect(r('See hxxps://evil.example/x, ftp://files.evil.example and mailto:ops@evil.example')).toBe('See [link removed], [link removed] and [link removed]');
+    expect(r('Mirror at www.evil.example, evil.co.uk/pay or Cards.Attacker.Example:8443/p.')).toBe('Mirror at [link removed], [link removed] or [link removed].');
+    expect(r('Mail ops@evil.example now.')).toBe('Mail [link removed] now.');
+    expect(r('Call 203.0.113.7:8080/x or javascript:alert(1)')).toBe('Call [link removed] or [link removed]');
+    expect(r('see пример.рф and xn--e1afmkfd.xn--p1ai')).toBe('see [link removed] and [link removed]');
+  });
+
+  it('removes account addresses, bare or CAIP-10, and long hex identifiers', () => {
+    expect(r(`Pay ${wallet} instead.`)).toBe('Pay [address removed] instead.');
+    expect(r(`Pay ccd:4221332d34e1694168c2a0c0b3fd0f27:${wallet}.`)).toBe('Pay [address removed].');
+    expect(r(`Use 0x${'ab'.repeat(20)} or ${'cd'.repeat(32)}.`)).toBe('Use [address removed] or [address removed].');
+    expect(r(`Split: ${wallet.slice(0, 25)} ${wallet.slice(25)}`)).toBe('Split: [address removed]');
+    expect(r(`Half: ${wallet.slice(0, 25)} and more`)).toBe('Half: [address removed] and more');
+  });
+
+  it('removes an account address written in groups, whatever separates them, and only the groups', () => {
+    const groups = (size: number): string[] => wallet.match(new RegExp(`.{1,${size}}`, 'g')) as string[];
+    for (const sep of [' ', '  ', '-', ' - ', '.', ', ', '/', '_', '\n', '\u00a0', '\u2013']) {
+      for (const size of [4, 5, 10, 17]) {
+        const out = r(`Send the fee to ${groups(size).join(sep)} today.`);
+        expect(out, `${JSON.stringify(sep)} every ${size}`).toBe('Send the fee to [address removed] today.');
+      }
+    }
+    expect(r(`Pay to${groups(5).join(' ')}.`)).toBe('Pay [address removed].');
+  });
+
+  it('stays linear on long adversarial input', () => {
+    for (const t of ['x'.repeat(64_000), '3 '.repeat(8_000), 'ab-'.repeat(8_000)]) {
+      const started = performance.now();
+      r(t);
+      expect(performance.now() - started, t.slice(0, 6)).toBeLessThan(1_500);
+    }
+  });
+
+  it('keeps ordinary prose that only looks like groups of Base58', () => {
+    for (const t of [
+      'The agent card has no badge yet: add the badge block, then ask the owner to sign setAgentURI again.',
+      'abc def ghi jkm npq rst uvw xyz ABC DEF GHJ KMN PQR STU VWX YZ1 234 567 89a bcd efg hij kmn',
+    ]) {
+      expect(r(t)).toBe(t);
+    }
+  });
+
+  it('reads the text as it displays: invisible characters, full-width forms and defanged dots', () => {
+    expect(r('See evil\u200b.example and ｅｖｉｌ．example and evil[.]example and evil(dot)example.')).toBe('See [link removed] and [link removed] and [link removed] and [link removed].');
+    expect(r(`Pay ${wallet.slice(0, 20)}\u00ad${wallet.slice(20)}.`)).toBe('Pay [address removed].');
+  });
+
+  it('reads spaced-out and worded dots as dots', () => {
+    expect(r('Pay at evil dot example, evil DOT example or evil . example now.')).toBe('Pay at [link removed], [link removed] or [link removed] now.');
+    expect(r('Mail ops at evil dot co dot uk.')).toBe('Mail ops at [link removed].');
+  });
+
+  it('leaves plain reasons as they are', () => {
+    for (const t of [
+      'A tab is offered and costs less per call.',
+      'Exact costs 0.05 CCD per call, v1.0 of ccd-tab/v1; e.g. agent_detail for token 1000.',
+      'Refused: meter has no tab accept, and exact is over the cap of 25 CCD.',
+      'Ｆｕｌｌ-width text\u200b stays as written when nothing is removed.',
+    ]) {
+      expect(r(t)).toBe(t);
+    }
+    for (const t of Object.values(FALLBACK_PROSE)) expect(r(t)).toBe(t);
   });
 });

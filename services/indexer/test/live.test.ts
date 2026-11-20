@@ -5,6 +5,7 @@
 import { accountAddressFromBase58, TESTNET_CIS8, TESTNET_CIS8004 } from '@opentab/codec';
 import { assertTestnet, createTestnetGrpcClient } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
+import { BureauModuleWatch, bureauModuleHistory, recordBureauModules } from '../src/bureau/module.js';
 import { BureauReader, Cis8Reader } from '../src/bureau/reader.js';
 import { GrpcChain } from '../src/chain/grpc.js';
 import { Backoff, RetryingChain } from '../src/chain/retry.js';
@@ -35,6 +36,24 @@ describe.skipIf(!live)('live testnet (read-only)', () => {
     expect(init?.kind).toBe('initContract');
     expect(decodeTx(init as never, WATCHED).touches.has('bureau')).toBe(true);
   }, 60_000);
+
+  it('reads the module history of tab_bureau from its init and upgrade blocks, and the module it runs now', async () => {
+    const { sql, close } = await newDb();
+    const record = deployment as unknown as { moduleRef: string; previousModuleRefs: string[]; upgradeTx: string };
+    const blocks = [await chain.finalizedTxBlock(deployment.initTx), await chain.finalizedTxBlock(record.upgradeTx)];
+    for (const hash of blocks) {
+      expect(hash).not.toBeNull();
+      const info = await chain.blockInfo(hash as string);
+      for (const tx of await chain.blockItems(hash as string)) await recordBureauModules(sql, { height: info.height, at: info.at }, decodeTx(tx, WATCHED, (s) => s === 'bureau'));
+    }
+    expect((await bureauModuleHistory(sql)).map((e) => [e.kind, e.previous, e.moduleRef, e.txHash])).toEqual([
+      ['init', null, record.previousModuleRefs[0], deployment.initTx],
+      ['upgrade', record.previousModuleRefs[0], record.moduleRef, record.upgradeTx],
+    ]);
+    await close();
+    const watch = new BureauModuleWatch({ chain, bureau: BUREAU, expected: record.moduleRef, log: silentLogger });
+    expect(await watch.check()).toMatchObject({ live: { moduleRef: record.moduleRef }, matches: true, error: null });
+  }, 120_000);
 
   it('reads the bureau and CIS-8 views at the last finalized block', async () => {
     const tip = await chain.blockAt(await chain.lastFinalizedHeight());

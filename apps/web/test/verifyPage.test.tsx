@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { LineRecord, TabRecord, TxDetail } from '../src/api/indexer.js';
+import type { BureauModule, LineRecord, TabRecord, TxDetail } from '../src/api/indexer.js';
+import { VERIFIABLE_BUILD } from '../src/lib/verifiableBuild.js';
 import { bundleJson, bundleWithCalls, OPEN_TAB_TX, receipt, SETTLE_TX, voucher } from './bundles.js';
 import { fakeServices, OWNER, runtimeConfig, SPONSOR } from './fakes.js';
 import { renderAt } from './render.js';
@@ -174,5 +175,74 @@ describe('/verify', () => {
 
     fireEvent.change(input, { target: { files: [new File(['{'], 'bad.json')] } });
     await screen.findByText('The evidence bundle is not JSON.');
+  });
+});
+
+/** The verifiable build's module ref and the module the bureau was created from (docs/deployments). */
+const VERIFIABLE = '0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229';
+const FIRST = 'cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d';
+const INIT_TX = 'd20ff69f5a62869770c43a6a2c4372e9412a1ae179702bd44b17103e29371cd6';
+const UPGRADE_TX = 'e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9';
+
+function moduleRecord(live: string | null, over: Partial<BureauModule> = {}): BureauModule {
+  return {
+    contract: '<13064,0>',
+    expected: VERIFIABLE,
+    live: live === null ? null : { moduleRef: live, height: '51041801', checkedAt: '2026-11-21T11:05:00.000Z' },
+    matches: live === null ? null : live === VERIFIABLE,
+    error: null,
+    history: [
+      { kind: 'init', moduleRef: FIRST, previous: null, blockHeight: '50981655', txHash: INIT_TX, at: '2026-11-18T17:11:03.000Z' },
+      { kind: 'upgrade', moduleRef: VERIFIABLE, previous: FIRST, blockHeight: '51037877', txHash: UPGRADE_TX, at: '2026-11-20T00:25:29.000Z' },
+    ],
+    historyThrough: '51041800',
+    ...over,
+  };
+}
+
+describe('/verify: the bureau module', () => {
+  it('compares against docs/deployments/verifiable-build.json', () => {
+    expect(VERIFIABLE_BUILD.moduleRef).toBe(VERIFIABLE);
+  });
+
+  it('shows the live module, that it is the verifiable build, and the upgrade history', async () => {
+    const s = services();
+    s.indexer.module = moduleRecord(VERIFIABLE);
+    renderAt('/verify', s);
+    await waitFor(() => expect(screen.getByTestId('module-verdict').textContent).toBe('✓ tab_bureau <13064,0> runs the verifiable build.'));
+    expect(screen.getByTestId('module-live').textContent).toBe(VERIFIABLE);
+    expect(screen.getByTestId('module-expected').textContent).toBe('✓ the indexer expects this module');
+    const rows = screen.getAllByTestId(/^module-history-\d/).map((r) => r.textContent ?? '');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatch(/^50981655Created from cca64e76…c421a93d, 2026-11-18 17:11 UTC/);
+    expect(rows[1]).toMatch(/^51037877Upgraded from cca64e76…c421a93d to 0e9c4127…c6671229 \(the verifiable build\), 2026-11-20 00:25 UTC/);
+    const links = screen.getAllByRole('link').map((a) => a.getAttribute('href'));
+    expect(links).toContain(`https://ccdexplorer.io/testnet/transaction/${UPGRADE_TX}`);
+    expect(links).toContain(`https://ccdexplorer.io/testnet/transaction/${INIT_TX}`);
+    expect(screen.getByTestId('module-history-note').textContent).toBe('Complete through block 51041800.');
+  });
+
+  it('says plainly when the live module is not the verifiable build', async () => {
+    const other = 'ab'.repeat(32);
+    const s = services();
+    s.indexer.module = moduleRecord(other, {
+      history: [...moduleRecord(null).history, { kind: 'upgrade', moduleRef: other, previous: VERIFIABLE, blockHeight: '51041700', txHash: 'cd'.repeat(32), at: '2026-11-21T10:00:00.000Z' }],
+    });
+    renderAt('/verify', s);
+    await waitFor(() => expect(screen.getByTestId('module-verdict').textContent).toBe(`✗ tab_bureau <13064,0> runs module ${other}, not the verifiable build ${VERIFIABLE}.`));
+    expect(screen.getByTestId('module-verdict').className).toBe('status-bad');
+    expect(screen.getByTestId('module-expected').textContent).toBe(`✗ the indexer expects ${VERIFIABLE}`);
+    expect(screen.getAllByTestId(/^module-history-\d/)).toHaveLength(3);
+  });
+
+  it('says so when the live module is not known yet or the indexer does not report it', async () => {
+    const s = services();
+    s.indexer.module = moduleRecord(null, { error: 'Received HTTP status code 429', historyThrough: null });
+    renderAt('/verify', s);
+    await waitFor(() => expect(screen.getByTestId('module-verdict').textContent).toBe('! The indexer has not read the live module yet (Received HTTP status code 429).'));
+    expect(screen.getByTestId('module-history-note').textContent).toBe('The indexer is still reading older blocks, so earlier changes may be missing.');
+
+    renderAt('/verify', services());
+    await screen.findByText('The indexer does not report the bureau module.');
   });
 });

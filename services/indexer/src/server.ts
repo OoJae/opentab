@@ -1,8 +1,8 @@
 /**
  * Composition: given configuration, a SQL database and a gRPC client, resolves the start heights,
  * serves the API at once and runs the background jobs: the CIS-8004 bootstrap (its cut-over gates
- * the follower), the follower, the CIS-8 backfill, badge refresh, metrics scraping and the daily
- * standing anchor. `stop()` ends them all within a few seconds: one stop signal cancels the block
+ * the follower), the follower, the CIS-8 backfill, the bureau module history and module check,
+ * badge refresh, metrics scraping and the daily standing anchor. `stop()` ends them all within a few seconds: one stop signal cancels the block
  * streams and every chain wait or read in flight, the follower finishes the block it is writing,
  * and whatever is still running after `stopWaitMs` is left behind (the process exits next).
  */
@@ -11,6 +11,7 @@ import type { ConcordiumGRPCClient } from '@concordium/web-sdk';
 import { TESTNET_CIS8, TESTNET_CIS8004 } from '@opentab/codec';
 import { HostedRegistry, RegistryReader, type RegistryGrpcClient } from '@opentab/registry';
 import { BadgeWorker } from './badges/worker.js';
+import { backfillBureauModules, BureauModuleWatch } from './bureau/module.js';
 import { registryBadgePort } from './badges/registryPort.js';
 import { BureauReader, Cis8Reader } from './bureau/reader.js';
 import { GrpcChain, type IndexerGrpcClient } from './chain/grpc.js';
@@ -134,6 +135,7 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
     cfg.follow,
   );
   const scraper = new PaidCallScraper({ facilitatorUrl: cfg.facilitatorUrl, tabGateUrls: cfg.tabGateUrls, log });
+  const moduleWatch = new BureauModuleWatch({ chain, bureau: watched.bureau, expected: cfg.expectedBureauModule, log });
 
   const app = createApp({
     sql,
@@ -143,6 +145,7 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
     metrics: { team: [...cfg.provenance.addresses], sponsors: cfg.sponsors, notaryWallet: cfg.notaryWallet },
     paidCalls: () => scraper.reading(),
     status: () => ({ follower: follower.status(), cis8004: bootstrap.status(), cis8: backfill.status() }),
+    bureauModule: () => moduleWatch.status(),
     liveTx: cfg.liveTxLookup ? liveTxLookup(chain, watched) : null,
     bureau: formatContract(watched.bureau),
     corsOrigins: cfg.corsOrigins,
@@ -186,6 +189,8 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
       await untilDone('cis8004 bootstrap', () => bootstrap.run(abort.signal), log, abort.signal);
     })(),
     untilDone('cis8 backfill', () => backfill.run(abort.signal), log, abort.signal),
+    untilDone('bureau module history', () => backfillBureauModules({ sql, chain, watched, bureauStart: heights.bureauStart, log }), log, abort.signal),
+    every(cfg.bureauModuleCheckMs, async () => void (await moduleWatch.check(abort.signal)), 'bureau module check', log, abort.signal),
     every(cfg.metricsScrapeMs, () => scraper.scrape(), 'metrics scrape', log, abort.signal),
     every(5 * 60_000, () => anchors.tick(), 'standing anchor', log, abort.signal),
   ];

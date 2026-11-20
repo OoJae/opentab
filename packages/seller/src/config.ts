@@ -21,6 +21,7 @@ export interface SellerConfigInput {
   /**
    * A call that has been in flight longer than this is stale: a replay of the same voucher is served
    * again, and a different voucher on that lane closes it with a zero-charge receipt. Default 120 s.
+   * A call a stopped process left (an earlier process epoch) is stale at once.
    */
   pendingTimeoutMs?: number;
 }

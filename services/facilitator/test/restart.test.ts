@@ -8,9 +8,10 @@
  * buyer's retry of the same request gets that transaction's outcome), and the ledger converges
  * (recover() at start records every outcome without waiting for a retry).
  */
-import { encodePruneExpiredParams, toHex } from '@opentab/codec';
+import { encodePruneExpiredParams, TESTNET_CAIP2, toHex } from '@opentab/codec';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { TxOutcome } from '../src/chain/port.js';
+import { payment } from './helpers/exactPayment.js';
 import { accounts, CCD, clientTx, closeFor, json, makeHarness, settleParameter, type Harness } from './helpers/harness.js';
 
 /** A hook that never returns: the process holding it is, for every purpose, stopped. */
@@ -32,6 +33,28 @@ interface Row {
 
 async function rows(h: Harness): Promise<Row[]> {
   return (await h.sql.query<Row>('SELECT status, tx_hash, error_code FROM sponsored_tx ORDER BY id')).rows;
+}
+
+/** A gate a test opens by hand: `wait()` holds until `open()`. */
+function gate(): { wait: () => Promise<void>; open: () => void; waiting: () => boolean } {
+  let open!: () => void;
+  let waiting = false;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return {
+    wait: async () => {
+      waiting = true;
+      await opened;
+    },
+    open: () => open(),
+    waiting: () => waiting,
+  };
+}
+
+/** Lets every pending callback run (several turns of the event loop). */
+async function settleDown(): Promise<void> {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 1));
 }
 
 describe('a facilitator restarted in the middle of a redemption', () => {
@@ -191,5 +214,223 @@ describe('a facilitator restarted in the middle of a redemption', () => {
     expect(await restarted.facilitator.recover()).toEqual({ finalized: 1, rejected: 0, released: 0, pending: 0 });
     expect(await rows(restarted)).toEqual([{ status: 'finalized', tx_hash: h.chain.sent[0]!.hash, error_code: null }]);
     expect(h.chain.sent).toHaveLength(1);
+  });
+});
+
+describe('recover() runs each row in its sender queue', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = await makeHarness();
+  });
+
+  /**
+   * Holds every node status read until the gate opens, and counts the status reads and
+   * finalization waits that start.
+   */
+  function instrument(): { held: ReturnType<typeof gate>; reads: () => number; waits: () => number } {
+    const held = gate();
+    let reads = 0;
+    let waits = 0;
+    const status = h.chain.transactionStatus.bind(h.chain);
+    const wait = h.chain.waitForFinalization.bind(h.chain);
+    h.chain.transactionStatus = async (txHash: string) => {
+      reads++;
+      await held.wait();
+      return status(txHash);
+    };
+    h.chain.waitForFinalization = async (txHash: string): Promise<TxOutcome> => {
+      waits++;
+      return wait(txHash);
+    };
+    return { held, reads: () => reads, waits: () => waits };
+  }
+
+  it('a retry of the same redemption waits while recovery resolves its row, then replays that outcome; nothing is asked or sent twice', async () => {
+    const body = { tabId: '1', transaction: await clientTx(h.chain, { parameter: settleParameter(closeFor([[0, 3n, 5n * CCD]])), amount: 5n * CCD }) };
+    h.chain.afterSend = stop;
+    void h.post('/redeem', body).catch(() => undefined);
+    await until('the submission', () => h.chain.sent.length === 1);
+    h.chain.afterSend = null;
+    const hash = h.chain.sent[0]!.hash;
+
+    const restarted = await makeHarness({ restartOn: h.chain });
+    const node = instrument();
+    // Recovery asks the node about the row's recorded hash and is held there.
+    const recovering = restarted.facilitator.recover();
+    await until('recovery asking the node', () => node.held.waiting());
+    // The buyer's retry of the same request arrives meanwhile: it queues behind the recovery of its
+    // row (the sender's queue) and asks the node nothing.
+    let answered = false;
+    const retry = restarted.post('/redeem', body).then(async (res) => {
+      answered = true;
+      return { status: res.status, body: await json(res) };
+    });
+    await settleDown();
+    expect(answered).toBe(false);
+    expect([node.reads(), node.waits()]).toEqual([1, 0]);
+    expect(await rows(restarted)).toEqual([{ status: 'reserved', tx_hash: hash, error_code: null }]);
+
+    node.held.open();
+    expect(await recovering).toEqual({ finalized: 1, rejected: 0, released: 0, pending: 0 });
+    expect(await retry).toEqual({ status: 200, body: { txHash: hash, blockHash: 'b'.repeat(64), amount: (5n * CCD).toString() } });
+    // The retry replayed the record recovery wrote: one status read, one finalization wait, one submission.
+    expect([node.reads(), node.waits()]).toEqual([1, 1]);
+    expect(h.chain.sent).toHaveLength(1);
+    expect(await rows(restarted)).toEqual([{ status: 'finalized', tx_hash: hash, error_code: null }]);
+  });
+
+  it("an exact payment's retry waits for the recovery of its row too", async () => {
+    const body = await payment(h);
+    h.chain.afterSend = stop;
+    void h.post('/settle', body).catch(() => undefined);
+    await until('the submission', () => h.chain.sent.length === 1);
+    h.chain.afterSend = null;
+    const hash = h.chain.sent[0]!.hash;
+
+    const restarted = await makeHarness({ restartOn: h.chain });
+    const node = instrument();
+    const recovering = restarted.facilitator.recover();
+    await until('recovery asking the node', () => node.held.waiting());
+    let answered = false;
+    const retry = restarted.post('/settle', body).then(async (res) => {
+      answered = true;
+      return json(res);
+    });
+    await settleDown();
+    expect(answered).toBe(false);
+    expect([node.reads(), node.waits()]).toEqual([1, 0]);
+    node.held.open();
+    expect(await recovering).toEqual({ finalized: 1, rejected: 0, released: 0, pending: 0 });
+    expect(await retry).toEqual({ success: true, network: TESTNET_CAIP2, transaction: hash, payer: accounts.buyer.address });
+    expect([node.reads(), node.waits()]).toEqual([1, 1]);
+    expect(h.chain.sent).toHaveLength(1);
+  });
+});
+
+describe('a facilitator restarted in the middle of an x402 exact settlement', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = await makeHarness();
+  });
+
+  /** Sends the settlement to the current process, which stops at the armed hook and never answers. */
+  function crash(body: unknown): void {
+    void h.post('/settle', body).catch(() => undefined);
+  }
+
+  it('stopped after the node took the transfer, before anything was recorded: the hash was written ahead, and recover() records the settlement', async () => {
+    const body = await payment(h);
+    h.chain.afterSend = stop;
+    crash(body);
+    await until('the submission', () => h.chain.sent.length === 1);
+    h.chain.afterSend = null;
+    const hash = h.chain.sent[0]!.hash;
+    // The stopped process wrote the transaction hash before it submitted.
+    expect(await rows(h)).toEqual([{ status: 'reserved', tx_hash: hash, error_code: null }]);
+
+    const restarted = await makeHarness({ restartOn: h.chain });
+    expect(await restarted.facilitator.recover()).toEqual({ finalized: 1, rejected: 0, released: 0, pending: 0 });
+    expect(await restarted.ledger.findByTxHash(hash)).toMatchObject({ kind: 'exact', status: 'finalized', paidCalls: 1n, amountMicroCcd: 50_000n, costMicroCcd: 150_000n });
+    // The resource server's retry of the same payment gets the settlement; /verify reports it settled.
+    const settled = { success: true, network: TESTNET_CAIP2, transaction: hash, payer: accounts.buyer.address };
+    expect(await json(await restarted.post('/settle', body))).toEqual(settled);
+    expect(await json(await restarted.post('/verify', body))).toMatchObject({ isValid: true, extra: { settled: true, transaction: hash } });
+    // One transfer: the seller was paid once, and nothing was sent again.
+    expect(h.chain.sent).toHaveLength(1);
+    expect(h.chain.balanceOf(accounts.seller.address)).toBe(1_000_050_000n);
+    expect(await restarted.facilitator.recover()).toEqual({ finalized: 0, rejected: 0, released: 0, pending: 0 });
+  });
+
+  it('stopped after the node took the transfer: a retry of the same payment (before any recovery) resumes it instead of sending it again', async () => {
+    const body = await payment(h);
+    h.chain.afterSend = stop;
+    crash(body);
+    await until('the submission', () => h.chain.sent.length === 1);
+    h.chain.afterSend = null;
+    const hash = h.chain.sent[0]!.hash;
+
+    const restarted = await makeHarness({ restartOn: h.chain });
+    expect(await json(await restarted.post('/settle', body))).toEqual({ success: true, network: TESTNET_CAIP2, transaction: hash, payer: accounts.buyer.address });
+    expect(h.chain.sent).toHaveLength(1);
+    expect(await rows(restarted)).toEqual([{ status: 'finalized', tx_hash: hash, error_code: null }]);
+  });
+
+  it('stopped before submission: recover() releases the reservation, and the retry transfers once', async () => {
+    const body = await payment(h);
+    h.chain.beforeSend = stop;
+    crash(body);
+    await until('the reservation', async () => (await rows(h)).length === 1 && (await rows(h))[0]!.tx_hash !== null);
+    h.chain.beforeSend = null;
+    expect(h.chain.sent).toHaveLength(0);
+
+    const restarted = await makeHarness({ restartOn: h.chain });
+    expect(await restarted.facilitator.recover()).toEqual({ finalized: 0, rejected: 0, released: 1, pending: 0 });
+    expect(await restarted.ledger.spentToday({ owner: accounts.buyer.address })).toBe(0n);
+    const res = await json(await restarted.post('/settle', body));
+    expect(res).toMatchObject({ success: true });
+    expect(h.chain.sent).toHaveLength(1);
+    expect(res['transaction']).toBe(h.chain.sent[0]!.hash);
+    expect((await rows(restarted)).map((r) => r.status)).toEqual(['finalized']);
+    expect(h.chain.balanceOf(accounts.seller.address)).toBe(1_000_050_000n);
+  });
+
+  it('stopped while waiting for finalization: recover() records the outcome, and the retry replays it', async () => {
+    const body = await payment(h);
+    const wait = h.chain.waitForFinalization.bind(h.chain);
+    h.chain.waitForFinalization = async (): Promise<TxOutcome> => {
+      await stop();
+      throw new Error('unreachable');
+    };
+    crash(body);
+    await until('the submission', () => h.chain.sent.length === 1);
+    h.chain.waitForFinalization = wait;
+    const hash = h.chain.sent[0]!.hash;
+
+    const restarted = await makeHarness({ restartOn: h.chain });
+    expect(await restarted.facilitator.recover()).toEqual({ finalized: 1, rejected: 0, released: 0, pending: 0 });
+    expect(await json(await restarted.post('/settle', body))).toEqual({ success: true, network: TESTNET_CAIP2, transaction: hash, payer: accounts.buyer.address });
+    expect(h.chain.sent).toHaveLength(1);
+  });
+
+  it('a transfer rejected on chain is recorded as a failed settlement that names it', async () => {
+    const body = await payment(h);
+    h.chain.rejectNext = -1;
+    h.chain.afterSend = stop;
+    crash(body);
+    await until('the submission', () => h.chain.sent.length === 1);
+    h.chain.afterSend = null;
+    const hash = h.chain.sent[0]!.hash;
+
+    const restarted = await makeHarness({ restartOn: h.chain });
+    expect(await restarted.facilitator.recover()).toEqual({ finalized: 0, rejected: 1, released: 0, pending: 0 });
+    expect(await json(await restarted.post('/settle', body))).toMatchObject({ success: false, transaction: hash, payer: accounts.buyer.address });
+    expect(h.chain.sent).toHaveLength(1);
+  });
+
+  it('a submission whose answer was lost is followed to its outcome, not released', async () => {
+    const body = await payment(h);
+    h.chain.lostAnswer = new Error('deadline exceeded');
+    const res = await json(await h.post('/settle', body));
+    expect(res).toMatchObject({ success: true, transaction: h.chain.sent[0]!.hash });
+    expect(h.chain.sent).toHaveLength(1);
+    expect((await rows(h)).map((r) => r.status)).toEqual(['finalized']);
+  });
+
+  it('a submission whose answer was lost while the node cannot say whether it took the transfer keeps the reservation and its hash; a retry resolves it', async () => {
+    const body = await payment(h);
+    h.chain.lostAnswer = new Error('deadline exceeded');
+    h.chain.statusDown = true;
+    const first = await json(await h.post('/settle', body));
+    expect(h.chain.sent).toHaveLength(1);
+    const hash = h.chain.sent[0]!.hash;
+    // Not released: the transfer may be on chain, so the row keeps its hash for the retry.
+    expect(first).toMatchObject({ success: false, errorReason: 'chain_unavailable', transaction: hash });
+    expect(await rows(h)).toEqual([{ status: 'reserved', tx_hash: hash, error_code: null }]);
+
+    h.chain.statusDown = false;
+    expect(await json(await h.post('/settle', body))).toEqual({ success: true, network: TESTNET_CAIP2, transaction: hash, payer: accounts.buyer.address });
+    expect(h.chain.sent).toHaveLength(1);
+    expect((await rows(h)).map((r) => r.status)).toEqual(['finalized']);
+    expect(h.chain.balanceOf(accounts.seller.address)).toBe(1_000_050_000n);
   });
 });

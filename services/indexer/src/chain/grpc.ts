@@ -8,6 +8,7 @@ import {
   ContractAddress,
   Energy,
   isKnown,
+  ModuleReference,
   Parameter,
   ReceiveName,
   RejectReasonTag,
@@ -139,6 +140,17 @@ export class GrpcChain implements ChainPort {
       throw e;
     }
   }
+
+  async instanceModule(contract: ContractRef, blockHash: string): Promise<string | null> {
+    let info;
+    try {
+      info = await this.#client.getInstanceInfo(ContractAddress.create(contract.index, contract.subindex), BlockHash.fromHexString(blockHash));
+    } catch (e) {
+      if (isNotFound(e)) return null;
+      throw e;
+    }
+    return ModuleReference.toHexString(info.sourceModule).toLowerCase();
+  }
 }
 
 function isNotFound(e: unknown): boolean {
@@ -227,6 +239,7 @@ export function normalizeSummary(summary: Upward<BlockItemSummary>): RawTx | nul
           contract: ref(summary.contractInitialized.address),
           initName: summary.contractInitialized.initName.value,
           events: summary.contractInitialized.events.map((e) => e.toLowerCase()),
+          moduleRef: String(summary.contractInitialized.ref).toLowerCase(),
         },
       };
     case TransactionKindString.Failed: {

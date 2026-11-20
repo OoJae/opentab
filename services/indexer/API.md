@@ -185,6 +185,45 @@ priceScheduleHash, admitBadgeInvalid }, registeredAt, day, tabsToday }`. Line vi
 buyerToken, owner, buyerWallet, sessionKey, tier, standingKey, lineLimit, perSellerMax, maxCycleMs,
 validUntil, openTotal, ci, status, steppedBy, openTabs, termsHash, openedAt }`.
 
+### `GET /v1/bureau/module`
+
+The module tab_bureau runs, the module the indexer expects, and every module change it has seen.
+`upgrade` is an admin entrypoint that takes effect in the transaction that calls it (no timelock on
+testnet), so this is how an off-chain reader notices one.
+
+```json
+{
+  "contract": "<13064,0>",
+  "expected": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229",
+  "live": { "moduleRef": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229", "height": "51041801",
+            "checkedAt": "2026-11-21T11:05:00.000Z" },
+  "matches": true,
+  "error": null,
+  "history": [
+    { "kind": "init", "moduleRef": "cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d", "previous": null,
+      "blockHeight": "50981655", "txHash": "d20ff69f5a62869770c43a6a2c4372e9412a1ae179702bd44b17103e29371cd6", "at": "…" },
+    { "kind": "upgrade", "moduleRef": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229",
+      "previous": "cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d",
+      "blockHeight": "51037877", "txHash": "e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9", "at": "…" }
+  ],
+  "historyThrough": "51041800"
+}
+```
+
+- `expected`: the indexer's `EXPECTED_BUREAU_MODULE`, or null when it is not set (nothing is checked).
+- `live`: the module `getInstanceInfo` reports at the last finalized block, read every
+  `BUREAU_MODULE_CHECK_SECONDS` (default 60) whatever the follower's height; null before the first
+  successful read. A failed read keeps the last value and sets `error`.
+- `matches`: `live.moduleRef = expected`; null when either is unknown. While it is `false` the
+  indexer logs at `error` on every check and `/healthz` is `degraded`.
+- `history`: oldest first, at most 1000 entries. `init` is the module the instance was created from
+  (the `ContractInitialized` event); each `upgrade` is an `Upgraded` trace element of the instance
+  (`previous` → `moduleRef`), recorded with its block by the follower. The bureau also logs
+  `ParamsChanged` with `whatName: "upgrade"` in the same transaction.
+- `historyThrough`: the follower height through which `history` is complete; null while an index
+  built before the history existed is still read again (a one-off job at start that re-reads the
+  init block and the blocks with an `upgrade` call), and before the follower starts.
+
 ### `GET /v1/bureau/events?since=&kind=&limit=`
 
 Bureau events in chain order. `since` is a block height (events in later blocks) or the `next` of a
@@ -386,9 +425,13 @@ disconnected. A comment line is sent every `SSE_HEARTBEAT_MS`. `503 too_many_cli
 ```json
 { "status": "ok", "database": "ok",
   "follower": { "height": "51041800", "tip": "51041801", "lag": "1", "halted": null },
-  "bootstrap": { "cis8004": "done", "cis8": "done (2 not located)" } }
+  "bootstrap": { "cis8004": "done", "cis8": "done (2 not located)" },
+  "bureauModule": { "expected": "0e9c4127…1229", "live": "0e9c4127…1229", "matches": true, "checkedAt": "2026-11-21T11:05:00.000Z" } }
 ```
 
+`bureauModule` is the summary of `GET /v1/bureau/module` (full 64-character module references).
+
 `degraded`: the follower halted (an undecodable event, an SDK that cannot read a block, or an upgraded
-registry: `halted` gives the reason), lags more than 120 blocks, has not run yet, or a one-off job
-failed.
+registry: `halted` gives the reason), lags more than 120 blocks, has not run yet, a one-off job
+failed, or tab_bureau runs a module other than `EXPECTED_BUREAU_MODULE` (`bureauModule.matches` is
+`false`). An unknown live module (`live` null, the node not read yet) does not make it degraded.

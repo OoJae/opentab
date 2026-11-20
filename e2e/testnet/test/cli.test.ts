@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { goldenPathMain, type GoldenPathDeps } from '../src/cli.js';
+import { goldenPathMain, type GoldenPathDeps, LEGS, parseGoldenPathArgs } from '../src/cli.js';
 import { ExpectationError, setLogSink } from '../src/expect.js';
 
 let logged: string[] = [];
@@ -19,14 +19,14 @@ function deps(o: { readonly ready?: boolean; readonly failRun?: number } = {}): 
     errors,
     env: {},
     stderr: (text) => errors.push(text),
-    run: async () => {
+    run: async (_env, legs) => {
       runs++;
-      calls.push('run');
+      calls.push(legs.length === 0 ? 'run' : `run ${legs.join(',')}`);
       if (runs === o.failRun) throw new ExpectationError('tab A', 'an expectation did not hold');
       return { runId: `run-${runs}`, bundleFile: `e2e/runs/run-${runs}.json`, summaryFile: `e2e/runs/run-${runs}.md` };
     },
-    dryRun: async () => {
-      calls.push('dry run');
+    dryRun: async (_env, legs) => {
+      calls.push(legs.length === 0 ? 'dry run' : `dry run ${legs.join(',')}`);
       return { ready: o.ready ?? true, notes: o.ready === false ? ['ci-seller-1: not set up yet'] : [] };
     },
   };
@@ -60,8 +60,20 @@ describe('golden-path.ts', () => {
     expect(d.errors.join('')).toMatch(/\[tab A\] an expectation did not hold/);
   });
 
-  it('refuses unknown flags and bad run counts, and starts nothing', async () => {
-    for (const argv of [['--exec'], ['--runs', '0'], ['--runs', '6'], ['--runs', 'x'], ['extra']]) {
+  it('runs no optional leg by default; --legs and --extended select them, in a fixed order', async () => {
+    expect(parseGoldenPathArgs(['--execute'])).toEqual({ runs: 1, execute: true, legs: [] });
+    expect(parseGoldenPathArgs(['--extended'])?.legs).toEqual(['rejected-open-line', 'cap-step', 'drp']);
+    expect(parseGoldenPathArgs(['--legs', 'drp,cap-step'])?.legs).toEqual(['cap-step', 'drp']);
+    expect(parseGoldenPathArgs(['--legs', 'drp,drp'])?.legs).toEqual(['drp']);
+    expect(parseGoldenPathArgs(['--legs', 'cap-step', '--extended'])?.legs).toEqual([...LEGS]);
+    const d = deps();
+    expect(await goldenPathMain(['--execute', '--legs', 'rejected-open-line'], d)).toBe(0);
+    expect(await goldenPathMain(['--extended'], d)).toBe(0);
+    expect(d.calls).toEqual(['run rejected-open-line', 'dry run rejected-open-line,cap-step,drp']);
+  });
+
+  it('refuses unknown flags, legs and bad run counts, and starts nothing', async () => {
+    for (const argv of [['--exec'], ['--runs', '0'], ['--runs', '6'], ['--runs', 'x'], ['extra'], ['--legs', 'nope'], ['--legs', ''], ['--legs', 'drp,'], ['--legs']]) {
       const d = deps();
       expect(await goldenPathMain(argv, d), argv.join(' ')).toBe(2);
       expect(d.calls).toEqual([]);

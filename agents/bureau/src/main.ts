@@ -1,9 +1,9 @@
 /**
  * Starts the Bureau agent (`pnpm start`): reads the configuration, wires the indexer client, the
- * DRP-1 handler over testnet gRPC (read-only; no anchor signer is wired, so packs carry the anchor
- * payload for the claimant) with its nonce store on `DRP_NONCE_DB` (default
- * `/data/drp-nonces.sqlite`, so a restart does not forget them), the optional draft model, and
- * serves on `PORT`.
+ * DRP-1 handler over testnet gRPC with its nonce store on `DRP_NONCE_DB` (default
+ * `/data/drp-nonces.sqlite`, so a restart does not forget them) and, when `DRP_ANCHOR_KEY_FILE` is
+ * set, its RegisterData anchor from the anchor account (otherwise packs carry the anchor payload
+ * for the claimant), the optional draft model, and serves on `PORT`.
  */
 import { agentCards, createClaude, createLogger, startServer } from '@opentab/agent-kit';
 import { GrpcDrpChain } from '@opentab/drp';
@@ -12,7 +12,7 @@ import { createTestnetGrpcClient, RegistryReader, retryLogFields, startupRead, W
 import { createBureauApp } from './app.js';
 import { bureauCard } from './card.js';
 import { loadBureauConfig } from './config.js';
-import { createBureauDrp } from './drp.js';
+import { createBureauDrp, type DrpAnchor, loadDrpAnchor } from './drp.js';
 import { BureauService } from './service.js';
 
 const config = loadBureauConfig();
@@ -27,12 +27,14 @@ try {
   log('warn', 'testnet node unreachable at start; DRP-1 answers 503 until it is', { error: e instanceof Error ? e.name : 'error' });
 }
 
+const anchor: DrpAnchor | null = config.drpAnchor === null ? null : await loadDrpAnchor(grpc, config.drpAnchor);
 const drp = createBureauDrp({
   chain: new GrpcDrpChain(grpc, { bureau: config.bureau }),
   bureau: config.bureau,
   nonceDb: config.drpNonceDb,
   patternMinAccounts: config.patternMinAccounts,
   log,
+  ...(anchor === null ? {} : { anchor: anchor.signer }),
 });
 const service = new BureauService({
   standing: new IndexerClient({ baseUrl: config.indexerUrl }),
@@ -57,12 +59,18 @@ const app = createBureauApp({
   log,
 });
 const server = await startServer(app, config.port, { log });
-log('info', 'bureau started', { drafts: config.anthropicApiKey !== null, memo: config.operatorToken !== null, drpNoncesDurable: drp.durable });
+log('info', 'bureau started', {
+  drafts: config.anthropicApiKey !== null,
+  memo: config.operatorToken !== null,
+  drpNoncesDurable: drp.durable,
+  drpAnchor: anchor === null ? null : anchor.address,
+});
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
     void server.close().finally(() => {
       drp.close();
+      anchor?.close();
       process.exit(0);
     });
   });

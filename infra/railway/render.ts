@@ -3,7 +3,7 @@
  * `<Dockerfile>.dockerignore`) per service, all on one pattern. `generate.ts` writes them;
  * `generate.ts --check` (CI) fails when a committed file differs from what this renders.
  */
-import { type RailwayService, SERVICES, SHARED_VARIABLES, UNASSIGNED_ROLES } from './topology.js';
+import { FIRST_TIER, type RailwayService, SERVICES, SHARED_VARIABLES, UNASSIGNED_ROLES } from './topology.js';
 
 /** Pinned base images (exact versions). */
 export const NODE_IMAGE = 'node:26.0.0-bookworm-slim';
@@ -129,7 +129,10 @@ export function servicesJson(): string {
       keyd: s.keyd,
       volume: s.volume,
       replicas: s.singleReplica || s.volume !== null ? 1 : 'any',
+      // 1: the first deployment, before register-agents; 2: the agents and tab-gates, after it.
+      deployTier: FIRST_TIER.includes(s.name) ? 1 : 2,
       variables: { RAILWAY_DOCKERFILE_PATH: s.dockerfile, ...s.env },
+      variablesAfterAgents: s.envAfterAgents ?? {},
       secretVariables: s.secrets.map((v) => ({ name: v.name, required: v.required, purpose: v.purpose, source: v.source })),
     })),
   };

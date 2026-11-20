@@ -1,13 +1,14 @@
 /**
  * The final synthesis: one structured-output call at effort high, streamed, that writes the four
  * prose sections of the report from deterministic facts. Facts that derive from untrusted text
- * (the planner's notes, extracted concerns) are quoted. Each section must pass the wording check;
+ * (the planner's notes, extracted concerns) are quoted. Links and account addresses are removed
+ * from each section (`redactLinksAndAddresses`), and each section must then pass the wording check;
  * a section that fails, or a failed call, falls back to a fixed sentence.
  */
 import { type Claude, type ClaudeClientLike, quoteUntrusted } from '@opentab/agent-kit';
 import { z } from 'zod';
 import { SYNTHESIS_SYSTEM } from './prompts.js';
-import { wordingProblem } from './wording.js';
+import { redactLinksAndAddresses, wordingProblem } from './wording.js';
 
 export const ProseSchema = z.strictObject({
   summary: z.string().min(1).max(4000),
@@ -59,12 +60,19 @@ export async function synthesize(claude: Claude<ClaudeClientLike>, input: Synthe
   if (!r.ok) return { prose: FALLBACK_PROSE, source: 'fallback', notes: [`synthesis failed: ${r.reason}`] };
   const prose = { ...r.value };
   const notes: string[] = [];
+  let replaced = 0;
   for (const section of PROSE_SECTIONS) {
+    const redacted = redactLinksAndAddresses(prose[section]);
+    if (redacted !== prose[section]) {
+      prose[section] = redacted;
+      notes.push(`${section}: links or addresses removed`);
+    }
     const problem = wordingProblem(prose[section]);
     if (problem !== null) {
       prose[section] = FALLBACK_PROSE[section];
       notes.push(`${section} replaced (${problem})`);
+      replaced += 1;
     }
   }
-  return { prose, source: notes.length === 0 ? 'model' : notes.length === PROSE_SECTIONS.length ? 'fallback' : 'partial', notes };
+  return { prose, source: replaced === 0 ? 'model' : replaced === PROSE_SECTIONS.length ? 'fallback' : 'partial', notes };
 }

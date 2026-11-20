@@ -17,6 +17,7 @@
     "@hono/node-server": "2.1.9",
     "@opentab/client": "workspace:*",
     "@opentab/codec": "workspace:*",
+    "@opentab/drp": "workspace:*",
     "@opentab/facilitator": "workspace:*",
     "@opentab/handshake": "workspace:*",
     "@opentab/keyd": "workspace:*",

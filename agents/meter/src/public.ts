@@ -4,9 +4,11 @@
  * - `GET /healthz`, `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` (302),
  *   `POST /a2a/v1` (and the card's own A2A path): from @opentab/agent-kit;
  * - `GET /v1/catalog`: free;
- * - the handshake, terms, `/tab/:id` and every priced route: forwarded to tab-gate (the edge).
+ * - the handshake, terms, `/tab/:id` and every priced route: forwarded to tab-gate (the edge);
+ *   `POST /v1/ask` first passes the per-buyer limit on model calls (`askLimit.ts`).
  */
 import { type AgentApp, createAgentApp, edgeForward, type Logger, mountCardA2aPath, pricedRoutes } from '@opentab/agent-kit';
+import { BuyerRateLimit, MODEL_CALL_HEADER, payerOf } from './askLimit.js';
 import { meterSkills } from './card.js';
 import { METER_PRICES, meterCatalog } from './prices.js';
 
@@ -17,8 +19,13 @@ export interface MeterPublicOptions {
   readonly publicBaseUrl: string;
   /** This seller's tab-gate (`TAB_GATE_URL`); without it paid routes answer 404 here. */
   readonly gate?: { readonly url: string; readonly fetch?: typeof fetch; readonly timeoutMs?: number };
+  /** The per-buyer limit on `ask` model calls. Default {@link DEFAULT_ASK_LIMIT}. */
+  readonly askLimit?: BuyerRateLimit;
   readonly log?: Logger;
 }
+
+/** `ASK_LIMIT_PER_MINUTE` and `ASK_BURST` defaults: 10 model calls at once, then one every 10 s per tab or payer. */
+export const DEFAULT_ASK_LIMIT = { perMinute: 6, burst: 10 } as const;
 
 /** Builds the public app. Throws on an invalid card. */
 export function createMeterPublic(opts: MeterPublicOptions): AgentApp {
@@ -36,15 +43,38 @@ export function createMeterPublic(opts: MeterPublicOptions): AgentApp {
   mountCardA2aPath(app, opts.card, skills, opts.publicBaseUrl, opts.log);
   app.get('/v1/catalog', (c) => c.json(catalog));
   if (opts.gate !== undefined) {
-    app.all(
-      '*',
-      edgeForward({
-        gateUrl: opts.gate.url,
-        priced: pricedRoutes(METER_PRICES),
-        ...(opts.gate.fetch === undefined ? {} : { fetch: opts.gate.fetch }),
-        ...(opts.gate.timeoutMs === undefined ? {} : { timeoutMs: opts.gate.timeoutMs }),
-      }),
-    );
+    const forward = edgeForward({
+      gateUrl: opts.gate.url,
+      priced: pricedRoutes(METER_PRICES),
+      ...(opts.gate.fetch === undefined ? {} : { fetch: opts.gate.fetch }),
+      ...(opts.gate.timeoutMs === undefined ? {} : { timeoutMs: opts.gate.timeoutMs }),
+    });
+    const limit = opts.askLimit ?? new BuyerRateLimit(DEFAULT_ASK_LIMIT);
+    app.post('/v1/ask', async (c) => {
+      const buyer = payerOf(c.req.header('payment-signature'));
+      if (buyer !== null) {
+        const allowed = limit.check(buyer);
+        if (!allowed.ok) {
+          opts.log?.('warn', 'ask rate limited', { buyer, retryAfterSeconds: allowed.retryAfterSeconds });
+          return c.json(
+            {
+              error: 'rate_limited',
+              message: `too many ask calls for this ${buyer.startsWith('tab:') ? 'tab' : 'payer'} (${limit.burst} at once, then ${limit.perMinute} per minute); retry after ${allowed.retryAfterSeconds} s. The payment was not used and nothing was charged.`,
+              retryAfterSeconds: allowed.retryAfterSeconds,
+            },
+            429,
+            { 'Retry-After': String(allowed.retryAfterSeconds) },
+          );
+        }
+      }
+      const res = await forward(c);
+      if (res.headers.has(MODEL_CALL_HEADER)) {
+        if (buyer !== null) limit.consume(buyer);
+        res.headers.delete(MODEL_CALL_HEADER);
+      }
+      return res;
+    });
+    app.all('*', forward);
   }
   return app;
 }

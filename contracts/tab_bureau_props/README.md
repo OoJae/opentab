@@ -65,6 +65,23 @@ expiries and senders are random. Some calls are malformed on purpose (regressed 
 amounts, wrong cycles, wrong signers, wrong domain, forged or foreign vouchers), replayed or unauthorized. A third of the
 tabs belong to a buyer that rarely settles, so defaults, flags and cures happen.
 
+Some paths are rare under uniform choices, so the generator is biased toward them. The bias is drawn from the same
+seeded stream, so every case still replays from its seed:
+
+- **resolveDefault.** While a tab is Defaulted, the admin acts five times as often and mostly resolves a default,
+  usually one of a buyer that rarely settles (other defaults are still cured by settlements). In the default
+  run (96 cases), `resolveDefault` succeeded twice before this bias and 24 times with it. Cures by settlement fell from
+  35 to 18, because the admin now resolves some defaults first.
+- **raiseLimit at the per-seller cap.** `openTab` sometimes opens a second tab with a seller that already has an open
+  tab on the line: half of the time with at most half of what the seller's tabs leave of `per_seller_max` (a raise
+  can then still pass), otherwise with most of it (raising the seller's other tab then meets the per-seller sum
+  before its own bounds). While such a line exists, `raiseLimit` is chosen four times as often, and half of the raises
+  aim at the cap: exactly at what the seller's other tabs leave, one microCCD past it, or as high as the tab's own
+  bounds allow (seller policy, `per_seller_max`, line headroom). Most of them target a tab whose own bounds reach past
+  what the other tabs leave, so only the sum over the seller's tabs can refuse the raise. In the default run, 60 raises
+  at the cap are accepted and 57 are refused for that reason alone. Before the bias no raise aimed at the cap, and 28
+  raises succeeded in all.
+
 After every call, successful or not, the test checks:
 
 - **No value held.** The instance balance is 0, and a settlement forwards exactly the attached amount to the tab's
@@ -91,15 +108,37 @@ After every call, successful or not, the test checks:
 - **Oracles.** An honest settlement (lanes from the buyer's own usage, exact amount, current cycle, tab not Closed) is
   accepted. It cures exactly when it covers the reported total. A valid default report is accepted when it proves new
   debt and is refused with `NoDebt` otherwise. A replayed settlement, tab agreement, set of line terms or `LimitV1` is
-  never accepted.
+  never accepted. A limit raise aimed at the per-seller cap (above) is accepted exactly when it is within every bound
+  and is otherwise refused with `OverLimit`. `resolveDefault` succeeds exactly when the admin sends it for a Defaulted
+  tab (`Unauthorized` for anyone else, `TabNotActive` for any other tab).
 
 Each shard also checks that its cases reached every interesting state: a successful registerSeller, openLine,
-openTab, settleTab, reportDefault and closeTab, a cure, a check_spend Go, and a flagged tab.
+openTab, settleTab, reportDefault and closeTab, a check_spend Go, and a flagged tab. With the default seed (the CI run),
+each shard must also reach a cure, a successful resolveDefault, a raise accepted at the per-seller cap and one refused
+by the per-seller sum alone. Other seeds count these four without requiring them, because they come only a few times
+per shard (cures more rarely since the resolveDefault bias): with `PROPS_SEED=0x2`, shard 3 had no cure and shard 5 no
+raise refused by the per-seller sum. Before this change a cure was required in every shard of every seed.
 
 LOCAL check that the properties catch bugs: seven mutants of the contract, each built from a copy of the source outside
 the repository, were run with `PROPS_CASES=48`. All seven failed: `check_spend` ignoring the flag, no per-seller cap,
 headroom ignoring open tabs, a cure that keeps the default, an unchecked lane sum, an uncapped default report, and a
 settlement that keeps 1 µCCD.
+
+LOCAL, 20 Nov 2026, two more mutants, each built with `overflow-checks = true` from a copy of `contracts/tab_bureau`
+outside the repository and run with 96 cases through `TAB_BUREAU_WASM`, with the test binaries of the suite before
+and after the bias. Shards that failed, out of 8:
+
+| Mutant | Default seed | `PROPS_SEED=0x1` | `PROPS_SEED=0x2` |
+|---|---|---|---|
+| `raiseLimit` without the per-seller sum check | 1 before, 8 after (7 by the raise oracle, 1 by the per-seller property) | 0 before, 8 after | 1 before, 7 after |
+| `resolveDefault` that keeps the default record (no `release_default`) | 2 before, 8 after (the `open_defaults` property) | 1 before, 8 after | 6 before, 8 after |
+
+Every failure counted here is a property or oracle failure. The one shard of seed 0x2 that passed the `raiseLimit`
+mutant is the shard without a raise refused by the per-seller sum (above).
+
+The default run (96 cases × 100 calls, 8 shards in parallel) on the 10-core developer machine while other work ran:
+50 s before the bias (load average 8–18) and 50 s after it (load average 11–15). Other runs of either, with the three
+seeds above, took 47–56 s.
 
 ## TransferFailed (-7331)
 

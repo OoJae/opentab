@@ -71,11 +71,11 @@ describe('one database for the facilitator and the indexer', () => {
       return [await fac.migrate(db.facilitator), i];
     };
 
-    expect(await both()).toEqual([[1], [1]]);
+    expect(await both()).toEqual([[1], [1, 2]]);
     expect(await tablesBySchema(db.indexer)).toEqual({ facilitator: FACILITATOR_TABLES, indexer: [...INDEXER_TABLES] });
     // Each service's migrations table records only its own migration.
     expect(await db.indexer.query('SELECT version FROM facilitator.schema_migrations')).toEqual([{ version: 1 }]);
-    expect(await db.indexer.query('SELECT version FROM indexer.schema_migrations')).toEqual([{ version: 1 }]);
+    expect(await db.indexer.query('SELECT version FROM indexer.schema_migrations ORDER BY version')).toEqual([{ version: 1 }, { version: 2 }]);
 
     // A restart (or a redeploy of either service) applies nothing and changes nothing.
     expect(await both()).toEqual([[], []]);

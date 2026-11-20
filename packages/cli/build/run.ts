@@ -1,0 +1,35 @@
+/**
+ * `pnpm --dir packages/cli build`: writes dist/bin.js (see build.ts). Also the `prepack` script, so
+ * every tarball is built from the current source.
+ *
+ * `--publish` (the `prepublishOnly` script) additionally refuses to publish with anything but pnpm:
+ * `pnpm publish` applies `publishConfig.exports` (the development `exports` point at TypeScript
+ * source that is not in the tarball) and rewrites `workspace:` ranges; `npm publish` in this
+ * directory would do neither.
+ */
+import path from 'node:path';
+import { buildCli, PACKAGE_DIR, publishRefusal, readManifest } from './build.js';
+
+const args = process.argv.slice(2);
+if (args.some((a) => a !== '--publish')) {
+  process.stderr.write('usage: tsx build/run.ts [--publish]\n');
+  process.exit(2);
+}
+const refusal = args.includes('--publish') ? publishRefusal(process.env.npm_config_user_agent) : null;
+if (refusal !== null) {
+  process.stderr.write(`opentab build: ${refusal}\n`);
+  process.exit(1);
+}
+
+try {
+  const manifest = readManifest();
+  const r = await buildCli({ outDir: path.join(PACKAGE_DIR, 'dist'), manifest });
+  const kib = (r.bytes / 1024).toFixed(1);
+  process.stdout.write(
+    `${manifest.name}@${manifest.version}: ${path.relative(PACKAGE_DIR, r.outFile)} (${kib} KiB, ${r.inputs.length} source files bundled)\n` +
+      `imports at runtime: ${r.externals.map((e) => `${e.name}@${e.version}`).join(', ')}\n`,
+  );
+} catch (err) {
+  process.stderr.write(`opentab build: ${err instanceof Error ? err.message : String(err)}\n`);
+  process.exit(1);
+}

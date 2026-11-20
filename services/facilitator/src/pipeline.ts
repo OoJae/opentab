@@ -61,11 +61,11 @@ export interface RecoveryReport {
 }
 
 /**
- * Kinds whose rows {@link Pipeline.run} creates. x402 `exact` payments go through the x402 scheme,
- * which submits inside its own `settle`, and builds are signed for a wallet to submit; neither is
- * resumed here.
+ * Kinds whose rows a stopped process may leave unfinished: those {@link Pipeline.run} creates, and
+ * x402 `exact` payments (the scheme submits inside its own `settle`; `ExactService` writes the
+ * hash ahead of that submission). Builds are signed for a wallet to submit and are not resumed.
  */
-const RECOVERABLE: readonly TxKind[] = ['redeem', 'sponsor_submit', 'relay'];
+const RECOVERABLE: readonly TxKind[] = ['redeem', 'sponsor_submit', 'relay', 'exact'];
 
 const RATES_TTL_MS = 60_000;
 
@@ -315,13 +315,23 @@ export class Pipeline {
 
   async #recoverRow(requestKey: string): Promise<'finalized' | 'rejected' | 'released' | 'skipped'> {
     const row = await this.deps.ledger.find(requestKey);
-    if (row === null) return 'skipped';
-    let reply: Reply | null;
-    if (row.status === 'submitted' && row.txHash !== null) reply = await this.#await(row, row.txHash);
-    else if (row.status === 'reserved') reply = await this.#resume(row);
-    else return 'skipped';
+    if (row === null || (row.status !== 'submitted' && row.status !== 'reserved')) return 'skipped';
+    const reply = await this.resume(row);
     if (reply === null) return 'released';
     return reply.status === 200 ? 'finalized' : 'rejected';
+  }
+
+  /**
+   * Resolves a row an earlier attempt left unfinished (call it in the row's sender queue): a
+   * `submitted` row, or a `reserved` row whose recorded hash the node has, is followed to its
+   * outcome, which is recorded and returned; a `reserved` row the node never saw is released
+   * (null), so the request may be prepared again. For an x402 `exact` row the reply's body is the
+   * x402 `SettleResponse` the ledger keeps.
+   */
+  async resume(row: LedgerRow): Promise<Reply | null> {
+    if (row.status === 'submitted' && row.txHash !== null) return this.#await(row, row.txHash);
+    if (row.status === 'reserved') return this.#resume(row);
+    return null;
   }
 
   /**
@@ -364,7 +374,7 @@ export class Pipeline {
         txHash,
       });
     }
-    const reply = replyFor(row.kind, outcome, row.amountMicroCcd);
+    const reply = row.kind === 'exact' ? exactReplyFor(this.deps.policy.network, row.sender, outcome) : replyFor(row.kind, outcome, row.amountMicroCcd);
     let costMicroEur = row.costMicroEur;
     try {
       costMicroEur = microCcdToMicroEur(outcome.feeMicroCcd, await this.rates());
@@ -378,7 +388,8 @@ export class Pipeline {
       costMicroCcd: outcome.feeMicroCcd,
       costMicroEur,
       errorCode: outcome.ok ? null : 'transaction_rejected',
-      response: JSON.stringify(reply),
+      // An exact row keeps the x402 SettleResponse, which ExactService replays.
+      response: JSON.stringify(row.kind === 'exact' ? reply.body : reply),
     });
     this.deps.metrics.inc('facilitator_transactions_total', { kind: row.kind, outcome: outcome.ok ? 'finalized' : 'rejected' });
     this.deps.metrics.inc('facilitator_fees_micro_ccd_total', { payer: row.feePayer === this.deps.sponsor.address ? 'sponsor' : 'relay' }, outcome.feeMicroCcd);
@@ -406,6 +417,29 @@ export function sameAccount(a: string, b: string): boolean {
     return false;
   }
   return bytesEqual(x.subarray(0, 29), y.subarray(0, 29));
+}
+
+/**
+ * The x402 `SettleResponse` (as a reply body) for an exact payment followed to its outcome after a
+ * stop: what the scheme's `settle` answers once its transfer is final. The transfer's recipient is
+ * not checked again: the facilitator co-signed this very transaction only after the policy and the
+ * scheme verified it pays `payTo`, and a retry with another transaction is a `payment_id_conflict`.
+ */
+export function exactReplyFor(network: string, payer: string, outcome: TxOutcome): Reply {
+  if (!outcome.ok) {
+    return {
+      status: 422,
+      body: {
+        success: false,
+        errorReason: 'transaction_rejected',
+        errorMessage: `the transfer was rejected on chain: ${outcome.rejectReason ?? 'unknown'}`,
+        transaction: outcome.txHash,
+        network,
+        payer,
+      },
+    };
+  }
+  return { status: 200, body: { success: true, network, transaction: outcome.txHash, payer } };
 }
 
 /** The reply for a finalized transaction of `kind`. */

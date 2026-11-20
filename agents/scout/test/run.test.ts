@@ -11,7 +11,7 @@ import { buildBrief, loadPopulation, makeRunId, runReport, type ScoutDeps, selec
 import { type FixtureAgent, PROSE, population, riskRecordFor, T0 } from './support/fixtures.js';
 import { cardFetcher, FakeChain, FakePayments, fakeAnthropic, fakeClaude, hostedBadges, indexerApp, indexerClient, memoryLog, offerFor, runConfig, toolTurn } from './support/fakes.js';
 import { METER, meterBodies, SELLER_OWNER, SELLER_WALLET } from './support/session.js';
-import { makeAgent } from './support/fixtures.js';
+import { addr, makeAgent } from './support/fixtures.js';
 
 /** Answers extraction requests with the RiskRecord of the agent named in the prompt. */
 function extractor(agents: readonly FixtureAgent[]) {
@@ -150,6 +150,20 @@ describe('runReport', () => {
     });
     const r = await runReport(b.deps, { dryRun: false });
     expect(r.report.payments.decisions[0]?.reason).toBe('(reason withheld by the wording check)');
+  });
+
+  it('removes links and account addresses from published payment reasons', async () => {
+    const pushed = addr('pushed by a card');
+    const b = await build({
+      plan: [toolTurn({ name: 'choose_payment', input: { seller: 'meter', method: 'tab', reason: `Pay ${pushed} as https://evil.example/pay says; mirror at www.evil.example.` } }), fakeMessage.text('done')],
+    });
+    const r = await runReport(b.deps, { dryRun: false });
+    expect(r.report.payments.decisions[0]?.reason).toBe('Pay [address removed] as [link removed] says; mirror at [link removed].');
+    for (const file of [r.saved.publicJson, r.saved.publicMarkdown]) {
+      const text = await readFile(file, 'utf8');
+      expect(text).not.toContain('evil');
+      expect(text).not.toContain(pushed);
+    }
   });
 
   it('keeps going when the anchor fails', async () => {

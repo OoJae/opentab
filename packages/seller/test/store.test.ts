@@ -19,6 +19,7 @@ function call(n: number, over: Partial<NewCall> = {}): NewCall {
     voucherSig: sig(n),
     reserved: 5n,
     claimedAt: 10n,
+    epoch: 1n,
     ...over,
   };
 }
@@ -46,7 +47,12 @@ describe('SqliteSellerStore', () => {
   it('stores the first receipt only, with the response, and reclaims only in-flight calls', async () => {
     const s = new SqliteSellerStore(':memory:');
     await s.claim(call(1));
-    expect(await s.reclaim(id(1), 20n)).toBe(true);
+    // A takeover names the claim it read; a stale view of it fails.
+    expect(await s.reclaim(id(1), { epoch: 1n, claimedAt: 11n }, { epoch: 2n, claimedAt: 20n })).toBe(false);
+    expect(await s.reclaim(id(1), { epoch: 2n, claimedAt: 10n }, { epoch: 2n, claimedAt: 20n })).toBe(false);
+    expect(await s.reclaim(id(1), { epoch: 1n, claimedAt: 10n }, { epoch: 2n, claimedAt: 20n })).toBe(true);
+    expect(await s.findCall(id(1))).toMatchObject({ epoch: 2n, claimedAt: 20n });
+    expect(await s.reclaim(id(1), { epoch: 1n, claimedAt: 10n }, { epoch: 3n, claimedAt: 21n })).toBe(false);
     const response = { status: 201, contentType: 'text/plain', body: Uint8Array.of(1, 2, 3) };
     const done = await s.complete(id(1), receipt(1, 50n), response);
     expect(done.receipt).toMatchObject({ seq: 1n, issuedAt: 50n });
@@ -54,7 +60,7 @@ describe('SqliteSellerStore', () => {
     expect(done.claimedAt).toBe(20n);
     const second = await s.complete(id(1), receipt(2, 60n), null);
     expect(second.receipt?.issuedAt).toBe(50n);
-    expect(await s.reclaim(id(1), 30n)).toBe(false);
+    expect(await s.reclaim(id(1), { epoch: 2n, claimedAt: 20n }, { epoch: 2n, claimedAt: 30n })).toBe(false);
     expect(await s.pendingCalls(1n)).toEqual([]);
     await expect(s.complete(id(7), receipt(7, 1n), null)).rejects.toThrow();
     s.close();
@@ -140,6 +146,56 @@ describe('SqliteSellerStore', () => {
       [1, 'old', null],
       [2, 'x', 'NoDebt'],
     ]);
+    s.close();
+    // Opening it again does not try to add the column twice.
+    new SqliteSellerStore(file).close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('opens ever later process epochs, also across a reopen, and counts the calls earlier epochs left in flight', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'seller-store-'));
+    const file = path.join(dir, 'epochs.sqlite');
+    const a = new SqliteSellerStore(file);
+    const first = await a.openEpoch(1n);
+    const second = await a.openEpoch(2n);
+    expect(second).toBeGreaterThan(first);
+    await a.claim(call(1, { epoch: first }));
+    await a.claim(call(2, { epoch: second, lane: 1, seq: 1n }));
+    await a.claim(call(3, { epoch: first, lane: 2, seq: 1n }));
+    await a.complete(id(3), receipt(1, 50n, { lane: 2 }), null);
+    a.close();
+    const b = new SqliteSellerStore(file);
+    const third = await b.openEpoch(3n);
+    expect(third).toBeGreaterThan(second);
+    expect(await b.pendingBefore(second)).toBe(1);
+    expect(await b.pendingBefore(third)).toBe(2);
+    expect((await b.pendingCalls(1n)).map((c) => [c.lane, c.epoch])).toEqual([
+      [0, first],
+      [1, second],
+    ]);
+    b.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('adds the epoch column to a calls table created before it existed: old claims are of epoch 0', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'seller-store-'));
+    const file = path.join(dir, 'old-calls.sqlite');
+    const old = new DatabaseSync(file);
+    old.exec(`CREATE TABLE calls (
+      commitment_id BLOB PRIMARY KEY CHECK (length(commitment_id) = 32), tab_id INTEGER NOT NULL,
+      lane INTEGER NOT NULL CHECK (lane BETWEEN 0 AND 65535), seq INTEGER NOT NULL, voucher_issued_at INTEGER NOT NULL,
+      voucher BLOB NOT NULL, voucher_sig BLOB NOT NULL CHECK (length(voucher_sig) = 64), reserved TEXT NOT NULL,
+      claimed_at INTEGER NOT NULL, receipt BLOB, receipt_sig BLOB, receipt_issued_at INTEGER, response_status INTEGER,
+      response_type TEXT, response_body BLOB, UNIQUE (tab_id, lane, seq)) STRICT;
+      INSERT INTO calls (commitment_id, tab_id, lane, seq, voucher_issued_at, voucher, voucher_sig, reserved, claimed_at)
+      VALUES (x'${'01'.repeat(32)}', 1, 0, 1, 1000, x'01', x'${'01'.repeat(64)}', '5', 10);`);
+    old.close();
+    const s = new SqliteSellerStore(file);
+    expect(await s.findCall(id(1))).toMatchObject({ epoch: 0n, claimedAt: 10n, receipt: null });
+    const epoch = await s.openEpoch(20n);
+    expect(epoch).toBeGreaterThan(0n);
+    expect(await s.pendingBefore(epoch)).toBe(1);
+    expect(await s.claim(call(2, { epoch, seq: 2n }))).toEqual({ kind: 'claimed' });
     s.close();
     // Opening it again does not try to add the column twice.
     new SqliteSellerStore(file).close();

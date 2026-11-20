@@ -27,9 +27,9 @@ describe('the indexer schema', () => {
 
   it('migrate creates the schema and puts every table there, schema_migrations included', async () => {
     const sql = fresh();
-    expect(await migrate(sql)).toEqual([1]);
+    expect(await migrate(sql)).toEqual([1, 2]);
     expect(await tablesBySchema(sql)).toEqual({ indexer: INDEXER_TABLES });
-    expect((await sql.query<{ version: number }>('SELECT version FROM indexer.schema_migrations')).map((r) => Number(r.version))).toEqual([1]);
+    expect((await sql.query<{ version: number }>('SELECT version FROM indexer.schema_migrations ORDER BY version')).map((r) => Number(r.version))).toEqual([1, 2]);
     expect(await migrate(sql)).toEqual([]);
   });
 

@@ -14,6 +14,8 @@ import {
   apiErrorSchema,
   type BureauEvent,
   bureauEventPageSchema,
+  type BureauModule,
+  bureauModuleSchema,
   type BureauEventKind,
   type Cis8Key,
   cis8KeyPageSchema,
@@ -162,6 +164,11 @@ export class IndexerClient {
 
   tab(tabId: bigint | string): Promise<TabRecord> {
     return this.#get(`/v1/bureau/tabs/${seg(tabId)}`, tabRecordSchema);
+  }
+
+  /** The module tab_bureau runs, the expected one and the module history (`GET /v1/bureau/module`). */
+  bureauModule(): Promise<BureauModule> {
+    return this.#get('/v1/bureau/module', bureauModuleSchema);
   }
 
   bureauEvents(q: BureauEventQuery = {}): Promise<Page<BureauEvent>> {

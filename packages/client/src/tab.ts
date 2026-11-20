@@ -25,6 +25,13 @@
  * finished cycles by default: it names the previous cycle and states each lane at its last receipt
  * of that cycle, so calls go on in the current cycle while it settles (settleTab accepts the
  * previous cycle, and each lane only has to be at least its recorded state).
+ *
+ * A redemption whose answer was lost (the facilitator stopped, for instance after the node took the
+ * settleTab) is reconciled by the `SponsoredSender`: the same transaction is sent again while the
+ * chain is read, and the facilitator answers it from its ledger. If its outcome is still open when
+ * `settle()` gives up (`submitted_unconfirmed`, `facilitator_unreachable`), the tab keeps it, and the
+ * next `settle()` sends that redemption again first and returns its {@link Settlement}, instead of
+ * finding nothing due because the settlement already landed.
  */
 import {
   type CloseVoucherV1,
@@ -52,7 +59,8 @@ import { ClientError } from './errors.js';
 import { headOf, type LaneHead, Lanes } from './lanes.js';
 import type { ClientChain } from './ports.js';
 import { snapshotVoucherTime, verifyCloseAck, verifyReceipt, verifySnapshotReceipt } from './receipts.js';
-import type { SponsoredSender } from './sponsored.js';
+import type { RedeemResult } from './ports.js';
+import { type SponsoredSender, UNRESOLVED_CODES } from './sponsored.js';
 import {
   encodePaymentSignature,
   errorCodeOf,
@@ -153,6 +161,24 @@ export interface TabStatus {
 
 type CallOutcome = { readonly kind: 'done'; readonly response: Response } | { readonly kind: 'retry' };
 
+/**
+ * Answers to a resent redemption that mean its transaction never executed and never will (or that
+ * this sender no longer holds it): the tab settles anew.
+ */
+const SETTLE_ANEW: ReadonlySet<string> = new Set(['not_submitted', 'unknown_request', 'nonce_mismatch', 'transaction_expired']);
+
+/** A settlement whose redemption got no answer: what {@link Tab.settle} sends again first. */
+interface Unanswered {
+  /** The facilitator's key of the request (`SponsoredSender.resendRedeem`). */
+  readonly requestKey: string;
+  readonly cycle: number;
+  readonly total: bigint;
+  readonly amount: bigint;
+  readonly close: CloseVoucherV1;
+  readonly closeSig: Uint8Array;
+  readonly ackSig: Uint8Array | null;
+}
+
 /** Path of the tab endpoints at the seller. */
 function tabPath(tabId: bigint, suffix = ''): string {
   return `/tab/${tabId}${suffix}`;
@@ -174,6 +200,8 @@ export class Tab {
   #hold: Promise<void> | null = null;
   /** Settlements run one at a time. */
   #settleQueue: Promise<void> = Promise.resolve();
+  /** A redemption whose outcome is still open; the next settle() sends it again first. */
+  #unanswered: Unanswered | null = null;
   /**
    * Per lane, the last receipt of its previous cycle segment and the cycle of the voucher after
    * it: the lane's last receipt of every cycle before `before` (from the receipt's own cycle on).
@@ -457,6 +485,12 @@ export class Tab {
    * sponsored `settleTab` attaching exactly the amount due. Returns null when nothing is due.
    * Settlements run one at a time. Settling the previous cycle (the default from cycle 1 on) lets
    * calls go on meanwhile; it only waits for calls that started before the current cycle.
+   *
+   * When an earlier settle() ended with its redemption's outcome open (`submitted_unconfirmed` or
+   * `facilitator_unreachable`), this one first sends that redemption again and returns its
+   * settlement once the facilitator answers; if that transaction never reached the chain and never
+   * can (`not_submitted`, or the facilitator has no record of it and answers `nonce_mismatch` or
+   * `transaction_expired`), it settles anew.
    */
   async settle(opts: SettleOptions = {}): Promise<Settlement | null> {
     const prior = this.#settleQueue;
@@ -466,6 +500,8 @@ export class Tab {
     });
     try {
       await prior;
+      const resent = await this.#resendUnanswered();
+      if (resent !== null) return resent;
       let through = opts.through ?? 'auto';
       if (through === 'auto') through = cycleAt(this.#view, BigInt(this.#d.now())) === 0 ? 'current' : 'previous';
       if (through === 'current') {
@@ -523,10 +559,53 @@ export class Tab {
     const ackSig = ack instanceof Uint8Array ? ack : null;
 
     const parameter = encodeSettleTabParams({ close, buyerSig: closeSig, ackSig });
-    const sent = await d.sender.redeem(d.wallet, this.tabId, parameter, amount);
-    if (sent.amount !== amount) throw new ClientError('amount_mismatch', `the facilitator redeemed ${sent.amount}, not ${amount}`);
+    const settling = { cycle, total, amount, close, closeSig, ackSig };
+    let sent: RedeemResult;
+    try {
+      sent = await d.sender.redeem(d.wallet, this.tabId, parameter, amount);
+    } catch (e) {
+      const requestKey = e instanceof ClientError && UNRESOLVED_CODES.has(e.code) ? e.details['requestKey'] : undefined;
+      if (typeof requestKey === 'string') {
+        // The settlement may be on chain: keep it for the next settle(), and read the tab as it is now.
+        this.#unanswered = { requestKey, ...settling };
+        await this.refresh().catch(() => undefined);
+      }
+      throw e;
+    }
+    return this.#settled(settling, sent);
+  }
+
+  /** Checks the facilitator's answer, reads the tab again and builds the {@link Settlement}. */
+  async #settled(s: Omit<Unanswered, 'requestKey'>, sent: RedeemResult): Promise<Settlement> {
+    if (sent.amount !== s.amount) throw new ClientError('amount_mismatch', `the facilitator redeemed ${sent.amount}, not ${s.amount}`);
     await this.refresh();
-    return { cycle, total, amount, acked: ackSig !== null, txHash: sent.txHash, blockHash: sent.blockHash, close, closeSig, ackSig };
+    return { ...s, acked: s.ackSig !== null, txHash: sent.txHash, blockHash: sent.blockHash };
+  }
+
+  /**
+   * Sends the redemption an earlier settle() left open again: its settlement once the facilitator
+   * answers, null when there is none or it never reached the chain (`not_submitted`, or the sender no
+   * longer holds it). An outcome that is still open is thrown and kept.
+   */
+  async #resendUnanswered(): Promise<Settlement | null> {
+    const u = this.#unanswered;
+    if (u === null) return null;
+    let sent: RedeemResult;
+    try {
+      sent = await this.#d.sender.resendRedeem(u.requestKey);
+    } catch (e) {
+      if (e instanceof ClientError && UNRESOLVED_CODES.has(e.code)) {
+        await this.refresh().catch(() => undefined);
+        throw e;
+      }
+      this.#unanswered = null;
+      // Never on chain, and it never can be: the chain shows its nonce unused and the transaction
+      // expired, or the facilitator holds no record of it while its nonce is taken or it expired.
+      if (e instanceof ClientError && SETTLE_ANEW.has(e.code)) return null;
+      throw e;
+    }
+    this.#unanswered = null;
+    return this.#settled({ cycle: u.cycle, total: u.total, amount: u.amount, close: u.close, closeSig: u.closeSig, ackSig: u.ackSig }, sent);
   }
 
   /**

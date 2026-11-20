@@ -35,7 +35,7 @@ import {
 import { createFacilitator, defaultPolicy, type Facilitator, Ledger, migrate, type RecoveryReport, silentLogger, type SqlClient } from '@opentab/facilitator';
 import { fetchTransport } from '@opentab/handshake';
 import { KeydClient, type KeydBuyerSigner, KeydServer, LocalKeyring } from '@opentab/keyd';
-import { HttpRelayClient, SqliteSellerStore } from '@opentab/seller';
+import { HttpRelayClient, type SellerRecovery, SqliteSellerStore } from '@opentab/seller';
 import { createTabGate, parsePrices, type TabGate } from '@opentab/tab-gate';
 import { Hono } from 'hono';
 import { FakeBureau } from './fakeBureau.js';
@@ -163,6 +163,11 @@ export interface Loop {
   /** Every request the buyer clients sent to the facilitator (an answer is null when none came). */
   readonly facilitatorWire: FacilitatorRecord[];
   /**
+   * Chaos: the buyer clients' next requests to the facilitator wait before they are sent, until the
+   * returned function is called (to order a resend after a restarted facilitator's recovery).
+   */
+  holdFacilitator(): () => void;
+  /**
    * Chaos: a new facilitator process takes over the same URL, ledger database, node and accounts.
    * The process it replaces is abandoned where it stands (a chain hook may hold it forever): its
    * open connections are cut and it never runs again. Like `main.ts`, the new process runs
@@ -173,8 +178,10 @@ export interface Loop {
    * Chaos: seller 1's tab-gate restarts on the same SQLite receipt store and URL. With `crash`,
    * every open connection is cut at once and the old process never writes again (calls it was
    * serving get no answer); without it, the old gate finishes its in-flight calls first (a drain).
+   * Requests that arrive meanwhile wait (as in a listen backlog). Like `main.ts`, the new process
+   * runs `engine.recover()` before it serves; this returns its report.
    */
-  restartGate1(opts?: { readonly crash?: boolean }): Promise<void>;
+  restartGate1(opts?: { readonly crash?: boolean }): Promise<SellerRecovery>;
   close(): Promise<void>;
 }
 
@@ -465,7 +472,9 @@ export async function startLoop(): Promise<Loop> {
     return res;
   };
   const facilitatorWire: FacilitatorRecord[] = [];
+  let facilitatorHold: Promise<void> | null = null;
   const facilitatorFetch: typeof fetch = async (input, init) => {
+    if (facilitatorHold !== null) await facilitatorHold;
     const req = new Request(input, init);
     const body = req.method === 'POST' ? await req.clone().text() : null;
     const record = { path: new URL(req.url).pathname, body, status: null as number | null };
@@ -489,6 +498,8 @@ export async function startLoop(): Promise<Loop> {
       handshakeTransport: fetchTransport({ allowPrivateHosts: true }),
       fetch: recordingFetch,
       now: clock.now,
+      // A redemption whose answer was lost is resent quickly here (the default waits are seconds).
+      reconcile: { delayMs: 20, maxDelayMs: 200 },
     });
 
   return {
@@ -524,6 +535,17 @@ export async function startLoop(): Promise<Loop> {
     auditLogs: [buyerKeyd.audit, sellerKeyd.audit],
     wire,
     facilitatorWire,
+    holdFacilitator() {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      facilitatorHold = held;
+      return () => {
+        if (facilitatorHold === held) facilitatorHold = null;
+        release();
+      };
+    },
     async restartFacilitator() {
       // The old process is gone: nothing routes to it and its connections are cut. Whatever it
       // was doing stays frozen where a chain hook holds it.
@@ -534,19 +556,7 @@ export async function startLoop(): Promise<Loop> {
     },
     async restartGate1(opts = {}) {
       const old = slot1.current;
-      if (opts.crash === true) {
-        // Killed: the old process writes nothing more (its store connection is gone, and a call it
-        // was serving fails at its next store write) and its open connections are cut, so calls
-        // in flight never get an answer from it. The new process opens the same SQLite file.
-        old.gate.stop();
-        old.store.close();
-        slot1.current = slot1.start();
-        slot1.server.setHandler(slot1.current.handler);
-        slot1.server.dropConnections();
-        return;
-      }
-      // Drained: new requests wait (as in the listen backlog) while the old process finishes the
-      // calls it is serving; then it closes its store and the new process takes the requests.
+      // New requests wait (as in the listen backlog) until the new process serves.
       let ready!: () => void;
       const started = new Promise<void>((resolve) => {
         ready = resolve;
@@ -555,12 +565,24 @@ export async function startLoop(): Promise<Loop> {
         await started;
         return slot1.current.handler(req, env);
       });
-      while (old.inFlight() > 0) await new Promise((r) => setTimeout(r, 5));
+      if (opts.crash === true) {
+        // Killed: its open connections are cut at once, so calls in flight never get an answer
+        // from it, and it writes nothing more (its store connection is gone; a call it was serving
+        // fails at its next store write).
+        slot1.server.dropConnections();
+      } else {
+        // Drained: the old process finishes the calls it is serving.
+        while (old.inFlight() > 0) await new Promise((r) => setTimeout(r, 5));
+      }
       old.gate.stop();
       old.store.close();
-      slot1.current = slot1.start();
-      slot1.server.setHandler(slot1.current.handler);
+      const next = slot1.start();
+      // As main.ts does: the calls the old process left in flight are released before serving.
+      const recovery = await next.gate.engine.recover();
+      slot1.current = next;
+      slot1.server.setHandler(next.handler);
       ready();
+      return recovery;
     },
     async close() {
       for (const close of closers.reverse()) await close();

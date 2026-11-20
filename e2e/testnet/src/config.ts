@@ -23,6 +23,15 @@ export const ACCOUNTS = {
   SPONSOR: '3DG5CPMm8SX6yFymJBs8C37ijkenDa3irdVF47pcUZ87KEkXrE',
   /** The local facilitator's relay account R (it must differ from the sponsor). */
   SPONSOR2: '3eATHFosYU76oJmETE3PKBmmzVSYJYfFG7QEEu9Rq5dfqwvRXn',
+  /** Optional legs (created 20 Nov 2026): CI_OWNER's second agent's wallet (rejected openLine, cap step). */
+  CI_PROBE2_WALLET: '4o348rE1sqhuFqtmu7Sbko81SZaoT5g4j8a5jDKguSbdT1tcLE',
+  /** Optional DRP leg: a second CI buyer owner account and its agent's wallet. */
+  CI_OWNER2: '4dD7MvbsUqZnzZ4bCd3jiZtajkr6KZeC46YnMiVZ9vpVbMyjXu',
+  CI_PROBE3_WALLET: '417CrsgifeQtAWKPZF6r2PgxRigGBKUTfwLGrpKmAQ2ESNvwLA',
+  /** Optional cap-step leg: CI seller 3's agentWallet. */
+  CI_SELLER3_WALLET: '3NhMtEpNigfuZDrPR9KD2rmdfPVy6RQTePpnNw1zdNdic4muXt',
+  /** The anchor account: the Bureau's DRP-1 anchors (and the verifier's CCDVRA/CCDVAA anchors). */
+  ANCHOR: '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo',
 } as const;
 export type AccountName = keyof typeof ACCOUNTS;
 
@@ -42,7 +51,7 @@ export const CI_ATTESTOR = {
 } as const;
 
 export interface SellerDef {
-  readonly slug: 'ci-seller-1' | 'ci-seller-2';
+  readonly slug: 'ci-seller-1' | 'ci-seller-2' | 'ci-seller-3';
   readonly name: string;
   readonly owner: AccountName;
   readonly wallet: AccountName;
@@ -70,6 +79,50 @@ export const SELLERS: readonly [SellerDef, SellerDef] = [
     agentUri: 'https://ci.opentab.invalid/cards/seller-2.json',
   },
 ];
+
+/**
+ * CI seller 3, for the optional cap-step leg only: same owner (CI_SELLER_OWNER), its own wallet, and
+ * a policy and price table sized so one settlement can reach the contract's `min_step` (100 CCD).
+ */
+export const SELLER3: SellerDef = {
+  slug: 'ci-seller-3',
+  name: 'opentab-ci-seller-3',
+  owner: 'CI_SELLER_OWNER',
+  wallet: 'CI_SELLER3_WALLET',
+  keyName: 'ci-seller-3',
+  agentUri: 'https://ci.opentab.invalid/cards/seller-3.json',
+};
+
+/** A CI buyer agent of the optional legs, registered wallet-first like the sellers. */
+export interface BuyerAgentDef {
+  readonly slug: 'ci-probe-2' | 'ci-probe-3';
+  readonly name: string;
+  readonly owner: AccountName;
+  readonly wallet: AccountName;
+  /** keyd key name of its ccdtab:session-v1 key (in the buyer key directory). */
+  readonly keyName: string;
+  readonly agentUri: string;
+}
+
+/** CI_OWNER's second agent: refused a line while CI_OWNER is flagged; its cap line earns the ladder step. */
+export const PROBE2: BuyerAgentDef = {
+  slug: 'ci-probe-2',
+  name: 'opentab-ci-probe-2',
+  owner: 'CI_OWNER',
+  wallet: 'CI_PROBE2_WALLET',
+  keyName: 'ci-probe-2',
+  agentUri: 'https://ci.opentab.invalid/cards/probe-2.json',
+};
+
+/** CI_OWNER2's agent: its default makes the second owner account of the DRP-1 pattern. */
+export const PROBE3: BuyerAgentDef = {
+  slug: 'ci-probe-3',
+  name: 'opentab-ci-probe-3',
+  owner: 'CI_OWNER2',
+  wallet: 'CI_PROBE3_WALLET',
+  keyName: 'ci-probe-3',
+  agentUri: 'https://ci.opentab.invalid/cards/probe-3.json',
+};
 
 /** Price of one upstream call through a tab, microCCD (0.001 CCD). */
 export const PRICE = 1_000n;
@@ -103,6 +156,43 @@ export const LINE_TERMS = {
   minRemainingMs: 6n * 3_600_000n,
 } as const;
 
+/** Seller 3's price per call (25 CCD): four calls fill a 100 CCD tab, the contract's `min_step`. */
+export const CAP_PRICE = 25n * CCD;
+export const CAP_PRICES: Readonly<Record<string, string>> = { 'GET /v1/*': CAP_PRICE.toString() };
+
+/** Seller 3's policy: like the CI policy, with tabs up to 100 CCD. */
+export const CAP_SELLER_POLICY = { ...SELLER_POLICY, maxTabLimit: 100n * CCD } as const;
+
+/** Terms of an extra CI line (same shape as {@link LINE_TERMS}). */
+export interface LineTerms {
+  readonly lineLimit: bigint;
+  readonly perSellerMax: bigint;
+  readonly maxCycleMs: bigint;
+  readonly validForMs: bigint;
+  readonly minRemainingMs: bigint;
+}
+
+/**
+ * The cap line of PROBE2 (owner CI_OWNER, T0): room for one 100 CCD tab at a time. With line 0 it
+ * keeps CI_OWNER's open limits at 120 CCD, under the T0 base cap of 500 CCD.
+ */
+export const CAP_LINE_TERMS: LineTerms = { ...LINE_TERMS, lineLimit: 100n * CCD, perSellerMax: 100n * CCD };
+
+/** The CI line of PROBE3 (owner CI_OWNER2), sized like line 0. */
+export const OWNER2_LINE_TERMS: LineTerms = { ...LINE_TERMS };
+
+/**
+ * The cap-step tabs with seller 3: one lane, four calls of 25 CCD (100 CCD = the tab limit =
+ * `min_step`), settled in cycle 0 (always OnTime). One tab is settled without a CloseAck, then a
+ * second with one; only the acked settlement may log CapStepped.
+ */
+export const CAP_TAB = { limit: 100n * CCD, cycleMs: 3_600_000n, maxLanes: 1, calls: 4 } as const;
+
+/** `Flagged` (spec §3.11): openLine for an owner whose standing key is flagged. */
+export const FLAGGED_REJECT_CODE = -7316;
+/** Execution energy of the openLine sent to be refused (a successful CI openLine used about 4,400 NRG). */
+export const REFUSED_OPEN_LINE_ENERGY = 10_000n;
+
 /** Tab A: the burst and the on-time settlement (cycle 0, one hour). */
 export const HAPPY_TAB = { limit: 2n * CCD, cycleMs: 3_600_000n, maxLanes: 16, calls: 400 } as const;
 /** Tab D: the default leg, on the shortest cycle. */
@@ -118,6 +208,10 @@ export interface Paths {
   readonly attestorKeyDir: string;
   /** Durable runner state: keyd lane state, onboarding plans, sockets, per-run stores. */
   readonly stateDir: string;
+  /** The DRP leg's local Bureau: its SQLite nonce store (kept across runs). */
+  readonly drpNonceDb: string;
+  /** The DRP leg: where the claimant keeps each pack and its key (0700 directory, 0600 files). */
+  readonly drpPackDir: string;
 }
 
 export function defaultPaths(env: NodeJS.ProcessEnv = process.env): Paths {
@@ -128,6 +222,8 @@ export function defaultPaths(env: NodeJS.ProcessEnv = process.env): Paths {
     sellerKeyDir: env.GP_SELLER_KEY_DIR ?? path.join(home, '.opentab', 'keyd-ci-sellers'),
     attestorKeyDir: env.GP_ATTESTOR_KEY_DIR ?? path.join(home, '.opentab', 'keyd'),
     stateDir: env.GP_STATE_DIR ?? path.join(home, '.opentab', 'golden-path'),
+    drpNonceDb: env.GP_DRP_NONCE_DB ?? path.join(env.GP_STATE_DIR ?? path.join(home, '.opentab', 'golden-path'), 'drp', 'drp-nonces.sqlite'),
+    drpPackDir: env.GP_DRP_PACK_DIR ?? path.join(env.GP_STATE_DIR ?? path.join(home, '.opentab', 'golden-path'), 'drp', 'packs'),
   };
 }
 

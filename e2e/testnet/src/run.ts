@@ -16,6 +16,18 @@
  *  8. both tabs closed by seller 1's wallet, so the line starts the next run clean;
  *  9. the evidence bundle (e2e/runs/<id>.json) and its Markdown companion, then `verify demo`.
  *
+ * Optional legs (cli.ts; local runs only, never in CI):
+ *
+ * - cap-step (after the exact payment, while CI_OWNER is clean and k = 0): with CI seller 3, two
+ *   100 CCD tabs on PROBE2's cap line, the first settled without a CloseAck (no CapStepped), the
+ *   second with one (CapStepped, k = 1);
+ * - drp (with the default leg): CI_OWNER2's agent PROBE3 defaults on a tab with seller 1 too; once
+ *   both reports are final, seller 1 asks a local Bureau for a DRP-1 pack with a DrpRequestV1 signed
+ *   in keyd, the Bureau anchors its root from ANCHOR, and `drp verify` recomputes it; both defaults
+ *   are cured afterwards;
+ * - rejected-open-line (while CI_OWNER is flagged): openLine for CI_OWNER's second agent PROBE2,
+ *   which the bureau must reject with Flagged (-7316).
+ *
  * Every expectation fails closed at the first miss (ExpectationError names the step).
  */
 import { existsSync, promises as fsp } from 'node:fs';
@@ -23,6 +35,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
 import type { Tab } from '@opentab/client';
+import type { LineView } from '@opentab/codec';
 import {
   accountAddressFromBase58,
   accountAddressToBase58,
@@ -37,29 +50,43 @@ import {
   formatContractAddress,
   fromHex,
   helloSigningBytes,
+  isFlagged,
   TabAgreementV1Codec,
   testnetGenesis,
   toHex,
 } from '@opentab/codec';
+import { type ClaimantPack, DrpClaimantError, requestDrpPack } from '@opentab/drp';
 import { HandshakeError } from '@opentab/handshake';
 import { KeydError, KeyFileAccountSigner, type KeyInfo } from '@opentab/keyd';
 import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, type TxKind, verifyDemo } from 'opentab';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { Chain, type TxFacts } from './chain.js';
+import type { Leg } from './cli.js';
 import {
   type AccountName,
   ACCOUNTS,
   BUREAU,
   BUYER,
+  type BuyerAgentDef,
+  CAP_LINE_TERMS,
+  CAP_PRICE,
+  CAP_PRICES,
+  CAP_TAB,
   CCD,
   CI_ATTESTOR,
   DEFAULT_TAB,
   defaultPaths,
   EXACT_PRICE,
+  FLAGGED_REJECT_CODE,
   HAPPY_TAB,
   keyFileOf,
+  OWNER2_LINE_TERMS,
   type Paths,
   PRICE,
+  PROBE2,
+  PROBE3,
+  type SellerDef,
+  SELLER3,
   SELLERS,
 } from './config.js';
 import {
@@ -80,9 +107,35 @@ import type { DryRunResult } from './cli.js';
 import { expectEqual, expectThat, log, sleep, step, until } from './expect.js';
 import { assertTestnetGenesis, testnetNode } from './grpc.js';
 import { existingKeyd, findKey, type KeydDaemon, keysOf, privateDir, startKeyd } from './keyd.js';
-import { type CiRecord, emptyCiRecord, readCiRecord, type SellerRecord, writeCiRecord } from './record.js';
-import { type BuyerHandle, type GateHandle, recordingFetch, sponsoredSender, startBuyer, startFacilitator, startGate, startUpstream } from './services.js';
-import { bureauText, ciLines, closeCiLine, lineUsable, onboardSeller, openCiLine, sellerProblem, sponsoredRegisterSeller } from './setup.js';
+import { drpCase, runDrpVerify, savePack, sendRefusedOpenLine, startBureau } from './legs.js';
+import {
+  type BuyerRecord,
+  type CiRecord,
+  emptyCiRecord,
+  type ExtraLinePurpose,
+  type ExtraLineRecord,
+  mergeBySlug,
+  mergeExtraLine,
+  readCiRecord,
+  type SellerRecord,
+  writeCiRecord,
+} from './record.js';
+import { type BuyerHandle, type GateHandle, sponsoredSender, startBuyer, startFacilitator, startGate, startUpstream } from './services.js';
+import {
+  bureauText,
+  buyerProblem,
+  ciLines,
+  closeCiLine,
+  type LineSpec,
+  lineUsable,
+  lineUsableFor,
+  onboardBuyer,
+  onboardSeller,
+  openCiLine,
+  pricesFor,
+  sellerProblem,
+  sponsoredRegisterSeller,
+} from './setup.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const RECORD_FILE = path.join(REPO_ROOT, 'docs', 'deployments', 'testnet-ci.json');
@@ -177,6 +230,87 @@ function voucherTimes(wire: readonly WireRecord[], tabId: bigint): bigint[] {
   return out;
 }
 
+/** Sets up (or re-checks) one CI seller of the optional legs; returns its record and whether it was created now. */
+async function setupExtraSeller(ctx: RunContext, record: CiRecord, def: SellerDef): Promise<{ rec: SellerRecord; created: boolean }> {
+  const existing = record.sellers.find((s) => s.slug === def.slug) ?? null;
+  const problem = existing === null ? 'not set up yet' : await sellerProblem(ctx.chain, existing, def);
+  if (existing !== null && problem === null) {
+    log('setup reused', { seller: def.slug, token: existing.tokenId });
+    return { rec: existing, created: false };
+  }
+  log('setup needed', { seller: def.slug, problem });
+  const { record: rec } = await onboardSeller(def, {
+    grpc: ctx.grpc,
+    keyFile: (name) => keyFileOf(name, ctx.env, ctx.paths.keysDir),
+    sellerKeyDir: ctx.paths.sellerKeyDir,
+    planDir: path.join(ctx.paths.stateDir, 'plans'),
+  });
+  const again = await sellerProblem(ctx.chain, rec, def);
+  expectThat(again === null, `${def.slug} after onboarding: ${again}`);
+  return { rec, created: true };
+}
+
+/** Sets up (or re-checks) one CI buyer agent of the optional legs. */
+async function setupBuyer(ctx: RunContext, record: CiRecord, def: BuyerAgentDef): Promise<{ rec: BuyerRecord; created: boolean }> {
+  const existing = record.buyers?.find((b) => b.slug === def.slug) ?? null;
+  const problem = existing === null ? 'not set up yet' : await buyerProblem(ctx.chain, existing, def);
+  if (existing !== null && problem === null) {
+    log('setup reused', { buyer: def.slug, token: existing.tokenId });
+    return { rec: existing, created: false };
+  }
+  log('setup needed', { buyer: def.slug, problem });
+  const rec = await onboardBuyer(def, {
+    grpc: ctx.grpc,
+    keyFile: (name) => keyFileOf(name, ctx.env, ctx.paths.keysDir),
+    buyerKeyDir: ctx.paths.buyerKeyDir,
+    planDir: path.join(ctx.paths.stateDir, 'plans'),
+  });
+  const again = await buyerProblem(ctx.chain, rec, def);
+  expectThat(again === null, `${def.slug} after onboarding: ${again}`);
+  return { rec, created: true };
+}
+
+/**
+ * Reuses the recorded extra line of `purpose` while it is usable for `spec`; otherwise closes it
+ * (when Active without open tabs) and opens a new one with the CI attestor.
+ */
+async function setupExtraLine(
+  ctx: RunContext,
+  record: CiRecord,
+  purpose: ExtraLinePurpose,
+  spec: LineSpec,
+  attestor: () => Promise<KeydDaemon>,
+): Promise<{ lineId: bigint; rec: ExtraLineRecord; reused: boolean }> {
+  const recorded = record.extraLines?.find((l) => l.purpose === purpose) ?? null;
+  const nowMs = BigInt(Date.now());
+  if (recorded !== null) {
+    const line = await ctx.chain.lineOf(BigInt(recorded.lineId));
+    if (lineUsableFor(line, spec, nowMs)) {
+      log('setup reused', { line: recorded.lineId, purpose, validUntil: recorded.validUntil });
+      return { lineId: BigInt(recorded.lineId), rec: recorded, reused: true };
+    }
+    // (The type guard above says nothing about a line that is not usable.)
+    const stale = line as LineView | null;
+    if (stale !== null && stale.status === 'Active' && stale.openTabs.length === 0 && accountAddressToBase58(stale.owner) === ACCOUNTS[spec.owner]) {
+      const hash = await closeCiLine({ chain: ctx.chain, grpc: ctx.grpc, ownerKeyFile: keyFileOf(spec.owner, ctx.env, ctx.paths.keysDir), lineId: BigInt(recorded.lineId), owner: spec.owner });
+      measure(ctx, await ctx.chain.tx(hash), 'closeLine', `closeLine ${recorded.lineId}: stale ${purpose} CI line`, { sender: ACCOUNTS[spec.owner], lineId: recorded.lineId });
+    }
+  }
+  const attestorKeyd = await attestor();
+  const attestorKey = await requireKey(attestorKeyd, CI_ATTESTOR.publicKey, 'the CI attestor');
+  expectEqual(attestorKey.role, 'ci-attestor', 'CI attestor key role');
+  const opened = await openCiLine({
+    chain: ctx.chain,
+    grpc: ctx.grpc,
+    attestor: attestorKeyd.client.attestor(attestorKey.name),
+    ownerKeyFile: keyFileOf(spec.owner, ctx.env, ctx.paths.keysDir),
+    spec,
+  });
+  const line = await ctx.chain.lineOf(opened.lineId);
+  expectThat(lineUsableFor(line, spec, BigInt(Date.now())), `the new ${purpose} line ${opened.lineId} is not usable`);
+  return { lineId: opened.lineId, rec: { ...opened.record, purpose }, reused: false };
+}
+
 async function keydSetup(ctx: RunContext): Promise<{ buyer: KeydDaemon; sellers: KeydDaemon; attestor: () => Promise<KeydDaemon> }> {
   if (ctx.env.KEYD_SOCKET !== undefined && ctx.env.KEYD_SOCKET !== '') {
     const d = existingKeyd(ctx.env.KEYD_SOCKET);
@@ -199,7 +333,8 @@ async function keydSetup(ctx: RunContext): Promise<{ buyer: KeydDaemon; sellers:
         keyDir: ctx.paths.attestorKeyDir,
         stateDir: path.join(ctx.paths.stateDir, 'keyd-state-attestor'),
         socketPath: path.join(run, 'a.sock'),
-        ciOwners: [BUYER.owner],
+        // The CI attestor attests only the team's CI owner accounts (CI_OWNER2: the DRP leg).
+        ciOwners: [BUYER.owner, ACCOUNTS.CI_OWNER2],
       });
       attestor = started;
       ctx.closers.push(() => started.stop());
@@ -259,7 +394,7 @@ async function checkBuyer(chain: Chain): Promise<void> {
  * which setup a run would reuse and what it would create or clean up first. It sends nothing,
  * starts no keyd or service, reads no key file and writes nothing.
  */
-export async function dryRunGoldenPath(env: NodeJS.ProcessEnv = process.env): Promise<DryRunResult> {
+export async function dryRunGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: readonly Leg[] = []): Promise<DryRunResult> {
   const ci = env.GITHUB_ACTIONS === 'true';
   const grpc = testnetNode({ onRetry: (attempt, e) => log('node retry', { attempt, error: e instanceof Error ? e.message : String(e) }) });
   const chain = new Chain(grpc);
@@ -295,6 +430,43 @@ export async function dryRunGoldenPath(env: NodeJS.ProcessEnv = process.env): Pr
     notes.push('no usable recorded CI line; --execute would open one (local run only)');
     blocked ||= ci;
   }
+  if (legs.length > 0) {
+    if (ci) {
+      notes.push('the optional legs run locally only: CI holds none of their keys');
+      blocked = true;
+    }
+    const want = (leg: Leg): boolean => legs.includes(leg);
+    if (want('cap-step')) {
+      const s3 = record?.sellers.find((x) => x.slug === SELLER3.slug) ?? null;
+      const problem = s3 === null ? 'not set up yet' : await sellerProblem(chain, s3, SELLER3);
+      if (problem === null) log('setup would be reused', { seller: SELLER3.slug, token: s3?.tokenId });
+      else notes.push(`${SELLER3.slug}: ${problem}; --execute would set it up`);
+    }
+    const buyersWanted = [...(want('cap-step') || want('rejected-open-line') ? [PROBE2] : []), ...(want('drp') ? [PROBE3] : [])];
+    const recs = new Map<string, BuyerRecord>();
+    for (const def of buyersWanted) {
+      const b = record?.buyers?.find((x) => x.slug === def.slug) ?? null;
+      const problem = b === null ? 'not set up yet' : await buyerProblem(chain, b, def);
+      if (problem === null && b !== null) {
+        recs.set(def.slug, b);
+        log('setup would be reused', { buyer: def.slug, token: b.tokenId });
+      } else notes.push(`${def.slug}: ${problem}; --execute would set it up`);
+    }
+    const lineChecks: [ExtraLinePurpose, BuyerAgentDef, LineSpec['terms']][] = [
+      ...(want('cap-step') ? [['cap-step', PROBE2, CAP_LINE_TERMS] as [ExtraLinePurpose, BuyerAgentDef, LineSpec['terms']]] : []),
+      ...(want('drp') ? [['drp-owner2', PROBE3, OWNER2_LINE_TERMS] as [ExtraLinePurpose, BuyerAgentDef, LineSpec['terms']]] : []),
+    ];
+    for (const [purpose, def, terms] of lineChecks) {
+      const b = recs.get(def.slug);
+      const rec = record?.extraLines?.find((l) => l.purpose === purpose) ?? null;
+      const usableExtra =
+        b !== undefined &&
+        rec !== null &&
+        lineUsableFor(await chain.lineOf(BigInt(rec.lineId)), { buyerToken: BigInt(b.tokenId), owner: def.owner, sessionPublicKey: b.sessionKey.publicKey, terms }, nowMs);
+      if (usableExtra) log('setup would be reused', { line: rec?.lineId, purpose });
+      else notes.push(`${purpose} line: none usable; --execute would open one`);
+    }
+  }
   return { ready: !blocked, notes };
 }
 
@@ -305,9 +477,10 @@ export interface RunResult {
   readonly passed: boolean;
 }
 
-export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promise<RunResult> {
+export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: readonly Leg[] = []): Promise<RunResult> {
   const startedAt = new Date();
-  const runId = runIdFor(startedAt);
+  const has = (leg: Leg): boolean => legs.includes(leg);
+  const runId = runIdFor(startedAt, legs.length > 0);
   const paths = defaultPaths(env);
   const ci = env.GITHUB_ACTIONS === 'true';
   const grpc = testnetNode({ onRetry: (attempt, e) => log('node retry', { attempt, error: e instanceof Error ? e.message : String(e) }) });
@@ -317,11 +490,12 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
   const streamGrpc = createTestnetGrpcClient({ timeoutMs: 6 * 3_600_000 });
   const ctx: RunContext = { grpc, chain, env, paths, ci, txs: [], closers: [] };
   const genesis = testnetGenesis();
-  log('golden path', { runId, bureau: bureauText, ci, labelled: 'CI' });
+  log('golden path', { runId, bureau: bureauText, ci, labelled: 'CI', legs });
 
   try {
     // 1. Preflight -------------------------------------------------------------------------------
     step('preflight');
+    expectThat(!ci || legs.length === 0, 'the optional legs run locally only: CI holds none of their keys (e2e/testnet/README.md)');
     const genesisHex = await assertTestnetGenesis(grpc);
     log('node is testnet', { genesis: genesisHex });
     await privateDir(paths.stateDir);
@@ -332,11 +506,21 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
     step('setup: sellers');
     const record = (await readCiRecord(RECORD_FILE)) ?? emptyCiRecord(bureauText, SCRIPT);
     const { records: sellerRecs, created } = await setupSellers(ctx, record);
+    // Optional legs: their agents are onboarded before keyd starts, so keyd serves their new keys.
+    const seller3 = has('cap-step') ? await setupExtraSeller(ctx, record, SELLER3) : null;
+    const probe2 = has('cap-step') || has('rejected-open-line') ? await setupBuyer(ctx, record, PROBE2) : null;
+    const probe3 = has('drp') ? await setupBuyer(ctx, record, PROBE3) : null;
+    if (seller3?.created === true) created.push(SELLER3.slug);
+    if (probe2?.created === true) created.push(PROBE2.slug);
+    if (probe3?.created === true) created.push(PROBE3.slug);
     const keyd = await keydSetup(ctx);
     const buyerKey = await requireKey(keyd.buyer, BUYER.sessionPublicKey, 'the CI probe session key');
     expectEqual(buyerKey.role, 'buyer', 'probe key role');
     log('buyer key found', { keyd: keyd.buyer.label, keyName: buyerKey.name, publicKey: buyerKey.publicKey });
     const sellerKeys = await Promise.all(sellerRecs.map((s) => requireKey(keyd.sellers, s.sessionKey.publicKey, `${s.slug} session key`)));
+    const seller3Key = seller3 === null ? null : await requireKey(keyd.sellers, seller3.rec.sessionKey.publicKey, 'ci-seller-3 session key');
+    const probe2Key = probe2 === null ? null : await requireKey(keyd.buyer, probe2.rec.sessionKey.publicKey, 'ci-probe-2 session key');
+    const probe3Key = probe3 === null ? null : await requireKey(keyd.buyer, probe3.rec.sessionKey.publicKey, 'ci-probe-3 session key');
 
     step('setup: line');
     const nowMs = BigInt(Date.now());
@@ -364,7 +548,19 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
       lineReused = false;
       record.line = opened.record;
     }
-    record.sellers = sellerRecs;
+    // Optional legs' lines: PROBE2's cap line (owner CI_OWNER) and PROBE3's CI line (owner CI_OWNER2).
+    const capSpec: LineSpec | null =
+      probe2 === null ? null : { buyerToken: BigInt(probe2.rec.tokenId), owner: 'CI_OWNER', sessionPublicKey: probe2.rec.sessionKey.publicKey, terms: CAP_LINE_TERMS };
+    const owner2Spec: LineSpec | null =
+      probe3 === null ? null : { buyerToken: BigInt(probe3.rec.tokenId), owner: 'CI_OWNER2', sessionPublicKey: probe3.rec.sessionKey.publicKey, terms: OWNER2_LINE_TERMS };
+    const capLine = has('cap-step') && capSpec !== null ? await setupExtraLine(ctx, record, 'cap-step', capSpec, keyd.attestor) : null;
+    const owner2Line = has('drp') && owner2Spec !== null ? await setupExtraLine(ctx, record, 'drp-owner2', owner2Spec, keyd.attestor) : null;
+
+    // Keep every record a default run does not manage (seller 3, the extra buyers and lines).
+    record.sellers = mergeBySlug(record.sellers, [...sellerRecs, ...(seller3 === null ? [] : [seller3.rec])]);
+    const buyerRecs = [...(probe2 === null ? [] : [probe2.rec]), ...(probe3 === null ? [] : [probe3.rec])];
+    if (buyerRecs.length > 0) record.buyers = mergeBySlug(record.buyers ?? [], buyerRecs);
+    for (const l of [capLine, owner2Line]) if (l !== null) record.extraLines = mergeExtraLine(record.extraLines ?? [], l.rec);
     record.updatedAt = new Date().toISOString();
     if (!ctx.ci) await writeCiRecord(RECORD_FILE, record);
     const line = await chain.lineOf(lineId);
@@ -392,6 +588,33 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
     expectThat(lineRec !== null, 'no line record');
     const openLineFacts = await chain.tx(lineRec.openLine.hash);
     measure(ctx, openLineFacts, 'openLine', `${lineReused ? 'setup (reused)' : 'setup'}: openLine ${lineId}, CI line attested by the CI attestor`, { sender: BUYER.owner, lineId: lineId.toString() }, lineReused);
+    if (seller3 !== null) {
+      const s3 = seller3.rec;
+      const tag = seller3.created ? 'setup' : 'setup (reused)';
+      for (const [kind, t] of [
+        ['registerAgent', s3.transactions.register],
+        ['setAgentWallet', s3.transactions.setAgentWallet],
+        ['registerExternalKey', s3.transactions.registerExternalKey],
+        ['registerSeller', s3.transactions.registerSeller],
+      ] as const) {
+        if (t !== null) measure(ctx, await chain.tx(t.hash), kind, `${tag}: ${kind} of CI ${s3.slug} (token ${s3.tokenId}, 100 CCD tabs)`, { sender: s3.owner }, !seller3.created);
+      }
+    }
+    for (const b of [probe2, probe3]) {
+      if (b === null) continue;
+      const tag = b.created ? 'setup' : 'setup (reused)';
+      for (const [kind, t] of [
+        ['registerAgent', b.rec.transactions.register],
+        ['setAgentWallet', b.rec.transactions.setAgentWallet],
+        ['registerExternalKey', b.rec.transactions.registerExternalKey],
+      ] as const) {
+        if (t !== null) measure(ctx, await chain.tx(t.hash), kind, `${tag}: ${kind} of CI buyer ${b.rec.slug} (token ${b.rec.tokenId})`, { sender: b.rec.owner }, !b.created);
+      }
+    }
+    for (const l of [capLine, owner2Line]) {
+      if (l === null) continue;
+      measure(ctx, await chain.tx(l.rec.openLine.hash), 'openLine', `${l.reused ? 'setup (reused)' : 'setup'}: openLine ${l.lineId}, ${l.rec.purpose} CI line of token ${l.rec.buyerToken}`, { sender: l.rec.owner, lineId: l.lineId.toString() }, l.reused);
+    }
 
     // 3. Services ---------------------------------------------------------------------------------
     step('services');
@@ -421,6 +644,27 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
     }
     const [gate1, gate2] = gates as [GateHandle, GateHandle];
     const [seller1, seller2] = sellerRecs;
+    let gate3: GateHandle | null = null;
+    if (seller3 !== null && seller3Key !== null) {
+      const g = await startGate({
+        grpc,
+        streamGrpc,
+        sellerToken: BigInt(seller3.rec.tokenId),
+        payTo: seller3.rec.agentWallet,
+        signer: keyd.sellers.client.seller(seller3Key.name),
+        storePath: path.join(paths.stateDir, 'stores', `${SELLER3.slug}.sqlite`),
+        upstreamUrl: upstream.url,
+        facilitatorUrl: facilitator.url,
+        prices: pricesFor(SELLER3),
+      });
+      ctx.closers.push(() => g.close());
+      gate3 = g;
+    }
+    const gateOfSeller = (token: bigint): GateHandle | undefined => {
+      const i = sellerRecs.findIndex((r) => BigInt(r.tokenId) === token);
+      if (i >= 0) return gates[i];
+      return seller3 !== null && BigInt(seller3.rec.tokenId) === token ? (gate3 ?? undefined) : undefined;
+    };
     const buyer: BuyerHandle = await startBuyer({
       grpc,
       lineId,
@@ -429,6 +673,22 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
       facilitatorUrl: facilitator.url,
     });
     ctx.closers.push(() => buyer.wallet.destroy());
+    // The optional legs' buyers: PROBE2 on its cap line (CI_PROBE2_WALLET), PROBE3 on CI_OWNER2's line (CI_PROBE3_WALLET).
+    const extraBuyer = async (b: { rec: BuyerRecord } | null, key: KeyInfo | null, line: { lineId: bigint } | null, wallet: AccountName): Promise<BuyerHandle | null> => {
+      if (b === null || key === null || line === null) return null;
+      const h = await startBuyer({
+        grpc,
+        lineId: line.lineId,
+        signer: keyd.buyer.client.buyer(key.name),
+        walletKeyFile: keyFileOf(wallet, env, paths.keysDir),
+        facilitatorUrl: facilitator.url,
+        buyer: { token: BigInt(b.rec.tokenId), wallet: ACCOUNTS[wallet] },
+      });
+      ctx.closers.push(() => h.wallet.destroy());
+      return h;
+    };
+    const capBuyer = await extraBuyer(probe2, probe2Key, capLine, 'CI_PROBE2_WALLET');
+    const owner2Buyer = await extraBuyer(probe3, probe3Key, owner2Line, 'CI_PROBE3_WALLET');
     const sender = sponsoredSender(grpc, facilitator.url);
 
     // Tabs left open by an earlier run that stopped early: seller 1's wallet closes them.
@@ -438,7 +698,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
       const known = sellerWallets.get(address);
       if (known !== undefined) return known;
       const name = nameOf(address);
-      expectThat(name === 'CI_SELLER1_WALLET' || name === 'CI_SELLER2_WALLET', `tab seller wallet ${address} is not a CI seller wallet`);
+      expectThat(name === 'CI_SELLER1_WALLET' || name === 'CI_SELLER2_WALLET' || name === 'CI_SELLER3_WALLET', `tab seller wallet ${address} is not a CI seller wallet`);
       const signer = await KeyFileAccountSigner.fromFile(keyFileOf(name, env, paths.keysDir));
       sellerWallets.set(address, signer);
       ctx.closers.push(() => signer.destroy());
@@ -455,17 +715,19 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
       measure(ctx, facts, 'closeTab', `closeTab ${tabId} by seller wallet: ${why}`, { sender: wallet.address, tabId: tabId.toString() });
       return facts;
     };
-    for (const tabId of line.openTabs) {
+    /** Closes the tabs an earlier run left open on a line, curing a Defaulted one first through `owner`'s buyer client. */
+    const cleanupLine = async (lineTabs: readonly bigint[], owner: BuyerHandle, wallet: string): Promise<void> => {
+    for (const tabId of lineTabs) {
       const tab = await chain.tabOf(tabId);
       expectThat(tab !== null, `open tab ${tabId} is missing`);
       if (tab.status === 'Defaulted') {
         // An earlier run stopped between its default and its cure: cure it now from the buyer's
         // keyd lane state and the seller gate's receipt store (both kept in the state directory).
-        const gate = gates.find((_, i) => BigInt(sellerRecs[i]!.tokenId) === tab.sellerToken);
+        const gate = gateOfSeller(tab.sellerToken);
         expectThat(gate !== undefined, `Defaulted tab ${tabId} is with seller ${tab.sellerToken}, which is not a CI seller`);
         let cured: Awaited<ReturnType<Tab['settle']>> = null;
         try {
-          const attached = await buyer.client.attach(tabId, { url: gate.url, maxPricePerCall: PRICE });
+          const attached = await owner.client.attach(tabId, { url: gate.url, maxPricePerCall: tab.sellerToken === BigInt(seller3?.rec.tokenId ?? -1) ? CAP_PRICE : PRICE });
           cured = await attached.settle({ through: 'current' });
         } catch (e) {
           throw new Error(
@@ -477,15 +739,21 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
         const facts = await chain.tx(cured.txHash);
         expectThat(facts.bureauEvents.some((e) => e.type === 'DefaultCured' && e.tabId === tabId), `the recovery settlement of tab ${tabId} logged no DefaultCured`);
         measure(ctx, facts, 'settleTab', `settleTab ${tabId}: cure of a default left by an earlier interrupted run, ${ccd(cured.amount)} CCD`, {
-          sender: BUYER.wallet,
+          sender: wallet,
           tabId: tabId.toString(),
           amountMicroCcd: cured.amount.toString(),
         });
       }
       await closeBySeller(tabId, 'left open by an earlier run');
     }
+    };
+    await cleanupLine(line.openTabs, buyer, BUYER.wallet);
+    if (capLine !== null && capBuyer !== null) await cleanupLine((await chain.lineOf(capLine.lineId))?.openTabs ?? [], capBuyer, ACCOUNTS.CI_PROBE2_WALLET);
+    if (owner2Line !== null && owner2Buyer !== null) await cleanupLine((await chain.lineOf(owner2Line.lineId))?.openTabs ?? [], owner2Buyer, ACCOUNTS.CI_PROBE3_WALLET);
     const standingClean = await chain.standingOf(standingKey);
     expectEqual(standingClean.openDefaults, 0, "CI_OWNER's open defaults after the cleanup");
+    const owner2Key = { kind: 'account' as const, account: accountAddressFromBase58(ACCOUNTS.CI_OWNER2) };
+    if (owner2Line !== null) expectEqual((await chain.standingOf(owner2Key)).openDefaults, 0, "CI_OWNER2's open defaults after the cleanup");
 
     // Spike S3, sponsored half: ctx.policies() inside a sponsored transaction (needs the seller owner's key).
     step('S3: sponsored registerSeller');
@@ -606,6 +874,91 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
       amountMicroCcd: EXACT_PRICE.toString(),
     });
 
+    // Optional leg: cap step ---------------------------------------------------------------------------
+    // Two 100 CCD settlements on PROBE2's cap line with seller 3, both in cycle 0 of their tab (always
+    // OnTime) and at min_step = the tab limit. The first goes without a CloseAck and must not step the
+    // ladder; the second carries one and must log CapStepped. The unacked one comes first, while every
+    // other condition of a step holds (spec §3.7: OnTime, min_step <= amount <= limit, no default or
+    // flag, a seller owner that has not stepped this standing key, a seller wallet that is neither the
+    // line owner nor the buyer wallet), so the missing ack is the only reason it earns none.
+    const capTabs: { tabId: bigint; openTx: string; settlement: string; acked: boolean; stepK: number | null }[] = [];
+    if (has('cap-step')) {
+      expectThat(capLine !== null && capBuyer !== null && gate3 !== null && seller3 !== null, 'the cap-step leg is not set up');
+      step('cap step: preconditions');
+      const config = await chain.config();
+      expectEqual(config.minStep, CAP_TAB.limit, 'the bureau min_step (the cap tabs settle exactly this)');
+      expectEqual(BigInt(CAP_TAB.calls) * CAP_PRICE, CAP_TAB.limit, 'calls x price of a cap tab');
+      const before = await chain.standingOf(standingKey);
+      expectThat(before.openDefaults === 0 && !isFlagged(before, BigInt(Date.now())), "CI_OWNER's standing key is flagged or has an open default");
+      expectEqual(before.k, 0, "CI_OWNER's ladder step k before the cap step (reportDefault resets it to 0; a k above 0 means CI_SELLER_OWNER already stepped this key since the last default, so run the default path once first)");
+      const seller3Pub = fromHex(seller3.rec.sessionKey.publicKey, 32);
+      for (const acked of [false, true]) {
+        const n = capTabs.length + 1;
+        step(`cap step: tab C${n} (${acked ? 'with' : 'without'} a CloseAck)`);
+        const opened = await capBuyer.client.openTab({
+          url: gate3.url,
+          sellerToken: BigInt(seller3.rec.tokenId),
+          payTo: seller3.rec.agentWallet,
+          limit: CAP_TAB.limit,
+          cycleMs: CAP_TAB.cycleMs,
+          maxLanes: CAP_TAB.maxLanes,
+          maxPricePerCall: CAP_PRICE,
+        });
+        const t = opened.tab;
+        const openFacts = await chain.tx(opened.openTx.txHash);
+        expectThat(openFacts.bureauEvents.some((e) => e.type === 'TabOpened' && e.tabId === t.tabId && e.lineId === capLine.lineId), `openTab C${n} logged no TabOpened on the cap line`);
+        expectEqual(openFacts.sender, ACCOUNTS.CI_PROBE2_WALLET, `openTab C${n} sender`);
+        measure(ctx, openFacts, 'openTab', `openTab ${t.tabId} (tab C${n}, seller 3, 100 CCD limit) on cap line ${capLine.lineId}, sent by CI_PROBE2_WALLET`, { sender: ACCOUNTS.CI_PROBE2_WALLET, tabId: t.tabId.toString() });
+        const statuses = await burst(t, gate3.url, CAP_TAB.calls, 1, `c${n}`);
+        expectThat(statuses.every((st) => st === 200) && statuses.length === CAP_TAB.calls, `tab C${n} calls answered ${statuses.join(',')}`);
+        expectEqual(t.status().receiptedTotal, CAP_TAB.limit, `receipted total of tab C${n}`);
+        capBuyer.withholdCloseAck = !acked;
+        let settled: Awaited<ReturnType<Tab['settle']>>;
+        try {
+          settled = await t.settle({ through: 'current' });
+        } finally {
+          capBuyer.withholdCloseAck = false;
+        }
+        expectThat(settled !== null, `nothing settled on tab C${n}`);
+        expectEqual(settled.cycle, 0, `tab C${n} settled cycle`);
+        expectEqual(settled.amount, CAP_TAB.limit, `tab C${n} settled amount`);
+        expectEqual(settled.acked, acked, `tab C${n} settlement carries a CloseAck`);
+        if (acked) expectThat(settled.ackSig !== null && CloseAckV1Codec.verify(closeAckFor(settled.close), settled.ackSig, seller3Pub, { strict: true }), `tab C${n} CloseAck not signed by seller 3 key`);
+        const facts = await chain.tx(settled.txHash);
+        expectThat(
+          facts.bureauEvents.some((e) => e.type === 'TabSettled' && e.tabId === t.tabId && e.cycle === 0 && e.onTime && e.acked === acked),
+          `settleTab C${n} logged no TabSettled OnTime with acked = ${acked}`,
+        );
+        expectThat(
+          facts.transfers.length === 1 && facts.transfers[0]!.to === seller3.rec.agentWallet && facts.transfers[0]!.amount === CAP_TAB.limit,
+          `settleTab C${n} did not forward exactly ${ccd(CAP_TAB.limit)} CCD to seller 3's wallet`,
+        );
+        expectEqual(await chain.bureauBalance(facts.blockHash), 0n, `tab_bureau balance after settleTab C${n}`);
+        const steps = facts.bureauEvents.filter((e) => e.type === 'CapStepped');
+        const after = await chain.standingOf(standingKey);
+        let stepK: number | null = null;
+        if (acked) {
+          const stepped = steps.find((e) => e.type === 'CapStepped' && e.lineId === capLine.lineId);
+          expectThat(steps.length === 1 && stepped?.type === 'CapStepped', `settleTab C${n} (acked) logged ${steps.length} CapStepped, expected one for line ${capLine.lineId}`);
+          expectEqual(stepped.k, 1, 'CapStepped.k');
+          expectEqual(after.k, 1, "CI_OWNER's k after the acked settlement");
+          stepK = stepped.k;
+        } else {
+          expectEqual(steps.length, 0, `CapStepped events of the unacked settlement C${n}`);
+          expectEqual(after.k, 0, "CI_OWNER's k after the unacked settlement");
+        }
+        measure(
+          ctx,
+          facts,
+          'settleTab',
+          `settleTab ${t.tabId} cycle 0: ${ccd(CAP_TAB.limit)} CCD to seller 3 wallet, OnTime, ${acked ? 'acked: CapStepped k = 1' : 'no CloseAck: no CapStepped'}`,
+          { sender: ACCOUNTS.CI_PROBE2_WALLET, tabId: t.tabId.toString(), amountMicroCcd: CAP_TAB.limit.toString(), capStepped: acked },
+        );
+        await closeBySeller(t.tabId, `tab C${n} settled, end of the cap-step leg`);
+        capTabs.push({ tabId: t.tabId, openTx: openFacts.hash, settlement: facts.hash, acked, stepK });
+      }
+    }
+
     // 6. Default leg ---------------------------------------------------------------------------------
     step('tab D: open on a one-minute cycle');
     const openedD = await buyer.client.openTab({
@@ -634,6 +987,39 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
     const times = voucherTimes(buyer.wire, tabD.tabId);
     expectThat(times.length === DEFAULT_TAB.calls && times.every((t) => t >= viewD.openedAt && t < cycleEnd), 'tab D calls did not all fall in cycle 0');
     const owedD = BigInt(DEFAULT_TAB.calls) * PRICE;
+
+    // Optional leg: drp. CI_OWNER2's agent PROBE3 runs up an unpaid tab with seller 1 too, so seller 1
+    // holds defaults by two owner accounts.
+    let tabD2: Tab | null = null;
+    let openD2Hash: string | null = null;
+    let reportOpensD2 = 0n;
+    if (has('drp')) {
+      expectThat(owner2Buyer !== null && owner2Line !== null, 'the drp leg is not set up');
+      step('tab D2 (CI_OWNER2): open on a one-minute cycle');
+      const openedD2 = await owner2Buyer.client.openTab({
+        url: gate1.url,
+        sellerToken: BigInt(seller1.tokenId),
+        payTo: seller1.agentWallet,
+        limit: DEFAULT_TAB.limit,
+        cycleMs: DEFAULT_TAB.cycleMs,
+        maxLanes: DEFAULT_TAB.maxLanes,
+        maxPricePerCall: PRICE,
+      });
+      tabD2 = openedD2.tab;
+      const openD2Facts = await chain.tx(openedD2.openTx.txHash);
+      expectThat(openD2Facts.bureauEvents.some((e) => e.type === 'TabOpened' && e.tabId === openedD2.tab.tabId && e.lineId === owner2Line.lineId), 'openTab D2 logged no TabOpened on CI_OWNER2’s line');
+      expectEqual(openD2Facts.sender, ACCOUNTS.CI_PROBE3_WALLET, 'openTab D2 sender');
+      openD2Hash = openD2Facts.hash;
+      measure(ctx, openD2Facts, 'openTab', `openTab ${tabD2.tabId} (tab D2, CI_OWNER2's agent, seller 1, 1-minute cycle): the second owner's default`, { sender: ACCOUNTS.CI_PROBE3_WALLET, tabId: tabD2.tabId.toString() });
+      const viewD2 = await chain.tabOf(tabD2.tabId);
+      expectThat(viewD2 !== null, 'tab D2 missing');
+      const statusesD2 = await burst(tabD2, gate1.url, DEFAULT_TAB.calls, DEFAULT_TAB.maxLanes, 'd2');
+      expectThat(statusesD2.every((st) => st === 200), `tab D2 calls answered ${statusesD2.join(',')}`);
+      const timesD2 = voucherTimes(owner2Buyer.wire, tabD2.tabId);
+      const endD2 = viewD2.openedAt + viewD2.cycleMs;
+      expectThat(timesD2.length === DEFAULT_TAB.calls && timesD2.every((t) => t >= viewD2.openedAt && t < endD2), 'tab D2 calls did not all fall in cycle 0');
+      reportOpensD2 = endD2 + viewD2.graceMs + viewD2.settleWindowMs;
+    }
 
     step('tab D: 403 past_due after grace');
     await sleep(Number(graceEnd) - Date.now() + 1_500);
@@ -674,6 +1060,25 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
     const standing1 = await chain.standingOf(standingKey);
     expectThat(standing1.openDefaults >= 1 && standing1.flagUntil > BigInt(Date.now()), "CI_OWNER's standing key is not flagged");
 
+    let reportD2: { readonly txHash: string; readonly cycle: number; readonly proven: bigint } | null = null;
+    if (tabD2 !== null) {
+      step('tab D2: reportDefault relayed by the gate');
+      const d2 = tabD2.tabId;
+      const r = await until('the relayed reportDefault of tab D2', async () => gate1.reports.find((x) => x.tabId === d2 && x.kind === 'submitted'), Number(reportOpensD2) - Date.now() + 5 * 60_000, 2_000);
+      expectThat(r.kind === 'submitted', 'no submitted report for tab D2');
+      const facts = await chain.tx(r.txHash);
+      expectEqual(facts.sender, ACCOUNTS.SPONSOR2, 'reportDefault D2 sender (the relay)');
+      expectThat(facts.bureauEvents.some((e) => e.type === 'DefaultReported' && e.tabId === d2), 'reportDefault D2 logged no DefaultReported');
+      measure(ctx, facts, 'reportDefault', `reportDefault tab ${d2} cycle ${r.cycle}: ${ccd(r.proven)} CCD proven by CI_OWNER2's agent's own vouchers, relayed with seller 1's ReportV1`, {
+        sender: ACCOUNTS.SPONSOR2,
+        tabId: d2.toString(),
+      });
+      expectThat((await chain.tabOf(d2))?.status === 'Defaulted', 'tab D2 is not Defaulted after the report');
+      const s2 = await chain.standingOf(owner2Key);
+      expectThat(s2.openDefaults >= 1 && isFlagged(s2, BigInt(Date.now())), "CI_OWNER2's standing key is not flagged");
+      reportD2 = { txHash: r.txHash, cycle: r.cycle, proven: r.proven };
+    }
+
     step('seller 2 refuses the defaulter');
     let refusal: { readonly at: number; readonly index: number } | null = null;
     const deadline403 = Date.now() + 5 * 60_000;
@@ -698,6 +1103,95 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
     expectThat(exchange !== undefined && exchange.status === 403, 'the refusal exchange was not recorded');
     log('owner_defaulted', { ms: timeTo403Ms });
 
+    // Optional leg: rejected openLine. CI_OWNER is flagged now, so a line for its second agent is refused on chain.
+    let refusedLine: { readonly hash: string; readonly feeMicroCcd: bigint; readonly energy: bigint } | null = null;
+    if (has('rejected-open-line')) {
+      expectThat(probe2 !== null, 'the rejected-open-line leg is not set up');
+      step('rejected openLine: CI_OWNER flagged, its second agent asks for a line');
+      const flagged = await chain.standingOf(standingKey);
+      expectThat(isFlagged(flagged, BigInt(Date.now())), "CI_OWNER's standing key is not flagged before the refused openLine");
+      const attestorKeyd = await keyd.attestor();
+      const attestorKey = await requireKey(attestorKeyd, CI_ATTESTOR.publicKey, 'the CI attestor');
+      const hash = await sendRefusedOpenLine({
+        grpc,
+        attestor: attestorKeyd.client.attestor(attestorKey.name),
+        ownerKeyFile: keyFileOf('CI_OWNER', env, paths.keysDir),
+        spec: { buyerToken: BigInt(probe2.rec.tokenId), owner: 'CI_OWNER', sessionPublicKey: probe2.rec.sessionKey.publicKey, terms: CAP_LINE_TERMS },
+      });
+      const facts = await chain.tx(hash);
+      expectThat(!facts.ok && facts.rejectCode === FLAGGED_REJECT_CODE, `openLine ${hash} is not rejected with Flagged`);
+      expectEqual(facts.sender, BUYER.owner, 'refused openLine sender');
+      expectThat(
+        facts.rejectedCall !== null && facts.rejectedCall !== undefined && facts.rejectedCall.receiveName === 'tab_bureau.openLine',
+        'the refused openLine was not rejected by tab_bureau.openLine',
+      );
+      measure(ctx, facts, 'openLine', `openLine for CI_OWNER's second agent ${probe2.rec.tokenId} while CI_OWNER is flagged: rejected on chain with Flagged (-7316)`, {
+        sender: BUYER.owner,
+        rejectCode: FLAGGED_REJECT_CODE,
+      });
+      refusedLine = { hash, feeMicroCcd: facts.costMicroCcd, energy: facts.energy };
+    }
+
+    // Optional leg: drp. Seller 1 holds unpaid defaults by two owner accounts: it asks the Bureau for a DRP-1 pack.
+    let drp: { readonly got: ClaimantPack; readonly anchorTx: string; readonly verify: Awaited<ReturnType<typeof runDrpVerify>> } | null = null;
+    if (has('drp')) {
+      expectThat(reportD2 !== null && tabD2 !== null, 'the drp leg has no second default');
+      step('DRP-1: the claimant seller asks the Bureau for a pack');
+      const bureauAgent = await startBureau({ nonceDb: paths.drpNonceDb, anchorKeyFile: keyFileOf('ANCHOR', env, paths.keysDir) });
+      ctx.closers.push(() => bureauAgent.stop());
+      const caseFile = drpCase(seller1.tokenId, [
+        { tabId: tabD.tabId, reportTx: report.txHash },
+        { tabId: tabD2.tabId, reportTx: reportD2.txHash },
+      ]);
+      // Seller 1's session key signs the DrpRequestV1 inside keyd (signDrpRequest, seller keys only).
+      // A transient refusal (the public node rate-limits the Bureau's reads or its anchor) is asked
+      // again as a new request: a fresh nonce, a fresh pack key, and at most one anchor per pack.
+      let got: ClaimantPack | null = null;
+      for (let attempt = 1; got === null; attempt++) {
+        try {
+          const answer = await requestDrpPack({ url: bureauAgent.drpUrl, case: caseFile, signer: keyd.sellers.client.seller(sellerKeys[0]!.name), bureau: BUREAU, timeoutMs: 300_000 });
+          if (answer.anchored || attempt >= 4) got = answer;
+          else log('drp pack not anchored, asking again', { attempt, root: answer.root });
+        } catch (e) {
+          const transient = e instanceof DrpClaimantError && ['chain_unavailable', 'too_many_requests', 'route_unreachable'].includes(e.code);
+          if (!transient || attempt >= 4) throw e;
+          log('drp request refused for now, asking again', { attempt, code: (e as DrpClaimantError).code });
+        }
+        if (got === null) await sleep(5_000 * attempt);
+      }
+      const p = got.pack;
+      expectThat(got.anchored && p.integrity.anchor.txHash !== null, 'the Bureau did not anchor the pack');
+      expectThat(p.readyForAuthority, 'the pack is not ready for an Authority');
+      expectEqual(p.pattern.ownerAccounts, 2, 'owner accounts in the pattern');
+      expectEqual(p.pattern.defaultedTabs, 2, 'unpaid defaulted tabs in the pattern');
+      expectEqual([...new Set(p.defaults.map((d) => d.owner))].sort().join(','), [BUYER.owner, ACCOUNTS.CI_OWNER2].sort().join(','), 'the owners in the pack');
+      expectThat(p.defaults.every((d) => d.ci), 'the pack does not mark every default as on a CI line');
+      expectEqual(p.legalBasis.find((i) => i.id === 'no_ci_lines')?.status, 'not_met', 'the pack’s no_ci_lines item (the pack must say CI)');
+      expectEqual(p.claimant.sellerToken, seller1.tokenId, 'the pack’s claimant');
+      const anchorTx = p.integrity.anchor.txHash;
+      const anchorFacts = await chain.tx(anchorTx);
+      expectThat(anchorFacts.ok && anchorFacts.type === 'registerData', `the anchor ${anchorTx} is not a RegisterData`);
+      expectEqual(anchorFacts.sender, ACCOUNTS.ANCHOR, 'DRP-1 anchor sender');
+      expectEqual(toHex(anchorFacts.registeredData ?? new Uint8Array()), p.integrity.anchor.payload, 'the anchored data ("OTDRP1" ‖ root)');
+      const files = await savePack(paths.drpPackDir, runId, got.bytes, got.key);
+      step('DRP-1: drp verify recomputes the root');
+      let verified = await runDrpVerify({ root: got.root, packFile: files.packFile, keyFile: files.keyFile, anchorSender: ACCOUNTS.ANCHOR });
+      // drp verify reads the anchor from the public node; a rate-limited read is asked again.
+      for (let attempt = 2; attempt <= 4 && !verified.ok && verified.issues.some((i) => i.includes('could not be read')); attempt++) {
+        log('drp verify could not read the anchor, running it again', { attempt });
+        await sleep(5_000 * attempt);
+        verified = await runDrpVerify({ root: got.root, packFile: files.packFile, keyFile: files.keyFile, anchorSender: ACCOUNTS.ANCHOR });
+      }
+      expectThat(verified.exitCode === 0 && verified.ok && verified.root === got.root, `drp verify failed (exit ${verified.exitCode}): ${verified.issues.join('; ')}`);
+      measure(ctx, anchorFacts, 'anchorDRP', `DRP-1 anchor: RegisterData "OTDRP1" ‖ root of seller 1's CI pack (2 owner accounts), sent by the Bureau from ANCHOR`, {
+        sender: ACCOUNTS.ANCHOR,
+        drpRoot: got.root,
+      });
+      log('drp pack', { root: got.root, anchorTx, ownerAccounts: p.pattern.ownerAccounts, defaults: p.pattern.defaultedTabs, readyForAuthority: p.readyForAuthority, kept: path.dirname(files.packFile) });
+      drp = { got, anchorTx, verify: verified };
+      await bureauAgent.stop();
+    }
+
     // 7. Cure -----------------------------------------------------------------------------------------
     step('tab D: cure');
     const cure = await tabD.settle({ through: 'current' });
@@ -719,11 +1213,30 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
     expectEqual(standing2.openDefaults, 0, "CI_OWNER's open defaults after the cure");
     const goD = await chain.checkSpend(tabD.tabId, owedD);
     expectThat(goD.go, `check_spend after the cure: ${JSON.stringify(goD)}`);
+    let cureD2Hash: string | null = null;
+    if (tabD2 !== null) {
+      step('tab D2: cure');
+      const cure2 = await tabD2.settle({ through: 'current' });
+      expectThat(cure2 !== null, 'nothing to settle on tab D2');
+      expectEqual(cure2.amount, owedD, 'cure amount of tab D2');
+      const f = await chain.tx(cure2.txHash);
+      expectThat(f.bureauEvents.some((e) => e.type === 'DefaultCured' && e.tabId === tabD2.tabId), 'the D2 settlement logged no DefaultCured');
+      expectThat(f.transfers.length === 1 && f.transfers[0]!.to === seller1.agentWallet && f.transfers[0]!.amount === owedD, 'the D2 cure did not forward exactly the defaulted amount to seller 1 wallet');
+      expectEqual(await chain.bureauBalance(f.blockHash), 0n, 'tab_bureau balance after the D2 cure');
+      measure(ctx, f, 'settleTab', `settleTab ${tabD2.tabId} cycle ${cure2.cycle}: cure of CI_OWNER2's default, ${ccd(owedD)} CCD to seller 1 wallet, DefaultCured${cure2.acked ? ', acked' : ''}`, {
+        sender: ACCOUNTS.CI_PROBE3_WALLET,
+        tabId: tabD2.tabId.toString(),
+        amountMicroCcd: owedD.toString(),
+      });
+      expectEqual((await chain.standingOf(owner2Key)).openDefaults, 0, "CI_OWNER2's open defaults after the cure");
+      cureD2Hash = f.hash;
+    }
 
     // 8. Close the run's tabs ------------------------------------------------------------------------
     step('close tabs');
     const closeA = await closeBySeller(tabA.tabId, 'tab A settled, end of run');
     const closeD = await closeBySeller(tabD.tabId, 'tab D cured, end of run');
+    if (tabD2 !== null) await closeBySeller(tabD2.tabId, 'tab D2 cured, end of run');
     const lineAfter = await chain.lineOf(lineId);
     expectThat(lineAfter !== null && !lineAfter.openTabs.includes(tabA.tabId) && !lineAfter.openTabs.includes(tabD.tabId), 'the line still lists the closed tabs');
 
@@ -746,18 +1259,39 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
     ];
     expectEqual(receipts[0]!.calls.length, HAPPY_TAB.calls, 'receipts of tab A in the log');
     expectEqual(receipts[1]!.calls.length, DEFAULT_TAB.calls, 'receipts of tab D in the log');
+    const bundleLines = [{ lineId, openTx: lineRec.openLine.hash }];
+    const tabs = [
+      { tabId: tabA.tabId, openTx: openAFacts.hash, settlements: [settleAFacts.hash] },
+      { tabId: tabD.tabId, openTx: openDFacts.hash, settlements: [cureFacts.hash] },
+    ];
+    if (capLine !== null && probe2 !== null && seller3 !== null && capBuyer !== null) {
+      bundleLines.push({ lineId: capLine.lineId, openTx: capLine.rec.openLine.hash });
+      for (const c of capTabs) {
+        tabs.push({ tabId: c.tabId, openTx: c.openTx, settlements: [c.settlement] });
+        const log2 = receiptLog({ wire: capBuyer.wire, genesis, bureau: BUREAU, tabId: c.tabId, buyerKey: fromHex(probe2.rec.sessionKey.publicKey, 32), sellerKey: fromHex(seller3.rec.sessionKey.publicKey, 32) });
+        expectEqual(log2.calls.length, CAP_TAB.calls, `receipts of cap tab ${c.tabId} in the log`);
+        receipts.push(log2);
+      }
+    }
+    if (owner2Line !== null && probe3 !== null && owner2Buyer !== null && tabD2 !== null && openD2Hash !== null && cureD2Hash !== null) {
+      bundleLines.push({ lineId: owner2Line.lineId, openTx: owner2Line.rec.openLine.hash });
+      tabs.push({ tabId: tabD2.tabId, openTx: openD2Hash, settlements: [cureD2Hash] });
+      const log3 = receiptLog({ wire: owner2Buyer.wire, genesis, bureau: BUREAU, tabId: tabD2.tabId, buyerKey: fromHex(probe3.rec.sessionKey.publicKey, 32), sellerKey: seller1Pub });
+      expectEqual(log3.calls.length, DEFAULT_TAB.calls, 'receipts of tab D2 in the log');
+      receipts.push(log3);
+    }
     const bundle = evidenceBundle({
       runId,
-      label: runLabel('CI golden path on testnet (CI-flagged line and agents)', measurements),
+      label: runLabel(
+        legs.length === 0 ? 'CI golden path on testnet (CI-flagged line and agents)' : `CI golden path with optional legs ${legs.join(', ')} on testnet (CI-flagged lines and agents)`,
+        measurements,
+      ),
       genesis,
       bureau: BUREAU,
       generatedAt: new Date().toISOString(),
       transactions: ctx.txs,
-      lines: [{ lineId, openTx: lineRec.openLine.hash }],
-      tabs: [
-        { tabId: tabA.tabId, openTx: openAFacts.hash, settlements: [settleAFacts.hash] },
-        { tabId: tabD.tabId, openTx: openDFacts.hash, settlements: [cureFacts.hash] },
-      ],
+      lines: bundleLines,
+      tabs,
       receipts,
     });
     await fsp.mkdir(RUNS_DIR, { recursive: true });
@@ -780,6 +1314,28 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env): Promi
         refusal: { curl, status: exchange.status, response: exchange.responseBody, url: exchange.url },
         setupCreated: created,
         lineReused,
+        legs: {
+          names: legs,
+          capStep:
+            capLine === null || seller3 === null || probe2 === null
+              ? null
+              : { lineId: capLine.lineId, probeToken: probe2.rec.tokenId, sellerToken: seller3.rec.tokenId, tabs: capTabs },
+          refusedLine: refusedLine === null || probe2 === null ? null : { ...refusedLine, probeToken: probe2.rec.tokenId },
+          drp:
+            drp === null || tabD2 === null || reportD2 === null || probe3 === null
+              ? null
+              : {
+                  root: drp.got.root,
+                  anchorTx: drp.anchorTx,
+                  pattern: drp.got.pack.pattern,
+                  readyForAuthority: drp.got.pack.readyForAuthority,
+                  checklist: drp.got.pack.legalBasis.map((i) => ({ id: i.id, status: i.status, required: i.required })),
+                  verifyCommand: drp.verify.command,
+                  tabD2: tabD2.tabId,
+                  reportD2: reportD2.txHash,
+                  probeToken: probe3.rec.tokenId,
+                },
+        },
       }),
     );
     log('evidence written', { bundle: path.relative(REPO_ROOT, bundleFile), summary: path.relative(REPO_ROOT, summaryFile) });
@@ -818,6 +1374,7 @@ function summaryMarkdown(o: {
   readonly refusal: { readonly curl: string; readonly status: number; readonly response: string; readonly url: string };
   readonly setupCreated: readonly string[];
   readonly lineReused: boolean;
+  readonly legs?: LegsSummary;
 }): string {
   const rows = o.txs
     .map((t) => `| ${t.kind} | ${t.what.replace(/\|/g, '/')} | [${t.hash.slice(0, 8)}…](${explorerTx(t.hash)}) | ${t.energy} | ${ccd(t.feeMicroCcd)} | ${t.feePayer} |`)
@@ -869,11 +1426,95 @@ by the line key gets the same \`owner_defaulted\` answer while the owner is flag
 ${o.refusal.curl}
 \`\`\`
 
-## DRP-1
+${legsMarkdown(o.legs ?? { names: [], capStep: null, refusedLine: null, drp: null })}`;
+}
 
-Not run for this CI default. DRP-1 packs are built for a malpractice pattern across at least two owner accounts
-(\`pattern_across_accounts\`); this CI default involves one owner (CI_OWNER), so the claimant route answers
-\`no_malpractice_pattern\` by design. The claimant route also needs the seller's key to sign a \`DrpRequestV1\`, and
-keyd has no typed \`signDrpRequest\` for seller keys yet. The default is cured in the same run, so it is not unpaid.
-`;
+/** What the optional legs did, for the Markdown companion. */
+export interface LegsSummary {
+  readonly names: readonly Leg[];
+  readonly capStep: {
+    readonly lineId: bigint;
+    readonly probeToken: string;
+    readonly sellerToken: string;
+    readonly tabs: readonly { readonly tabId: bigint; readonly settlement: string; readonly acked: boolean; readonly stepK: number | null }[];
+  } | null;
+  readonly refusedLine: { readonly hash: string; readonly feeMicroCcd: bigint; readonly energy: bigint; readonly probeToken: string } | null;
+  readonly drp: {
+    readonly root: string;
+    readonly anchorTx: string;
+    readonly pattern: { readonly defaultedTabs: number; readonly ownerAccounts: number; readonly unpaidMicroCcd: string };
+    readonly readyForAuthority: boolean;
+    readonly checklist: readonly { readonly id: string; readonly status: string; readonly required: boolean }[];
+    readonly verifyCommand: string;
+    readonly tabD2: bigint;
+    readonly reportD2: string;
+    readonly probeToken: string;
+  } | null;
+}
+
+/** The Markdown sections of the optional legs (and the DRP-1 note of a run without the drp leg). */
+export function legsMarkdown(l: LegsSummary): string {
+  const out: string[] = [];
+  if (l.names.length > 0) out.push(`## Optional legs\n\nThis run added the optional legs ${l.names.map((n) => `\`${n}\``).join(', ')} (\`--legs\`; local runs only). All CI-labelled.\n`);
+  if (l.capStep !== null) {
+    const c = l.capStep;
+    const rows = c.tabs
+      .map((t) => `| ${t.tabId} | [${t.settlement.slice(0, 8)}…](${explorerTx(t.settlement)}) | ${t.acked ? 'yes' : 'no'} | ${t.stepK === null ? 'none' : `CapStepped, k = ${t.stepK}`} |`)
+      .join('\n');
+    out.push(`### Cap step (\`cap-step\`)
+
+CI_OWNER's second agent (token ${c.probeToken}) holds cap line ${c.lineId} (T0, 100 CCD). With CI seller 3 (token ${c.sellerToken}, owner CI_SELLER_OWNER,
+tabs up to 100 CCD at 25 CCD a call) it opened two tabs of 100 CCD one after the other, made four calls on each, and settled
+each in cycle 0 (always OnTime) for exactly 100 CCD, the bureau's \`min_step\`. The first settlement went without a CloseAck
+(the runner withheld the close request), the second with one. Only the acked settlement may step the ladder (spec §3.7), and it
+did: CI_OWNER's standing key went from k = 0 to k = 1. The unacked one came first, while every other condition of a step held,
+so the missing ack is the only reason it earned none. The 200 CCD moved from CI_PROBE2_WALLET to CI_SELLER3_WALLET, both team accounts.
+
+| Tab | settleTab | CloseAck | Ladder |
+|---|---|---|---|
+${rows}
+`);
+  }
+  if (l.refusedLine !== null) {
+    const r = l.refusedLine;
+    out.push(`### Rejected openLine (\`rejected-open-line\`)
+
+While CI_OWNER's standing key was flagged by the default above, CI_OWNER sent \`openLine\` for its second agent (token ${r.probeToken})
+with valid terms and a CI attestation. The bureau rejected it on chain with \`Flagged\` (-7316): the same owner's second agent is
+refused. Transaction [${r.hash.slice(0, 8)}…](${explorerTx(r.hash)}) is finalized as failed (${r.energy} NRG, fee ${ccd(r.feeMicroCcd)} CCD paid
+by CI_OWNER); the bundle expects that rejection (\`expect.rejectCode\`), and \`opentab verify demo\` checks it, including that
+CI_OWNER was flagged at the block before.
+`);
+  }
+  if (l.drp !== null) {
+    const d = l.drp;
+    const items = d.checklist.map((i) => `${i.id} ${i.status}${i.required ? '' : ' (informational)'}`).join('; ');
+    out.push(`## DRP-1 (\`drp\`, CI)
+
+CI_OWNER2's agent (token ${d.probeToken}) also ran up an unpaid tab with seller 1 (tab ${d.tabD2}, report
+[${d.reportD2.slice(0, 8)}…](${explorerTx(d.reportD2)})), so seller 1 held unpaid defaults by two owner accounts. Seller 1 asked a local
+Bureau (agents/bureau, nonces in a SQLite file outside the repository) for a DRP-1 pack with a \`DrpRequestV1\` that its session
+key signed inside keyd (\`signDrpRequest\`). The Bureau built the pack from chain data only and anchored its root with a
+RegisterData from ANCHOR: [${d.anchorTx.slice(0, 8)}…](${explorerTx(d.anchorTx)}).
+
+- Root: \`${d.root}\`
+- Pattern: ${d.pattern.defaultedTabs} unpaid defaulted tabs by ${d.pattern.ownerAccounts} owner accounts, ${ccd(BigInt(d.pattern.unpaidMicroCcd))} CCD unpaid when built
+- Ready for an Authority: ${d.readyForAuthority ? 'yes' : 'no'} (checklist: ${items})
+- \`${d.verifyCommand}\` recomputed the root from the pack and its key and found the anchor: passed
+
+This is a CI exercise between team test identities (CI_OWNER and CI_OWNER2 are credentials of the ops test identity in
+\`docs/provenance.md\`), not a case for an Authority. The pack says so: every default carries \`ci: true\` and its
+\`no_ci_lines\` item is \`not_met\`. The pack and its key stay with the claimant (the runner's state directory) and are not
+published; the bundle carries the anchor with the expected root. Both defaults were cured in the same run.
+`);
+  } else {
+    out.push(`## DRP-1
+
+Not run in this run. DRP-1 packs are built for a malpractice pattern across at least two owner accounts
+(\`pattern_across_accounts\`); the default path's default involves one owner (CI_OWNER), so the claimant route would answer
+\`no_malpractice_pattern\` by design, and the default is cured in the same run. The optional \`drp\` leg (\`--legs drp\`) adds a
+second owner's default and runs the route.
+`);
+  }
+  return out.join('\n');
 }

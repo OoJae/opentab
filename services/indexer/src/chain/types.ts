@@ -49,8 +49,11 @@ export interface RawTx {
   readonly transfer: { readonly to: string; readonly amount: bigint; readonly asset: string } | null;
   /** `registerData` only: the registered bytes, hex. */
   readonly data: string | null;
-  /** `initContract` only. */
-  readonly init: { readonly contract: ContractRef; readonly initName: string; readonly events: readonly string[] } | null;
+  /**
+   * `initContract` only. `moduleRef`: the module the instance was created from (lowercase hex);
+   * null in fixtures recorded before it was kept.
+   */
+  readonly init: { readonly contract: ContractRef; readonly initName: string; readonly events: readonly string[]; readonly moduleRef: string | null } | null;
   /** `failed` only: the rejected receive, when the reject reason names one. */
   readonly rejected: { readonly contract: ContractRef | null; readonly receiveName: string | null; readonly code: number | null; readonly reason: string } | null;
 }
@@ -104,6 +107,8 @@ export interface ChainPort {
   finalizedTxBlock(txHash: string): Promise<string | null>;
   /** Whether the contract instance exists at the end of `blockHash`. */
   instanceExists(contract: ContractRef, blockHash: string): Promise<boolean>;
+  /** The module the instance runs at the end of `blockHash` (lowercase hex), or null when it does not exist. */
+  instanceModule(contract: ContractRef, blockHash: string): Promise<string | null>;
 }
 
 /** Contracts whose events the indexer decodes. */
@@ -164,7 +169,9 @@ const rawTxJson = z.strictObject({
   traces: z.array(traceJson).max(4096),
   transfer: z.strictObject({ to: z.string().max(64), amount: dec, asset: z.string().max(256) }).nullable(),
   data: hex.nullable(),
-  init: z.strictObject({ contract: contractJson, initName: z.string().max(200), events: z.array(hex).max(4096) }).nullable(),
+  init: z
+    .strictObject({ contract: contractJson, initName: z.string().max(200), events: z.array(hex).max(4096), moduleRef: hash.nullable().default(null) })
+    .nullable(),
   rejected: z
     .strictObject({
       contract: contractJson.nullable(),

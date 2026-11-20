@@ -2,9 +2,9 @@
   "format": "opentab-ci-deployment/v1",
   "network": "testnet",
   "bureau": "<13064,0>",
-  "updatedAt": "2026-11-20T00:30:27.819Z",
+  "updatedAt": "2026-11-20T08:40:05.684Z",
   "script": "e2e/testnet/golden-path.ts",
-  "note": "CI ONLY. Agents registered under https://ci.opentab.invalid/... and a line attested by the flagged CI attestor (ci_attestors), so the line is ci = true on chain and excluded from metrics. The public agents are registered separately.",
+  "note": "CI ONLY. Agents registered under https://ci.opentab.invalid/... and lines attested by the flagged CI attestor (ci_attestors), so the lines are ci = true on chain and excluded from metrics. buyers and extraLines serve the golden path's optional legs. The public agents are registered separately.",
   "sellers": [
     {
       "slug": "ci-seller-1",
@@ -71,6 +71,39 @@
           "explorer": "https://ccdexplorer.io/testnet/transaction/14664e7245fda692d49f3642ac003ffac1cd2f62fc1135fbfe2ebb547f054ec7"
         }
       }
+    },
+    {
+      "slug": "ci-seller-3",
+      "name": "opentab-ci-seller-3",
+      "tokenId": "1317",
+      "tokenExplorer": "https://ccdexplorer.io/testnet/token/12802/0/2505000000000000",
+      "owner": "3y72KbTqDiWwxMBo2uu7ytBkEzRgpoyBjLRFmPbQmogM6akNVL",
+      "agentWallet": "3NhMtEpNigfuZDrPR9KD2rmdfPVy6RQTePpnNw1zdNdic4muXt",
+      "agentUri": "https://ci.opentab.invalid/cards/seller-3.json",
+      "sessionKey": {
+        "keyName": "ci-seller-3",
+        "publicKey": "2557cad0f6cae93a7a0924e99777dd4865017b2077886fc53247085d47af5767"
+      },
+      "policyHash": "7d9928edfbc5d28d2b8e74836d8c12de2c37b8ac9028fbec94c6aadc3e0953a3",
+      "priceScheduleHash": "4570355d18c8493d27aa30631c797110657a930c3a2bdff1a2afdd1b061a15e8",
+      "transactions": {
+        "register": {
+          "hash": "cb4eb0d293abfb3a527b57c4cc8212c1bcf8709e435130fa6b959484374f5470",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/cb4eb0d293abfb3a527b57c4cc8212c1bcf8709e435130fa6b959484374f5470"
+        },
+        "setAgentWallet": {
+          "hash": "d6842bec6d7a07896e74c7e3db33846e9c07416abac247a0f36927943d7399cf",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/d6842bec6d7a07896e74c7e3db33846e9c07416abac247a0f36927943d7399cf"
+        },
+        "registerExternalKey": {
+          "hash": "884ad993c2786a2031dce6a72dd71a5f26bb000fe4c2c6996114121ac19d330d",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/884ad993c2786a2031dce6a72dd71a5f26bb000fe4c2c6996114121ac19d330d"
+        },
+        "registerSeller": {
+          "hash": "22d65467634dbd8c01bb1e8858da1b9f43138d7a057d391faa51ffc0ae191ffc",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/22d65467634dbd8c01bb1e8858da1b9f43138d7a057d391faa51ffc0ae191ffc"
+        }
+      }
     }
   ],
   "line": {
@@ -89,5 +122,99 @@
       "hash": "0234fb20640e40b9fd3f46a8c61c44625c52f63fe74aaed94a15bb64e58c573f",
       "explorer": "https://ccdexplorer.io/testnet/transaction/0234fb20640e40b9fd3f46a8c61c44625c52f63fe74aaed94a15bb64e58c573f"
     }
-  }
+  },
+  "buyers": [
+    {
+      "slug": "ci-probe-2",
+      "name": "opentab-ci-probe-2",
+      "tokenId": "1318",
+      "tokenExplorer": "https://ccdexplorer.io/testnet/token/12802/0/2605000000000000",
+      "owner": "3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP",
+      "agentWallet": "4o348rE1sqhuFqtmu7Sbko81SZaoT5g4j8a5jDKguSbdT1tcLE",
+      "agentUri": "https://ci.opentab.invalid/cards/probe-2.json",
+      "sessionKey": {
+        "keyName": "ci-probe-2",
+        "publicKey": "1b7a77a2800097ad0d216afcc68f58d8f49c8bdeb6d7b0dc7bd169dbc6d04799"
+      },
+      "transactions": {
+        "register": {
+          "hash": "7d70e9e7a71af2f2effd05de4334116986c19f697b6f037c29af1e4bb75f6bca",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/7d70e9e7a71af2f2effd05de4334116986c19f697b6f037c29af1e4bb75f6bca"
+        },
+        "setAgentWallet": {
+          "hash": "d158ff3854e9c45705aa1bcf27610dc4efd40bc23c48212253d0352865a00c32",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/d158ff3854e9c45705aa1bcf27610dc4efd40bc23c48212253d0352865a00c32"
+        },
+        "registerExternalKey": {
+          "hash": "4f0c9e972f3d7cfcab16db10ab3faa491813be4dc621174685a032904146ac8a",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/4f0c9e972f3d7cfcab16db10ab3faa491813be4dc621174685a032904146ac8a"
+        }
+      }
+    },
+    {
+      "slug": "ci-probe-3",
+      "name": "opentab-ci-probe-3",
+      "tokenId": "1319",
+      "tokenExplorer": "https://ccdexplorer.io/testnet/token/12802/0/2705000000000000",
+      "owner": "4dD7MvbsUqZnzZ4bCd3jiZtajkr6KZeC46YnMiVZ9vpVbMyjXu",
+      "agentWallet": "417CrsgifeQtAWKPZF6r2PgxRigGBKUTfwLGrpKmAQ2ESNvwLA",
+      "agentUri": "https://ci.opentab.invalid/cards/probe-3.json",
+      "sessionKey": {
+        "keyName": "ci-probe-3",
+        "publicKey": "4f9d266113e3f2bb8a44d1199b7ed3730b1dd609c59fad32d3c53438db46a790"
+      },
+      "transactions": {
+        "register": {
+          "hash": "17ce989f2c149cc7850cdefaad95ef8045d477e0398af046ff726d1f83edcf8b",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/17ce989f2c149cc7850cdefaad95ef8045d477e0398af046ff726d1f83edcf8b"
+        },
+        "setAgentWallet": {
+          "hash": "f8e5419f033f75fd584f7fecf67ed3d306fe274a8b50e18000c9a8fa4530def3",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/f8e5419f033f75fd584f7fecf67ed3d306fe274a8b50e18000c9a8fa4530def3"
+        },
+        "registerExternalKey": {
+          "hash": "e1873761f01493fbb3cd59f8b6b069ee625b78117d6b9edbdc61f7f8b7724d43",
+          "explorer": "https://ccdexplorer.io/testnet/transaction/e1873761f01493fbb3cd59f8b6b069ee625b78117d6b9edbdc61f7f8b7724d43"
+        }
+      }
+    }
+  ],
+  "extraLines": [
+    {
+      "lineId": "1",
+      "buyerToken": "1318",
+      "owner": "3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP",
+      "sessionPublicKey": "1b7a77a2800097ad0d216afcc68f58d8f49c8bdeb6d7b0dc7bd169dbc6d04799",
+      "attestorPublicKey": "3c8558ffe8076f9bde49805c9854f15229fd4bdc0f44b5a1d1bd65715fa5e507",
+      "ci": true,
+      "lineLimit": "100000000",
+      "perSellerMax": "100000000",
+      "maxCycleMs": "86400000",
+      "validUntil": "2027-05-19T08:23:58.828Z",
+      "termsHash": "6cc6a937e300d5585b1a9f728ffc104f1b37d6dcd5c74d26ce90e19c2ecc2e19",
+      "openLine": {
+        "hash": "4943a42b1462273406b5463c332225c69def6717d79df79e0bebf7036dabbbb1",
+        "explorer": "https://ccdexplorer.io/testnet/transaction/4943a42b1462273406b5463c332225c69def6717d79df79e0bebf7036dabbbb1"
+      },
+      "purpose": "cap-step"
+    },
+    {
+      "lineId": "2",
+      "buyerToken": "1319",
+      "owner": "4dD7MvbsUqZnzZ4bCd3jiZtajkr6KZeC46YnMiVZ9vpVbMyjXu",
+      "sessionPublicKey": "4f9d266113e3f2bb8a44d1199b7ed3730b1dd609c59fad32d3c53438db46a790",
+      "attestorPublicKey": "3c8558ffe8076f9bde49805c9854f15229fd4bdc0f44b5a1d1bd65715fa5e507",
+      "ci": true,
+      "lineLimit": "20000000",
+      "perSellerMax": "10000000",
+      "maxCycleMs": "86400000",
+      "validUntil": "2027-05-19T08:24:05.601Z",
+      "termsHash": "11fca629946a22a9c5efd63e84c0c9012ff6867b218d27d085109f5ffbeaae5b",
+      "openLine": {
+        "hash": "578a0543a84cbf05ce06100b55e2026c7ea13c945c2d488912722429d4709d7c",
+        "explorer": "https://ccdexplorer.io/testnet/transaction/578a0543a84cbf05ce06100b55e2026c7ea13c945c2d488912722429d4709d7c"
+      },
+      "purpose": "drp-owner2"
+    }
+  ]
 }

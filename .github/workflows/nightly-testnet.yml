@@ -1,6 +1,8 @@
-# Nightly testnet run of the P0 golden path. It runs only when the repository holds the CI
-# secrets below (Settings > Secrets and variables > Actions); without them the gate job reports
-# "disabled" and nothing else starts. Secrets reach the steps as base64 variables that
+# Nightly testnet run of the P0 golden path. The CI secrets below are environment secrets in
+# testnet-nightly, deployable from main only (Settings > Environments). Only the two jobs that
+# declare `environment: testnet-nightly` see them, and GitHub starts those jobs only for main; a
+# run from another branch is refused at the gate job. Unless all eight are set, the gate job
+# reports "disabled" and nothing else starts. Secrets reach the steps as base64 variables that
 # infra/entrypoint.mjs turns into 0600 files on /dev/shm (and keyd's key), never as files in the
 # workspace, and never in logs.
 #
@@ -20,7 +22,13 @@
 # What it runs: the live read-only suites against the public testnet node (registry, indexer, CLI),
 # the local agents run, the golden-path runner (e2e/testnet/golden-path.ts --execute; it writes
 # e2e/runs/<UTC date>-golden-path-<HHMMSS>Z.json and a .md companion), `opentab verify demo` on the
-# newest run record, and the online link check of every CCDExplorer URL in e2e/runs/*.json.
+# newest default-path run record, and the online link check of every CCDExplorer URL in
+# e2e/runs/*.json.
+#
+# The runner's optional legs (--legs, --extended: rejected openLine, cap step, DRP-1) are not run
+# here. They need owner, keyd and anchor keys this environment does not hold, the runner refuses
+# them in CI, and they add no secret to the eight above. Their committed records
+# (e2e/runs/*-golden-path-extended-*Z.json) are covered by the link check only.
 name: nightly-testnet
 
 on:
@@ -38,6 +46,7 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-24.04
+    environment: testnet-nightly
     outputs:
       enabled: ${{ steps.check.outputs.enabled }}
     steps:
@@ -57,13 +66,14 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::nightly testnet run disabled: CI_OWNER_EXPORT_B64, CI_WALLET_EXPORT_B64, CI_KEYD_KEY_B64, SPONSOR_EXPORT_B64, RELAY_EXPORT_B64, CI_SELLER1_WALLET_EXPORT_B64, CI_SELLER1_KEYD_KEY_B64 and CI_SELLER2_KEYD_KEY_B64 are not all set"
+            echo "::notice::nightly testnet run disabled: CI_OWNER_EXPORT_B64, CI_WALLET_EXPORT_B64, CI_KEYD_KEY_B64, SPONSOR_EXPORT_B64, RELAY_EXPORT_B64, CI_SELLER1_WALLET_EXPORT_B64, CI_SELLER1_KEYD_KEY_B64 and CI_SELLER2_KEYD_KEY_B64 are not all set in the testnet-nightly environment"
           fi
 
   golden-path:
     needs: gate
     if: needs.gate.outputs.enabled == 'true'
     runs-on: ubuntu-24.04
+    environment: testnet-nightly
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,7 +111,9 @@ jobs:
         run: node infra/entrypoint.mjs pnpm exec tsx e2e/testnet/golden-path.ts --execute
       - name: Verify the newest run record
         run: |
-          latest="$(ls -1 e2e/runs/*.json 2>/dev/null | grep -v '\.tmp\.json$' | sort | tail -n 1 || true)"
+          # Default-path records only (<date>-golden-path-<HHMMSS>Z.json): a committed record of a
+          # local run with optional legs from the same day would otherwise sort after this run's.
+          latest="$(ls -1 e2e/runs/*-golden-path-[0-9]*Z.json 2>/dev/null | grep -v '\.tmp\.json$' | sort | tail -n 1 || true)"
           if [ -n "$latest" ]; then pnpm --dir packages/cli opentab verify demo --bundle "$PWD/$latest"; else echo "no run record yet"; fi
       - name: CCDExplorer links (online)
         run: pnpm exec tsx scripts/ci/check-explorer-links.ts --online

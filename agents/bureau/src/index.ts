@@ -1,13 +1,23 @@
 /**
  * @opentab/agent-bureau: the Bureau agent. Deterministic payment-standing explanations from the
  * indexer's facts, human-review intake, optional labelled model drafts (explanations and
- * non-binding reviewer memos), and the claimant-only DRP-1 route. It holds no keys; the
- * attestation path lives in services/verifier.
+ * non-binding reviewer memos), and the claimant-only DRP-1 route. It holds no signing keys except,
+ * when `DRP_ANCHOR_KEY_FILE` is set, the anchor account's key for DRP-1 anchors; the attestation
+ * path lives in services/verifier.
  */
 export { type BureauAppOptions, createBureauApp, redactingLogger } from './app.js';
 export { type BureauCardInput, bureauCard } from './card.js';
 export { type BureauConfig, loadBureauConfig } from './config.js';
-export { type BureauDrp, type BureauDrpOptions, createBureauDrp, DEFAULT_DRP_NONCE_DB } from './drp.js';
+export {
+  type BureauDrp,
+  type BureauDrpOptions,
+  createBureauDrp,
+  DEFAULT_DRP_ANCHOR_ACCOUNT,
+  DEFAULT_DRP_NONCE_DB,
+  type DrpAnchor,
+  type DrpAnchorConfig,
+  loadDrpAnchor,
+} from './drp.js';
 export {
   type DraftModel,
   type DraftOutcome,

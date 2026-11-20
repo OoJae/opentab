@@ -40,7 +40,7 @@ Never copy anything from `~/opentab-keys/` into the repository, a chat, or an is
 | 0 seller | 0 `O1`, 1 `W_meter`, 2 `W_notary` | owner of Meter and Notary; their agentWallets |
 | 1 buyer | 0 `O2`, 1 `W_scout` | owner of Scout; Scout's agentWallet |
 | 2 lapse | 0 `O3`, 1 `O3p`, 2 `W_lapse1`, 3 `W_lapse2` | the staged defaulter (labelled STAGED); `O3p` is the same person's fresh account |
-| 3 ops | 0 `O4`, 1 `SPONSOR`, 2 `SPONSOR2`, 3 `ANCHOR`, 4 `DEPLOYER`, 5 `CI_OWNER`, 6 `CI_WALLET` | Bureau owner; sponsor and spare; verifier anchor account; contract deployer and admin; nightly E2E owner and wallet |
+| 3 ops | 0 `O4`, 1 `SPONSOR`, 2 `SPONSOR2`, 3 `ANCHOR`, 4 `DEPLOYER`, 5 `CI_OWNER`, 6 `CI_WALLET`, 7 `W_bureau`, 8 `CI_SELLER_OWNER`, 9 `CI_SELLER1_WALLET`, 10 `CI_SELLER2_WALLET`, 11 `CI_OWNER2`, 12 `CI_PROBE2_WALLET`, 13 `CI_PROBE3_WALLET`, 14 `CI_SELLER3_WALLET` | Bureau owner; sponsor and spare; verifier anchor account; contract deployer and admin; nightly E2E owner and wallet; Bureau's agentWallet; the golden path's CI sellers and, for its optional legs, a second CI owner, two CI buyer wallets and a third CI seller wallet (`docs/provenance.md`) |
 
 Addresses are recorded in `docs/provenance.md` so external usage can be counted separately.
 

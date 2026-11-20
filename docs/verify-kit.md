@@ -16,6 +16,15 @@ opentab verify demo [--bundle <path-or-url>]
 
 Add `--json` for machine-readable output. The exit code is 0 only when every check passed.
 
+From a checkout, run it as `pnpm --dir packages/cli opentab verify …`. The CLI is also packaged for
+npm as `opentab` 0.1.0, which is not published yet. After publication it needs no checkout, only
+Node.js 22.19 or later:
+
+```sh
+npx opentab verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
+npx opentab verify tx <hash>
+```
+
 ## What each command checks
 
 **settlement** (a `tab_bureau.settleTab`):
@@ -48,7 +57,27 @@ fee, plus the checks of its kind: registry calls must log their registry event (
 must set a wallet that is not the owner), `settleTab`, `openLine` and `openTab` run the checks above,
 `reportDefault` re-proves the default (evidence hash = H(the reported vouchers), every voucher
 signed by the line's session key and issued in the reported cycle), anchors must come from the
-anchor account, an exact payment must be a CCD transfer.
+anchor account, an exact payment must be a CCD transfer. A DRP-1 anchor (`anchorDRP`, inferred from
+its payload) must be a `RegisterData` of exactly `"OTDRP1" ‖ <32-byte root>` from the anchor
+account; the kit reports the root. Recomputing that root from the pack needs the pack and its key,
+which only the claimant holds: that is `drp verify` (`services/drp`), not the verify kit.
+
+**Expectations a bundle can add** (`transactions[].expect`, checked by `verify demo`):
+
+- `rejectCode`: the transaction must have failed on chain. The kit checks that it is finalized and
+  failed, that the call the node names as rejecting it is this kind's entrypoint on this bureau (or
+  registry), and that the reject code is exactly this one (spec §3.11). For an `openLine` refused
+  with `Flagged` (-7316) it also decodes the parameter (buyer token, owner, limit, tier) and checks
+  that the line owner's standing key (for T1/T2 also the subject key) was flagged at the block before
+  the transaction's block. Without `rejectCode`, a failed transaction fails `transaction succeeded`
+  as before.
+- `capStepped`: for a `settleTab`, `true` requires a `CapStepped` event for the settled tab's line,
+  whose `k` equals the standing key's `k` after the block; `false` requires that the settlement
+  logged no `CapStepped`.
+- `drpRoot`: for an `anchorDRP`, the root the anchor must carry.
+
+The kit has no command-line flag for these expectations: they come from a bundle. `verify tx` on a
+failed transaction without a bundle reports the failure.
 
 **receipts**: see the receipt log below.
 
@@ -117,8 +146,8 @@ fields are refused), at most 16 MiB.
 | `bureau` | `<index,subindex>`; must be the bureau the CLI is configured for |
 | `run.ci` | true for runs that use the flagged CI attestor (excluded from metrics) |
 | `transactions[].hash` | 64 lowercase hex digits; at most 5000 entries |
-| `transactions[].kind` | `deployModule`, `initContract`, `registerAgent`, `setAgentWallet`, `setAgentURI`, `registerExternalKey`, `registerSeller`, `openLine`, `openTab`, `settleTab`, `reportDefault`, `closeTab`, `closeLine`, `anchorVRA`, `anchorVAA`, `exactPayment`, `other` |
-| `transactions[].expect` | optional: `sender` (base58), `tabId`, `lineId`, `amountMicroCcd` (decimal strings). `amountMicroCcd` is compared with the CCD attached to the call of `kind` itself (the bureau or registry entrypoint, not a nested registry read listed before it) or, for `exactPayment`, the transfer |
+| `transactions[].kind` | `deployModule`, `initContract`, `registerAgent`, `setAgentWallet`, `setAgentURI`, `registerExternalKey`, `registerSeller`, `openLine`, `openTab`, `settleTab`, `reportDefault`, `closeTab`, `closeLine`, `anchorVRA`, `anchorVAA`, `anchorDRP`, `exactPayment`, `other` |
+| `transactions[].expect` | optional: `sender` (base58), `tabId`, `lineId`, `amountMicroCcd` (decimal strings); `rejectCode` (an integer in i32 range), `capStepped` (boolean), `drpRoot` (64 lowercase hex digits), as described above. `amountMicroCcd` is compared with the CCD attached to the call of `kind` itself (the bureau or registry entrypoint, not a nested registry read listed before it) or, for `exactPayment`, the transfer |
 | `lines[]`, `tabs[]` | the opening transaction of each line and tab; a tab lists its settlement transactions |
 | `receipts[]` | receipt logs (below), at most 256 |
 
@@ -175,15 +204,23 @@ registrations and line 0, which were sent on 19 Nov on the previous module.
 
 The module embeds its build image (`concordium/verifiable-sc-wasm32v1:1@sha256:c839542a…5e78`), its build
 command and the SHA-256 of its source archive (`ace1ed25…9723`). Given the module bytes and that archive,
-cargo-concordium rebuilds the module in the image and compares the result:
+cargo-concordium rebuilds the module in the image and compares the result.
+
+The module embeds no source link. The source archive (`tab_bureau.wasm.v1.tar`), the module
+(`tab_bureau.wasm.v1`) and their `SHA256SUMS` are attached to the GitHub release
+[`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1). The repository, and
+with it the release, is private until submission, so until then only people with access to the
+repository can download them. With the three files in one directory:
 
 ```sh
+shasum -a 256 -c SHA256SUMS
 cargo concordium verify-build --module tab_bureau.wasm.v1 --source tab_bureau.wasm.v1.tar
 ```
 
-The module embeds no source link, and the archive is not published yet. Until it is, only a holder of
-the archive can run this check. The verify kit does not run it. It checks transactions and views
-against whichever module the instance runs.
+`verify-build` prints "Source and module match." Then check that the module is the one the instance
+runs: the module reference is the SHA-256 of `tab_bureau.wasm.v1`, and `getInstanceInfo` for
+`<13064,0>` returns `0e9c4127…1229`. The verify kit does not run this check. It checks transactions
+and views against whichever module the instance runs.
 
 ## Rejection dry-runs
 
@@ -260,6 +297,17 @@ Not covered by a dry-run without keys:
 - **Outcomes that cannot occur on chain:** -7305 RegistryChanged and -7306 RegistryParse (the pinned
   registries have not changed), -7331 TransferFailed and -7334 Overflow. The CI tests in
   `contracts/tab_bureau` and `contracts/tab_bureau_props` cover them.
+
+### A rejection sent on chain
+
+The golden path's `rejected-open-line` leg (`e2e/testnet/README.md`) sends one rejection instead of
+dry-running it: on 20 Nov 2026, while CI_OWNER was flagged, `openLine` for its second agent (token
+1318) finalized rejected with -7316 `Flagged`
+([`fe4a699d…929d`](https://ccdexplorer.io/testnet/transaction/fe4a699d9ccde74a08088ee3bf2ca791932595a947b57ab381ca45869d8d929d),
+run [`2026-11-20-golden-path-extended-082242Z`](../e2e/runs/2026-11-20-golden-path-extended-082242Z.json)).
+The bundle lists it as `openLine` with `expect.rejectCode = -7316`, and `verify demo` checks the
+rejection as described above. A rejected transaction still pays for the energy it used: 3,180 NRG,
+23.450249 CCD, paid by CI_OWNER.
 
 ## Trust
 

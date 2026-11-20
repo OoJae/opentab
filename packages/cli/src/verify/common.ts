@@ -10,10 +10,14 @@ import {
   decodeBureauEvent,
   decodeConfigResult,
   decodeLineOfResult,
+  decodeStandingOfResult,
   decodeTabOfResult,
   encodeLineOfParams,
+  encodeStandingOfParams,
   encodeTabOfParams,
   type LineView,
+  type Standing,
+  type StandingKey,
   type TabView,
 } from '@opentab/codec';
 import type { ReportBuilder } from '../report.js';
@@ -22,7 +26,7 @@ import type { ContractCall, TxRecord, VerifyChain } from './chain.js';
 export interface VerifyContext {
   readonly chain: VerifyChain;
   readonly bureau: ContractAddress;
-  /** The account that must send every CCDVRA / CCDVAA anchor. */
+  /** The account that must send every CCDVRA / CCDVAA anchor and every DRP-1 (`OTDRP1`) anchor. */
   readonly anchorAccount: string;
   /** 32-byte testnet genesis. */
   readonly genesis: Uint8Array;
@@ -61,6 +65,10 @@ export async function tabOf(ctx: VerifyContext, tabId: bigint, blockHash?: strin
 
 export async function lineOf(ctx: VerifyContext, lineId: bigint, blockHash?: string): Promise<LineView | null> {
   return decodeLineOfResult(await ctx.chain.bureauView('lineOf', encodeLineOfParams(lineId), blockHash));
+}
+
+export async function standingOf(ctx: VerifyContext, key: StandingKey, blockHash?: string): Promise<Standing> {
+  return decodeStandingOfResult(await ctx.chain.bureauView('standingOf', encodeStandingOfParams(key), blockHash));
 }
 
 export async function bureauConfig(ctx: VerifyContext, blockHash?: string): Promise<BureauConfig> {

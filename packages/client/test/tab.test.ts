@@ -52,7 +52,8 @@ function makeTab(over: { maxPricePerCall?: bigint; cycleBudget?: bigint; fetch?:
     signer: s.buyer,
     wallet: WALLET,
     chain,
-    sender: new SponsoredSender({ chain, facilitator, bureau: BUREAU, now: clock.now }),
+    // A lost answer is resent at once (no waits) up to three times.
+    sender: new SponsoredSender({ chain, facilitator, bureau: BUREAU, now: clock.now, reconcile: { attempts: 3 }, sleep: async () => undefined }),
     fetch: over.fetch ?? seller.fetch,
     now: clock.now,
     maxPricePerCall: over.maxPricePerCall ?? PRICE,
@@ -280,6 +281,78 @@ describe('settlement', () => {
     await slow;
     const settlement = await settling;
     expect(settlement?.amount).toBe(PRICE);
+  });
+
+  describe('a redemption whose answer was lost', () => {
+    const unreachable = (): ClientError => new ClientError('facilitator_unreachable', 'POST /redeem failed: socket hang up');
+    /** The node took the settleTab (nonce used, close applied) before the facilitator stopped. */
+    const tookIt = (): void => {
+      const last = facilitator.redeemed.at(-1)!;
+      if (chain.nonce === 5n) chain.nonce = 6n;
+      facilitator.onRedeem(last.transaction);
+    };
+    const sent = (): string[] => facilitator.redeemed.map((r) => r.transaction);
+
+    it('is sent again, and settle() returns the settlement the facilitator recorded', async () => {
+      await tab.fetch(`${ORIGIN}/v1/a`);
+      facilitator.onFailure = tookIt;
+      facilitator.failures.push(unreachable(), unreachable());
+      const settlement = await tab.settle({ through: 'current' });
+      expect(settlement).toMatchObject({ cycle: 0, amount: PRICE, acked: true, txHash: 'c'.repeat(64), blockHash: 'd'.repeat(64) });
+      expect(sent()).toHaveLength(3);
+      expect(new Set(sent()).size).toBe(1);
+      expect(chain.dryRuns).toBe(1);
+      expect(tab.status()).toMatchObject({ settledTotal: PRICE, outstanding: 0n });
+      expect(await tab.settle({ through: 'current' })).toBeNull();
+    });
+
+    it('stays open while the facilitator is away; the next settle() returns that settlement instead of finding nothing due', async () => {
+      await tab.fetch(`${ORIGIN}/v1/a`);
+      facilitator.onFailure = tookIt;
+      facilitator.failures.push(...Array.from({ length: 4 }, unreachable));
+      await expect(tab.settle({ through: 'current' })).rejects.toMatchObject({ code: 'submitted_unconfirmed', details: { chain: 'used' } });
+      // The tab was read again: the settlement is on chain.
+      expect(tab.status()).toMatchObject({ settledTotal: PRICE, outstanding: 0n });
+      const later = await tab.settle({ through: 'current' });
+      expect(later).toMatchObject({ cycle: 0, amount: PRICE, total: PRICE, acked: true, txHash: 'c'.repeat(64) });
+      expect(new Set(sent()).size).toBe(1);
+      expect(chain.dryRuns).toBe(1);
+      expect(await tab.settle({ through: 'current' })).toBeNull();
+      expect(sent()).toHaveLength(5);
+    });
+
+    it('settles anew when the facilitator has no record of the open redemption and it expired', async () => {
+      await tab.fetch(`${ORIGIN}/v1/a`);
+      facilitator.failures.push(...Array.from({ length: 4 }, unreachable));
+      await expect(tab.settle({ through: 'current' })).rejects.toMatchObject({ code: 'facilitator_unreachable' });
+      const first = sent()[0]!;
+      clock.ms += 400_000;
+      facilitator.failures.push(new ClientError('transaction_expired', 'POST /redeem: 400 transaction expiry has passed', { status: 400 }));
+      expect(await tab.settle({ through: 'current' })).toMatchObject({ amount: PRICE, txHash: 'c'.repeat(64) });
+      expect(sent()).toHaveLength(6);
+      expect(sent()[4]).toBe(first);
+      expect(sent()[5]).not.toBe(first);
+    });
+
+    it('settles anew when the open redemption turns out never to have reached the chain', async () => {
+      await tab.fetch(`${ORIGIN}/v1/a`);
+      facilitator.failures.push(...Array.from({ length: 4 }, unreachable));
+      await expect(tab.settle({ through: 'current' })).rejects.toMatchObject({ code: 'facilitator_unreachable', details: { chain: 'unused' } });
+      const first = sent()[0]!;
+      // Later, past its expiry, the facilitator is still away and the nonce unused: never on chain.
+      clock.ms += 400_000;
+      facilitator.onFailure = () => {
+        facilitator.failures.length = 0;
+      };
+      facilitator.failures.push(unreachable());
+      const settlement = await tab.settle({ through: 'current' });
+      expect(settlement).toMatchObject({ amount: PRICE, txHash: 'c'.repeat(64) });
+      const all = sent();
+      expect(all.slice(0, 5).every((t) => t === first)).toBe(true);
+      expect(all).toHaveLength(6);
+      expect(all[5]).not.toBe(first);
+      expect(decodeRedeem(all[5]!).amount).toBe(PRICE);
+    });
   });
 
   it('fails when the facilitator reports another amount than the one due', async () => {

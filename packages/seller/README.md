@@ -14,6 +14,7 @@ and reports defaults on its own through the facilitator relay. `services/tab-gat
 | Dynamic pricing | `engine.ts` | the buyer authorizes its acked cumulative plus this call's maximum; the seller charges `0 ≤ charged ≤ price ≤ max_price`, and `charged_cumulative = acked_cumulative + charged` |
 | Limit | `engine.ts`, `spendGate.ts` | `amount_after` = receipted totals of all lanes + live in-flight reservations on other lanes + this price; refused when `amount_after − settled_total > limit` |
 | Idempotency | `store/` | calls are unique by commitmentId (= H(VoucherV1)) and by (tab, lane, seq); a replayed voucher gets the stored receipt (and response), never a second charge |
+| Restarts | `engine.ts`, `store/` | each claim carries its process epoch; claims of an earlier epoch (a stopped process) are released at once; a takeover is a compare-and-set, so one voucher is served once |
 | Receipts | `engine.ts` | `ReceiptV1` with `charged` and `response_hash` = H(response body), signed by `SellerSigner.signReceipt` |
 | Close | `close.ts` | `CloseAckV1` (codec `closeAckFor`, `issued_at` echoed) only when the close states exactly the last receipt of each lane whose voucher was issued before the end of the named cycle, omitted lanes already match their on-chain record, `total` adds up, and `settleTab` would accept the cycle; otherwise a corrective snapshot (the last receipt per lane as of that cycle end) |
 | Cycle of a call | `store/`, `cycles.ts` | the cycle of its voucher's `issued_at` (buyer-signed, within the clock skew), not of the receipt: the instant `reportDefault` judges evidence by, so close acks, PastDue and default reports agree with each other and with the buyer and keyd, and a buyer can settle the previous cycle while it calls on in the current one |
@@ -31,6 +32,21 @@ buyer's own re-signed voucher at the same seq (it rewound past the stale one): i
 aside (and any zero-charge receipt at the lane's open position), so the lane goes on at the next seq.
 A seq-1 voucher refused before the lane's first receipt may be signed again at seq 1; at most one
 voucher per lane position is ever served, so neither path charges twice.
+
+**Restarts.** Every claim carries the epoch of the seller process that made it. A process opens a
+new epoch in the store when it starts (`engine.recover()`, which tab-gate's `main.ts` runs before it
+serves; otherwise the first call opens it), and the claims of every earlier epoch are those of a
+process that is gone: they count as stale at once instead of after `pendingTimeoutMs`. So when a
+tab-gate is killed with calls in flight and restarted on the same store, the buyer's resent voucher
+is served by the new process, a voucher it re-signed at the same position gets the zero-charge
+corrective, and the dead calls reserve nothing against the limit. Taking over a claim is a
+compare-and-set on its epoch and claim time, so of two concurrent replays of one stale or dead claim
+exactly one is served (the other gets `409 voucher_in_flight` and then the stored receipt). If the
+old process was in fact still running, its late completion finds the receipt already stored and
+gets that one (the first receipt wins): nothing is charged twice, but the upstream may have run the
+request twice. A store is served by one process at a time: a drained restart stops the old process
+before the new one serves, and Railway runs one deployment at a time on a service with a volume. An
+engine treats claims of a later epoch than its own as live.
 
 ## API
 
@@ -59,7 +75,8 @@ app.use('/api/*', tabPayment({
 }));
 ```
 
-- `SellerEngine`: `begin(payment, request, price)` → a ticket or a replay; `complete(ticket, { charge, response, retain })`
+- `SellerEngine`: `recover()` → `{ epoch, released }` (opens this process's epoch; run at start);
+  `begin(payment, request, price)` → a ticket or a replay; `complete(ticket, { charge, response, retain })`
   → the signed receipt; `close(tabId, closeBytes, sig)` → ack or corrective; `laneSnapshot`; `tabStatus`.
 - `SpendGate`: `tab`, `line`, `decision(tabId, amountAfter)`, `apply(event)`, `attach(source)`.
 - `DefaultReporter`: `reportTab(tabId)`, `tick()`, `start(ms)`, `stop()`; `buildReportDefault`, `provenTotal`.

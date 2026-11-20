@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { encodeAgentCard, parseAgentCard, silentLogger } from '@opentab/agent-kit';
 import { describe, expect, it } from 'vitest';
 import { loadCardSet } from '@opentab/agent-kit';
-import { createMeterPublic, meterCard } from '../src/index.js';
+import { BuyerRateLimit, createMeterPublic, MODEL_CALL_HEADER, meterCard } from '../src/index.js';
+import { exactHeader, tabHeader, WALLET } from './fixtures.js';
 
 const BASE = 'https://meter.opentab.example';
 const BUREAU = { index: 13064n, subindex: 0n };
@@ -146,6 +147,46 @@ describe('Meter public app', () => {
     expect(await (await down.request('/v1/agents/5')).json()).toMatchObject({ error: 'gate_unavailable' });
     const none = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE });
     expect((await none.request('/v1/agents/5')).status).toBe(404);
+  });
+
+  it('limits model calls per tab and per payer at the edge with a clear 429, before tab-gate', async () => {
+    const modelCalled = { 'content-type': 'application/json', 'PAYMENT-RESPONSE': 'cmVjZWlwdA==', [MODEL_CALL_HEADER]: '1' };
+    const g = gate(() => new Response('{"ok":true}', { headers: modelCalled }));
+    const askLimit = new BuyerRateLimit({ perMinute: 1, burst: 2, now: () => 0 });
+    const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE, gate: { url: 'http://tab-gate.internal:8403', fetch: g.fetch }, askLimit });
+    const ask = (payment?: string) =>
+      app.request('/v1/ask', { method: 'POST', headers: { 'content-type': 'application/json', ...(payment === undefined ? {} : { 'PAYMENT-SIGNATURE': payment }) }, body: '{"question":"agent 5?"}' });
+
+    const first = await ask(tabHeader(7));
+    expect(first.status).toBe(200);
+    expect(first.headers.get(MODEL_CALL_HEADER)).toBeNull(); // internal: the buyer does not see it
+    expect((await ask(tabHeader(7))).status).toBe(200);
+    const limited = await ask(tabHeader(7));
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('retry-after')).toBe('60');
+    expect(limited.headers.get('PAYMENT-RESPONSE')).toBeNull();
+    expect(await limited.json()).toMatchObject({ error: 'rate_limited', retryAfterSeconds: 60 });
+    expect(g.seen).toHaveLength(2); // the third voucher never reached tab-gate
+
+    // Other tabs and exact payers have their own budget; a call without a payment goes on to tab-gate's 402.
+    expect((await ask(tabHeader(8))).status).toBe(200);
+    for (let i = 0; i < 2; i++) expect((await ask(exactHeader(WALLET))).status).toBe(200);
+    expect((await ask(exactHeader(WALLET))).status).toBe(429);
+    for (let i = 0; i < 3; i++) expect((await ask()).status).toBe(200);
+    // Only ask is limited.
+    expect((await app.request('/v1/agents/5', { headers: { 'PAYMENT-SIGNATURE': tabHeader(7) } })).status).toBe(200);
+  });
+
+  it('counts only answers that called the model, so forged payments cannot use up a buyer budget', async () => {
+    // tab-gate refuses a voucher it cannot verify: nothing reaches Meter's API, nothing is marked.
+    const g = gate(() => new Response('{"error":"invalid_voucher"}', { status: 402, headers: { 'content-type': 'application/json' } }));
+    const askLimit = new BuyerRateLimit({ perMinute: 1, burst: 1, now: () => 0 });
+    const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE, gate: { url: 'http://tab-gate.internal:8403', fetch: g.fetch }, askLimit });
+    for (let i = 0; i < 5; i++) {
+      const res = await app.request('/v1/ask', { method: 'POST', headers: { 'content-type': 'application/json', 'PAYMENT-SIGNATURE': tabHeader(7) }, body: '{"question":"agent 5?"}' });
+      expect(res.status).toBe(402);
+    }
+    expect(askLimit.check('tab:7')).toEqual({ ok: true });
   });
 
   it('caps public request bodies', async () => {

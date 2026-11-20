@@ -6,9 +6,11 @@
  * - The facilitator stops in the middle of a settleTab redemption (after the node took the
  *   sponsored transaction and before the facilitator recorded it; before submission; while it
  *   waits for finalization) and a new process takes over the same ledger. Nothing is submitted
- *   twice, the settlement is not lost, the ledger converges and the buyer sees one settlement.
+ *   twice, the settlement is not lost, the ledger converges, and the buyer's interrupted settle()
+ *   resends the same transaction and returns the settlement with its hash on chain.
  * - Seller 1's tab-gate restarts mid-burst on its persisted SQLite receipt store (drained, and
- *   killed with calls in flight). Lanes resume and nothing is charged twice.
+ *   killed with calls in flight). The new process releases the calls the dead one left in flight,
+ *   so every resent voucher is served at once; lanes resume and nothing is charged twice.
  * - The upstream answers 429 and the node answers UNAVAILABLE during a burst. Calls are refused
  *   cleanly, no lane gets stuck and every served call is charged once.
  *
@@ -19,7 +21,7 @@ import type { Tab } from '@opentab/client';
 import { decodeSettleTabParams } from '@opentab/codec';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CCD, type Loop, PRICE, startLoop, type WireRecord } from '../src/loop.js';
-import { burst, closuresFrom, receiptedCalls, refusedVouchers, statuses, until, verifyLanes } from './helpers.js';
+import { burst, receiptedCalls, refusedVouchers, statuses, until, verifyLanes } from './helpers.js';
 
 const CYCLE_MS = 600_000n;
 const LANES = 16;
@@ -67,11 +69,17 @@ describe('chaos: the facilitator restarts in the middle of a settleTab redemptio
     return { tab, due: 48n * PRICE };
   }
 
-  it('stopped after the node took the settleTab, before recording it: one settlement, recorded at restart; the same request returns it', async () => {
+  /** The /redeem requests the buyer sent from `start` on, with their answers (null: none came). */
+  function redeems(start: number) {
+    return loop.facilitatorWire.slice(start).filter((r) => r.path === '/redeem');
+  }
+
+  it("stopped after the node took the settleTab, before recording it: recorded at restart, and the buyer's settle() resends it and gets that settlement", async () => {
     const { node, buyerA, seller1 } = loop;
     const { tab, due } = await tabWithCalls();
     const nonce = node.nonceOf(buyerA.wallet.address);
     const sellerBefore = node.balanceOf(seller1.wallet.address);
+    const wireStart = loop.facilitatorWire.length;
 
     let held = false;
     node.afterSend = async (sent) => {
@@ -81,11 +89,15 @@ describe('chaos: the facilitator restarts in the middle of a settleTab redemptio
     };
     const settling = tab.settle();
     await until('the settleTab on chain', () => held);
+    // The buyer's resend reaches the new process after its recovery at start (the race between the
+    // two is covered in services/facilitator/test/restart.test.ts).
+    const release = loop.holdFacilitator();
     const report = await loop.restartFacilitator();
     node.afterSend = null;
-    await expect(settling).rejects.toMatchObject({ code: 'facilitator_unreachable' });
     // The new process found the transaction on chain and recorded its outcome without any retry.
     expect(report).toEqual({ finalized: 1, rejected: 0, released: 0, pending: 0 });
+    release();
+    const settlement = await settling;
 
     // On chain once: one settleTab, one nonce, the seller wallet paid exactly the amount due.
     const txs = settlements(loop, tab.tabId);
@@ -98,23 +110,23 @@ describe('chaos: the facilitator restarts in the middle of a settleTab redemptio
     expect(await loop.ledger.unfinished(['redeem', 'sponsor_submit', 'relay'])).toEqual([]);
     expect(await loop.ledger.findByTxHash(txs[0]!.hash)).toMatchObject({ kind: 'redeem', status: 'finalized', paidCalls: 48n, amountMicroCcd: due });
 
-    // The buyer sees one settlement: resending the request it never got an answer to returns that
-    // transaction, the tab reads settled, and a new settle finds nothing due.
-    const unanswered = loop.facilitatorWire.filter((r) => r.path === '/redeem').at(-1)!;
-    expect(unanswered.status).toBeNull();
-    const resent = await fetch(`${loop.facilitatorUrl}/redeem`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: unanswered.body! });
-    expect(resent.status).toBe(200);
-    expect(await resent.json()).toMatchObject({ txHash: txs[0]!.hash, amount: due.toString() });
+    // The buyer sees its settlement: its client sent the same request again (the first got no
+    // answer) and got the recorded transaction; the tab reads settled and a new settle finds nothing due.
+    expect(settlement).toMatchObject({ cycle: 0, amount: due, total: due, acked: true, txHash: txs[0]!.hash });
+    const sent = redeems(wireStart);
+    expect(sent.map((r) => r.status)).toEqual([null, 200]);
+    expect(sent[1]!.body).toBe(sent[0]!.body);
     expect(await tab.settle()).toBeNull();
     expect(tab.status()).toMatchObject({ settledTotal: due, outstanding: 0n });
     expect(settlements(loop, tab.tabId)).toHaveLength(1);
   });
 
-  it('stopped before submission: nothing reached the chain, the reservation is released at restart, and the buyer settles once', async () => {
+  it("stopped before submission: nothing reached the chain, the reservation is released at restart, and the buyer's resend settles once", async () => {
     const { node, buyerA, seller1 } = loop;
     const { tab, due } = await tabWithCalls();
     const nonce = node.nonceOf(buyerA.wallet.address);
     const sellerBefore = node.balanceOf(seller1.wallet.address);
+    const wireStart = loop.facilitatorWire.length;
 
     let held = false;
     node.beforeSend = async (tx) => {
@@ -124,17 +136,21 @@ describe('chaos: the facilitator restarts in the middle of a settleTab redemptio
     };
     const settling = tab.settle();
     await until('the settleTab at the node', () => held);
+    const release = loop.holdFacilitator();
     const report = await loop.restartFacilitator();
     node.beforeSend = null;
-    await expect(settling).rejects.toMatchObject({ code: 'facilitator_unreachable' });
     expect(report).toEqual({ finalized: 0, rejected: 0, released: 1, pending: 0 });
     expect(settlements(loop, tab.tabId)).toHaveLength(0);
     expect(node.nonceOf(buyerA.wallet.address)).toBe(nonce);
 
-    // The buyer settles again a little later: one settleTab pays exactly the amount due.
-    loop.clock.advance(2_000);
-    const s = await tab.settle();
+    // The buyer's client sends the same transaction again: the new process prepares it afresh and
+    // one settleTab pays exactly the amount due.
+    release();
+    const s = await settling;
     expect(s).toMatchObject({ cycle: 0, amount: due, total: due, acked: true });
+    const sent = redeems(wireStart);
+    expect(sent.map((r) => r.status)).toEqual([null, 200]);
+    expect(sent[1]!.body).toBe(sent[0]!.body);
     const txs = settlements(loop, tab.tabId);
     expect(txs).toHaveLength(1);
     expect(txs[0]!.hash).toBe(s!.txHash);
@@ -145,7 +161,7 @@ describe('chaos: the facilitator restarts in the middle of a settleTab redemptio
     expect(tab.status()).toMatchObject({ settledTotal: due, outstanding: 0n });
   });
 
-  it('stopped while waiting for finalization: the outcome is recorded at restart, and the settlement is not repeated', async () => {
+  it("stopped while waiting for finalization: the outcome is recorded at restart, the buyer's resend gets it, and the settlement is not repeated", async () => {
     const { node, buyerA } = loop;
     const { tab, due } = await tabWithCalls();
     const nonce = node.nonceOf(buyerA.wallet.address);
@@ -159,11 +175,14 @@ describe('chaos: the facilitator restarts in the middle of a settleTab redemptio
     const settling = tab.settle();
     await until('the finalization wait', () => held);
     node.beforeFinalization = null;
+    const release = loop.holdFacilitator();
     const report = await loop.restartFacilitator();
-    await expect(settling).rejects.toMatchObject({ code: 'facilitator_unreachable' });
     expect(report).toEqual({ finalized: 1, rejected: 0, released: 0, pending: 0 });
+    release();
+    const settlement = await settling;
     const txs = settlements(loop, tab.tabId);
     expect(txs).toHaveLength(1);
+    expect(settlement).toMatchObject({ cycle: 0, amount: due, acked: true, txHash: txs[0]!.hash });
     expect(node.nonceOf(buyerA.wallet.address)).toBe(nonce + 1n);
     expect(await loop.ledger.findByTxHash(txs[0]!.hash)).toMatchObject({ status: 'finalized', paidCalls: 48n, amountMicroCcd: due });
     expect(await tab.settle()).toBeNull();
@@ -202,7 +221,8 @@ describe('chaos: the tab-gate restarts mid-burst on its persisted receipt store'
     const CALLS = 480;
     const running = burst(tab, loop.gate1Url, CALLS, LANES);
     await until('a third of the burst', () => loop.upstream.served() - servedBefore >= CALLS / 3);
-    await loop.restartGate1();
+    // Drained: the old process answered every call it took, so the new one finds none in flight.
+    expect(await loop.restartGate1()).toMatchObject({ released: 0 });
     const restartedAt = loop.wire.length;
     const responses = await running;
 
@@ -237,7 +257,7 @@ describe('chaos: the tab-gate restarts mid-burst on its persisted receipt store'
     // The gate is down longer than the seller's pending timeout, so the dead process's claims are
     // stale when the new one starts (a quick restart is the next test).
     loop.clock.advance(Number(loop.gate1.engine.config.pendingTimeoutMs) + 1_000);
-    await loop.restartGate1({ crash: true });
+    expect(await loop.restartGate1({ crash: true })).toMatchObject({ released: LANES });
 
     // The buyer resends each unanswered voucher; the new process serves it once.
     expect(statuses(await inFlight)).toEqual({ 200: LANES });
@@ -249,7 +269,7 @@ describe('chaos: the tab-gate restarts mid-burst on its persisted receipt store'
     await settlesExactly(tab, BigInt(160 + LANES + 64) * PRICE);
   }, 120_000);
 
-  it('killed with a call in flight on every lane and back at once: nothing is charged twice, and every lane serves again once the dead calls are stale', async () => {
+  it('killed with a call in flight on every lane and back at once: the new process releases the dead calls at start, and serves every resent voucher at once, once', async () => {
     const tab = await openTab(loop);
     loop.clock.advance(1_000);
     const wireBefore = loop.wire.length;
@@ -263,37 +283,24 @@ describe('chaos: the tab-gate restarts mid-burst on its persisted receipt store'
     const inFlight = burst(tab, loop.gate1Url, LANES, LANES, { start: 160 });
     await until('a call in flight on every lane', () => hung === LANES);
     loop.upstream.fault = null;
-    await loop.restartGate1({ crash: true });
+    // No time passes on the seller's clock: the dead process's claims are fresh, but of an earlier
+    // process epoch, so the new process releases them when it starts.
+    const recovery = await loop.restartGate1({ crash: true });
+    expect(recovery.released).toBe(LANES);
 
-    // Each unanswered voucher is resent to the new process. While the dead process's claim is
-    // fresh, the new process answers 409 without a receipt (see e2e/local/README.md, open issue).
-    const first = await inFlight;
-    for (const r of first) expect([200, 409]).toContain(r.status);
-    const refusedRecords = loop.wire.slice(wireBefore).filter((r) => r.paymentSignature !== null && r.paymentResponse === null);
-    for (const r of refusedRecords) {
-      expect(r.status).toBe(409);
-      expect(['voucher_in_flight', 'lane_busy']).toContain(json(r).error);
-    }
-
-    // Time passes on the seller's clock beyond the pending timeout; the buyer resyncs its lanes from
-    // the seller's snapshot and calls on. Every lane serves again.
-    loop.clock.advance(Number(loop.gate1.engine.config.pendingTimeoutMs) + 1_000);
-    await tab.resync();
+    // Each unanswered voucher is resent to the new process and served at once: no 409, no wait for
+    // the pending timeout, no resync.
+    expect(statuses(await inFlight)).toEqual({ 200: LANES });
+    expect(refusedVouchers(loop.wire.slice(wireBefore)).size).toBe(0);
     expect(tab.status().lanes.every((l) => !l.blocked)).toBe(true);
-    const after = await burst(tab, loop.gate1Url, 64, LANES, { start: 176 });
-    expect(statuses(after)).toEqual({ 200: 64 });
+    expect(statuses(await burst(tab, loop.gate1Url, 64, LANES, { start: 176 }))).toEqual({ 200: 64 });
 
-    // Nothing was charged twice: one receipt per lane position, zero-charge receipts closing the
-    // calls the dead process never answered, and the books add up to the served calls.
+    // Nothing was charged twice: one receipt per lane position, and the books add up to the served calls.
     const records = loop.wire.slice(wireBefore);
-    const served = 160 + first.filter((r) => r.status === 200).length + 64;
-    const summary = verifyLanes(
-      receiptedCalls(records),
-      { tabId: tab.tabId, buyerKey: loop.buyerA.publicKey, sellerKey: loop.seller1.publicKey, charge: () => PRICE },
-      closuresFrom(records),
-    );
-    expect(summary.total).toBe(BigInt(served) * PRICE);
-    await settlesExactly(tab, BigInt(served) * PRICE);
+    const summary = verifyLanes(receiptedCalls(records), { tabId: tab.tabId, buyerKey: loop.buyerA.publicKey, sellerKey: loop.seller1.publicKey, charge: () => PRICE });
+    expect(summary.receipts).toBe(160 + LANES + 64);
+    expect(summary.total).toBe(BigInt(160 + LANES + 64) * PRICE);
+    await settlesExactly(tab, BigInt(160 + LANES + 64) * PRICE);
   }, 120_000);
 });
 

@@ -31,6 +31,7 @@ export function legalChecklist(input: ChecklistInput): ChecklistItem[] {
   const paid = defaults.filter((d) => BigInt(d.unpaid) === 0n).map((d) => d.tabId);
   const noArData = subjects.filter((s) => !s.credentials.some((c) => c.type === 'normal' && (c.revocationThreshold ?? 0) >= 1 && c.arData.length > 0));
   const lapsedPolicies = subjects.filter((s) => !policiesValidAt(s, input.builtAtMs));
+  const ciDefaults = defaults.filter((d) => d.ci).length;
   return [
     item(
       'proven_default',
@@ -80,6 +81,15 @@ export function legalChecklist(input: ChecklistInput): ChecklistItem[] {
       lapsedPolicies.length === 0,
       false,
       lapsedPolicies.length === 0 ? 'Every credential policy is within its validity.' : `${lapsedPolicies.length} owner account(s) hold a credential outside its policy validity.`,
+    ),
+    item(
+      'no_ci_lines',
+      'No default is on a CI line: a line opened with the flagged CI attestor is a team test exercise, excluded from metrics.',
+      ciDefaults === 0,
+      false,
+      ciDefaults === 0
+        ? 'Every line in the pack was opened with a production attestor.'
+        : `${ciDefaults} of ${defaults.length} defaults are on CI lines (ci = true on chain): a CI exercise between test identities, not a case for an Authority.`,
     ),
     {
       id: 'authority_route',

@@ -40,6 +40,11 @@ export interface TxRecord {
   readonly ok: boolean;
   readonly rejectReason: string | null;
   readonly rejectCode: number | null;
+  /**
+   * The contract call a `RejectedReceive` names (the one that rejected, with its parameter); null or
+   * absent for a transaction that succeeded or failed another way.
+   */
+  readonly rejectedCall?: { readonly contract: ContractAddress; readonly receiveName: string; readonly parameter: Uint8Array } | null;
   readonly calls: readonly ContractCall[];
   /** Events of interrupted contracts (in call order with `calls`). */
   readonly interruptedEvents: readonly { readonly contract: ContractAddress; readonly events: readonly Uint8Array[] }[];
