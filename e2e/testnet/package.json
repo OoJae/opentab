@@ -9,7 +9,8 @@
     "test": "vitest run",
     "test:live": "LIVE=1 vitest run test/rejections.live.test.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "golden-path": "tsx golden-path.ts"
+    "golden-path": "tsx golden-path.ts",
+    "contract-ops": "tsx contract-ops.ts"
   },
   "dependencies": {
     "@concordium/web-sdk": "12.0.2",
