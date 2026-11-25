@@ -12,6 +12,7 @@ import {
   contractAddress,
   fromHex,
   type LaneState,
+  type LimitV1,
   MAX_LANES,
   type ReceiptV1,
   type ReportV1,
@@ -220,4 +221,13 @@ export const drpRequestWire = wireCodec<DrpRequestV1>({
   bodyHash: 'bytes32',
   nonce: 'bytes16',
   issuedAt: 'u64',
+});
+
+export const limitWire = wireCodec<LimitV1>({
+  genesis: 'bytes32',
+  bureau: 'contract',
+  tabId: 'u64',
+  newLimit: 'u64',
+  nonce: 'u64',
+  expiry: 'u64',
 });

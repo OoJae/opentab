@@ -13,6 +13,7 @@ import type {
   ExternalKeyId,
   HandshakeAccept,
   HandshakeHello,
+  LimitV1,
   ReceiptV1,
   ReportV1,
   TabAgreementV1,
@@ -54,6 +55,15 @@ export interface StatusRequestSigner {
 /** Signs a claimant seller's DRP-1 request (DrpRequestV1) for the Bureau's DRP route. */
 export interface DrpRequestSigner {
   signDrpRequest(request: DrpRequestV1): Promise<Uint8Array>;
+}
+
+/**
+ * Signs the seller's LimitV1 (spec §2.9): the grant `raiseLimit` checks against the seller's pinned
+ * key. keyd signs it only for a tab whose seller key it holds, within its operator cap, with a
+ * short expiry.
+ */
+export interface LimitSigner {
+  signLimit(limit: LimitV1): Promise<Uint8Array>;
 }
 
 export interface SellerSigner extends KeyIdentity {

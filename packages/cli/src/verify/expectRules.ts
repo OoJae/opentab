@@ -38,7 +38,19 @@ export const REGISTRY_ENTRYPOINTS: Partial<Record<TxKind, string>> = {
   setAgentURI: 'CIS-8004.setAgentURI',
   registerExternalKey: 'CIS-8.registerExternalKey',
 };
-export const BUREAU_KINDS: readonly TxKind[] = ['registerSeller', 'openLine', 'openTab', 'settleTab', 'reportDefault', 'closeTab', 'closeLine'];
+export const BUREAU_KINDS: readonly TxKind[] = [
+  'registerSeller',
+  'openLine',
+  'openTab',
+  'settleTab',
+  'reportDefault',
+  'closeTab',
+  'closeLine',
+  'raiseLimit',
+  'pruneExpired',
+  'clearFlag',
+  'resolveDefault',
+];
 
 /** The RegisterData prefix of a DRP-1 pack anchor (services/drp): `"OTDRP1" ‖ root`. */
 const DRP_ANCHOR_PREFIX = ascii('OTDRP1');

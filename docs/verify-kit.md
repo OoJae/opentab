@@ -69,6 +69,29 @@ its payload) must be a `RegisterData` of exactly `"OTDRP1" ‖ <32-byte root>` f
 account; the kit reports the root. Recomputing that root from the pack needs the pack and its key,
 which only the claimant holds: that is `drp verify` (`services/drp`), not the verify kit.
 
+The bureau's housekeeping and review calls are re-derived from their parameter and the views at
+the block before and at the transaction's block (`src/verify/ops.ts`):
+
+- `closeLine`: sent by the line's owner; `LineClosed` for the line; the line Closed after; the
+  owner's standing key released exactly `line_limit - open_total` of the line after its due tabs
+  closed. The kit reports the tabs it closed and those left open with a close request.
+- `raiseLimit`: the LimitV1 names this network, bureau and the parameter's tab and had not expired
+  at the block; the seller record of the tab's token is still the tab's seller owner's, and its
+  pinned session key signed the LimitV1; the tab's limit went from below `new_limit` to exactly
+  `new_limit` and the line's `open_total` rose by the same amount; the bureau logged no event
+  (raiseLimit emits none).
+- `pruneExpired`: for every key in the parameter, the record after the block is what the rule makes
+  of the record before at the block's time (deleted, `flag_until` and `defaults_total` zeroed for a
+  key with ladder steps or on-time cycles, or unchanged); no event.
+- `clearFlag`: sent by the bureau's admin (the `config` view at the block before); `FlagCleared`
+  with the parameter's evidence hash; the key not flagged after the block. `resolveDefault`: sent by
+  the admin; `DefaultCured` for the tab, then `FlagCleared` with the evidence hash; the tab Defaulted
+  before and Active after, cured at the block. The evidence hash is the SHA-256 of the operator's
+  decision record (`docs/runbooks/review.md`); the record itself is not public.
+
+The views at a block include the block's other transactions, so a same-block transaction that
+touched the same records would make these checks fail; the bureau's history has none.
+
 **Expectations a bundle can add** (`transactions[].expect`, checked by `verify demo`):
 
 - `rejectCode`: the transaction must have failed on chain. The kit checks that it is finalized and
@@ -185,7 +208,7 @@ strictly (unknown fields are refused), at most 16 MiB.
 | `bureau` | `<index,subindex>`; must be the bureau the CLI is configured for |
 | `run.ci` | true for runs that use the flagged CI attestor (excluded from metrics); false for hosted records |
 | `transactions[].hash` | 64 lowercase hex digits; at most 5000 entries |
-| `transactions[].kind` | `deployModule`, `initContract`, `registerAgent`, `setAgentWallet`, `setAgentURI`, `registerExternalKey`, `registerSeller`, `openLine`, `openTab`, `settleTab`, `reportDefault`, `closeTab`, `closeLine`, `anchorVRA`, `anchorVAA`, `anchorDRP`, `exactPayment`, `other` |
+| `transactions[].kind` | `deployModule`, `initContract`, `registerAgent`, `setAgentWallet`, `setAgentURI`, `registerExternalKey`, `registerSeller`, `openLine`, `openTab`, `settleTab`, `reportDefault`, `closeTab`, `closeLine`, `raiseLimit`, `pruneExpired`, `clearFlag`, `resolveDefault`, `anchorVRA`, `anchorVAA`, `anchorDRP`, `exactPayment`, `other` |
 | `transactions[].expect` | optional: `sender` (base58), `tabId`, `lineId`, `amountMicroCcd` (decimal strings); `rejectCode` (an integer in i32 range), `capStepped` (boolean), `drpRoot` (64 lowercase hex digits), as described above. `amountMicroCcd` is compared with the CCD attached to the call of `kind` itself (the bureau or registry entrypoint, not a nested registry read listed before it) or, for `exactPayment`, the transfer |
 | `lines[]`, `tabs[]` | the opening transaction of each line and tab; a tab lists its settlement transactions |
 | `receipts[]` | receipt logs (below), at most 256 |

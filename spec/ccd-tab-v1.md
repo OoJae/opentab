@@ -241,6 +241,11 @@ LimitV1 ::= "CCD-TAB/v1/limit"   (16 bytes)
             expiry: Timestamp
 ```
 
+96 bytes, signed by the seller's session key; `raiseLimit` (§3.8) checks it against the seller's
+current pinned key. keyd (`signLimit`, seller keys only) signs a LimitV1 only for this network and
+bureau, with a positive `new_limit` within its operator cap, an `expiry` in the future and at most
+15 minutes away, and only for a tab whose seller keys include the signing key.
+
 ### 2.10 `TabStatusRequestV1`: a buyer reads its tab from the seller
 
 Signed by the line's session key and sent in the `CCD-TAB-AUTH` header of `GET /tab/:id` (§4). It is

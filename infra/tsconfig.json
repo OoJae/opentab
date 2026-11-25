@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": { "allowJs": true, "checkJs": true },
-  "include": ["railway/**/*.ts", "test/**/*.ts", "entrypoint.mjs", "../scripts/deploy/**/*.ts"]
+  "include": ["railway/**/*.ts", "test/**/*.ts", "entrypoint.mjs", "../scripts/deploy/**/*.ts", "../scripts/ops/**/*.ts"]
 }

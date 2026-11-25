@@ -247,6 +247,7 @@ describe('protocol hardening', () => {
         'signCloseAck',
         'signDrpRequest',
         'signHello',
+        'signLimit',
         'signReceipt',
         'signReport',
         'signStatusRequest',

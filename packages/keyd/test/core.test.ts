@@ -152,6 +152,7 @@ describe('role checks', () => {
     signAttestation: ['attestor', 'ci-attestor'],
     signStatusRequest: ['buyer'],
     signDrpRequest: ['seller'],
+    signLimit: ['seller'],
     resyncLane: ['buyer'],
   };
 
@@ -192,6 +193,8 @@ describe('role checks', () => {
           nonce: testBytes32('drp nonce').subarray(0, 16),
           issuedAt: NOW,
         });
+      case 'signLimit':
+        return core.signLimit(key, { genesis: GENESIS, bureau: BUREAU, tabId: 7n, newLimit: 2_000_000n, nonce: 1n, expiry: NOW + 300_000n });
       default:
         throw new Error(method);
     }

@@ -9,6 +9,7 @@
  */
 import {
   acceptSigningBytes,
+  bytesEqual,
   type CloseAckV1,
   CloseAckV1Codec,
   type CloseVoucherV1,
@@ -21,6 +22,8 @@ import {
   type HandshakeAccept,
   type HandshakeHello,
   helloSigningBytes,
+  type LimitV1,
+  LimitV1Codec,
   type ReceiptV1,
   ReceiptV1Codec,
   type ReportV1,
@@ -51,6 +54,7 @@ import {
   checkDomain,
   checkDrpRequest,
   checkHello,
+  checkLimit,
   checkReceipt,
   checkStatusRequest,
   type MessageContext,
@@ -73,7 +77,7 @@ export interface KeydCoreOptions {
   maxSkewMs?: number;
   /** Owner accounts (32 bytes) whose lines are CI lines, attested only by the `ci-attestor` key. */
   ciOwners?: readonly Uint8Array[];
-  /** Operator cap on any agreement's limit, microCCD. */
+  /** Operator cap on any agreement's limit and any limit raise, microCCD. */
   maxTabLimit?: bigint;
   /** Operator cap on any voucher's max_price, microCCD. */
   maxPricePerCall?: bigint;
@@ -106,6 +110,7 @@ export class KeydCore {
   readonly #bureau: ContractAddress;
   readonly #ciOwners: readonly Uint8Array[];
   readonly #maxTabLimit: bigint | undefined;
+  readonly #tabs: TabDirectory;
   #failure: string | null = null;
   #closed = false;
 
@@ -119,6 +124,7 @@ export class KeydCore {
     this.#bureau = opts.bureau;
     this.#ciOwners = opts.ciOwners ?? [];
     this.#maxTabLimit = opts.maxTabLimit;
+    this.#tabs = opts.tabs;
   }
 
   /** Loads the policy state (detecting a restore) and records a `started` audit entry. */
@@ -165,6 +171,7 @@ export class KeydCore {
       signAttestation: (name, m) => this.signAttestation(name, m),
       signStatusRequest: (name, m) => this.signStatusRequest(name, m),
       signDrpRequest: (name, m) => this.signDrpRequest(name, m),
+      signLimit: (name, m) => this.signLimit(name, m),
       resyncLane: (name, r, sig) => this.resyncLane(name, r, sig),
     };
   }
@@ -278,6 +285,28 @@ export class KeydCore {
   }
 
   /**
+   * The seller's LimitV1 for `raiseLimit` (seller keys only; no policy state). Besides the message
+   * checks, the tab must be one this key sells on: its directory terms list this key among the
+   * tab's seller keys (re-read once fresh before refusing, as the seller's current key can change).
+   * The contract verifies against the seller's current pinned key, so a grant for another seller's
+   * tab would be useless; refusing it keeps a confused or compromised caller from collecting them.
+   */
+  signLimit(name: string, limit: LimitV1): Promise<Uint8Array> {
+    return this.#sign(
+      'signLimit',
+      name,
+      (_key, ctx) => {
+        checkLimit(limit, ctx, this.#maxTabLimit);
+        return LimitV1Codec.encode(limit);
+      },
+      async (key, release) => {
+        await this.#assertTabSeller(limit.tabId, key.secret.publicKey);
+        return release();
+      },
+    );
+  }
+
+  /**
    * Resyncs a lane from a seller-signed ReceiptV1 (from a corrective 402): verifies the signature
    * against the tab's pinned seller key and sets the lane high-water mark from it.
    */
@@ -314,6 +343,15 @@ export class KeydCore {
     const key = typeof name === 'string' ? this.#keys.get(name) : undefined;
     if (key === undefined) throw new KeydError('unknown_key', `no key named ${JSON.stringify(String(name).slice(0, 64))}`);
     return key;
+  }
+
+  /** Refuses unless `publicKey` is one of tab `tabId`'s seller keys (a fresh read decides a miss). */
+  async #assertTabSeller(tabId: bigint, publicKey: Uint8Array): Promise<void> {
+    const holds = (keys: readonly Uint8Array[]): boolean => keys.some((k) => bytesEqual(k, publicKey));
+    let terms = await this.#tabs.tabTerms(tabId);
+    if (terms !== null && !holds(terms.sellerKeys)) terms = await this.#tabs.tabTerms(tabId, { fresh: true });
+    if (terms === null) throw new KeydError('tab_unknown', `tab ${tabId} does not exist`);
+    if (!holds(terms.sellerKeys)) throw new KeydError('not_tab_seller', `tab ${tabId} is not sold under this key`);
   }
 
   #context(): MessageContext {

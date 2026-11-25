@@ -18,6 +18,8 @@ import {
   type HandshakeAccept,
   type HandshakeHello,
   helloSigningBytes,
+  type LimitV1,
+  LimitV1Codec,
   type ReceiptV1,
   ReceiptV1Codec,
   type ReportV1,
@@ -54,6 +56,7 @@ import {
   closeWire,
   drpRequestWire,
   type JsonObject,
+  limitWire,
   policyWire,
   receiptWire,
   reportWire,
@@ -192,6 +195,10 @@ export class KeydClient implements KeydBackend {
 
   signDrpRequest(name: string, request: DrpRequestV1): Promise<Uint8Array> {
     return this.#signed('signDrpRequest', name, { request: drpRequestWire.toWire(request) }, encodeDrpRequestV1(request));
+  }
+
+  signLimit(name: string, limit: LimitV1): Promise<Uint8Array> {
+    return this.#signed('signLimit', name, { limit: limitWire.toWire(limit) }, LimitV1Codec.encode(limit));
   }
 
   async resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult> {

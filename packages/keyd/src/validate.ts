@@ -97,6 +97,36 @@ export function checkDrpRequest(
   ensure(r.bodyHash instanceof Uint8Array && r.bodyHash.some((b) => b !== 0), 'invalid_message', 'DRP request body_hash must be the hash of the body');
 }
 
+/**
+ * Longest a LimitV1 may stay valid after keyd signs it. `raiseLimit` is single use (the contract
+ * records its hash), but an unsent grant stays usable by whoever holds it until it expires, so
+ * keyd signs only grants the seller is about to send: enough for a dry run, the send and
+ * finalization on a slow node.
+ */
+export const MAX_LIMIT_TTL_MS = 15 * 60_000;
+
+/**
+ * A limit raise (LimitV1): this network and bureau, a positive limit within the operator cap, and
+ * an expiry in the future but no further than {@link MAX_LIMIT_TTL_MS}. Whether the tab is this
+ * key's is checked against the tab directory (`signLimit` in core.ts); the cap ladder, line
+ * headroom and per-seller maximum are the contract's to enforce.
+ */
+export function checkLimit(
+  m: { genesis: Uint8Array; bureau: ContractAddress; newLimit: bigint; expiry: bigint },
+  ctx: MessageContext,
+  maxTabLimit: bigint | undefined,
+): void {
+  checkDomain(m, ctx, 'limit raise');
+  ensure(m.newLimit > 0n, 'invalid_message', 'limit raise new_limit must be positive');
+  ensure(maxTabLimit === undefined || m.newLimit <= maxTabLimit, 'over_limit_cap', `limit raise new_limit exceeds keyd's cap ${maxTabLimit}`);
+  ensure(m.expiry > BigInt(ctx.now), 'expired', 'limit raise has expired');
+  ensure(
+    m.expiry - BigInt(ctx.now) <= BigInt(MAX_LIMIT_TTL_MS),
+    'invalid_message',
+    `limit raise expiry is more than ${MAX_LIMIT_TTL_MS / 60_000} minutes away; keyd signs only raises about to be sent`,
+  );
+}
+
 function checkSkewSeconds(seconds: number, ctx: MessageContext, what: string): void {
   checkSkewMs(BigInt(seconds) * 1000n, ctx, what);
 }

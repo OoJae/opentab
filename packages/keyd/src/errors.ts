@@ -30,6 +30,8 @@ export const KEYD_ERROR_CODES = [
   'close_mismatch',
   'close_incomplete',
   'close_total_mismatch',
+  // limit raises
+  'not_tab_seller',
   // resync
   'receipt_bad_signature',
   'receipt_mismatch',

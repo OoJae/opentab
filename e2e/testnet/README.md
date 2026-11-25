@@ -145,6 +145,56 @@ legs add 12 transactions to a run: six for the cap step, five for the second own
 DRP-1 anchor and cure, and the refused openLine. A record with legs has more items (55 for that run):
 give `verify demo` more time when the node is busy, for example `--timeout 120`.
 
+## Contract operations (local runs only)
+
+`contract-ops.ts` runs the bureau calls the golden path never makes, once each, with CI accounts
+only, and records them like a run: `e2e/runs/<UTC date>-contract-ops-<HHMMSS>Z.json`
+(`opentab-evidence/v1`, `run.ci = true`) and a `.md` companion, then `opentab verify demo` on the
+record, which re-derives each call (docs/verify-kit.md). It is separate from the golden path: no
+gate, facilitator or buyer client runs, and the nightly workflow does not run it.
+
+```sh
+pnpm exec tsx e2e/testnet/contract-ops.ts                                # dry run: reads and dry runs only, sends nothing
+pnpm exec tsx e2e/testnet/contract-ops.ts --execute                      # all three legs (real testnet transactions)
+pnpm exec tsx e2e/testnet/contract-ops.ts --execute --legs raise-limit   # the named legs only
+pnpm exec tsx e2e/testnet/contract-ops.ts --line <id>                    # close this CI line instead
+```
+
+The legs, in order:
+
+- **`close-line`**: `closeLine` on a stale CI line: one of the optional legs' extra lines in
+  `docs/deployments/testnet-ci.json` (the DRP leg's line of `CI_OWNER2` first, then the cap-step
+  line), or `--line`. Never the default path's line, which the nightly run needs; never a line with
+  open tabs, a non-CI line or a line of another owner. Sent by the line's owner; expects
+  `LineClosed`, the line Closed and exactly its unused limit released from the owner's standing key.
+  The optional legs open a new line when they next run (the record keeps the closed one until then).
+- **`prune`**: `pruneExpired` on the CI owners' account keys that are expired at that point
+  (nothing open, no open default, the flag ran out). With line 2 closed, `CI_OWNER2`'s record is
+  deleted; `CI_OWNER` keeps its default line, so it is skipped. Sent by the first expired key's
+  owner; expects no event and every record after the block to be what the rule makes of it.
+- **`raise-limit`**: on the default CI line with CI seller 1: an agreement for a 1 CCD tab (one
+  lane, one-hour cycle) signed in keyd by the line's session key and seller 1's key (no handshake;
+  its terms and handshake hashes are placeholders the contract does not check), `openTab` sent by
+  `CI_WALLET`, then `raiseLimit` to 2 CCD with a LimitV1 signed by seller 1's key in keyd
+  (`signLimit`) and sent by `CI_SELLER1_WALLET` (the facilitator sponsors no raiseLimit), then
+  `closeTab` by `CI_SELLER1_WALLET`, so the line ends as it started. The seller SDK raises only a tab
+  with an on-time, acked settlement by default; the leg waives that seller-side rule for its fresh
+  tab and says so in the record. If the run stops after `openTab`, it closes the tab by the seller
+  wallet, and the golden path's cleanup closes any tab still left.
+
+The dry run checks the testnet genesis, picks the line and dry-runs its `closeLine` as the owner,
+projects every CI owner's record after the close and dry-runs `pruneExpired`, checks the raise
+against the tab `openTab` would create (`planLimitRaise`: seller policy, line headroom, per-seller
+room, flags), reads each sender's balance (at least 60 CCD each), and checks that each key file
+and keyd key directory exists without opening it. It exits 1 with `BLOCKER` notes when a run could
+not go ahead. It sends nothing, starts no keyd and opens no key file.
+
+What `--execute` reads, by path at runtime (the golden path's locations and overrides):
+`CI_OWNER2` (or the closed line's owner), `CI_WALLET` and `CI_SELLER1_WALLET` exports; keyd keys
+`ci-probe` (`GP_BUYER_KEY_DIR`) and `ci-seller-1` (`GP_SELLER_KEY_DIR`), served by two keyd processes
+it starts with their own state under `<GP_STATE_DIR>/contract-ops/`. About five transactions at
+testnet fees (closeLine, pruneExpired, openTab, raiseLimit, closeTab), each paid by its sender.
+
 ## Run it locally
 
 ```sh
@@ -241,5 +291,9 @@ when a tab's settlements do not chain), the labels, the refusals and the Markdow
 rtk proxy pnpm --dir e2e/testnet exec vitest run
 rtk proxy pnpm --dir e2e/testnet typecheck
 ```
+
+`test/contractOps.test.ts` covers the contract-ops run's pure parts: its arguments, the stale-line
+rules and preference, the standing after closeLine and pruneExpired, the raise it plans on the tab
+openTab will create, the run id, the bundle and the Markdown companion.
 
 Nothing in these tests talks to a chain. The live path is the runner itself.
