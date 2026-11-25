@@ -36,10 +36,11 @@ import { createFacilitator, defaultPolicy, type Facilitator, Ledger, migrate, ty
 import { fetchTransport } from '@opentab/handshake';
 import { KeydClient, type KeydBuyerSigner, KeydServer, LocalKeyring } from '@opentab/keyd';
 import { HttpRelayClient, type SellerRecovery, SqliteSellerStore } from '@opentab/seller';
-import { createTabGate, parsePrices, type TabGate } from '@opentab/tab-gate';
+import { createTabGate, DEFAULT_HANDSHAKE, handshakeLimits, parsePrices, type TabGate } from '@opentab/tab-gate';
 import { Hono } from 'hono';
 import { FakeBureau } from './fakeBureau.js';
 import { FakeNode } from './fakeNode.js';
+import { type LoopCards, loopCards } from './handshakeChecks.js';
 import { testAccount, testSeed, type TestAccount } from './world.js';
 
 export const CCD = 1_000_000n;
@@ -156,6 +157,13 @@ export interface Loop {
   readonly gate2Url: string;
   readonly clientA: OpenTabClient;
   readonly clientB: OpenTabClient;
+  /** The buyers' keyd signers (over the buyer daemon's socket), as the clients use them. */
+  readonly buyerSigners: { readonly a: KeydBuyerSigner; readonly b: KeydBuyerSigner };
+  /**
+   * With `handshakeChecks`: every party's card served and pinned, and the adapters the gates and
+   * clients run. The gates also run tab-gate's default handshake limits. Null otherwise.
+   */
+  readonly cards: LoopCards | null;
   /** keyd's audit logs (buyer daemon, seller daemon). */
   readonly auditLogs: readonly [string, string];
   /** Every request the buyer clients sent and the answer they got, as seen on the wire. */
@@ -317,8 +325,17 @@ async function database(): Promise<SqlClient> {
   return sql;
 }
 
+export interface LoopOptions {
+  /**
+   * Run the handshake's P1 checks as the hosted services do: each gate recomputes the buyer's badge,
+   * checks the line owner's credentials and its own card (fresh caches per gate process), with
+   * tab-gate's default rate limits; each client checks the seller's card and badge. Default off.
+   */
+  readonly handshakeChecks?: boolean;
+}
+
 /** Starts the whole loop at {@link T0}. */
-export async function startLoop(): Promise<Loop> {
+export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
   const clock = new FakeClock(T0);
   const now = BigInt(T0);
   const tmp = await mkdtemp(path.join(tmpdir(), 'ote-'));
@@ -395,6 +412,14 @@ export async function startLoop(): Promise<Loop> {
   upstreamServer.setHandler(async (req) => (await upstream.fault?.(req)) ?? api.fetch(req));
   closers.push(() => upstreamServer.close());
 
+  let cards: LoopCards | null = null;
+  if (opts.handshakeChecks === true) {
+    const cardServer = await listen();
+    closers.push(() => cardServer.close());
+    cards = loopCards(bureau, cardServer);
+    for (const p of [buyerA, buyerB]) cards.pin(p.token, `https://buyer-${p.token}.example/a2a/v1`);
+  }
+
   /** One tab-gate process: its own store connection, check_spend cache and event subscription. */
   interface GateProcess {
     readonly gate: TabGate;
@@ -412,6 +437,8 @@ export async function startLoop(): Promise<Loop> {
   for (const [p, key] of [[seller1, 'seller-1'], [seller2, 'seller-2']] as const) {
     const server = await listen();
     closers.push(() => server.close());
+    // The seller's card declares its gate's origin, which buyers dial.
+    cards?.pin(p.token, `${server.url}/a2a/v1`);
     const storePath = path.join(tmp, `${key}.sqlite`);
     const start = (): GateProcess => {
       const store = new SqliteSellerStore(storePath);
@@ -425,12 +452,15 @@ export async function startLoop(): Promise<Loop> {
           upstream: new URL(upstreamServer.url),
           prices: parsePrices(`{"GET /v1/*": "${PRICE}"}`),
           mode: 'full',
+          ...(cards === null ? {} : { handshake: handshakeLimits(DEFAULT_HANDSHAKE) }),
         },
         signer: sellerKeyd.client.seller(key),
         bureau: node.sellerBureau(),
         store,
         relay: new HttpRelayClient({ baseUrl: facilitatorServer.url }),
         handshakeChain: node.handshakeChain(),
+        // A new process starts with empty caches, as after a deploy.
+        ...(cards === null ? {} : { handshakeChecks: cards.adapters() }),
         events: node.events(),
         clock: () => BigInt(clock.now()),
       });
@@ -484,6 +514,7 @@ export async function startLoop(): Promise<Loop> {
     return res;
   };
   const facilitatorPort = new HttpFacilitator({ baseUrl: facilitatorServer.url, fetch: facilitatorFetch });
+  const buyerChecks = cards?.adapters() ?? null;
   const client = (p: Party, lineId: bigint, signer: KeydBuyerSigner): OpenTabClient =>
     new OpenTabClient({
       genesis: GENESIS,
@@ -496,6 +527,7 @@ export async function startLoop(): Promise<Loop> {
       facilitator: facilitatorPort,
       handshakeChain: node.handshakeChain(),
       handshakeTransport: fetchTransport({ allowPrivateHosts: true }),
+      ...(buyerChecks === null ? {} : { cards: buyerChecks.cards, badges: buyerChecks.badges }),
       fetch: recordingFetch,
       now: clock.now,
       // A redemption whose answer was lost is resent quickly here (the default waits are seconds).
@@ -532,6 +564,8 @@ export async function startLoop(): Promise<Loop> {
     gate2Url: slot2.server.url,
     clientA: client(buyerA, lineA, buyerKeyd.client.buyer('buyer-a')),
     clientB: client(buyerB, lineB, buyerKeyd.client.buyer('buyer-b')),
+    buyerSigners: { a: buyerKeyd.client.buyer('buyer-a'), b: buyerKeyd.client.buyer('buyer-b') },
+    cards,
     auditLogs: [buyerKeyd.audit, sellerKeyd.audit],
     wire,
     facilitatorWire,
