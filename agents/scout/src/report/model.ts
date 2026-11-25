@@ -20,6 +20,8 @@ export interface SellerSpend {
   readonly seller: string;
   readonly calls: number;
   readonly failedCalls: number;
+  /** Failed calls by `<query kind>:<cause>` (a seller answer Scout could not use, an HTTP status, a transport error). */
+  readonly failedBy: Readonly<Record<string, number>>;
   /** Worst case reserved before the calls, microCCD. */
   readonly reservedMicroCcd: string;
   /** What the sellers charged, microCCD. */

@@ -91,7 +91,7 @@ describe('runReport', () => {
     expect(r.report.population).toMatchObject({ activeAgents: 14, owners: 5, top3SharePct: '85.71' });
     expect(r.report.scope).toEqual({ owners: 3, agents: 12 });
     expect(r.report.payments.paidCalls).toBe(12);
-    expect(r.report.payments.sellers).toEqual([{ seller: 'meter', calls: 12, failedCalls: 0, reservedMicroCcd: '12000000', chargedMicroCcd: '12000000', byMethod: { tab: 12, exact: 0 } }]);
+    expect(r.report.payments.sellers).toEqual([{ seller: 'meter', calls: 12, failedCalls: 0, failedBy: {}, reservedMicroCcd: '12000000', chargedMicroCcd: '12000000', byMethod: { tab: 12, exact: 0 } }]);
     expect(r.report.payments.decisions[0]).toMatchObject({ sellerId: 'meter', outcome: 'accepted', action: 'open_tab', reason: 'A tab is offered and costs less per call.' });
     expect(r.report.checks.badge_valid.pass).toBe(12);
     expect(r.report.checks.recent_changes).toMatchObject({ warn: 4, pass: 8 });

@@ -34,7 +34,7 @@ function sampleReport(over: Partial<PublicReport> = {}): PublicReport {
     checks: countChecks([]),
     payments: {
       decisions: [{ at: new Date(T0).toISOString(), sellerId: 'meter', requested: 'tab', outcome: 'accepted', action: 'open_tab', policy: 'open a tab', reason: 'Tab | is <b>cheaper</b>', offer: { tabMaxPerCall: '1000000', exactAmount: '19000000' }, txHash: 'ab'.repeat(32) }],
-      sellers: [{ seller: 'meter', calls: 3, failedCalls: 0, reservedMicroCcd: '3000000', chargedMicroCcd: '2500000', byMethod: { tab: 3, exact: 0 } }],
+      sellers: [{ seller: 'meter', calls: 3, failedCalls: 0, failedBy: {}, reservedMicroCcd: '3000000', chargedMicroCcd: '2500000', byMethod: { tab: 3, exact: 0 } }],
       paidCalls: 3,
       openTabTxs: ['ab'.repeat(32)],
     },
@@ -100,6 +100,14 @@ describe('rendering', () => {
     expect(md).toContain('Largest three owners hold | 85.71%');
     expect(md).not.toContain('DRY RUN');
     expect(renderPublicMarkdown(sampleReport({ dryRun: true, payments: { ...sampleReport().payments, openTabTxs: [] } }), '00'.repeat(32))).toMatch(/DRY RUN[\s\S]*No tab was opened in this run\./);
+  });
+
+  it('lists failed calls by query kind and cause under the seller table', () => {
+    const base = sampleReport();
+    const seller = { ...(base.payments.sellers[0] as (typeof base.payments.sellers)[number]), failedCalls: 3, failedBy: { 'agent_detail:registry_fallback': 1, 'owner_keys:schema_mismatch': 2 } };
+    const md = renderPublicMarkdown({ ...base, payments: { ...base.payments, sellers: [seller] } }, '00'.repeat(32));
+    expect(md).toContain('\n\nFailed calls with meter: agent\\_detail:registry\\_fallback 1, owner\\_keys:schema\\_mismatch 2.\n');
+    expect(renderPublicMarkdown(base, '00'.repeat(32))).not.toContain('Failed calls with');
   });
 
   it('states the scope: every Active agent, or the lowest-token sample of the population', () => {

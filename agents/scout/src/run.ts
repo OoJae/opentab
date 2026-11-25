@@ -179,6 +179,17 @@ async function gatherAndCheck(session: RunSession, deps: ScoutDeps): Promise<Age
   });
 }
 
+/** Failed purchases counted by `<kind>:<cause>`, keys sorted. */
+function failureCounts(purchases: readonly { readonly ok: boolean; readonly kind: string; readonly error: string | null }[]): Record<string, number> {
+  const counts = new Map<string, number>();
+  for (const p of purchases) {
+    if (p.ok) continue;
+    const key = `${p.kind}:${p.error ?? 'unknown'}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Object.fromEntries([...counts.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
 function sellerSpend(session: RunSession): SellerSpend[] {
   return session.ledger.bySeller().map((s) => {
     const mine = session.purchases.filter((p) => p.sellerId === s.sellerId);
@@ -186,6 +197,7 @@ function sellerSpend(session: RunSession): SellerSpend[] {
       seller: s.sellerId,
       calls: s.calls,
       failedCalls: mine.filter((p) => !p.ok).length,
+      failedBy: failureCounts(mine),
       reservedMicroCcd: s.reserved.toString(),
       chargedMicroCcd: s.charged.toString(),
       byMethod: { tab: mine.filter((p) => p.method === 'tab').length, exact: mine.filter((p) => p.method === 'exact').length },
@@ -300,7 +312,16 @@ export async function runReport(deps: ScoutDeps, opts: RunOptions): Promise<RunR
       log('error', 'report anchor failed', { runId, error: e instanceof Error ? e.name : 'Error' });
     }
   }
-  log('info', 'report run finished', { runId, hash, paidCalls: session.paidCalls(), attemptedCalls: session.ledger.calls, agents: inScope.length, anchorTx, durationMs: deps.now() - startedAt });
+  log('info', 'report run finished', {
+    runId,
+    hash,
+    paidCalls: session.paidCalls(),
+    attemptedCalls: session.ledger.calls,
+    failedBy: JSON.stringify(failureCounts(session.purchases)),
+    agents: inScope.length,
+    anchorTx,
+    durationMs: deps.now() - startedAt,
+  });
   return { runId, hash, report, saved, planner, anchorTx };
 }
 

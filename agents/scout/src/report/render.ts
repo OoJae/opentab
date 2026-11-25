@@ -110,6 +110,9 @@ export function renderPublicMarkdown(r: PublicReport, hash: string): string {
       ['Seller', 'Calls', 'Failed', 'Tab', 'Exact', 'Reserved', 'Charged'],
       r.payments.sellers.map((s) => [s.seller, s.calls, s.failedCalls, s.byMethod.tab, s.byMethod.exact, ccd(s.reservedMicroCcd), ccd(s.chargedMicroCcd)]),
     ),
+    ...r.payments.sellers
+      .filter((s) => Object.keys(s.failedBy).length > 0)
+      .flatMap((s) => ['', `Failed calls with ${escapeMd(s.seller)}: ${Object.entries(s.failedBy).map(([k, n]) => `${escapeMd(k)} ${n}`).join(', ')}.`]),
     '',
     r.payments.openTabTxs.length === 0 ? 'No tab was opened in this run.' : `Tabs opened in this run: ${r.payments.openTabTxs.map(escapeMd).join(', ')}.`,
     '',
