@@ -4,7 +4,7 @@
  * - from @opentab/agent-kit: `GET /healthz`, `GET /cards/<sha256>.json`,
  *   `GET /.well-known/agent-card.json` (302), `POST /a2a/v1` (and the card's own A2A path);
  * - free: `GET /v1/catalog`, `GET /v1/rules`, `POST /v1/lint`, `POST /v1/recheck/:token`;
- * - `POST /v1/repair`: 20 CCD, x402 `exact` only (its middleware is given in `repair.pay`);
+ * - `POST /v1/repair`: 25 CCD, x402 `exact` only (its middleware is given in `repair.pay`);
  * - the edge: tab-gate's routes and `POST /v1/lint/bulk` forwarded to `TAB_GATE_URL`.
  *
  * Free routes that read the chain or fetch cards share a concurrency limit (429 when full).

@@ -99,9 +99,9 @@ function payment(accepted: PaymentRequirements, id = 'pay_0123456789abcdef'): st
 }
 
 describe('repair API: x402 exact only', () => {
-  it('offers exactly one exact accept of 20 CCD to the Notary wallet', async () => {
+  it('offers exactly one exact accept of 25 CCD to the Notary wallet', async () => {
     const accept = await offer();
-    expect(accept).toMatchObject({ scheme: 'exact', network: NETWORK, asset: 'CCD', amount: '20000000', payTo: NOTARY_WALLET, maxTimeoutSeconds: 300 });
+    expect(accept).toMatchObject({ scheme: 'exact', network: NETWORK, asset: 'CCD', amount: '25000000', payTo: NOTARY_WALLET, maxTimeoutSeconds: 300 });
     expect(accept.extra).toMatchObject({ sellerToken: '42', feePayer: SPONSOR });
     expect(facilitator.verified).toHaveLength(0);
   });
