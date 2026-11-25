@@ -18,6 +18,9 @@ deployed there. The schemes reuse the OpenTab packages:
 Imports are `@opentab/x402-batch-settlement-concordium`, or the subpaths `/client`, `/server` and
 `/facilitator`, which also export the class as `BatchSettlementConcordiumScheme`.
 
+[`UPSTREAM.md`](UPSTREAM.md) describes the port to `@x402/concordium` in the x402 repository: the
+same schemes over ports instead of the OpenTab packages, and the self-contained spec.
+
 ## Buyer
 
 ```ts
@@ -130,7 +133,8 @@ const facilitator = new x402Facilitator().register(network, new BatchSettlementC
   A valid answer is not admission.
 - `settle` refuses vouchers (`invalid_payload_type`): value moves at redemption. It settles
   `{ type: "redeem", tabId, transaction }`. It checks the sponsored `settleTab` (entrypoint,
-  bureau, tab, the amount due, `payTo` = the snapshot seller wallet) and forwards it to `/redeem`.
+  bureau, a sponsor that is one of `signers`, tab, the amount due, `payTo` = the snapshot seller
+  wallet) and forwards it to `/redeem`.
   A `504 finalization_timeout` becomes x402's non-terminal `settlement_pending`.
 - `localFacilitatorClient(facilitator)` runs it in-process as a `FacilitatorClient`.
 
