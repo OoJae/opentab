@@ -93,6 +93,11 @@ export interface EvidenceBundle {
   readonly runId: string;
   /** The run's label, and a CI marker for runs that used the flagged CI attestor. */
   readonly labels: readonly string[];
+  /**
+   * Set when the record is of a run that stopped part way (`run.partial`): every item is still
+   * checked, but the record never passes as a finished run, as with `opentab verify demo`.
+   */
+  readonly partial: { readonly stoppedIn: string; readonly reason: string } | null;
   readonly transactions: readonly BundleTransaction[];
   readonly receiptLogs: readonly ReceiptLogView[];
   readonly signatures: readonly BundleSignature[];
@@ -196,6 +201,7 @@ export function parseBundle(textValue: string): EvidenceBundle {
     generatedAt: b.generatedAt,
     runId: b.run.id,
     labels,
+    partial: b.run.partial ?? null,
     transactions,
     receiptLogs,
     signatures,

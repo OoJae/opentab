@@ -36,6 +36,8 @@ describe('parseBundle', () => {
   it('labels a partial record first, with where its run stopped', () => {
     const b = { ...bundleJson(), run: { id: 'ops', label: 'CI contract operations', ci: true, partial: { stoppedIn: 'raise-limit', reason: 'raiseLimit dry run rejected' } } };
     const view = parseBundle(JSON.stringify(b));
+    expect(view.partial).toEqual({ stoppedIn: 'raise-limit', reason: 'raiseLimit dry run rejected' });
+    expect(parseBundle(JSON.stringify(bundleJson())).partial).toBeNull();
     expect(view.labels).toEqual([
       'PARTIAL record: the run stopped in raise-limit (raiseLimit dry run rejected); it lists only what went out until then',
       'CI contract operations',

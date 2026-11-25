@@ -401,6 +401,12 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
             ))}
           </ul>
         )}
+        {bundle.partial === null ? null : (
+          <p data-testid="partial-summary" className="status-bad">
+            ✗ A partial record: its run stopped in {bundle.partial.stoppedIn} before it finished. Each item below is checked, but the record
+            does not pass as a run.
+          </p>
+        )}
         <p data-testid="signature-summary" className={failed === 0 ? 'status-ok' : 'status-bad'}>
           {failed === 0 ? `✓ All ${valid} signatures verify in this browser.` : `✗ ${failed} of ${checks.length} signed messages fail verification.`}
         </p>

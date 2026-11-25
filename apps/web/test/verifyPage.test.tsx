@@ -98,6 +98,17 @@ describe('/verify', () => {
     expect(links).toContain(`https://ccdexplorer.io/testnet/transaction/${SETTLE_TX}`);
     expect(screen.getByText('STAGED: Lapse is a team-owned defaulter')).toBeTruthy();
     expect(screen.getAllByText(/Transfer 0.04 CCD/).length).toBe(2);
+    expect(screen.queryByTestId('partial-summary')).toBeNull();
+  });
+
+  it('fails a partial record as a whole, while still checking each item', async () => {
+    const b = { ...bundleJson(), run: { id: 'ops', label: 'CI contract operations', partial: { stoppedIn: 'raise-limit', reason: 'raiseLimit dry run rejected' } } };
+    renderAt('/verify', services(JSON.stringify(b)));
+    await screen.findByText('✓ All 2 signatures verify in this browser.');
+    expect(screen.getByTestId('partial-summary').textContent).toBe(
+      '✗ A partial record: its run stopped in raise-limit before it finished. Each item below is checked, but the record does not pass as a run.',
+    );
+    expect(screen.getByText(/^PARTIAL record: the run stopped in raise-limit/)).toBeTruthy();
   });
 
   it('marks a tampered signature as failed', async () => {
