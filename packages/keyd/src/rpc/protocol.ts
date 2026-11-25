@@ -16,6 +16,7 @@ import {
   closeAckWire,
   closeWire,
   drpRequestWire,
+  limitWire,
   policyWire,
   receiptWire,
   reportWire,
@@ -85,6 +86,7 @@ export const METHOD_PARAMS = {
   signAttestation: signed({ attestation: attestationWire.schema }),
   signStatusRequest: signed({ request: statusRequestWire.schema }),
   signDrpRequest: signed({ request: drpRequestWire.schema }),
+  signLimit: signed({ limit: limitWire.schema }),
   resyncLane: signed({ receipt: receiptWire.schema, signature: bytesWire(64) }),
 } as const;
 

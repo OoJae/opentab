@@ -10,6 +10,7 @@ import {
   fromHex,
   type HandshakeAccept,
   type HandshakeHello,
+  type LimitV1,
   type ReceiptV1,
   type ReportV1,
   type TabAgreementV1,
@@ -19,7 +20,7 @@ import type { KeydStatus } from './core.js';
 import type { KeyInfo } from './keys/key.js';
 import type { LaneSyncResult } from './policy/engine.js';
 import type { DrpRequestV1 } from './drpRequest.js';
-import type { AttestorSigner, BuyerSigner, DrpRequestSigner, SellerSigner, StatusRequestSigner, VoucherPolicy } from './signer.js';
+import type { AttestorSigner, BuyerSigner, DrpRequestSigner, LimitSigner, SellerSigner, StatusRequestSigner, VoucherPolicy } from './signer.js';
 import type { TabStatusRequestV1 } from './statusRequest.js';
 
 /** keyd's typed API addressed by key name. */
@@ -37,6 +38,7 @@ export interface KeydBackend {
   signAttestation(name: string, attestation: ConsentAttestationV1): Promise<Uint8Array>;
   signStatusRequest(name: string, request: TabStatusRequestV1): Promise<Uint8Array>;
   signDrpRequest(name: string, request: DrpRequestV1): Promise<Uint8Array>;
+  signLimit(name: string, limit: LimitV1): Promise<Uint8Array>;
   resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
 }
 
@@ -51,8 +53,8 @@ export interface LaneResyncer {
 /** A buyer signer that can also resync lanes and prove the line key to a seller's status route. */
 export type KeydBuyerSigner = BuyerSigner & LaneResyncer & StatusRequestSigner;
 
-/** A seller signer that can also sign the seller's DRP-1 claimant requests. */
-export type KeydSellerSigner = SellerSigner & DrpRequestSigner;
+/** A seller signer that can also sign the seller's DRP-1 claimant requests and limit raises. */
+export type KeydSellerSigner = SellerSigner & DrpRequestSigner & LimitSigner;
 
 export function keyIdFromInfo(info: KeyInfo): ExternalKeyId {
   return { namespace: info.keyId.namespace, keyType: info.keyId.keyType, publicKey: fromHex(info.keyId.publicKey, 32) };
@@ -94,6 +96,7 @@ export function bindSeller(backend: KeydBackend, name: string): KeydSellerSigner
     signCloseAck: (ack) => backend.signCloseAck(name, ack),
     signReport: (report) => backend.signReport(name, report),
     signDrpRequest: (request) => backend.signDrpRequest(name, request),
+    signLimit: (limit) => backend.signLimit(name, limit),
   };
 }
 

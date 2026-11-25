@@ -9,6 +9,7 @@ export * from './statusRequest.js';
 export * from './drpRequest.js';
 export * from './errors.js';
 export * from './roles.js';
+export { MAX_LIMIT_TTL_MS } from './validate.js';
 export { type KeyInfo, KEY_NAME_RE, keyFromSeed, keyInfo, type LoadedKey } from './keys/key.js';
 export { Ed25519Secret } from './keys/secret.js';
 export { defaultKeyDir, generateKeyFile, KEY_FILE_FORMAT, keyFilePath, loadKeyDir, readKeyFile } from './keys/keyfile.js';
