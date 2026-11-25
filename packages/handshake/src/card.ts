@@ -10,8 +10,12 @@
  */
 import { HANDSHAKE_PATH } from './wire.js';
 
-/** The URI of OpenTab's A2A card extension, whose params name a seller's `handshakeUrl`. */
-export const CCD_TAB_EXTENSION_URI = 'urn:ccd-tab:v1';
+/**
+ * The URI of OpenTab's A2A card extension, whose params name a seller's `handshakeUrl`. The one
+ * exported constant is `CCD_TAB_EXTENSION_URI` of @opentab/agent-kit, which builds the extension;
+ * this package does not depend on agent-kit, so it keeps the spec's URN (spec §5) privately.
+ */
+const CCD_TAB_EXTENSION_URI = 'urn:ccd-tab:v1';
 
 /** At most this many entries are read from each card list. */
 const MAX_ENTRIES = 64;
