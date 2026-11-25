@@ -13,12 +13,18 @@ export { scoutCard, READINESS_SKILL_ID, type ScoutCardInput } from './card.js';
 export {
   loadRunEnv,
   loadServiceEnv,
+  NOTARY_BULK_LINT_PATH,
   OriginSchema,
+  probeMethod,
   runConfigFrom,
+  SELLER_APIS,
+  sellerApi,
   SellerConfigSchema,
+  tabPriceCap,
   type RunConfig,
   type RunEnv,
   type ScopeConfig,
+  type SellerApi,
   type SellerConfig,
   type ServiceEnv,
   type SpendPolicy,
@@ -42,7 +48,7 @@ export {
 } from './money/payments.js';
 export { runPool } from './money/pool.js';
 export { METER_QUERY_KINDS, meterPath, parseMeterBody, summarizeMeterData, type MeterData, type MeterQueryKind } from './sellers/meter.js';
-export { HttpNotary, type HttpNotaryOptions } from './sellers/notary.js';
+export { HttpNotary, type HttpNotaryOptions, type LintReportParse, lintRequestBody, NOTARY_QUERY_KINDS, type NotaryQueryKind, parseLintReport } from './sellers/notary.js';
 export { CHECK_IDS, type CheckId, type CheckResult, type CheckStatus } from './checks/types.js';
 export { countChecks, runChecks, type AgentFacts, type CheckCounts, type CheckOptions } from './checks/agent.js';
 export { checkAgentUri } from './checks/uri.js';
@@ -52,7 +58,7 @@ export { FALLBACK_PROSE, ProseSchema, synthesize, type Prose, type ProseOutcome,
 export { runPlanner, type PlannerClient, type PlannerOptions, type PlannerOutcome, type PlannerStatus } from './llm/planner.js';
 export { plannerTools, TOOL_NAMES } from './llm/tools.js';
 export { wordingProblem } from './llm/wording.js';
-export { RunSession, type AgentEvidence, type DecisionRecord, type InScopeAgent, type PlannerNotes, type PurchaseRecord, type SessionDeps } from './session.js';
+export { RunSession, type AgentEvidence, type DecisionRecord, type InScopeAgent, type NotaryBulkLintInput, type PlannerNotes, type PurchaseRecord, type QueryKind, type SessionDeps } from './session.js';
 export { aggregateOwners, pct, type OwnerAggregates, type OwnerRow, type PopulationSummary } from './report/aggregate.js';
 export { canonicalBytes, OWNER_DETAIL_SCHEMA, PUBLIC_REPORT_SCHEMA, reportHash, type AgentDetailRow, type OwnerDetail, type PublicReport, type SellerSpend } from './report/model.js';
 export { escapeMd, renderOwnerMarkdown, renderPublicMarkdown } from './report/render.js';

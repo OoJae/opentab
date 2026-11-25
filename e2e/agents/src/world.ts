@@ -21,7 +21,7 @@ import { createClaude, silentLogger } from '@opentab/agent-kit';
 import { FakeClaudeClient, fakeAnthropic } from '@opentab/agent-kit/testing';
 import { BadgeCache, createMeterApi, createMeterPublic, IndexerData, meterCard, meterPricesJson, MeterService } from '@opentab/agent-meter';
 import { createNotaryApi, createNotaryPublic, notaryCard, notaryPricesJson } from '@opentab/agent-notary';
-import { ClientPayments, ExactGuard, FileReportStore, HttpNotary, type RunConfig, type ScoutDeps, type SellerConfig, TabStateFile } from '@opentab/agent-scout';
+import { ClientPayments, ExactGuard, FileReportStore, HttpNotary, NOTARY_BULK_LINT_PATH, type RunConfig, type ScoutDeps, type SellerConfig, TabStateFile } from '@opentab/agent-scout';
 import { HttpFacilitator, OpenTabClient } from '@opentab/client';
 import {
   type AgentView as ChainAgentView,
@@ -189,7 +189,8 @@ export interface AgentsWorld {
   readonly scoutLine: bigint;
   readonly lapseLine: bigint;
   readonly outputDir: string;
-  scoutDeps(): Promise<ScoutDeps & { readonly payments: ClientPayments }>;
+  /** Fresh Scout deps; with `notarySeller`, Notary is allow-listed as a second seller (its detailed lint on a tab). */
+  scoutDeps(opts?: { readonly notarySeller?: boolean }): Promise<ScoutDeps & { readonly payments: ClientPayments }>;
   lapseClient(): OpenTabClient;
   close(): Promise<void>;
 }
@@ -375,6 +376,7 @@ export async function startAgentsWorld(): Promise<AgentsWorld> {
   const anchors: Uint8Array[] = [];
   const outputDir = path.join(tmp, 'scout');
   const meterSeller: SellerConfig = { id: 'meter', origin: meter.url, token: meterParty.token, probePath: '/v1/agents/1000' };
+  const notarySeller: SellerConfig = { id: 'notary', origin: notary.url, token: notaryParty.token, probePath: NOTARY_BULK_LINT_PATH, api: 'notary', maxPricePerCall: 2n * CCD };
   const hosted = {
     async checkBadge(): Promise<HostedBadgeCheck> {
       return { badgeValid: true, tokenId: null, tokenAddress: null, cardSha256: null, checks: {}, issues: [], network: 'testnet', raw: {} };
@@ -398,13 +400,13 @@ export async function startAgentsWorld(): Promise<AgentsWorld> {
     scoutLine,
     lapseLine,
     outputDir,
-    async scoutDeps() {
+    async scoutDeps(opts = {}) {
       const guard = new ExactGuard(recordingFetch, NETWORK);
       const client = buyerClient(scout, scoutLine, 'scout', guard.fetch);
       const payments = new ClientPayments({ client, guard, fetch: recordingFetch, network: NETWORK, state: new TabStateFile(outputDir) });
       const config: RunConfig = {
         network: NETWORK,
-        sellers: [meterSeller],
+        sellers: opts.notarySeller === true ? [meterSeller, notarySeller] : [meterSeller],
         policy: { maxPricePerCall: CCD, maxExactPerCall: 25n * CCD, sellerBudget: 200n * CCD, runBudget: 300n * CCD, maxCalls: 600, tab: { limit: 100n * CCD, cycleMs: 3_600_000n, lanes: 16 } },
         scope: { owners: null, maxAgents: 200, recentDays: 30 },
         plannerMaxTurns: 20,
