@@ -2,8 +2,10 @@
  * `opentab verify tx <hash>`: any OpenTab transaction, decoded from public chain data with the
  * codec, plus the checks of its kind. The kind is given (bundles) or inferred from the entrypoint:
  * registry calls must log their registry event, settleTab / openLine / openTab run the settlement,
- * line and tab verifiers, reportDefault re-proves the default from the buyer's own vouchers, and
- * anchors (CCDVRA, CCDVAA, DRP-1) must come from the anchor account.
+ * line and tab verifiers, reportDefault re-proves the default from the buyer's own vouchers,
+ * closeLine, raiseLimit, pruneExpired, clearFlag and resolveDefault are re-derived from their
+ * parameters and the views around their block (ops.ts), and anchors (CCDVRA, CCDVAA, DRP-1) must
+ * come from the anchor account.
  *
  * A bundle entry can also expect an on-chain rejection (`expect.rejectCode`: rejected by this kind's
  * entrypoint with that code, and for a `Flagged` openLine, an owner flagged at the block before),
@@ -32,6 +34,7 @@ import type { TxRecord } from './chain.js';
 import { attempt, bureauCall, bureauEvents, ccd, lineOf, tabOf, type VerifyContext } from './common.js';
 import { BUREAU_KINDS, drpAnchorRoot, REGISTRY_ENTRYPOINTS, registryCall, verifyDrpAnchor, verifyTxWith } from './expectRules.js';
 import { verifyLine } from './line.js';
+import { isOpsKind, verifyOps } from './ops.js';
 import { verifySettlement } from './settlement.js';
 import { verifyTab } from './tab.js';
 
@@ -135,6 +138,10 @@ async function verifyKind(ctx: VerifyContext, tx: TxRecord, kind: TxKind, rb: Re
       rb.check('logged URIUpdated', ev?.type === 'URIUpdated');
       if (ev?.type === 'URIUpdated') rb.fact('agent_uri', ev.agentUri);
     }
+    return;
+  }
+  if (isOpsKind(kind)) {
+    await verifyOps(ctx, tx, kind, rb);
     return;
   }
   if ((BUREAU_KINDS as readonly string[]).includes(kind)) {
