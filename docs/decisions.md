@@ -8,10 +8,10 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
 | S2 | CIS-8 `registerExternalKey` under `ccdtab:session-v1` with a `solana-ed25519` proof | proven 19 Nov 2026 | `9916e07d…48fe33`, `ownerOfKey` Active for CI_OWNER ([`docs/deployments/testnet-spikes.json`](deployments/testnet-spikes.json)) | a different namespace convention |
 | S3 | Toy contract: cross-contract `agentOf`/`ownerOfKey`, `contract_module_reference`, `ctx.policies()` in a sponsored tx, payable pass-through with `invoke_transfer` | proven 19 Nov 2026 on `tab_bureau` itself (no toy contract), CI run | sponsored openTab `1df9cdc6…2f899a` (live cross-contract `agentOf` and `ownerOfKey` with the module-ref check); sponsored registerSeller `0ace9c2d…823682` through `/sponsor/build` (`ctx.policies()` in a sponsored tx); sponsored settleTab `7ccc00ad…46a59b` (payable pass-through with `invoke_transfer`, bureau holds 0 after); [`e2e/runs/2026-11-19-golden-path-222502Z.json`](../e2e/runs/2026-11-19-golden-path-222502Z.json) | witnessed exact-transfer settlement (not needed) |
 | S4 | V1 proof from Browser Wallet through self-hosted verifier 0.3.1 with a `contextString` (VRA + VAA) | proven 25 Nov 2026 in Browser Wallet 2.12.2 (production attestor, T0) | line 3 (Scout): CCDVRA `8c5c5876…b77226`, CCDVAA `4a4cd6c0…5d3e75`, openLine `a4c151de…3781b79`; line 4 (Lapse-1): CCDVRA `d9bc2650…d7e51907`, CCDVAA `6b3d4f3e…fe45ce5f`, openLine `1cb74369…1bebd054`; both pass `opentab verify line` | pre-recorded labelled fallback for the video only (not needed) |
-| S4b | `RevealAttribute` (idDocNo + idDocIssuer; businessNumber + registrationAuth with IdP 4) | pending | | T0 standing only |
-| S5 | x402 exact CCD payment through the self-hosted facilitator 2.31.0 with ccd-signer adapters | proven 19 Nov 2026 with key-file signers (CI run); the ccd-signer adapters are not exercised live | `3d191c87…deadee`: 0.05 CCD from CI_WALLET to seller 2's registry agentWallet (= `payTo`), sponsored by SPONSOR through the local facilitator ([`e2e/runs/2026-11-19-golden-path-222502Z.json`](../e2e/runs/2026-11-19-golden-path-222502Z.json)) | encrypted-file signer process (key-file signers in use) |
-| S6 | Browser Wallet `sendSponsoredTransaction` for an `UpdateContract` with a non-zero amount | partly proven 25 Nov 2026: a sponsored zero-amount `UpdateContract` (`openLine`) signed in Browser Wallet 2.12.2; the non-zero amount is not exercised | openLine `a4c151de…3781b79` and `1cb74369…1bebd054`, sponsored by SPONSOR `3DG5CPMm…87KEkXrE` | agent wallets settle through ccd-signer only (the current design) |
-| S7 | (optional) `id-app-sdk` `create_account` on testnet | pending | | second Browser Wallet account |
+| S4b | `RevealAttribute` (idDocNo + idDocIssuer; businessNumber + registrationAuth with IdP 4) | not pursued; T0 fallback (the owner's decision, 25 Nov 2026). No T1/T2 line exists; T1/T2 run in tests only | Lapse-3 (token 1513) registered under O3 for the refusal scene (see the log, 25 Nov) | T0 standing only. The refusal scene uses a second STAGED agent under O3, the owner account that defaulted with Lapse-1: its openLine should finalize rejected with -7316 Flagged while O3 is flagged, as CI_OWNER's did on 20 Nov. O3p, a fresh account of the same person, would not be refused under T0 (standing is per account) |
+| S5 | x402 exact CCD payment through the self-hosted facilitator 2.31.0 with ccd-signer adapters | proven 19 Nov 2026 with key-file signers (CI run); the ccd-signer adapters are dropped (25 Nov 2026): key-file signers are the shipped design | `3d191c87…deadee`: 0.05 CCD from CI_WALLET to seller 2's registry agentWallet (= `payTo`), sponsored by SPONSOR through the local facilitator ([`e2e/runs/2026-11-19-golden-path-222502Z.json`](../e2e/runs/2026-11-19-golden-path-222502Z.json)) | key-file signers (in use) |
+| S6 | Browser Wallet `sendSponsoredTransaction` for an `UpdateContract` with a non-zero amount | partly proven 25 Nov 2026: a sponsored zero-amount `UpdateContract` (`openLine`) signed in Browser Wallet 2.12.2; the non-zero case is not needed (owners sign only zero-amount calls; every payable settleTab is signed server-side) | openLine `a4c151de…3781b79` and `1cb74369…1bebd054`, sponsored by SPONSOR `3DG5CPMm…87KEkXrE` | agents and cures settle through server-side key-file signers (the shipped design) |
+| S7 | (optional) `id-app-sdk` `create_account` on testnet | dropped (25 Nov 2026) | | second account in use (O3p, from `scripts/testnet/accounts.ts`) |
 
 ## Log
 
@@ -470,4 +470,97 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   `JyP9YHSdzEp59ysfKxdZy`), owner O3, agentWallet W_lapse3 (`4EZu1ALA…zi`, lapse / 4): register
   `834b25f1…632dcd5`, setAgentWallet `7bfca046…670eb5c`, session key `d04d2cdb…` bound
   `8da5d2ce…57a19`, card pinned `0211bfd8…98413` (`e987c1b4…`, served by `lapse`); badge_valid. It
-  runs as its own Railway service `lapse-3` (no domain). Its line waits for the owner's consent.
+  runs as its own Railway service `lapse-3` (no domain). Its line waits for the owner's consent. The scene
+  does not claim that a fresh account of the same person is refused: under T0, standing is per
+  account, so O3p would not be.
+- 25 Nov 2026 (late): six workstreams merged into main (`c8983ac`, tests `ba114f5`).
+  - **CI.** Push CI had failed only on two tests once `--no-bail` let every suite run: the CLI pipe
+    test spawned `packages/cli/node_modules/.bin/tsx`, which a clean install does not have (tsx is a
+    root devDependency; it now resolves `tsx/cli`), and Scout's world test did not expect `failedBy`.
+    Scout's URL-removal pattern was quadratic on long runs of URL-scheme characters with no `://`
+    (`a-b.c+` x 8000 took 1.4 s); it now starts a match only where such a run begins, and a 600,000-text
+    fuzz shows it removes the same spans. Timing tests check growth, not wall-clock time; the CLI
+    deadline test runs on a fake clock. Plan M1's card guard is `infra/test/cards.test.ts`: every
+    committed card must hash to its name, parse, keep its URLs on its role's subdomain and load, and
+    every `CARD_SHA256` must name a committed card or a register-agents placeholder; one changed byte
+    fails CI.
+  - **CLI 0.1.1 (not yet published).** `verify demo` with no `--bundle` reads `OPENTAB_EVIDENCE_URL`,
+    else `<PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`.
+    New `verify agents`: per agent in `docs/deployments/testnet.json` `agents`, agentOf finds it
+    (registry module refs checked first), it is Active, its agentWallet is set and is not the owner
+    or an alias, the card at its agent_uri hashes to the on-chain metadata_hash, and the hosted
+    check-badge answers badge_valid. "checked in under N s" is now strict (elapsed < N).
+  - **Metrics and evidence.** `/v1/metrics/summary` gains `settledCalls` (the sum of `TabSettled`
+    calls, CI lines excluded; ours 3,573). `notaryRepairs` now counts completed repairs only (a paid
+    repair, then a `URIUpdated` by an Active agent the payer controls, then a valid badge checked
+    after it); the payment count moved to `notaryPaidRepairs`. A repair paid for another account's
+    agent is never counted, so the figure errs low. First hosted evidence record
+    [`e2e/runs/2026-11-25-hosted-203920Z`](../e2e/runs/2026-11-25-hosted-203920Z.json) (`run.ci = false`,
+    labelled HOSTED): 21 transactions (lines 3 and 4 with their CCDVRA/CCDVAA anchors, the STAGED
+    drill on tab 31, tabs 32 and 33, Meter's registerSeller, Scout's four report anchors), 3,573 paid
+    calls in 5 settlements, 43.735 CCD; `verify demo` passes on it (26 of 26). It holds no receipt
+    logs. `/evidence/latest.json` serves the newest hosted record, else the newest golden-path
+    default record; we keep that, since the hosted record shows our agents' own traffic, and the CI
+    record with its in-browser receipt checks stays one click away on `/verify`.
+  - **Sellers and payments.** tab-gate's 402 names `PUBLIC_URL`'s origin as `resource.url`, not its
+    private address. A paid route can answer `ccd-tab-charge: <microCCD>`; on a tab the call is
+    charged that, clamped to the price, and the header never leaves. Meter's registry-only fallback
+    answers (`GET /v1/agents/:token`, and an `ask` built on one) now state charge 0: on 25 Nov, 50
+    of 950 paid calls were such answers and were charged. While the indexer is down, such an `ask` is
+    therefore free (the model call is still made); the bound is the per-buyer ask rate limit at the
+    edge. Spec §4 asks exact payments to be at least the EUR 0.05 equivalent; the testnet rate on
+    25 Nov (`microGTUPerEuro`) is about 418.37 CCD per EUR, so the floor is 20.92 CCD, and tab-gate
+    now warns at start when its exact price is under it. Meter's gate offers exact at 25 CCD
+    (`EXACT_PRICE_MICROCCD`); Notary's repair rises from 20 to 25 CCD, since 20 CCD (EUR 0.0478) was
+    under the floor. Both hold the floor up to 500 CCD per EUR and equal the buyer client's default
+    exact cap. Notary's gate stays tabs-only: Notary serves its exact-paid repair itself. Scout gains
+    Notary as a second seller (`SELLERS` entry with `api: "notary"`, its own 2 CCD per-call cap,
+    tool `notary_bulk_lint`; the planner sees counts only); each seller has its own tab and
+    settleTab. Nothing on chain changes: exact prices are not part of `price_schedule_hash`.
+  - **Contract operations.** keyd's `signLimit` signs a seller's LimitV1 for raiseLimit (seller keys
+    only; limit within `KEYD_MAX_TAB_LIMIT`; expiry at most 15 minutes ahead; the signing key must be
+    the tab's seller key; refusal `not_tab_seller`; the spec's golden vector reproduced byte for
+    byte). The seller SDK's `planLimitRaise` repeats the contract's raiseLimit checks and ceiling in
+    the contract's order and by default also wants the last settlement on time and acked. The verify
+    kit re-derives closeLine, raiseLimit, pruneExpired, clearFlag and resolveDefault. The admin's
+    clearFlag and resolveDefault run through `scripts/ops/review.ts`: the `evidence_hash` is the
+    SHA-256 of the operator's decision record, kept outside the repository
+    ([`docs/runbooks/review.md`](runbooks/review.md)). `e2e/testnet/contract-ops.ts` (CI accounts
+    only) dry-ran ready: line 2 closes (20 CCD released), CI_OWNER2's expired record is deleted,
+    and a raise from 1 to 2 CCD on line 0 with seller 1 is under the 5 CCD ceiling.
+  - **Operations and docs.** The threat model is updated to the deployed system (findings 10 to 14);
+    [`docs/dpia.md`](dpia.md) (a draft for counsel), [`docs/path-to-production.md`](path-to-production.md),
+    and runbooks for the freeze and a registry upgrade are added. The indexer now follows a registry
+    upgrade to its pinned module; before, it halted again at the same block on every restart.
+    `scripts/testnet/repin-registry.ts` dry-ran on 25 Nov: pins unchanged, the repinRegistry call
+    as DEPLOYER succeeds without sending (1,102 NRG). The facilitator's `LOW_FLOAT_CCD` is 1,600 CCD,
+    about three days of SPONSOR's spend (16,312 CCD left on 25 Nov after 20,000 on 18 Nov). The
+    uptime workflow checks the public endpoints, each agent's committed card and both tab-gates
+    every 15 minutes.
+  - **Signers (S5).** Every server-side signer reads a sealed variable that `infra/entrypoint.mjs`
+    writes to a 0600 file on tmpfs, through `KeyFileAccountSigner`: the facilitator's SPONSOR and
+    SPONSOR2, W_scout, W_lapse1, W_lapse3, the Bureau's DRP-1 anchor account and the indexer's
+    (opt-in) standing-root anchor account. `@ccd-agent-kit/ccd-signer@0.0.1` needs a native pcsclite
+    build the workspace does not allow; `CcdSignerAccountSigner` stays in keyd, tested against fakes
+    only. Before mainnet: KMS- or HSM-backed signing (threat model §5.2, §5.9).
+  - **S6 and S7.** Owners sign only zero-amount calls in Browser Wallet (openLine, through
+    `/sponsor/build`); every payable settleTab, an agent's or a cure, is signed server-side and
+    sponsored through `/redeem`, as tabs 32 and 33 and Lapse's cure `82aeefd0…` were. S7 is dropped:
+    team accounts come from `scripts/testnet/accounts.ts` under four IdP 0 identities.
+  - **Scout's loop.** Scout runs on the Messages API's SDK tool runner
+    (`client.beta.messages.toolRunner`, `agents/scout/src/llm/planner.ts`), the plan's named fallback,
+    not on Claude Managed Agents. Every tool touches money, keys or untrusted input on our host;
+    each turn's `stop_reason` is checked before its tools run; requests carry agent-kit's shared
+    defaults (`claude-opus-5-5`, adaptive thinking, `fallbacks: "default"`, the cached system prompt
+    with the untrusted-content policy); and the real loop runs offline in CI against a fake client.
+    Managed Agents would add a hosted session and keep its history (quoted text from untrusted cards
+    and payment decisions) without removing any host-side work.
+  - **M9 gate met.** The nightly testnet run passed five times in a row (21 to 25 Nov), more than the
+    three the plan asks before the extended tier. Next: JWS-signed cards (item 3), the MCP proxy
+    (item 5) and the A2A JSON-RPC handshake (item 7), which need no contract change. Deferred past
+    9 Dec, with reasons: the ERC-8004 export (item 1) needs an opt-in consent flow and an EVM key
+    funded on Base Sepolia, and publishes permanently; EVM-key vouchers (item 2) and EUR limits
+    (item 4) need contract changes, a new verifiable build and an upgrade before the freeze; PLT or
+    EURQ settlement with a witness (item 6) waits for witness-free settlement under PLL Enhanced
+    (Mar 2027). The devnet PLL Simple tab (item 8) moves to the roadmap (mid-Dec 2026, if Protocol 11
+    reaches public testnet).
