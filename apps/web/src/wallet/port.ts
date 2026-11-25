@@ -32,18 +32,21 @@ export type WalletErrorCode = 'not_installed' | 'rejected' | 'locked' | 'failed'
 export class WalletError extends Error {
   override readonly name = 'WalletError';
   readonly code: WalletErrorCode;
+  /** The wallet's own words for a failure (shortened), shown so it can be acted on. */
+  readonly walletMessage: string | null;
 
-  constructor(code: WalletErrorCode, message: string) {
+  constructor(code: WalletErrorCode, message: string, walletMessage: string | null = null) {
     super(message);
     this.code = code;
+    this.walletMessage = walletMessage;
   }
 }
 
-/** Maps whatever the wallet threw to a WalletError without echoing wallet internals. */
+/** Maps whatever the wallet threw to a WalletError; a failure keeps the wallet's message (at most 200 characters). */
 export function toWalletError(e: unknown): WalletError {
   if (e instanceof WalletError) return e;
   const message = e instanceof Error ? e.message : typeof e === 'string' ? e : '';
   if (/reject|denied|declin|cancel|closed/i.test(message)) return new WalletError('rejected', 'You declined the request in the wallet.');
   if (/lock/i.test(message)) return new WalletError('locked', 'The wallet is locked. Unlock it and try again.');
-  return new WalletError('failed', 'The wallet could not complete the request.');
+  return new WalletError('failed', 'The wallet could not complete the request.', message === '' ? null : message.slice(0, 200));
 }

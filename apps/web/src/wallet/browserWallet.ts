@@ -57,8 +57,12 @@ export function createBrowserWallet(options: BrowserWalletOptions = {}): WalletP
       }),
     sendSponsored: (sender, sponsoredTransaction) =>
       call(async (p) => {
-        const { AccountAddress, Transaction } = await import('@concordium/web-sdk');
-        return p.sendSponsoredTransaction(AccountAddress.fromBase58(sender), Transaction.signableFromJSON(sponsoredTransaction));
+        const { Transaction } = await import('@concordium/web-sdk');
+        // The sender goes as the base58 string. Browser Wallet 2.12 forwards it to its background
+        // unconverted (unlike sendTransaction) and checks it with `connectedAccounts.includes(sender)`
+        // against base58 strings, so an AccountAddress object is refused before any prompt. No
+        // schema: the wallet reads one only as a module schema, and the prompt works without it.
+        return p.sendSponsoredTransaction(sender, Transaction.signableFromJSON(sponsoredTransaction));
       }),
     sendUpdate: (sender, update: WalletUpdate) =>
       call(async (p) => {

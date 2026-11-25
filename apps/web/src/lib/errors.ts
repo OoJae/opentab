@@ -59,7 +59,12 @@ export function describeError(e: unknown): ErrorDescription {
     return { title, detail: detail === '' ? null : detail };
   }
   if (e instanceof WalletError) {
-    const detail = e.code === 'not_installed' ? 'Install Concordium Browser Wallet, set it to testnet, then reload this page.' : null;
+    const detail =
+      e.code === 'not_installed'
+        ? 'Install Concordium Browser Wallet, set it to testnet, then reload this page.'
+        : e.code === 'failed' && e.walletMessage !== null
+          ? `The wallet said: “${e.walletMessage}”`
+          : null;
     return { title: e.message, detail };
   }
   if (e instanceof SponsoredTransactionMismatch) {

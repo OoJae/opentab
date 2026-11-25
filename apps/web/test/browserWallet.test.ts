@@ -80,8 +80,10 @@ describe('createBrowserWallet', () => {
     const calls = install();
     const json = sponsoredJson({ sender: OWNER, contract: { index: BUREAU_INDEX.toString(), subindex: '0' }, entrypoint: 'openLine', parameter: '0102ff' }, Math.floor(NOW / 1000));
     await expect(createBrowserWallet().sendSponsored(OWNER, json)).resolves.toBe('cd'.repeat(32));
-    const [sender, signable] = calls.find((c) => c.name === 'sendSponsoredTransaction')?.args ?? [];
-    expect(String(sender)).toBe(OWNER);
+    const [sender, signable, ...rest] = calls.find((c) => c.name === 'sendSponsoredTransaction')?.args ?? [];
+    // A base58 string: Browser Wallet checks it with connectedAccounts.includes(sender).
+    expect(sender).toBe(OWNER);
+    expect(rest).toEqual([]);
     const tx = signable as { version: number; payload: { receiveName: { value: string }; message: { buffer: Uint8Array } } };
     expect(tx.version).toBe(1);
     expect(tx.payload.receiveName.value).toBe('tab_bureau.openLine');
@@ -118,13 +120,16 @@ describe('createBrowserWallet', () => {
 });
 
 describe('toWalletError', () => {
-  it('classifies wallet failures without echoing them', () => {
+  it('classifies wallet failures, keeping the wallet’s words out of the title', () => {
     expect(toWalletError(new Error('User denied')).code).toBe('rejected');
     expect(toWalletError('cancelled').code).toBe('rejected');
     expect(toWalletError(new Error('wallet is locked')).code).toBe('locked');
     const other = toWalletError(new Error('internal stack trace with secrets'));
     expect(other.code).toBe('failed');
     expect(other.message).not.toContain('secrets');
+    expect(other.walletMessage).toBe('internal stack trace with secrets');
+    expect(toWalletError(new Error('x'.repeat(500))).walletMessage).toHaveLength(200);
+    expect(toWalletError(new Error('')).walletMessage).toBeNull();
     const same = new WalletError('not_installed', 'x');
     expect(toWalletError(same)).toBe(same);
   });
