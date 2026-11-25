@@ -142,7 +142,7 @@ view equals `docs/deployments/testnet.json` and that `verify tx` passes the S1/S
 ## Needs testnet accounts, services or the domain
 
 - `verify demo` with no `--bundle` needs `PUBLIC_BASE_URL` serving `/evidence/latest.json` (the web
-  app serves `apps/web/public/evidence/latest.json` there). The bundle schema is also exported as
+  app serves the newest hosted record of `e2e/runs` there, else the newest golden-path default record). The bundle schema is also exported as
   `opentab/bundle` (codec and zod only) inside this repository, which the web app's `/verify` page uses.
 - `verify line`/`tab` without `--tx` need the indexer (`INDEXER_URL`).
 - `tab settle` needs a live tab, keyd serving the line key, the buyer wallet's key export and the

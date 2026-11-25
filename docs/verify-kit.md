@@ -118,9 +118,22 @@ the limit is 12 attempts within the 60 s budget.
 
 ## Evidence bundle (`opentab-evidence/v1`)
 
-An end-to-end run writes this JSON (and publishes it, e.g. at `<PUBLIC_BASE_URL>/evidence/latest.json`).
-The schema is `evidenceBundleSchema` in `packages/cli/src/bundle.ts`; it is parsed strictly (unknown
-fields are refused), at most 16 MiB.
+An end-to-end run writes this JSON to `e2e/runs/<id>.json`, and the web app publishes it. Two kinds
+of record are committed there:
+
+- the CI golden path's (`<date>-golden-path-[extended-]<HHMMSS>Z`, `run.ci = true`), written by
+  `e2e/testnet/golden-path.ts`, with receipt logs;
+- the hosted agents' activity (`<date>-hosted-<HHMMSS>Z`, `run.ci = false`, a label that starts
+  "HOSTED (not CI)"), built after the fact from transaction hashes by
+  `pnpm exec tsx scripts/evidence/hosted-bundle.ts <spec.json>` (for example
+  `scripts/evidence/hosted-2026-11-25.json`). It reads testnet only: each listed transaction, the
+  CCDVRA/CCDVAA anchors its openLine names, and `tabOf`/`lineOf`; it refuses a line opened with the
+  CI attestor, and states the calls each settlement proved only while a tab's settlements chain from
+  zero. It holds no receipt logs.
+
+`<PUBLIC_BASE_URL>/evidence/latest.json` serves the newest hosted record, else the newest golden-path
+default record. The schema is `evidenceBundleSchema` in `packages/cli/src/bundle.ts`; it is parsed
+strictly (unknown fields are refused), at most 16 MiB.
 
 ```json
 {
@@ -144,7 +157,7 @@ fields are refused), at most 16 MiB.
 |---|---|
 | `genesis` | must be the testnet genesis |
 | `bureau` | `<index,subindex>`; must be the bureau the CLI is configured for |
-| `run.ci` | true for runs that use the flagged CI attestor (excluded from metrics) |
+| `run.ci` | true for runs that use the flagged CI attestor (excluded from metrics); false for hosted records |
 | `transactions[].hash` | 64 lowercase hex digits; at most 5000 entries |
 | `transactions[].kind` | `deployModule`, `initContract`, `registerAgent`, `setAgentWallet`, `setAgentURI`, `registerExternalKey`, `registerSeller`, `openLine`, `openTab`, `settleTab`, `reportDefault`, `closeTab`, `closeLine`, `anchorVRA`, `anchorVAA`, `anchorDRP`, `exactPayment`, `other` |
 | `transactions[].expect` | optional: `sender` (base58), `tabId`, `lineId`, `amountMicroCcd` (decimal strings); `rejectCode` (an integer in i32 range), `capStepped` (boolean), `drpRoot` (64 lowercase hex digits), as described above. `amountMicroCcd` is compared with the CCD attached to the call of `kind` itself (the bureau or registry entrypoint, not a nested registry read listed before it) or, for `exactPayment`, the transfer |

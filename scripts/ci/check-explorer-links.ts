@@ -105,11 +105,17 @@ export async function checkOnline(links: readonly Link[], finalized: FinalizedCh
 }
 
 async function grpcFinalized(): Promise<FinalizedCheck> {
-  const { createTestnetGrpcClient } = await import('../../packages/registry/src/index.js');
+  const { createTestnetGrpcClient, retryRead } = await import('../../packages/registry/src/index.js');
   const { TransactionHash } = await import('@concordium/web-sdk');
   const grpc = createTestnetGrpcClient({ timeoutMs: 15_000 });
   return async (txHash) => {
-    const status = await grpc.getBlockItemStatus(TransactionHash.fromHexString(txHash));
+    // The public node rate-limits a run of reads (HTTP 429); a transient failure is asked again
+    // (the verify kit's budget: 12 attempts within 60 s) instead of reporting the link unfinalized.
+    const status = await retryRead(() => grpc.getBlockItemStatus(TransactionHash.fromHexString(txHash)), {
+      label: `getBlockItemStatus ${txHash}`,
+      attempts: 12,
+      budgetMs: 60_000,
+    });
     return status.status === 'finalized';
   };
 }
