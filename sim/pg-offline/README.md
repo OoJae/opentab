@@ -18,8 +18,9 @@ pnpm --dir sim/pg-offline start --pace-ms 120   # one line every 120 ms, for a s
 pnpm --dir sim/pg-offline test                  # = cargo test --release --locked (shares the start build)
 ```
 
-`pnpm` only forwards to `cargo` (Rust 1.85 or later; the repository pins 1.96.0); this directory is
-not a pnpm workspace package. Options:
+`pnpm` only forwards to `cargo`; this directory is not a pnpm workspace package. It needs Rust 1.85
+or later. CI and the verifiable build use 1.96.0, but the repository has no `rust-toolchain` file,
+so a local `cargo` uses your default toolchain. Options:
 
 | Option | Default | |
 |---|---|---|
@@ -29,9 +30,17 @@ not a pnpm workspace package. Options:
 | `--pace-ms <n>` | `0` | Pause after each printed line (at most 5000). |
 | `--no-files` | | Print only. |
 
+A relative `--drp` or `--out` path is relative to the directory the command runs in, and
+`pnpm --dir sim/pg-offline start` runs it in `sim/pg-offline`: from the repository root, pass an
+absolute path (or `~/...`) or one relative to `sim/pg-offline`.
+
 It prints the transcript as it goes, then writes it as
-`LOCAL-SIMULATION-pg-offline-<YYYY-MM-DD-HHMMSS>Z.json` and `.md` (never over an existing file).
-Every printed line, every Markdown line and both file names carry `LOCAL SIMULATION`. Exit code 0
+`LOCAL-SIMULATION-pg-offline-<YYYY-MM-DD-HHMMSS>Z.json` and `.md` (never over an existing file) and
+names them on its last two lines, without the home directory: `sim/pg-offline/out/...` for the
+default directory, `~/...` for one under your home. Every line a run prints, every non-blank
+Markdown line, every entry of the JSON's `transcript` array and both file names carry
+`LOCAL SIMULATION`, and the JSON has a top-level `"label": "LOCAL SIMULATION"`. The usage text
+(`--help`, bad usage) is not a transcript and is not labelled line by line. Exit code 0
 means the disclosure behaved as threshold disclosure must (the JSON's `outcome` block: two of three
 guardians link accounts 1 and 2 and not the control, one guardian links nothing), 1 that it did not
 or that the pack could not be read, 2 bad usage.
@@ -125,7 +134,10 @@ home directory reaches a transcript.
 
 `test/fixtures/drp-1.test-fixture.json` is built by `services/drp` from its test-only fake chain
 (two owner accounts derived from public labels, three defaulted tabs) with the pack key
-`SHA-256("opentab test-only seed: drp pg-offline fixture pack")`. `services/drp/test/pgSimFixture.test.ts`
+`SHA-256("opentab test-only seed: drp pg-offline fixture pack")`. Its `network` field is testnet's
+id and its `purpose` text, DRP-1's fixed wording, says every value is public Concordium testnet
+data; in this fixture they are values of the fake chain, and it has no anchor. The transcript
+reports the network field as a field and copies no `purpose`. `services/drp/test/pgSimFixture.test.ts`
 fails when it is no longer the pack that service builds and verifies; regenerate it with
 
 ```sh
@@ -152,11 +164,13 @@ and is what `drp verify` does.
   credentials match nothing; guardian keys of another network reveal nothing; the linking key from
   any two shares finds exactly counters 0 and 1 and not the control, and one share finds nothing;
   the seed fixes keys, identities and credential ids.
-- `test/cli.rs`: the command on the fixture exits 0, every stdout, Markdown and JSON transcript line
-  carries the label, both file names start with `LOCAL-SIMULATION-`, the written `outcome` is as
-  expected, and no subject value of the pack is in any output; a pack with one subject, a wrong
-  anchor payload or another format is refused; bad usage exits 2.
-- Unit tests for the transcript rendering and the pack's hex checks.
+- `test/cli.rs`: the command on the fixture exits 0, every stdout line, non-blank Markdown line and
+  JSON `transcript` entry carries the label, both file names start with `LOCAL-SIMULATION-`, the
+  written `outcome` is as expected, no subject value of the pack is in any output, the output
+  reports the fixture's network as a field and never says "on testnet", and stdout never shows the
+  home directory; a pack with one subject, a wrong anchor payload or another format is refused; bad
+  usage exits 2.
+- Unit tests for the transcript rendering, the pack's hex checks and how written paths are shown.
 
 ## Its own workspace
 
