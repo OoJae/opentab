@@ -103,7 +103,14 @@ fn the_scene_refuses_a_pack_with_one_subject() {
 #[test]
 fn the_command_runs_the_scene_labels_everything_and_writes_both_files() {
     let out = scratch("cli");
-    let output = pg_offline(&["--out", out.to_str().unwrap(), "--seed", "test: cli"]);
+    // The scratch directory stands in for a home directory: the output is meant to be recorded,
+    // so the paths it prints must not show it.
+    let home = out.parent().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pg-offline"))
+        .args(["--out", out.to_str().unwrap(), "--seed", "test: cli"])
+        .env("HOME", home)
+        .output()
+        .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(
         output.status.success(),
@@ -113,6 +120,19 @@ fn the_command_runs_the_scene_labels_everything_and_writes_both_files() {
     for line in stdout.lines() {
         assert!(line.contains(LABEL), "unlabelled line: {line}");
     }
+    assert!(
+        !stdout.contains(home.to_str().unwrap()),
+        "the output shows the home directory"
+    );
+    let dir_name = out.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|l| l.contains(&format!("wrote ~/{dir_name}/LOCAL-SIMULATION-pg-offline-")))
+            .count(),
+        2,
+        "{stdout}"
+    );
     assert!(stdout.contains("PG-1 + PG-3 combined, account 2: idCredPub"));
     assert!(stdout.contains("the same identity"));
     assert!(stdout.contains("a different identity"));

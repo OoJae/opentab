@@ -27,6 +27,9 @@ LOCAL SIMULATION of Privacy Guardian identity disclosure. Runs offline on keys i
   --pace-ms <n>      pause after each printed line, for a screen recording
   --no-files         print only
 
+A relative --drp or --out path is relative to the directory the command runs in, and
+`pnpm --dir sim/pg-offline start` runs it in sim/pg-offline.
+
 Exit 0 when the disclosure behaved as threshold disclosure must, 1 when it did not, 2 on bad usage.";
 
 struct Args {
@@ -65,6 +68,23 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> anyhow::Result<Option<Arg
         }
     }
     Ok(Some(args))
+}
+
+/// How a written file is named on screen. The run's output is meant to be recorded, so it must not
+/// show the home directory (and with it the user name): the default output directory is shown
+/// from the repository root, a path under `home` as `~/...`, any other path as given.
+fn shown_path(path: &Path, manifest_dir: &Path, home: Option<&Path>) -> String {
+    if let Ok(rest) = path.strip_prefix(manifest_dir) {
+        return Path::new("sim/pg-offline").join(rest).display().to_string();
+    }
+    // An empty or root HOME would turn every absolute path into "~/...".
+    if let Some(rest) = home
+        .filter(|h| h.parent().is_some())
+        .and_then(|h| path.strip_prefix(h).ok())
+    {
+        return Path::new("~").join(rest).display().to_string();
+    }
+    path.display().to_string()
 }
 
 /// Writes a new file; never replaces one.
@@ -137,8 +157,11 @@ fn run(args: Args) -> anyhow::Result<bool> {
         )?;
         let md_path = args.out.join(format!("{stem}.md"));
         write_new(&md_path, &transcript::markdown(&at, &scene.sections))?;
-        println!("[{LABEL}] wrote {}", json_path.display());
-        println!("[{LABEL}] wrote {}", md_path.display());
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        for path in [&json_path, &md_path] {
+            let shown = shown_path(path, Path::new(MANIFEST_DIR), home.as_deref());
+            println!("[{LABEL}] wrote {shown}");
+        }
     }
     Ok(ok)
 }
@@ -162,5 +185,42 @@ fn main() -> ExitCode {
             eprintln!("[{LABEL}] error: {e:#}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn written_paths_are_shown_without_the_home_directory() {
+        let manifest = Path::new("/home/someone/opentab/sim/pg-offline");
+        let home = Some(Path::new("/home/someone"));
+        let shown = |p: &str| shown_path(Path::new(p), manifest, home);
+        assert_eq!(
+            shown("/home/someone/opentab/sim/pg-offline/out/LOCAL-SIMULATION-x.json"),
+            "sim/pg-offline/out/LOCAL-SIMULATION-x.json"
+        );
+        assert_eq!(
+            shown("/home/someone/elsewhere/LOCAL-SIMULATION-x.md"),
+            "~/elsewhere/LOCAL-SIMULATION-x.md"
+        );
+        assert_eq!(
+            shown("/tmp/LOCAL-SIMULATION-x.md"),
+            "/tmp/LOCAL-SIMULATION-x.md"
+        );
+        assert_eq!(
+            shown("out/LOCAL-SIMULATION-x.md"),
+            "out/LOCAL-SIMULATION-x.md"
+        );
+        // A root HOME is not abbreviated.
+        assert_eq!(
+            shown_path(Path::new("/tmp/x.md"), manifest, Some(Path::new("/"))),
+            "/tmp/x.md"
+        );
+        assert_eq!(
+            shown_path(Path::new("/tmp/x.md"), manifest, None),
+            "/tmp/x.md"
+        );
     }
 }
