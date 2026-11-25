@@ -190,14 +190,17 @@ export function yearMonthExpiryMs(yearMonth: string): bigint {
   return BigInt(Date.UTC(Number(m[1]), Number(m[2]), 1));
 }
 
-/** Credential expiries from `getAccountInfo`, read live. */
-export function registryCredentialSource(reader: Pick<RegistryReader, 'accountEvidence'>): CredentialSource {
-  return {
-    async credentialExpiries(account) {
-      const evidence = await reader.accountEvidence(accountToBase58(account));
-      return evidence.credentials.map((c) => yearMonthExpiryMs(c.policy.validTo));
-    },
+/**
+ * Credential expiries from `getAccountInfo`. Results are cached per account like cards and badges:
+ * an existing credential's `validTo` never changes, so a cached answer is stale only when the
+ * owner adds or removes a credential within the TTL.
+ */
+export function registryCredentialSource(reader: Pick<RegistryReader, 'accountEvidence'>, options: CacheOptions = {}): CredentialSource {
+  const load = async (account: Uint8Array): Promise<readonly bigint[]> => {
+    const evidence = await reader.accountEvidence(accountToBase58(account));
+    return evidence.credentials.map((c) => yearMonthExpiryMs(c.policy.validTo));
   };
+  return { credentialExpiries: memoizeByKey(load, toHex, options.ttlMs ?? 300_000, options.maxEntries ?? 1_000, options.now) };
 }
 
 export interface RegistryAdapters {
@@ -222,6 +225,6 @@ export function registryAdapters(options: RegistryChainOptions & { readonly cach
     chain,
     cards: registryCardSource(chain, cache),
     badges: registryBadgeVerifier(reader, cache),
-    credentials: registryCredentialSource(reader),
+    credentials: registryCredentialSource(reader, cache),
   };
 }

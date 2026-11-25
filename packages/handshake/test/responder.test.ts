@@ -1,11 +1,14 @@
 import {
+  agentTokenAddress,
   decodeTabAgreementV1,
   ed25519KeyId,
+  ed25519PublicKey,
   fromHex,
   handshakeHash,
   helloHash,
   jcsString,
   TabAgreementV1Codec,
+  TESTNET_CIS8004,
   toHex,
   verifyAccept,
 } from '@opentab/codec';
@@ -355,6 +358,24 @@ describe('P1 checks', () => {
       },
     };
     expectCode(await run(world, {}, makeResponder(world, { badges })), 'chain_unavailable');
+  });
+
+  it('reads no buyer card or owner account for a hello whose line does not pin its key and badge', async () => {
+    const world = makeWorld();
+    const reads: string[] = [];
+    const checks = {
+      badges: { verifyBadge: async () => (reads.push('badge'), { valid: true, issues: [] }) },
+      credentials: { credentialExpiries: async () => (reads.push('credentials'), [BigInt(NOW_MS + 400 * DAY)]) },
+    };
+    // A key of the forger's own: the signature verifies, but no line pins the key.
+    const forger = testSeed('forger');
+    const forged = baseHello(world, { iss: { ...baseHello(world).iss, sessionKey: toHex(ed25519PublicKey(forger)) } });
+    expectCode(await makeResponder(world, checks).handleBody(helloBody(forged, forger)), 'key_mismatch');
+    expectCode(await run(world, { iss: { ...baseHello(world).iss, badge: agentTokenAddress(TESTNET_CIS8004, 999n) } }, makeResponder(world, checks)), 'badge_line_mismatch');
+    expectCode(await run(world, { iss: { ...baseHello(world).iss, lineId: '99' } }, makeResponder(world, checks)), 'line_not_found');
+    expect(reads).toEqual([]);
+    expect((await run(world, {}, makeResponder(world, checks))).ok).toBe(true);
+    expect(reads.sort()).toEqual(['badge', 'credentials']);
   });
 
   it('owner credentials must stay valid through the line', async () => {

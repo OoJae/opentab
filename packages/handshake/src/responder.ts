@@ -17,7 +17,9 @@
  *     owner, the displacement check on the session key);
  *  9. per-badge rate limit (the badge is authenticated by now);
  * 10. P1 options: local badge recomputation, owner credential validity, aud.url in this seller's
- *     registered card;
+ *     registered card. The first two read the buyer's card host and the owner's account, so they
+ *     start only once `lineOf` shows the line pins the presented key and belongs to the presented
+ *     badge: a hello from a key no line pins never makes this seller fetch anyone's card;
  * 11. `SameOwner` and the proposed terms against the on-chain SellerPolicy and the line.
  */
 import {
@@ -35,6 +37,7 @@ import {
   handshakeHash,
   helloHash,
   jcsString,
+  type LineView,
   type Registration,
   type SellerView,
   SESSION_KEY_NAMESPACE,
@@ -305,7 +308,12 @@ export class HandshakeResponder {
       ]);
       return { own, linked: link };
     });
-    const credentials = this.#c.credentials;
+    // Runs `read` once the line pins the presented key and names the presented badge (step 10).
+    const whenBound = <T>(read: (l: LineView) => Promise<T>): Promise<T | undefined> =>
+      lineP.then((l) =>
+        l !== null && l.buyerToken === p.buyerToken && externalKeyIdEqual(l.sessionKey, p.presentedKey) ? read(l) : undefined,
+      );
+    const { badges, credentials } = this.#c;
     const [line, standings, buyerKey, buyerAgent, registryOk, self, badge, credentialExpiries, ownCard] = await Promise.all([
       lineP,
       standingsP,
@@ -313,10 +321,10 @@ export class HandshakeResponder {
       guard(chain.agentOf(p.buyerToken), 'chain_unavailable', 'agentOf(buyer)'),
       guard(chain.registryModulesOk(), 'chain_unavailable', 'registry module check'),
       this.#self(),
-      this.#c.badges === undefined ? undefined : guard(this.#c.badges.verifyBadge(p.buyerToken), 'chain_unavailable', 'badge check'),
+      badges === undefined ? undefined : whenBound(() => guard(badges.verifyBadge(p.buyerToken), 'chain_unavailable', 'badge check')),
       credentials === undefined
         ? undefined
-        : lineP.then((l) => (l === null ? undefined : guard(credentials.credentialExpiries(l.owner), 'chain_unavailable', 'account info'))),
+        : whenBound((l) => guard(credentials.credentialExpiries(l.owner), 'chain_unavailable', 'account info')),
       this.#ownCard === undefined ? undefined : this.#ownCard(),
     ]);
 

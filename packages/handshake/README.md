@@ -58,13 +58,28 @@ await handler.fetch(request, remoteAddress);       // any Fetch API server
 await handler.handle({ method, contentType, contentLength, body, source }); // node:http, Express
 
 // Buyer
-const initiator = new HandshakeInitiator({ chain, signer /* keyd BuyerSigner */, genesis, bureau, buyerToken: 101n, lineId: 7n, cards });
+const initiator = new HandshakeInitiator({ chain, signer /* keyd BuyerSigner */, genesis, bureau, buyerToken: 101n, lineId: 7n, cards, badges });
 const { openTab, handshakeHash, agreement } = await initiator.open({
   url: 'https://api.example/.well-known/ccd-tab/handshake', sellerBadge, limit: 10_000_000n, cycleMs: 3_600_000n, maxLanes: 4,
   expectedPayTo, expectedTermsHash, // optional
 });
 encodeOpenTabParams(openTab); // the openTab parameter
 ```
+
+### P1 checks: what each one verifies and costs
+
+| Port | Side | Verifies | Reads, cold | Cache (`registryAdapters`) |
+|---|---|---|---|---|
+| `badges.verifyBadge(token)` | seller: the buyer; buyer: the seller | `recomputeBadge` of `@opentab/registry`: Active agent, card at `agent_uri` fetched (SSRF-safe), SHA-256 = `metadata_hash`, the badge extension block (token address, owner, contracts, verify URL) | `agentOf`, one HTTPS card fetch | per token, `cache.ttlMs` (5 min) |
+| `cards.verifiedCard(token)` | seller: its own card; buyer: the seller's | the card at `agent_uri` hashes to `metadata_hash`; `isUrlDeclared` then checks `aud.url` / the dialled URL against it | `agentOf`, one HTTPS card fetch | per token, 5 min; the seller also memoizes its own for `selfCacheTtlMs` |
+| `credentials.credentialExpiries(owner)` | seller | every credential of the line owner stays valid through the line's `valid_until` | `getAccountInfo` | per account, 5 min |
+| `perBadgeLimit` | seller | token bucket per buyer badge, after the line authenticated it | none | |
+| `perSourceLimit` | seller (`createHandshakeHandler`) | token bucket per client source, before the body is read | none | |
+
+The seller starts the badge and credential checks only once `lineOf` shows that the line pins the
+presented session key and names the presented badge, so a hello from a key no line pins never makes
+it fetch a card. They run alongside the other chain reads, so a cold P1 handshake costs about one
+card fetch more than a P0 one; a warm one costs nothing more. The bench below measures both.
 
 Every failure is a `HandshakeError` with a `code` (`seller_rejected` carries the seller's answer in
 `remote`). `lineSpendDecision`, `checkTerms`, `isSameOwner`, `keyBoundTo` and `isUrlDeclared` are
@@ -89,7 +104,8 @@ the handshake uses `keyId`, `publicKey`, `signHello` / `signAccept` and `signAgr
 | `perBadgeLimit`, `perSourceLimit` | seller | off | P1 token buckets |
 | `badges`, `credentials`, `cards` | seller | off | P1 badge recomputation, owner credential expiry, `aud.url` in own card |
 | `explainUrl(lineId)` | seller | none | link sent with `owner_defaulted` |
-| `cards` | buyer | off | P1: the dialled URL must be declared in the seller's registered card |
+| `cards` | buyer | off | P1: the seller's card at `agent_uri` hashes to its `metadata_hash` and declares the dialled URL |
+| `badges` | buyer | off | P1: the seller's badge recomputes valid, else `seller_badge_invalid` |
 | `checkSellerKeyBinding` | buyer | true | read `ownerOfKey` for the seller key |
 | `helloTtlSec` | buyer | 30 | `exp - iat`, at most 60 |
 | `minOpenWindowMs` | buyer | 60 s | the agreement must leave this long to land `openTab` |

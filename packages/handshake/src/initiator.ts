@@ -37,7 +37,7 @@ import {
 import { isUrlDeclared } from './card.js';
 import { checkTerms, isSameOwner, keyBoundTo, sessionPublicKey } from './checks.js';
 import { HandshakeError, type HandshakeErrorCode } from './errors.js';
-import type { CardSource, HandshakeChain, HandshakeTransport, TransportResponse } from './ports.js';
+import type { BadgeVerifier, CardSource, HandshakeChain, HandshakeTransport, TransportResponse } from './ports.js';
 import type { HandshakeBuyerSigner } from './signer.js';
 import { fetchTransport } from './transport.js';
 import {
@@ -62,8 +62,13 @@ export interface InitiatorConfig {
   readonly lineId: bigint;
   /** Default: {@link fetchTransport}. */
   readonly transport?: HandshakeTransport;
-  /** P1: require the dialled URL to be declared in the seller's registered card. */
+  /**
+   * P1: require the seller's card at its `agent_uri` to hash to its on-chain `metadata_hash` and to
+   * declare the dialled URL.
+   */
   readonly cards?: CardSource;
+  /** P1: recompute the seller's badge locally and refuse a seller whose badge does not verify. */
+  readonly badges?: BadgeVerifier;
   /** Check that the seller's pinned session key is still bound in CIS-8. Default true. */
   readonly checkSellerKeyBinding?: boolean;
   /** Hello lifetime, `exp - iat`, 1..60 s. Default 30 s. */
@@ -206,9 +211,9 @@ export class HandshakeInitiator {
     const { chain, signer } = this.#c;
     const sellerP = guard(chain.sellerOf(sellerToken), 'chain_unavailable', 'sellerOf');
     const checkBinding = this.#c.checkSellerKeyBinding ?? true;
-    const cards = this.#c.cards;
+    const { cards, badges } = this.#c;
     const lineP = guard(chain.lineOf(this.#c.lineId), 'chain_unavailable', 'lineOf');
-    const [keyId, publicKey, seller, sellerAgent, line, standing, sellerKeyReg, card] = await Promise.all([
+    const [keyId, publicKey, seller, sellerAgent, line, standing, sellerKeyReg, card, badge] = await Promise.all([
       guard(signer.keyId(), 'signer_failed', 'signer keyId'),
       guard(signer.publicKey(), 'signer_failed', 'signer publicKey'),
       sellerP,
@@ -219,6 +224,7 @@ export class HandshakeInitiator {
         ? sellerP.then((s) => (s === null ? null : guard(chain.ownerOfKey(s.sessionKey), 'chain_unavailable', 'ownerOfKey(seller key)')))
         : undefined,
       cards === undefined ? undefined : guard(cards.verifiedCard(sellerToken), 'card_unavailable', 'seller card fetch'),
+      badges === undefined ? undefined : guard(badges.verifyBadge(sellerToken), 'chain_unavailable', 'seller badge check'),
     ]);
 
     if (sessionPublicKey(keyId) === null || !bytesEqual(keyId.publicKey, publicKey)) {
@@ -240,6 +246,9 @@ export class HandshakeInitiator {
     if (card === null) fail('card_unavailable', 'the seller card is missing or does not match its on-chain hash');
     if (card !== undefined && !isUrlDeclared(request.url, card.json)) {
       fail('url_not_in_card', 'the URL is not declared in the seller\'s registered card');
+    }
+    if (badge !== undefined && !badge.valid) {
+      fail('seller_badge_invalid', `the seller badge does not verify: ${badge.issues.slice(0, 3).join('; ')}`);
     }
     if (isSameOwner(line, seller, seller.owner)) fail('same_owner', 'the seller is paid by the buyer\'s own accounts');
     const problem = checkTerms({

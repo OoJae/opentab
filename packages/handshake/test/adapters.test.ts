@@ -53,6 +53,7 @@ import {
   SELLER_TOKEN,
   SELLER_WALLET,
   sellerRecord,
+  STRANGER,
   SUBJECT_KEY,
 } from './fakes.js';
 
@@ -267,6 +268,32 @@ describe('registryCredentialSource', () => {
     });
     expect(await source.credentialExpiries(BUYER_OWNER)).toEqual([BigInt(Date.UTC(2028, 0, 1)), BigInt(Date.UTC(2028, 3, 1))]);
     expect(seen).toEqual([accountAddressToBase58(BUYER_OWNER)]);
+  });
+
+  it('caches each account for the TTL and never caches a failure', async () => {
+    let t = 0;
+    let calls = 0;
+    let failing = true;
+    const source = registryCredentialSource(
+      {
+        accountEvidence: async (address: string) => {
+          calls++;
+          if (failing) throw new Error('node down');
+          return { address, accountIndex: 1n, accountThreshold: 1, isInitialAccount: false, credentials: [] };
+        },
+      },
+      { ttlMs: 1_000, now: () => t },
+    );
+    await expect(source.credentialExpiries(BUYER_OWNER)).rejects.toThrow('node down');
+    failing = false;
+    expect(await source.credentialExpiries(BUYER_OWNER)).toEqual([]);
+    expect(await source.credentialExpiries(BUYER_OWNER)).toEqual([]);
+    expect(calls).toBe(2);
+    await source.credentialExpiries(STRANGER);
+    expect(calls).toBe(3);
+    t = 1_000;
+    await source.credentialExpiries(BUYER_OWNER);
+    expect(calls).toBe(4);
   });
 
   it('yearMonthExpiryMs validates its input', () => {
