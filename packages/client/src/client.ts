@@ -19,6 +19,7 @@ import {
   TESTNET_CIS8004,
 } from '@opentab/codec';
 import {
+  type BadgeVerifier,
   type CardSource,
   HANDSHAKE_PATH,
   type HandshakeChain,
@@ -51,8 +52,13 @@ export interface OpenTabClientOptions {
   readonly handshakeChain: HandshakeChain;
   /** Default: the handshake's guarded `fetchTransport` (https only). */
   readonly handshakeTransport?: HandshakeTransport;
-  /** P1: require the dialled URL to be declared in the seller's registered card. */
+  /**
+   * P1: before a handshake, the seller's card at its `agent_uri` must hash to its on-chain
+   * `metadata_hash` and declare the handshake URL dialled (`registryAdapters(...).cards`).
+   */
   readonly cards?: CardSource;
+  /** P1: before a handshake, the seller's badge must recompute valid (`registryAdapters(...).badges`). */
+  readonly badges?: BadgeVerifier;
   /** CIS-8004 registry of the agent badges. Default testnet `<12802,0>`. */
   readonly registry?: ContractAddress;
   /** Buyer-side cap on Σ max_price per cycle, per tab. */
@@ -160,6 +166,7 @@ export class OpenTabClient {
       now: this.#now,
       ...(o.handshakeTransport === undefined ? {} : { transport: o.handshakeTransport }),
       ...(o.cards === undefined ? {} : { cards: o.cards }),
+      ...(o.badges === undefined ? {} : { badges: o.badges }),
       ...(o.registry === undefined ? {} : { registry: o.registry }),
     });
     const handshake = await initiator.open({
