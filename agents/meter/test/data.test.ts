@@ -67,6 +67,40 @@ describe('IndexerData', () => {
     await expect(d.agents({})).rejects.toBeInstanceOf(DataError);
   });
 
+  it('waits out a busy indexer (429, 503) before answering, without sleeping in tests', async () => {
+    let calls = 0;
+    const slept: number[] = [];
+    const flaky = async () => {
+      calls++;
+      if (calls <= 2) throw new IndexerApiError(calls === 1 ? 429 : 503, 'rate_limited', 'busy');
+      return detail(5n);
+    };
+    const d = new IndexerData(indexer({ agent: flaky }), { attempts: 6, baseDelayMs: 250, maxDelayMs: 8_000, sleep: async (ms) => void slept.push(ms) });
+    expect(await d.agent(5n)).toMatchObject({ source: 'indexer' });
+    expect(calls).toBe(3);
+    expect(slept).toEqual([250, 500]);
+  });
+
+  it('gives up as unavailable once a busy spell outlasts the backoff, and never retries other errors', async () => {
+    let busy = 0;
+    const slept: number[] = [];
+    const retry = { attempts: 6, baseDelayMs: 250, maxDelayMs: 1_000, sleep: async (ms: number) => void slept.push(ms) };
+    const always429 = async (): Promise<never> => {
+      busy++;
+      throw new IndexerApiError(429, 'rate_limited', 'busy');
+    };
+    await expect(new IndexerData(indexer({ agent: always429 }), retry).agent(5n)).rejects.toMatchObject({ name: 'DataError', kind: 'unavailable' });
+    expect(busy).toBe(6);
+    expect(slept).toEqual([250, 500, 1_000, 1_000, 1_000]);
+    let failed = 0;
+    const broken = async (): Promise<never> => {
+      failed++;
+      throw new IndexerApiError(502, 'http_error', 'x');
+    };
+    await expect(new IndexerData(indexer({ agent: broken }), retry).agent(5n)).rejects.toBeInstanceOf(DataError);
+    expect(failed).toBe(1);
+  });
+
   it('does not answer a key lookup with a key of another type', async () => {
     const d = new IndexerData(indexer({ cis8Key: async () => key({ keyType: 'secp256k1' }) }));
     expect(await d.cis8Key({ namespace: 'ccdtab:session-v1', keyType: 'ed25519', keyId: '11'.repeat(32) })).toBeNull();

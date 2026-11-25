@@ -20,7 +20,7 @@ export { chainAgentWallet, hostedBadgeCheck, localBadgeCheck } from './badgeSour
 export { meterCard, type MeterCardInput, METER_SKILLS, meterSkills } from './card.js';
 export { checkPayment, type CheckDeps, type CheckReason, type CheckResult } from './check.js';
 export { loadMeterEnv, type MeterEnv, meterEnvShape } from './config.js';
-export { IndexerData, type IndexerReads } from './data/indexer.js';
+export { type BusyRetry, INDEXER_BUSY_RETRY, IndexerData, type IndexerReads } from './data/indexer.js';
 export {
   type AgentFilter,
   type AgentRecord,
