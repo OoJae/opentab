@@ -5,8 +5,9 @@
 import { A2A_JSONRPC_PATH, A2A_PROTOCOL_VERSION, BADGE_EXTENSION_URI, type BadgeParams, ccdTabExtension, encodeAgentCard } from '@opentab/agent-kit';
 import type { ContractAddress } from '@opentab/codec';
 import type { LapseAgent } from './staged.js';
+import { cardSkills, LAPSE_SKILLS } from './skillCatalog.js';
 
-export const STATUS_SKILL_ID = 'lapse-status';
+export { STATUS_SKILL_ID } from './skillCatalog.js';
 
 export interface LapseCardInput {
   readonly agent: LapseAgent;
@@ -29,15 +30,6 @@ export function lapseCard(input: LapseCardInput): Uint8Array {
     capabilities: { streaming: false, pushNotifications: false, extensions },
     defaultInputModes: ['application/json', 'text/plain'],
     defaultOutputModes: ['application/json'],
-    skills: [
-      {
-        id: STATUS_SKILL_ID,
-        name: 'STAGED drill status',
-        description: 'Reports the STAGED drill state: the tab, the paid calls so far, whether the payment switch has tripped, and the cure transaction.',
-        tags: ['staged', 'demo'],
-        inputModes: ['application/json', 'text/plain'],
-        outputModes: ['application/json'],
-      },
-    ],
+    skills: cardSkills(LAPSE_SKILLS),
   });
 }

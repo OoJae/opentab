@@ -5,7 +5,7 @@
  */
 import { A2A_JSONRPC_PATH, A2A_PROTOCOL_VERSION, BADGE_EXTENSION_URI, type BadgeParams, ccdTabExtension, encodeAgentCard } from '@opentab/agent-kit';
 import type { ContractAddress } from '@opentab/codec';
-import { SKILL_IDS } from './skills.js';
+import { BUREAU_SKILLS, cardSkills } from './skillCatalog.js';
 
 export interface BureauCardInput {
   /** https origin, without a trailing slash. */
@@ -31,37 +31,6 @@ export function bureauCard(input: BureauCardInput): Uint8Array {
     capabilities: { streaming: false, pushNotifications: false, extensions },
     defaultInputModes: ['application/json', 'text/plain'],
     defaultOutputModes: ['application/json', 'text/plain'],
-    skills: [
-      {
-        id: SKILL_IDS.explain,
-        name: 'Explain payment standing',
-        description:
-          'Explains the payment standing of an owner account or verified subject key from bureau facts, with a deterministic template. ' +
-          'Optionally adds a plain-language draft written by an AI model, labelled as a draft.',
-        tags: ['standing', 'explanation'],
-        examples: ['{"key":"<owner account>","draft":true}'],
-        inputModes: ['application/json', 'text/plain'],
-        outputModes: ['application/json', 'text/plain'],
-      },
-      {
-        id: SKILL_IDS.review,
-        name: 'Request a human review',
-        description: 'Files a request for a human review of a standing record. A person decides; nothing changes until they do.',
-        tags: ['standing', 'review'],
-        examples: ['{"key":"<owner account>","reason":"The reported tab was settled before the report."}'],
-        inputModes: ['application/json'],
-        outputModes: ['application/json'],
-      },
-      {
-        id: SKILL_IDS.drp,
-        name: 'Build a DRP-1 complaint pack',
-        description:
-          'For a claimant seller only (request signed by its pinned session key): builds a DRP-1 complaint pack for a competent Authority ' +
-          'from public chain data when unpaid defaults form a malpractice pattern across accounts. It is not a debt-collection tool.',
-        tags: ['drp', 'complaint'],
-        inputModes: ['application/json'],
-        outputModes: ['application/json'],
-      },
-    ],
+    skills: cardSkills(BUREAU_SKILLS),
   });
 }

@@ -14,7 +14,9 @@ import { jcs } from '@opentab/codec';
 import { DRP_AUTH_HEADER } from '@opentab/drp';
 import type { BureauService, Outcome } from './service.js';
 
-export const SKILL_IDS = Object.freeze({ explain: 'explain-standing', review: 'review-request', drp: 'drp-build' } as const);
+import { SKILL_IDS } from './skillCatalog.js';
+
+export { SKILL_IDS };
 
 function record(data: readonly unknown[]): Record<string, unknown> | null {
   const first = data[0];

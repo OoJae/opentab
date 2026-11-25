@@ -33,6 +33,8 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { METER_PRICES } from '../../agents/meter/src/prices.js';
 import { NOTARY_PRICES } from '../../agents/notary/src/prices.js';
+import { BUREAU_SKILLS, cardSkills as bureauCardSkills } from '../../agents/bureau/src/skillCatalog.js';
+import { cardSkills as lapseCardSkills, LAPSE_SKILLS } from '../../agents/lapse/src/skillCatalog.js';
 import { type AgentSlug, agentBaseUrl, ATTESTOR_KEY_NAME, publicUrl } from '../../infra/railway/topology.js';
 import { parseContractAddress } from '../../packages/codec/src/index.js';
 import { createTestnetGrpcClient, HostedRegistry, RegistryReader } from '../../packages/registry/src/index.js';
@@ -171,7 +173,8 @@ export const AGENTS: readonly AgentDef[] = [
     spec: (url, web) => ({
       name: 'Bureau',
       description: 'OpenTab operator agent: verifies eligibility proofs, signs consent attestations for credit lines and explains payment standing from public facts.',
-      skills: [{ id: 'standing', name: 'Standing explanation', description: 'Plain facts behind a payment standing record.', tags: ['standing'] }],
+      // The skills the Bureau serves: agent-kit refuses to serve a skill its pinned card does not declare.
+      skills: bureauCardSkills(BUREAU_SKILLS),
       role: 'operator',
       publicBaseUrl: url,
       webBaseUrl: web,
@@ -186,7 +189,7 @@ export const AGENTS: readonly AgentDef[] = [
     spec: (url, web) => ({
       name: 'Lapse-1 (STAGED)',
       description: 'STAGED demo agent: a labelled defaulter that stops paying its tab, to show a default on OpenTab. Not a customer.',
-      skills: [{ id: 'staged', name: 'Staged default', description: 'Buys a few calls, then stops paying.', tags: ['staged', 'demo'] }],
+      skills: lapseCardSkills(LAPSE_SKILLS),
       role: 'buyer',
       publicBaseUrl: url,
       webBaseUrl: web,
@@ -201,7 +204,7 @@ export const AGENTS: readonly AgentDef[] = [
     spec: (url, web) => ({
       name: 'Lapse-2 (STAGED)',
       description: "STAGED demo agent: the same person's second account, to show that a default follows the owner. Not a customer.",
-      skills: [{ id: 'staged', name: 'Staged refusal', description: 'Tries to open a line or tab after the default.', tags: ['staged', 'demo'] }],
+      skills: lapseCardSkills(LAPSE_SKILLS),
       role: 'buyer',
       publicBaseUrl: url,
       webBaseUrl: web,
@@ -231,6 +234,57 @@ async function checkAttestorKey(keydDir: string): Promise<string | null> {
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
+}
+
+/** The parts of a spec that go into the agent's card. */
+const CARD_FIELDS = ['name', 'description', 'skills', 'services'] as const;
+
+/**
+ * A saved plan whose card no longer matches the agent's definition (for example a skill renamed in
+ * the agent's code): the plan takes the new card fields, forgets its badged card and runs its badge
+ * step again, which builds the new card and pins it with setAgentURI for the same token. The
+ * registration, agent wallet and session key steps are kept. Refused while a badge transaction is
+ * in flight, so that nothing is sent twice.
+ */
+export function refreshCard(
+  stored: Plan,
+  fresh: Plan,
+  now: Date = new Date(),
+): { readonly ok: true; readonly plan: Plan; readonly changed: readonly string[] } | { readonly ok: false; readonly reason: string } {
+  const changed = CARD_FIELDS.filter((f) => JSON.stringify(stored.spec[f]) !== JSON.stringify(fresh.spec[f]));
+  if (changed.length === 0) return { ok: true, plan: stored, changed };
+  const badge = stored.steps.badge;
+  if (badge.status === 'submitted' || badge.status === 'awaiting_signature' || badge.pending !== null) {
+    return { ok: false, reason: `its card changed (${changed.join(', ')}) while a badge transaction is in flight; run again once it has finalized` };
+  }
+  const at = now.toISOString();
+  const spec = { ...stored.spec, name: fresh.spec.name, description: fresh.spec.description, skills: fresh.spec.skills, services: fresh.spec.services };
+  return {
+    ok: true,
+    changed,
+    plan: {
+      ...stored,
+      updatedAt: at,
+      spec,
+      cards: { initial: stored.cards.initial, badged: null },
+      steps: {
+        ...stored.steps,
+        badge: {
+          status: badge.status === 'skipped' ? 'skipped' : 'pending',
+          attempts: 0,
+          txHash: null,
+          explorer: null,
+          blockHash: null,
+          pending: null,
+          unsigned: null,
+          error: null,
+          data: {},
+          notes: [`card rebuilt at ${at}: ${changed.join(', ')} changed`],
+          updatedAt: at,
+        },
+      },
+    },
+  };
 }
 
 async function main(): Promise<number> {
@@ -326,7 +380,19 @@ async function main(): Promise<number> {
       failures++;
       continue;
     }
-    const plan = stored ?? fresh;
+    let plan = stored ?? fresh;
+    if (stored !== null) {
+      const refreshed = refreshCard(stored, fresh);
+      if (!refreshed.ok) {
+        console.error(`${a.slug}: ${refreshed.reason}`);
+        failures++;
+        continue;
+      }
+      if (refreshed.changed.length > 0) {
+        console.log(`[${a.slug}:card] the card's ${refreshed.changed.join(', ')} changed since the plan was saved: it is rebuilt and pinned again (setAgentURI) for the same token`);
+      }
+      plan = refreshed.plan;
+    }
     await store.save(plan);
     const funding = await checkFunding(chain, plan);
     if (!funding.ok) {

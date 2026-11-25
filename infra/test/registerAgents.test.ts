@@ -84,3 +84,84 @@ describe('register-agents.ts', () => {
     for (const k of keys) if (k.name !== 'bureau-attestor') expect(k.mustExist ?? false).toBe(false);
   });
 });
+
+describe('register-agents.ts cards', () => {
+  it('declares every skill the agent serves: agent-kit refuses to start on a skill its card lacks', async () => {
+    const { AGENTS } = await import('../../scripts/testnet/register-agents.js');
+    const { SKILL_IDS } = await import('../../agents/bureau/src/skills.js');
+    const { STATUS_SKILL_ID } = await import('../../agents/lapse/src/card.js');
+    const skillsOf = (slug: string): string[] =>
+      (AGENTS.find((a) => a.slug === slug)?.spec('https://x.opentab.example', 'https://app.opentab.example').skills ?? []).map((s) => s.id);
+    expect(skillsOf('bureau')).toEqual(expect.arrayContaining(Object.values(SKILL_IDS)));
+    expect(skillsOf('lapse-1')).toContain(STATUS_SKILL_ID);
+    expect(skillsOf('lapse-2')).toContain(STATUS_SKILL_ID);
+  });
+
+  it('builds the same skills as the Bureau’s and Lapse’s own cards', async () => {
+    const { AGENTS } = await import('../../scripts/testnet/register-agents.js');
+    const { BUREAU_SKILLS, cardSkills: bureauSkills } = await import('../../agents/bureau/src/skillCatalog.js');
+    const { LAPSE_SKILLS, cardSkills: lapseSkills } = await import('../../agents/lapse/src/skillCatalog.js');
+    const spec = (slug: string) => AGENTS.find((a) => a.slug === slug)?.spec('https://x.opentab.example', 'https://app.opentab.example');
+    expect(spec('bureau')?.skills).toEqual(bureauSkills(BUREAU_SKILLS));
+    expect(spec('lapse-1')?.skills).toEqual(lapseSkills(LAPSE_SKILLS));
+  });
+});
+
+describe('refreshCard', () => {
+  const ACCOUNTS = { owner: '4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X', wallet: '4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj' };
+
+  async function plans() {
+    const { AGENTS, refreshCard } = await import('../../scripts/testnet/register-agents.js');
+    const { createPlan } = await import('../../packages/onboard/src/index.js');
+    const { contractAddress } = await import('../../packages/codec/src/index.js');
+    const bureau = AGENTS.find((a) => a.slug === 'bureau');
+    if (bureau === undefined) throw new Error('no bureau');
+    const make = (skills?: { id: string; name: string; description: string; tags: string[] }[]) =>
+      createPlan(
+        { ...bureau.spec('https://bureau.opentab.example', 'https://app.opentab.example'), ...(skills === undefined ? {} : { skills }), owner: ACCOUNTS.owner, agentWallet: ACCOUNTS.wallet },
+        { bureau: contractAddress(13064n, 0n), now: new Date('2026-11-25T00:00:00Z') },
+      );
+    const fresh = make();
+    const old = make([{ id: 'standing', name: 'Standing explanation', description: 'Plain facts.', tags: ['standing'] }]);
+    const card = { sha256: 'aa'.repeat(32), url: 'https://bureau.opentab.example/cards/x.json', stored: '/tmp/x.json' };
+    const done = (p: typeof old) => ({ ...p.steps.register, status: 'done' as const, txHash: 'bb'.repeat(32) });
+    const stored = {
+      ...old,
+      tokenId: '1493',
+      cards: { initial: card, badged: card },
+      steps: { ...old.steps, register: done(old), setAgentWallet: done(old), sessionKey: done(old), badge: { ...old.steps.badge, status: 'pending_hosting' as const, txHash: 'cc'.repeat(32) } },
+    };
+    return { refreshCard, fresh, stored };
+  }
+
+  it('keeps a plan whose card fields did not change', async () => {
+    const { refreshCard, fresh } = await plans();
+    const r = refreshCard(fresh, fresh);
+    expect(r.ok && r.changed).toEqual([]);
+    expect(r.ok && r.plan).toBe(fresh);
+  });
+
+  it('takes the new skills, forgets the badged card and runs the badge again, keeping the earlier steps', async () => {
+    const { refreshCard, fresh, stored } = await plans();
+    const r = refreshCard(stored, fresh, new Date('2026-11-25T06:00:00Z'));
+    if (!r.ok) throw new Error(r.reason);
+    expect(r.changed).toEqual(['skills']);
+    expect(r.plan.spec.skills).toEqual(fresh.spec.skills);
+    expect(r.plan.cards).toEqual({ initial: stored.cards.initial, badged: null });
+    expect(r.plan.steps.badge.status).toBe('pending');
+    expect(r.plan.steps.badge.txHash).toBeNull();
+    expect(r.plan.steps.register).toEqual(stored.steps.register);
+    expect(r.plan.steps.setAgentWallet).toEqual(stored.steps.setAgentWallet);
+    expect(r.plan.steps.sessionKey).toEqual(stored.steps.sessionKey);
+    expect(r.plan.tokenId).toBe('1493');
+    expect(r.plan.spec.sessionKey).toEqual(stored.spec.sessionKey);
+  });
+
+  it('refuses while a badge transaction is in flight', async () => {
+    const { refreshCard, fresh, stored } = await plans();
+    const inFlight = { ...stored, steps: { ...stored.steps, badge: { ...stored.steps.badge, status: 'submitted' as const } } };
+    const r = refreshCard(inFlight, fresh);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.reason).toMatch(/in flight/);
+  });
+});
