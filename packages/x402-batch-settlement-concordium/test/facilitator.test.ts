@@ -126,7 +126,7 @@ describe('verify (vouchers, no seller receipts)', () => {
 
 describe('redemption', () => {
   /** A TEST-ONLY buyer close of lane 0 at `total`, as a sponsored settleTab from the buyer wallet. */
-  async function redemption(total: bigint, attach: bigint = total): Promise<string> {
+  async function redemption(total: bigint, attach: bigint = total, sponsor: string = SPONSOR.address): Promise<string> {
     const close: CloseVoucherV1 = {
       genesis: GENESIS,
       bureau: BUREAU,
@@ -138,7 +138,7 @@ describe('redemption', () => {
     };
     return signSponsoredUpdate({
       sender: BUYER_WALLET.signer,
-      sponsor: SPONSOR.address,
+      sponsor,
       bureau: BUREAU,
       entrypoint: 'settleTab',
       parameter: encodeSettleTabParams({ close, buyerSig: CloseVoucherV1Codec.sign(close, BUYER_SEED), ackSig: null }),
@@ -176,6 +176,8 @@ describe('redemption', () => {
       [redeemPayload(await redemption(2n * PRICE, PRICE), { ...ok, amount: '1000' }), { ...ok, amount: '1000' }, 'amount_mismatch'],
       [redeemPayload('00ff', ok), ok, 'invalid_transaction'],
       [{ ...redeemPayload(tx, ok), payload: { type: 'redeem', tabId: '10', transaction: tx } }, ok, 'tab_id_mismatch'],
+      // Another account named as sponsor: this facilitator would pay a fee it did not agree to.
+      [redeemPayload(await redemption(2n * PRICE, 2n * PRICE, BUYER_WALLET.address), ok), ok, 'not_sponsored'],
     ];
     for (const [payload, req, reason] of cases) {
       expect(await w.facilitator.settle(payload, req), reason).toMatchObject({ success: false, errorReason: reason });
