@@ -136,6 +136,23 @@ describe('card URLs', () => {
     expect(isUrlDeclared('not a url', card)).toBe(false);
   });
 
+  it('reads the handshake URL of the ccd-tab/v1 extension, at any origin', () => {
+    const gateElsewhere = {
+      url: 'https://agent.seller.example/a2a',
+      capabilities: {
+        extensions: [
+          { uri: 'https://docs.concordium.com/a2a-extensions/concordium-badge/v1', params: { handshakeUrl: 'https://badge.example/.well-known/ccd-tab/handshake' } },
+          { uri: 'urn:ccd-tab:v1', params: { handshakeUrl: 'https://api.seller.example/.well-known/ccd-tab/handshake', termsUrl: 'https://terms.example/' } },
+        ],
+      },
+    };
+    expect(isUrlDeclared('https://api.seller.example/.well-known/ccd-tab/handshake', gateElsewhere)).toBe(true);
+    // Only the ccd-tab/v1 extension's handshakeUrl counts.
+    expect(isUrlDeclared('https://badge.example/.well-known/ccd-tab/handshake', gateElsewhere)).toBe(false);
+    expect(isUrlDeclared('https://terms.example/.well-known/ccd-tab/handshake', gateElsewhere)).toBe(false);
+    expect(isUrlDeclared('https://api.seller.example/.well-known/ccd-tab/handshake', { capabilities: { extensions: [{ uri: 'urn:ccd-tab:v1', params: 'junk' }] } })).toBe(false);
+  });
+
   it('reads at most 64 entries per list', () => {
     const many = { services: [...Array.from({ length: 64 }, () => ({ endpoint: 'https://a.example/' })), { endpoint: 'https://late.example/' }] };
     expect(isUrlDeclared('https://late.example/', many)).toBe(false);
