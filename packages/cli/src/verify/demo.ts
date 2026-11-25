@@ -6,9 +6,10 @@
  */
 import { contractAddressEqual, parseContractAddress } from '@opentab/codec';
 import type { EvidenceBundle } from '../bundle.js';
-import { errorReport, type Report, ReportBuilder } from '../report.js';
+import { type Report, ReportBuilder } from '../report.js';
 import type { VerifyContext } from './common.js';
 import { verifyLine } from './line.js';
+import { type PoolTask, runPool } from './pool.js';
 import { verifyReceipts } from './receipts.js';
 import { verifyTab } from './tab.js';
 import { verifyTx } from './tx.js';
@@ -23,11 +24,6 @@ export interface DemoOptions {
   readonly now?: () => number;
 }
 
-interface Task {
-  readonly subject: string;
-  readonly run: () => Promise<Report>;
-}
-
 export async function verifyDemo(ctx: VerifyContext, bundle: EvidenceBundle, opts: DemoOptions = {}): Promise<Report> {
   const now = opts.now ?? Date.now;
   const deadlineMs = opts.deadlineMs ?? 60_000;
@@ -37,33 +33,13 @@ export async function verifyDemo(ctx: VerifyContext, bundle: EvidenceBundle, opt
   rb.fact('generated', bundle.generatedAt);
   if (bundle.run.ci === true) rb.fact('run', 'CI run (flagged CI attestor; excluded from metrics)');
 
-  const tasks: Task[] = [
+  const tasks: PoolTask[] = [
     ...bundle.transactions.map((t) => ({ subject: `tx ${t.hash}`, run: () => verifyTx(ctx, t.hash, t) })),
     ...bundle.lines.map((l) => ({ subject: `line ${l.lineId}`, run: () => verifyLine(ctx, BigInt(l.lineId), l.openTx) })),
     ...bundle.tabs.map((t) => ({ subject: `tab ${t.tabId}`, run: () => verifyTab(ctx, BigInt(t.tabId), t.openTx, t.settlements) })),
     ...bundle.receipts.map((r) => ({ subject: `receipts of tab ${r.tabId}`, run: () => verifyReceipts(r, ctx, ctx.genesis) })),
   ];
-  const results: Report[] = new Array<Report>(tasks.length);
-  let next = 0;
-  let timedOut = 0;
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      const i = next++;
-      const task = tasks[i];
-      if (task === undefined) return;
-      if (now() - started > deadlineMs) {
-        timedOut++;
-        results[i] = errorReport(task.subject, `not checked: over the ${deadlineMs / 1000} s limit`);
-        continue;
-      }
-      try {
-        results[i] = await task.run();
-      } catch (err) {
-        results[i] = errorReport(task.subject, err instanceof Error ? err.message : String(err));
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(opts.concurrency ?? 8, tasks.length)) }, worker));
+  const { results, timedOut } = await runPool(tasks, { concurrency: opts.concurrency ?? 8, deadlineMs, startedAt: started, now });
   for (const r of results) rb.child(r);
   const elapsed = now() - started;
   rb.check('bundle has something to check', tasks.length > 0, `${tasks.length} items`);
