@@ -113,7 +113,7 @@ type NodeState = { readonly status: 'loading' } | NodeCheck;
 
 /**
  * The node checks of every transaction that needs them (lib/bundle.ts `needsNode`): the node must be
- * on testnet; a DRP-1 anchor also needs the anchor account the verifier publishes. Nothing is read
+ * on testnet; a DRP-1 anchor is checked against the pinned DRP-1 anchor accounts and the account the verifier publishes. Nothing is read
  * from the node for a bundle without such transactions.
  */
 function useNodeChecks(bundle: EvidenceBundle): ReadonlyMap<BundleTransaction, NodeState> {

@@ -23,6 +23,7 @@ import {
   drpAnchorRoot,
   type KindChecks,
   type Report,
+  TESTNET_DRP_ANCHOR_ACCOUNTS,
   type TxLookup,
   type TxRecord,
   type VerifyChain,
@@ -94,6 +95,11 @@ export interface NodeContext {
   readonly bureau: ContractAddress;
   /** The anchor account the verifier publishes (`GET /config`), or why it is not known. */
   readonly anchorAccount: { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string };
+  /**
+   * The accounts pinned to send DRP-1 anchors (the CLI's list, TESTNET_DRP_ANCHOR_ACCOUNTS, by
+   * default). The verifier's published account is accepted as well when it is known.
+   */
+  readonly drpAnchorAccounts?: readonly string[];
 }
 
 /** The kind checks a browser runs: a DRP-1 anchor's own. The rest need the whole kit (see above). */
@@ -127,7 +133,7 @@ export function nodeVerdict(item: Pick<BundleTransaction, 'kind' | 'expect'>, re
   if (e?.capStepped === true) return { kind: 'ok', text: `✓ CapStepped as expected: ${report.facts['cap step'] ?? ''}` };
   if (e?.capStepped === false) return { kind: 'ok', text: '✓ no CapStepped, as expected' };
   if (e?.drpRoot !== undefined) return { kind: 'ok', text: '✓ the anchor carries the expected DRP-1 root' };
-  if (item.kind === 'anchorDRP') return { kind: 'ok', text: '✓ a DRP-1 anchor from the anchor account' };
+  if (item.kind === 'anchorDRP') return { kind: 'ok', text: '✓ a DRP-1 anchor from a DRP-1 anchor account' };
   return { kind: 'ok', text: `✓ ${report.checks.length} checks pass on the node` };
 }
 
@@ -149,14 +155,13 @@ function ackedOf(ctx: VerifyContext, item: BundleTransaction, tx: TxRecord | nul
 
 /** Checks one bundle transaction against the node. Node errors become `unchecked`, never a failure. */
 export async function checkOnNode(ctx: NodeContext, item: BundleTransaction): Promise<NodeCheck> {
-  if (item.kind === 'anchorDRP' && !ctx.anchorAccount.ok) {
-    return { status: 'unchecked', reason: `the verifier did not publish its anchor account (${ctx.anchorAccount.reason})` };
-  }
+  const pinned = ctx.drpAnchorAccounts ?? TESTNET_DRP_ANCHOR_ACCOUNTS;
   const vctx: VerifyContext = {
     chain: ctx.chain,
     bureau: ctx.bureau,
-    // Only a DRP-1 anchor's checks read it, and those run only with the verifier's account.
     anchorAccount: ctx.anchorAccount.ok ? ctx.anchorAccount.value : '',
+    // A DRP-1 anchor passes from a pinned account whether or not the verifier answers.
+    drpAnchorAccounts: ctx.anchorAccount.ok ? [...pinned, ctx.anchorAccount.value] : pinned,
     genesis: fromHex(TESTNET_GENESIS_HEX, 32),
   };
   const entry = { kind: item.kind, label: item.label, ...(item.expect === null ? {} : { expect: item.expect }) };

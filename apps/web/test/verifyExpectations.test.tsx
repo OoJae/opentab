@@ -171,7 +171,7 @@ describe('/verify: a DRP-1 anchor (anchorDRP, expect.drpRoot)', () => {
     const cases: [ReturnType<typeof drpAnchor>, RegExp][] = [
       [drpAnchor(other), /^✗ anchors the expected DRP-1 root/],
       [drpAnchor(DRP_ROOT, undefined, 'OTSTD1'), /^✗ payload is "OTDRP1" ‖ a 32-byte root/],
-      [drpAnchor(DRP_ROOT, addressFrom(9)), /^✗ sent by the anchor account/],
+      [drpAnchor(DRP_ROOT, addressFrom(9)), /^✗ sent by a DRP-1 anchor account/],
     ];
     for (const [tx, why] of cases) {
       const s = services();
@@ -188,14 +188,15 @@ describe('/verify: a DRP-1 anchor (anchorDRP, expect.drpRoot)', () => {
     expect(screen.getByTestId(`drp-expected-${DRP_ANCHOR}`).textContent).toBe(`✗ differs from the bundle’s expected root ${DRP_ROOT}`);
   });
 
-  it('does not check the anchor’s sender without the verifier’s published anchor account', async () => {
+  it('still checks the anchor’s sender, against the pinned DRP-1 anchor accounts, when the verifier cannot be reached', async () => {
     const s = services();
     s.verifier.config = async () => {
       throw new ApiError(0, 'network_error', 'The service could not be reached.');
     };
     renderAt('/verify', s);
     await settled(DRP_ANCHOR);
-    expect(nodeText(DRP_ANCHOR)).toMatch(/^! not checked on the node: the verifier did not publish its anchor account/);
+    // The synthetic anchor account is neither pinned nor published here, so the check runs and fails.
+    expect(nodeText(DRP_ANCHOR)).toMatch(/^✗ sent by a DRP-1 anchor account/);
     await settled(REJECTED_OPEN_LINE);
     expect(nodeText(REJECTED_OPEN_LINE)).toMatch(/^✓ /);
   });

@@ -43,7 +43,7 @@ export const USAGE = `usage: opentab <command> [options] [--json]
   --help                                 this text
   --version                              the version of this CLI
 
-Environment: OPENTAB_GRPC_HOST, OPENTAB_GRPC_PORT, OPENTAB_BUREAU, OPENTAB_ANCHOR_ACCOUNT, INDEXER_URL,
+Environment: OPENTAB_GRPC_HOST, OPENTAB_GRPC_PORT, OPENTAB_BUREAU, OPENTAB_ANCHOR_ACCOUNT, OPENTAB_DRP_ANCHOR_ACCOUNTS, INDEXER_URL,
 PUBLIC_BASE_URL, NOTARY_URL, FACILITATOR_URL, KEYD_SOCKET, KEYD_KEY_DIR (see packages/cli/README.md).
 `;
 

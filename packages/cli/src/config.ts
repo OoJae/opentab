@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { type ContractAddress, contractAddress, parseContractAddress } from '@opentab/codec';
 import { CliError } from './errors.js';
+import { TESTNET_DRP_ANCHOR_ACCOUNTS } from './verify/expectRules.js';
 
 /** tab_bureau on testnet (docs/deployments/testnet.json). */
 export const TESTNET_BUREAU = contractAddress(13064n, 0n);
@@ -17,6 +18,8 @@ export interface CliConfig {
   readonly grpcPort: number;
   readonly bureau: ContractAddress;
   readonly anchorAccount: string;
+  /** The accounts that may send a DRP-1 anchor (`OPENTAB_DRP_ANCHOR_ACCOUNTS`, comma-separated). */
+  readonly drpAnchorAccounts: readonly string[];
   /** Standing API (indexer) base URL, used only to locate transactions. */
   readonly indexerUrl: string | null;
   /** The web app (consent page, demo evidence). */
@@ -42,6 +45,19 @@ function optionalUrl(env: Readonly<Record<string, string | undefined>>, name: st
   return v.replace(/\/+$/, '');
 }
 
+const ACCOUNT_RE = /^[1-9A-HJ-NP-Za-km-z]{50}$/;
+
+/** A comma-separated list of base58 account addresses, or null when unset or empty. */
+function accountList(env: Readonly<Record<string, string | undefined>>, name: string): readonly string[] | null {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return null;
+  const list = raw.split(',').map((s) => s.trim()).filter((s) => s !== '');
+  if (list.length === 0 || !list.every((a) => ACCOUNT_RE.test(a))) {
+    throw new CliError('bad_config', `${name} must be a comma-separated list of account addresses`);
+  }
+  return list;
+}
+
 /** Reads `OPENTAB_*` and the shared service variables. */
 export function cliConfig(env: Readonly<Record<string, string | undefined>>): CliConfig {
   const port = Number(env.OPENTAB_GRPC_PORT ?? '20000');
@@ -60,6 +76,7 @@ export function cliConfig(env: Readonly<Record<string, string | undefined>>): Cl
     grpcPort: port,
     bureau,
     anchorAccount: env.OPENTAB_ANCHOR_ACCOUNT ?? TESTNET_ANCHOR_ACCOUNT,
+    drpAnchorAccounts: accountList(env, 'OPENTAB_DRP_ANCHOR_ACCOUNTS') ?? TESTNET_DRP_ANCHOR_ACCOUNTS,
     indexerUrl: optionalUrl(env, 'INDEXER_URL'),
     publicBaseUrl: optionalUrl(env, 'PUBLIC_BASE_URL'),
     notaryUrl: optionalUrl(env, 'NOTARY_URL'),

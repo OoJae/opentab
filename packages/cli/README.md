@@ -55,7 +55,8 @@ published package exports no library entry points.
 |---|---|---|
 | `OPENTAB_GRPC_HOST` / `OPENTAB_GRPC_PORT` | `grpc.testnet.concordium.com` / `20000` (TLS) | all chain reads |
 | `OPENTAB_BUREAU` | `13064,0` | everything |
-| `OPENTAB_ANCHOR_ACCOUNT` | ANCHOR from docs/provenance.md | `verify line`, anchors |
+| `OPENTAB_ANCHOR_ACCOUNT` | ANCHOR from docs/provenance.md | `verify line`, CCDVRA/CCDVAA anchors |
+| `OPENTAB_DRP_ANCHOR_ACCOUNTS` | ANCHOR_DRP,ANCHOR (comma-separated) | DRP-1 anchors (`anchorDRP`) |
 | `INDEXER_URL` | none | `verify line`/`tab` without `--tx` (locator only, read with @opentab/indexer-client) |
 | `PUBLIC_BASE_URL` | none | `verify demo` default bundle, `line open`, `init` defaults |
 | `NOTARY_URL` | none | `notary repair` |

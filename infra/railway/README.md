@@ -153,10 +153,9 @@ railway redeploy --service indexer --yes
 
 To turn it off again, delete the variable (`railway variable delete SECRET_FILE__ANCHOR_KEY_FILE
 --service indexer`) and redeploy. A DRP-1 anchor from ANCHOR_DRP is checked by
-`drp verify --check-anchor --anchor-sender <ANCHOR_DRP>`. `opentab verify demo` checks every anchor
-kind against one account (`OPENTAB_ANCHOR_ACCOUNT`, default ANCHOR), so a bundle that holds a
-deployed Bureau's DRP-1 anchor fails its sender check until the verify kit knows ANCHOR_DRP; the
-recorded runs anchored from ANCHOR and are not affected.
+`drp verify --check-anchor --anchor-sender <ANCHOR_DRP>`. `opentab verify demo` and the web
+/verify page accept a DRP-1 anchor from ANCHOR_DRP or ANCHOR (`OPENTAB_DRP_ANCHOR_ACCOUNTS` overrides
+the list in the CLI); CCDVRA/CCDVAA anchors are still checked against ANCHOR alone.
 
 ## Adding the Claude API key for the agents
 

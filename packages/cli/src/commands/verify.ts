@@ -32,7 +32,7 @@ async function context(env: CommandEnv, opts: VerifyChainOptions = {}): Promise<
   const chain = await env.verifyChain(opts);
   const genesis = await chain.genesis();
   if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
-  return { chain, bureau: env.config.bureau, anchorAccount: env.config.anchorAccount, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
+  return { chain, bureau: env.config.bureau, anchorAccount: env.config.anchorAccount, drpAnchorAccounts: env.config.drpAnchorAccounts, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
 }
 
 /** Reads a local path or an https URL (bundles), at most MAX_BUNDLE_BYTES. */

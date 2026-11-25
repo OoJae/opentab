@@ -181,11 +181,25 @@ export async function verifyCapStep(ctx: VerifyContext, tx: TxRecord, expected: 
   rb.check('CapStepped.k = the standing key’s k after the block', after.k === step.k, `k = ${after.k}`);
 }
 
-/** A DRP-1 anchor (`anchorDRP`): a RegisterData of exactly `"OTDRP1" ‖ root` from the anchor account; reports the root. */
+/**
+ * The testnet accounts that may send a DRP-1 (`OTDRP1`) anchor (docs/provenance.md): ANCHOR_DRP,
+ * the deployed Bureau's own anchor account, and ANCHOR, which anchored the CI packs of 20 Nov 2026
+ * before the Bureau had an account of its own.
+ */
+export const TESTNET_DRP_ANCHOR_ACCOUNTS: readonly string[] = [
+  '3mJWFAQpYYMSQLoTwWmGwNhBGSdL5XAaJYVwv7NnMuZmRgjE49',
+  '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo',
+];
+
+/**
+ * A DRP-1 anchor (`anchorDRP`): a RegisterData of exactly `"OTDRP1" ‖ root` from one of
+ * `ctx.drpAnchorAccounts` (only `ctx.anchorAccount` when that is absent); reports the root.
+ */
 export function verifyDrpAnchor(ctx: VerifyContext, tx: TxRecord, rb: ReportBuilder): void {
   const data = tx.registeredData;
   rb.check('is a RegisterData', tx.type === 'registerData' && data !== null, tx.type);
-  rb.check('sent by the anchor account', tx.sender === ctx.anchorAccount, tx.sender);
+  const accepted = ctx.drpAnchorAccounts ?? [ctx.anchorAccount];
+  rb.check('sent by a DRP-1 anchor account', accepted.includes(tx.sender), tx.sender);
   const root = drpAnchorRoot(data);
   rb.check('payload is "OTDRP1" ‖ a 32-byte root', root !== null, data === null ? 'no data' : `${data.length} bytes`);
   if (root !== null) rb.fact('DRP-1 root', root);

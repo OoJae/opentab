@@ -36,7 +36,7 @@ export interface TabSettler {
 
 export async function tabStatus(env: CommandEnv, tabId: bigint): Promise<Report> {
   const chain = await env.verifyChain();
-  const ctx: VerifyContext = { chain, bureau: env.config.bureau, anchorAccount: env.config.anchorAccount, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
+  const ctx: VerifyContext = { chain, bureau: env.config.bureau, anchorAccount: env.config.anchorAccount, drpAnchorAccounts: env.config.drpAnchorAccounts, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
   const rb = new ReportBuilder(`tab ${tabId}`);
   const tab = await tabOf(ctx, tabId);
   if (!rb.check('tab exists', tab !== null) || tab === null) return rb.build();

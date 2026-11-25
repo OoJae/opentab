@@ -63,7 +63,10 @@ interface EnvParts {
 function envFactory(parts: EnvParts) {
   return (io: CliIo, config: ReturnType<typeof cliConfig>): CommandEnv => ({
     io,
-    config: { ...config, anchorAccount: parts.world === undefined ? config.anchorAccount : parts.world.ctx.anchorAccount },
+    config:
+      parts.world === undefined
+        ? config
+        : { ...config, anchorAccount: parts.world.ctx.anchorAccount, drpAnchorAccounts: [parts.world.ctx.anchorAccount] },
     verifyChain: async (opts?: VerifyChainOptions) => {
       parts.chainOptions?.push(opts);
       if (parts.world === undefined) throw new Error('no chain');
@@ -136,6 +139,19 @@ describe('usage', () => {
     expect(() => cliConfig({ OPENTAB_GRPC_PORT: 'x' })).toThrow();
     expect(() => cliConfig({ OPENTAB_BUREAU: 'x' })).toThrow();
     expect(cliConfig({ OPENTAB_BUREAU: '<5,0>', INDEXER_URL: 'http://localhost:8080/' })).toMatchObject({ bureau: { index: 5n }, indexerUrl: 'http://localhost:8080' });
+    expect(() => cliConfig({ OPENTAB_DRP_ANCHOR_ACCOUNTS: 'not-an-account' })).toThrow(/OPENTAB_DRP_ANCHOR_ACCOUNTS must be a comma-separated list/);
+    expect(() => cliConfig({ OPENTAB_DRP_ANCHOR_ACCOUNTS: ' , ' })).toThrow(/OPENTAB_DRP_ANCHOR_ACCOUNTS/);
+  });
+
+  it('accepts DRP-1 anchors from ANCHOR_DRP and ANCHOR by default, or from OPENTAB_DRP_ANCHOR_ACCOUNTS', () => {
+    expect(cliConfig({}).drpAnchorAccounts).toEqual([
+      '3mJWFAQpYYMSQLoTwWmGwNhBGSdL5XAaJYVwv7NnMuZmRgjE49',
+      '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo',
+    ]);
+    expect(cliConfig({ OPENTAB_DRP_ANCHOR_ACCOUNTS: '' }).drpAnchorAccounts).toEqual(cliConfig({}).drpAnchorAccounts);
+    expect(
+      cliConfig({ OPENTAB_DRP_ANCHOR_ACCOUNTS: ' 3mJWFAQpYYMSQLoTwWmGwNhBGSdL5XAaJYVwv7NnMuZmRgjE49 ,4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo' }).drpAnchorAccounts,
+    ).toEqual(['3mJWFAQpYYMSQLoTwWmGwNhBGSdL5XAaJYVwv7NnMuZmRgjE49', '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo']);
   });
 });
 

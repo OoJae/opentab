@@ -193,7 +193,18 @@ describe('DRP-1 anchors', () => {
     expect(failed(await verifyTx(w2.ctx, DRP, { kind: 'anchorDRP', expect: { drpRoot: ROOT } }))).toEqual(['payload is "OTDRP1" ‖ a 32-byte root', 'anchors the expected DRP-1 root']);
     const w3 = makeWorld();
     anchored(w3, payload(ROOT), account('somebody'));
-    expect(failed(await verifyTx(w3.ctx, DRP, { kind: 'anchorDRP' }))).toEqual(['sent by the anchor account']);
+    expect(failed(await verifyTx(w3.ctx, DRP, { kind: 'anchorDRP' }))).toEqual(['sent by a DRP-1 anchor account']);
+  });
+
+  it('accepts a DRP-1 anchor from any account in drpAnchorAccounts, and only those', async () => {
+    const w = makeWorld();
+    anchored(w, payload(ROOT), account('bureau-drp'));
+    const listed = { ...w.ctx, drpAnchorAccounts: [ANCHOR, account('bureau-drp')] };
+    expect(failed(await verifyTx(listed, DRP, { kind: 'anchorDRP', expect: { drpRoot: ROOT } }))).toEqual([]);
+    const other = { ...w.ctx, drpAnchorAccounts: [ANCHOR] };
+    expect(failed(await verifyTx(other, DRP, { kind: 'anchorDRP' }))).toEqual(['sent by a DRP-1 anchor account']);
+    // Without a list, only the verifier's anchor account sends DRP-1 anchors (the earlier rule).
+    expect(failed(await verifyTx(w.ctx, DRP, { kind: 'anchorDRP' }))).toEqual(['sent by a DRP-1 anchor account']);
   });
 });
 

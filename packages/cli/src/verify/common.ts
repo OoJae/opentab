@@ -26,8 +26,10 @@ import type { ContractCall, TxRecord, VerifyChain } from './chain.js';
 export interface VerifyContext {
   readonly chain: VerifyChain;
   readonly bureau: ContractAddress;
-  /** The account that must send every CCDVRA / CCDVAA anchor and every DRP-1 (`OTDRP1`) anchor. */
+  /** The verifier's account, which must send every CCDVRA / CCDVAA anchor. */
   readonly anchorAccount: string;
+  /** The accounts that may send a DRP-1 (`OTDRP1`) anchor; when absent, only `anchorAccount`. */
+  readonly drpAnchorAccounts?: readonly string[];
   /** 32-byte testnet genesis. */
   readonly genesis: Uint8Array;
 }
