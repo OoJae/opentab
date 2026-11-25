@@ -134,7 +134,8 @@ const facilitator = new x402Facilitator().register(network, new BatchSettlementC
 - `settle` refuses vouchers (`invalid_payload_type`): value moves at redemption. It settles
   `{ type: "redeem", tabId, transaction }`. It checks the sponsored `settleTab` (entrypoint,
   bureau, a sponsor that is one of `signers`, tab, the amount due, `payTo` = the snapshot seller
-  wallet) and forwards it to `/redeem`.
+  wallet) and forwards it to `/redeem`. With no `signers` it refuses every redemption
+  (`not_sponsored`).
   A `504 finalization_timeout` becomes x402's non-terminal `settlement_pending`.
 - `localFacilitatorClient(facilitator)` runs it in-process as a `FacilitatorClient`.
 
