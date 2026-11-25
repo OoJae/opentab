@@ -11,7 +11,7 @@
  * - badges      the badge cache (local recomputation, background hosted refresh)
  * - check       the per-payment check for guard teams
  */
-export { createMeterApi, type MeterApiDeps } from './api.js';
+export { CHARGE_HEADER, createMeterApi, type MeterApiDeps } from './api.js';
 export { ASK_ROUTE, ASK_SYSTEM, type AskOptions, type AskOutcome, type AskResolution, AskService, questionKey } from './ask/ask.js';
 export { BuyerRateLimit, type BuyerRateLimitOptions, MODEL_CALL_HEADER, payerOf, type RateCheck } from './askLimit.js';
 export { AskOutput, Query, type RunnableQuery, runQuery } from './ask/query.js';

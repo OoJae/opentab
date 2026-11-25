@@ -32,7 +32,7 @@ tab-gate's `PRICES` to `meterPricesJson()`.
 | Route | Price | Answer |
 |---|---|---|
 | `GET /v1/agents?status=&owner=&limit=(≤500)&cursor=` | 0.005 CCD | `{ source: 'indexer', items: AgentSummary[], next }`: Active lists, lists by owner |
-| `GET /v1/agents/:token` | 0.005 CCD | `{ source: 'indexer', agent: AgentDetail }` (history and keys), or `{ source: 'registry', agent: ChainAgent }` when the indexer is down |
+| `GET /v1/agents/:token` | 0.005 CCD; 0 for the registry fallback | `{ source: 'indexer', agent: AgentDetail }` (history and keys), or `{ source: 'registry', agent: ChainAgent }` when the indexer is down |
 | `GET /v1/agents/:token/wallet-history` | 0.005 CCD | `{ source, token, items: { wallet, txHash, at }[] }` |
 | `GET /v1/agents/:token/badge` | 0.005 CCD | `{ token, badge: BadgeResult \| null, hosted: BadgeResult \| null }` |
 | `GET /v1/cis8/keys?owner=&namespace=&status=&limit=&cursor=` | 0.005 CCD | `{ source: 'indexer', items: Cis8Key[], next }` |
@@ -49,6 +49,19 @@ Types are the indexer contract's (`@opentab/indexer-client`). Every input is par
 - `ask`: `422 ask_refused` (`stop_reason: "refusal"`), `422 ask_unanswerable` (invalid or truncated
   model output), `422 unsupported_question`, `503 llm_unavailable`, `503 ask_unavailable` (no key);
   and from the public edge, `429 rate_limited` (below), which never reaches tab-gate.
+
+One `200` is not charged either: an agent record from the **registry fallback**. When the indexer
+cannot answer a single agent lookup (down, or still busy after six attempts: 429 and 503 are retried
+with waits of 0.25 s doubling to 8 s), `GET /v1/agents/:token` answers the current CIS-8004 record
+read on chain, `{ source: 'registry', agent: ChainAgent }`. It has no history and no keys, which is
+what the route sells, and a buyer that needs them (Scout reports it as `registry_fallback`) cannot
+use it. So the paid API marks that answer, and an `ask` whose result is one, with
+`ccd-tab-charge: 0` (tab-gate's upstream-stated charge, `services/tab-gate/README.md`): a tab call
+is receipted at 0, an exact payment is not settled, and tab-gate removes the header. On 25 Nov
+2026, before this and before the busy-indexer backoff, 50 of 950 paid calls were such answers and
+were charged. Other answers that use the fallback are charged as usual, because they answer what
+was asked: `GET /v1/cis8/keys/:namespace/:keyId` (the owner and status of one exact key) and
+`GET /v1/check` (decided from the current record).
 
 ### ask
 

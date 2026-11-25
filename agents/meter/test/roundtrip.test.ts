@@ -15,8 +15,8 @@ import { createLocalSigners, KeyFileAccountSigner, type LocalSigners, parseWalle
 import { type BureauPort, SqliteSellerStore } from '@opentab/seller';
 import { createTabGate, parsePrices, type TabGate } from '@opentab/tab-gate';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ASK_ROUTE, AskService, BadgeCache, BuyerRateLimit, CCD, createMeterApi, createMeterPublic, MeterService, meterCard, meterPricesJson } from '../src/index.js';
-import { seeded, T0, testAccount, WALLET } from './fixtures.js';
+import { ASK_ROUTE, AskService, BadgeCache, BuyerRateLimit, CCD, type ChainAgent, CHARGE_HEADER, createMeterApi, createMeterPublic, MeterService, meterCard, meterPricesJson, withFallback } from '../src/index.js';
+import { type MemoryData, seeded, T0, testAccount, WALLET } from './fixtures.js';
 
 const seed = (label: string) => sha256(utf8(`opentab meter round trip TEST-ONLY seed: ${label}`));
 const BUYER_SEED = seed('buyer session key');
@@ -118,6 +118,9 @@ function charged(res: Response): string | null {
   return h === null ? null : (JSON.parse(Buffer.from(h, 'base64').toString('utf8')) as PaymentResponse).charged;
 }
 
+const CHAIN_AGENT_5: ChainAgent = { token: '5', owner: testAccount('owner'), agentWallet: WALLET, uri: null, metadataHash: null, status: 'Active', registeredAt: '2026-11-19T12:00:00.000Z', revokedAt: null };
+
+let indexer: MemoryData;
 let signers: LocalSigners;
 let store: SqliteSellerStore;
 let gate: TabGate;
@@ -132,7 +135,9 @@ beforeEach(async () => {
   signers.tabs.set({ tabId: TAB_ID, maxLanes: view.maxLanes, openedAt: view.openedAt, cycleMs: view.cycleMs, sellerKeys: [view.sellerKey] });
   store = new SqliteSellerStore(join(await mkdtemp(join(tmpdir(), 'meter-rt-')), 'store.sqlite'));
 
-  const data = seeded();
+  indexer = seeded();
+  // The registry fallback answers agent 5 when the indexer cannot (`indexer.down`).
+  const data = withFallback(indexer, { agent: async (token) => (token === 5n ? { source: 'registry', agent: CHAIN_AGENT_5 } : null), cis8Key: async () => null });
   const service = new MeterService({ data, badges: new BadgeCache({ data }), now });
   fake = new FakeClaudeClient();
   const api = createMeterApi({ service, ask: new AskService(createClaude({ client: fake, maxRetries: 0 }), service) });
@@ -234,6 +239,19 @@ describe('buyer → Meter edge → tab-gate → Meter API', () => {
     expect(tab.status()).toMatchObject({ receiptedTotal: 5_000n, calls: 2 });
   });
 
+  it('charges 0 for a registry-fallback agent record, which the buyer gets without the charge header', async () => {
+    indexer.down = true;
+    const res = await tab.fetch(`${PUBLIC}/v1/agents/5`);
+    expect(res.status).toBe(200);
+    expect(charged(res)).toBe('0');
+    expect(res.headers.has(CHARGE_HEADER)).toBe(false);
+    expect(await res.json()).toEqual({ source: 'registry', agent: CHAIN_AGENT_5 });
+    indexer.down = false;
+    const full = await tab.fetch(`${PUBLIC}/v1/agents/5`);
+    expect([full.status, charged(full)]).toEqual([200, '5000']);
+    expect(tab.status()).toMatchObject({ receiptedTotal: 5_000n, calls: 2 });
+  });
+
   it('charges 0 for a lookup of an agent that does not exist', async () => {
     const res = await tab.fetch(`${PUBLIC}/v1/agents/999`);
     expect(res.status).toBe(404);
@@ -253,6 +271,8 @@ describe('buyer → Meter edge → tab-gate → Meter API', () => {
     expect(unpaid.status).toBe(402);
     const offer = JSON.parse(Buffer.from(unpaid.headers.get('PAYMENT-REQUIRED') ?? '', 'base64').toString('utf8')) as { accepts: { scheme: string }[] };
     expect(offer.accepts.map((a) => a.scheme)).toContain('batch-settlement');
+    // The edge reaches tab-gate on its private address; the 402 names the public URL.
+    expect((offer as unknown as { resource: { url: string } }).resource).toEqual({ url: `${PUBLIC}/v1/agents/5` });
     expect((await publicApp.request('/v1/catalog')).status).toBe(200);
     expect(await (await publicApp.request('/.well-known/ccd-tab/terms')).json()).toMatchObject({});
   });

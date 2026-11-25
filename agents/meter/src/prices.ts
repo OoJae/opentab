@@ -55,7 +55,8 @@ export const METER_ENDPOINTS: readonly CatalogEndpoint[] = Object.freeze([
     path: '/v1/agents/:token',
     priceMicroCcd: '5000',
     payment: 'tab',
-    description: 'One agent with its decoded CIS-8004 and CIS-2 history and its CIS-8 keys.',
+    description:
+      'One agent with its decoded CIS-8004 and CIS-2 history and its CIS-8 keys. When the index cannot answer, the current registry record alone (source "registry", no history or keys), not charged.',
   },
   { method: 'GET', path: '/v1/agents/:token/wallet-history', priceMicroCcd: '5000', payment: 'tab', description: 'Every agentWallet the agent has had.' },
   {
@@ -94,7 +95,8 @@ export const METER_ENDPOINTS: readonly CatalogEndpoint[] = Object.freeze([
     path: '/v1/ask',
     priceMicroCcd: '3000000',
     payment: 'tab',
-    description: 'A question in plain language, turned into one of the queries above and answered from the index. Refused or unanswerable questions are not charged.',
+    description:
+      'A question in plain language, turned into one of the queries above and answered from the index. Refused or unanswerable questions, and answers that are a registry-only agent record, are not charged.',
   },
 ] satisfies CatalogEndpoint[]);
 

@@ -1,7 +1,8 @@
 import { createClaude } from '@opentab/agent-kit';
 import { FakeClaudeClient, fakeMessage } from '@opentab/agent-kit/testing';
+import { CHARGE_HEADER as SELLER_CHARGE_HEADER } from '@opentab/seller';
 import { describe, expect, it } from 'vitest';
-import { ASK_ROUTE, AskService, BadgeCache, createMeterApi, MeterService, MODEL_CALL_HEADER } from '../src/index.js';
+import { ASK_ROUTE, AskService, BadgeCache, type ChainAgent, CHARGE_HEADER, createMeterApi, MeterService, MODEL_CALL_HEADER, withFallback } from '../src/index.js';
 import { detail, key, OWNER, seeded, T0, WALLET } from './fixtures.js';
 
 function api(opts: { script?: Parameters<FakeClaudeClient['script']>[1][]; withAsk?: boolean } = {}) {
@@ -133,6 +134,38 @@ describe('Meter paid API', () => {
     expect([pre.status, pre.headers.get(MODEL_CALL_HEADER)]).toEqual([400, null]);
     expect((await app.request('/v1/agents/5')).headers.get(MODEL_CALL_HEADER)).toBeNull();
     expect(fake.requests).toHaveLength(3);
+  });
+
+  it('marks a registry-fallback agent record, direct or through ask, as charged nothing', async () => {
+    const indexer = seeded();
+    indexer.down = true;
+    const chainRecord: ChainAgent = { token: '5', owner: OWNER, agentWallet: WALLET, uri: null, metadataHash: null, status: 'Active', registeredAt: '2026-11-19T12:00:00.000Z', revokedAt: null };
+    const data = withFallback(indexer, {
+      agent: async (token) => (token === 5n ? { source: 'registry', agent: chainRecord } : null),
+      cis8Key: async () => ({ source: 'registry', key: { namespace: 'ccdtab:session-v1', keyType: 'ed25519', keyId: '11'.repeat(32), owner: OWNER, status: 'Active', proofScheme: 'ed25519', lastUpdatedAt: '2026-11-19T12:00:00.000Z' } }),
+    });
+    const service = new MeterService({ data, badges: new BadgeCache({ data }), now: () => T0 });
+    const fake = new FakeClaudeClient({ [ASK_ROUTE]: [fakeMessage.json({ query: { kind: 'agent', token: '5' } })] });
+    const app = createMeterApi({ service, ask: new AskService(createClaude({ client: fake, maxRetries: 0 }), service) });
+
+    const direct = await app.request('/v1/agents/5');
+    expect(direct.status).toBe(200);
+    expect(direct.headers.get(CHARGE_HEADER)).toBe('0');
+    expect(await direct.json()).toEqual({ source: 'registry', agent: chainRecord });
+    const asked = await post(app, '/v1/ask', JSON.stringify({ question: 'What is the history of agent 5?' }));
+    expect(asked.status).toBe(200);
+    expect(asked.headers.get(CHARGE_HEADER)).toBe('0');
+    expect(await asked.json()).toMatchObject({ result: { source: 'registry' } });
+    // An exact key's registry record answers the lookup in full: charged as usual (no statement).
+    const keyRes = await app.request(`/v1/cis8/keys/ccdtab:session-v1/${'11'.repeat(32)}`);
+    expect([keyRes.status, keyRes.headers.get(CHARGE_HEADER)]).toEqual([200, null]);
+    // An indexer answer states nothing either.
+    const { app: healthy } = api();
+    expect((await healthy.request('/v1/agents/5')).headers.get(CHARGE_HEADER)).toBeNull();
+  });
+
+  it("states the charge in tab-gate's header", () => {
+    expect(CHARGE_HEADER).toBe(SELLER_CHARGE_HEADER);
   });
 
   it('answers 503 for ask when no API key is configured', async () => {
