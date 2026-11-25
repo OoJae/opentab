@@ -12,6 +12,7 @@ opentab verify line <id> [--tx <openLine tx>]
 opentab verify tab <id> [--tx <openTab tx>] [--settlement <hash>]...
 opentab verify receipts <file> [--offline]
 opentab verify demo [--bundle <path-or-url>]
+opentab verify agents
 ```
 
 Add `--json` for machine-readable output. The exit code is 0 only when every check passed.
@@ -21,9 +22,15 @@ npm as [`@useopentab/cli`](https://www.npmjs.com/package/@useopentab/cli) (comma
 needs no checkout, only Node.js 22.19 or later:
 
 ```sh
+npx @useopentab/cli verify demo      # the latest run, from https://app.useopentab.com/evidence/latest.json
+npx @useopentab/cli verify agents    # OpenTab's six agents in the testnet Agent Registry
 npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
 npx @useopentab/cli verify tx <hash>
 ```
+
+Without `--bundle`, `verify demo` reads `OPENTAB_EVIDENCE_URL`, else
+`<PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`,
+the bundle of OpenTab's latest recorded run that the web app serves.
 
 ## What each command checks
 
@@ -84,6 +91,25 @@ failed transaction without a bundle reports the failure.
 **demo**: everything in an evidence bundle, 8 checks at a time, within 60 seconds by default
 (`--timeout`, counted from the command's start); items not reached in time fail as "not checked".
 Node reads that hit a rate limit or a slow spell are retried within that time (below).
+
+**agents**: OpenTab's own agents, as listed in
+[`docs/deployments/testnet.json`](deployments/testnet.json) (`agents`: Scout 1492, Meter 1494,
+Notary 1495, Bureau 1496, and the STAGED demo agents Lapse-1 1497 and Lapse-2 1498; the published
+CLI carries the list). For each one:
+
+1. `agentOf(token)` on the testnet CIS-8004 registry `<12802,0>` finds it. The kit first checks that
+   both registries (`<12802,0>` and CIS-8 `<12801,0>`) run the module refs it pins;
+2. its status is Active;
+3. its agentWallet is set, and is neither its owner nor an alias of the owner's account;
+4. the card served at its on-chain `agent_uri` (fetched over https with the SSRF-safe fetch of
+   `@opentab/registry`) hashes, with SHA-256, to its on-chain `metadata_hash`;
+5. the hosted check-badge,
+   `https://agent-registry-mcp.concordium.com/v1/check-badge/<badge>?network=testnet`, answers
+   `badge_valid: true` for that badge (an answer about another network or agent is refused).
+
+Checks 1 to 4 come from the chain and the card alone; check 5 is the Concordium Agent Registry's own
+verdict, reported next to them. Every agent is checked even when another fails, 3 at a time, within
+`--timeout` (default 60 s) from the command's start, with node reads retried as below.
 
 ## When the node is busy
 
@@ -313,4 +339,7 @@ rejection as described above. A rejected transaction still pays for the energy i
 
 The kit trusts the Concordium node it reads (`OPENTAB_GRPC_HOST`, the public testnet node by
 default) and the `@opentab/codec` decoders. It does not trust the bundle, the indexer or any
-service: a bundle only says which transactions to look at and what they should be.
+service: a bundle only says which transactions to look at and what they should be. The default
+bundle URL is a convenience for the same reason: a bundle that claims something the chain does not
+show fails. `verify agents` reports the hosted check-badge's verdict as one check among the chain's
+own; the agent list names token ids only, and everything about each agent is read on chain.

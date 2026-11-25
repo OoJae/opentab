@@ -4,8 +4,9 @@ The OpenTab command line, for Concordium **testnet**.
 
 - **The verify kit** (`opentab verify …`) re-checks OpenTab transactions, credit lines, tabs,
   settlements, receipt logs and whole evidence bundles from public chain data and signed bytes,
-  decoded with `@opentab/codec`. Nothing is taken on trust: the indexer, when configured, only
-  locates transaction hashes. See [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md).
+  decoded with `@opentab/codec`, and OpenTab's own agents in the Concordium Agent Registry. Nothing
+  is taken on trust: the indexer, when configured, only locates transaction hashes. See
+  [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md).
 - `opentab init` onboards an agent wallet-first through `@opentab/onboard`.
 - `opentab line`, `opentab tab`, `opentab notary repair` and `opentab gate up`.
 
@@ -16,13 +17,30 @@ for a signature or for the card to be hosted).
 ## Install
 
 Published on npm as `@useopentab/cli`. Run it with `npx`, or install it globally
-(`npm i -g @useopentab/cli`) and use the command `opentab`:
+(`npm i -g @useopentab/cli`) and use the command `opentab`. No checkout, account or configuration
+is needed to check OpenTab's public record:
 
 ```sh
+npx @useopentab/cli verify demo      # the latest recorded run, https://app.useopentab.com/evidence/latest.json
+npx @useopentab/cli verify agents    # OpenTab's six agents in the testnet Agent Registry
 npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
 npx @useopentab/cli verify tx <hash>
 npx @useopentab/cli --help
 ```
+
+`verify demo` with no argument downloads the evidence bundle of OpenTab's latest recorded run from
+its web app and re-checks every transaction, line, tab, settlement and receipt log in it on chain.
+The bundle only says what to look at: a bundle that claims something the chain does not show fails.
+`OPENTAB_EVIDENCE_URL` (or `--bundle`) points it at another bundle.
+
+`verify agents` checks each of OpenTab's six production agents (Scout 1492, Meter 1494, Notary 1495,
+Bureau 1496, and the STAGED demo agents Lapse-1 1497 and Lapse-2 1498; the list is
+`agents` in [docs/deployments/testnet.json](https://github.com/OoJae/opentab/blob/main/docs/deployments/testnet.json),
+built into the package): registered in the CIS-8004 registry `<12802,0>` and Active, its
+agentWallet set and not its owner, the card served at its `agent_uri` hashing to the on-chain
+`metadata_hash`, and the hosted check-badge
+(`https://agent-registry-mcp.concordium.com/v1/check-badge/<badge>?network=testnet`) answering
+`badge_valid: true`. Exit code 0 means every check of every agent passed.
 
 It needs Node.js 22.19 or later (the floor of its dependency `undici` 8). The package is one
 JavaScript file, `dist/bin.js`: the OpenTab workspace packages it uses are bundled into it, and npm
@@ -40,7 +58,8 @@ published package exports no library entry points.
 | `verify line <id> [--tx <openLine>]` | `LineOpened` commitment = H(terms_hash ‖ H(attestation)); terms pin the session key; attestation signed by an allow-listed attestor (CI attestor flagged); CCDVRA/CCDVAA anchors are RegisterData from the anchor account, decode, and precede the line (a line attested by the flagged CI attestor that names no anchors, both hashes zero, is reported as "no anchored identity proof" instead); lineOf matches |
 | `verify tab <id> [--tx <openTab>] [--settlement <hash>]…` | `TabOpened`; agreement hash = tab's; buyer and seller signatures; tabOf matches the agreement; then each settlement |
 | `verify receipts <file> [--offline]` | Every voucher (buyer key) and receipt (seller key) signature; receipt answers its voucher; charged ≤ max_price; cumulative arithmetic; per-lane seq 1, 2, 3…, ack and `prev_receipt_hash` chain; request/response hashes; on chain: the keys are the line's and the tab's, settled lanes are covered |
-| `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `<PUBLIC_BASE_URL>/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below). A bundle can also expect an on-chain rejection (`expect.rejectCode`: failed, rejected by that entrypoint with that code; for a `Flagged` openLine, the owner flagged at the block before), a ladder step or none (`expect.capStepped`) and a DRP-1 anchor's root (`expect.drpRoot`); see [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md) |
+| `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `OPENTAB_EVIDENCE_URL`, else `<PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below). A bundle can also expect an on-chain rejection (`expect.rejectCode`: failed, rejected by that entrypoint with that code; for a `Flagged` openLine, the owner flagged at the block before), a ladder step or none (`expect.capStepped`) and a DRP-1 anchor's root (`expect.drpRoot`); see [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md) |
+| `verify agents [--timeout <s>]` | For each agent listed in `docs/deployments/testnet.json` (built in): `agentOf` on the CIS-8004 registry `<12802,0>` (both registries' module refs checked against the pinned ones) finds it, Active; agentWallet set, not the owner and not an alias of it; the card at the on-chain `agent_uri` (SSRF-safe fetch, https only) hashes to the on-chain `metadata_hash`; the hosted check-badge answers `badge_valid: true` (a 429 is waited out up to 10 s, twice). 3 agents at a time within `--timeout` (default 60 s) from the command's start; node reads are retried as below |
 | `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. Checks the owner's balance and prompts for the faucet before any transaction, then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`; without `--owner-key` it prints unsigned payloads, and `--step <s> --tx <hash>` (or `--wallet-signature <hex>`) resumes |
 | `line open --token --owner --session-key` | Prints the web consent URL (`<PUBLIC_BASE_URL>/line/<token>#p=<LineProposalV1>`, default terms 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days); the owner signs openLine in Browser Wallet there |
 | `line status <id>` | lineOf and the standing of its key |
@@ -58,14 +77,17 @@ published package exports no library entry points.
 | `OPENTAB_BUREAU` | `13064,0` | everything |
 | `OPENTAB_ANCHOR_ACCOUNT` | ANCHOR from docs/provenance.md | `verify line`, CCDVRA/CCDVAA anchors |
 | `OPENTAB_DRP_ANCHOR_ACCOUNTS` | ANCHOR_DRP,ANCHOR (comma-separated) | DRP-1 anchors (`anchorDRP`) |
+| `OPENTAB_EVIDENCE_URL` | `<PUBLIC_BASE_URL>/evidence/latest.json` when `PUBLIC_BASE_URL` is set, else `https://app.useopentab.com/evidence/latest.json` | `verify demo` without `--bundle` |
 | `INDEXER_URL` | none | `verify line`/`tab` without `--tx` (locator only, read with @opentab/indexer-client) |
-| `PUBLIC_BASE_URL` | none | `verify demo` default bundle, `line open`, `init` defaults |
+| `PUBLIC_BASE_URL` | none | `verify demo` default bundle (when `OPENTAB_EVIDENCE_URL` is unset), `line open`, `init` defaults |
 | `NOTARY_URL` | none | `notary repair` |
 | `FACILITATOR_URL` | none | `tab settle`, `gate up` |
 | `KEYD_SOCKET` | `~/.opentab/run/keyd.sock` | `tab settle`, `gate up` |
 | `KEYD_KEY_DIR` | `~/.opentab/keyd` | `init` (session keys) |
 
-URLs must be https (http only for localhost). No domain is built in.
+URLs must be https (http only for localhost; a bundle URL must be https). Built in: the public
+testnet node, the default evidence bundle above, and for `verify agents` the hosted Agent
+Registry's check-badge and the agent list. Every other address comes from the environment.
 
 ## When the node is busy (`verify …`)
 
@@ -78,9 +100,10 @@ LB pick"). Every chain read of the verify kit (`src/verify/grpc.ts`, with `retry
   view or check fails at once);
 - waits of 0.25–0.5 s doubling up to 4–8 s, random within each range; at most 12 attempts and 60 s
   per read;
-- `verify demo` has one deadline, `--timeout` seconds from the command's start: no wait goes past
-  it, a read still waiting is abandoned, items not started are "not checked", so the command ends
-  by then. The report shows `node reads retried: N` when there were retries;
+- `verify demo` and `verify agents` have one deadline, `--timeout` seconds from the command's
+  start: no wait goes past it, a read still waiting is abandoned, items not started are "not
+  checked", so the command ends by then. The report shows `node reads retried: N` when there were
+  retries;
 - when retries run out: `opentab: node_unavailable: <read>: gave up after 12 attempts in 50.1 s; last
   error: Received HTTP status code 429 (UNAVAILABLE)` (exit 1). The kit only reads; run it again.
 
@@ -104,6 +127,8 @@ rtk proxy pnpm --dir packages/cli build      # dist/bin.js (tsx build/run.ts); `
 pnpm --dir packages/cli publish              # prepublishOnly: build, then every test of this package
 ```
 
+Publishing needs the npm account that owns `@useopentab/cli` and its two-factor code (`--otp`).
+
 `build/build.ts` bundles `src/bin.ts` with esbuild (already in the lockfile through tsx and Vite)
 into `dist/bin.js`, with a `#!/usr/bin/env node` line, no source map and no minification. Each
 `@opentab/*` package is bundled. Every other package stays an import. The build fails unless:
@@ -119,7 +144,7 @@ In this repository the package's `exports` point at the TypeScript source, for t
 (`e2e/*`, `apps/web`). `publishConfig.exports` replaces them with `./package.json` only, and pnpm
 replaces the `workspace:` ranges of the bundled `@opentab/*` devDependencies. Only `pnpm publish`
 or `pnpm pack` does both, so `prepublishOnly` refuses `npm publish` in this directory. To publish
-with npm, pack with pnpm first: `pnpm pack`, then `npm publish opentab-0.1.0.tgz`. `npm pack` also
+with npm, pack with pnpm first: `pnpm pack`, then `npm publish useopentab-cli-0.1.1.tgz`. `npm pack` also
 yields a working CLI, but its manifest keeps the development `exports`.
 
 A fresh checkout prints `Failed to create bin … packages/cli/dist/bin.js` warnings during
@@ -136,14 +161,28 @@ refused with `Flagged`, settlements with and without `CapStepped`, and a DRP-1 a
 ways it can fail. An injected flaky node client (HTTP 429,
 deadline exceeded, NOT_FOUND, a failed view) tests the retries, the final `node_unavailable` error
 and the `verify demo` deadline. `init` runs end to end against the onboarding
-fake node with real key files. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
-view equals `docs/deployments/testnet.json` and that `verify tx` passes the S1/S2 spike transactions.
+fake node with real key files. `test/agents.test.ts` runs `verify agents` over a fake registry, card
+host and check-badge (a revoked agent, a wallet equal to or an alias of the owner, a swapped or
+missing card, an invalid or rate-limited badge, the time limit), its registry reads over recorded
+testnet answers, and the check-badge client over a fake fetch; `verify demo`'s default bundle is
+tested with a fake fetch. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
+view equals `docs/deployments/testnet.json`, that `verify tx` passes the S1/S2 spike transactions,
+and that `verify agents` passes against the testnet node, the hosted cards and the hosted
+check-badge.
 
 ## Needs testnet accounts, services or the domain
 
-- `verify demo` with no `--bundle` needs `PUBLIC_BASE_URL` serving `/evidence/latest.json` (the web
-  app serves `apps/web/public/evidence/latest.json` there). The bundle schema is also exported as
+- `verify demo` with no `--bundle` reads `https://app.useopentab.com/evidence/latest.json` (the web
+  app serves `apps/web/public/evidence/latest.json` there), or the bundle at `OPENTAB_EVIDENCE_URL`.
+- `verify agents` reads the testnet node, the agents' cards on `*.useopentab.com` and the hosted
+  Agent Registry. The bundle schema is also exported as
   `opentab/bundle` (codec and zod only) inside this repository, which the web app's `/verify` page uses.
 - `verify line`/`tab` without `--tx` need the indexer (`INDEXER_URL`).
 - `tab settle` needs a live tab, keyd serving the line key, the buyer wallet's key export and the
   facilitator; `line close` and `init` need funded owners; `notary repair` needs the Notary API.
+
+## Changes
+
+- 0.1.1: `verify demo` with no argument reads the hosted bundle of the latest run
+  (`OPENTAB_EVIDENCE_URL` overrides it); new `verify agents`.
+- 0.1.0: first release on npm.
