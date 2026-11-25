@@ -271,6 +271,7 @@
         "MODE": "full",
         "STORE_PATH": "/data/tab-gate.sqlite",
         "KEYD_STATE_DIR": "/data/keyd-state",
+        "TRUST_PROXY": "1",
         "UPSTREAM_TIMEOUT_MS": "60000",
         "EXACT_PRICE_MICROCCD": "25000000"
       },
@@ -321,7 +322,8 @@
         "KEYD_SELLER_KEY": "notary",
         "MODE": "full",
         "STORE_PATH": "/data/tab-gate.sqlite",
-        "KEYD_STATE_DIR": "/data/keyd-state"
+        "KEYD_STATE_DIR": "/data/keyd-state",
+        "TRUST_PROXY": "1"
       },
       "variablesAfterAgents": {},
       "secretVariables": [
