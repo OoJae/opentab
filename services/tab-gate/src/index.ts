@@ -6,6 +6,8 @@ export { createTabGate, publicResourceUrl, type TabGate, type TabGateConfig, typ
 export { loadEnv, type TabGateEnv } from './config.js';
 export {
   DEFAULT_EXACT_MAX_RESPONSE_BYTES,
+  EXACT_FLOOR_MICRO_EUR,
+  exactFloorMicroCcd,
   type ExactLog,
   exactNonceKey,
   type ExactOffer,

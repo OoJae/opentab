@@ -64,7 +64,7 @@ import { readBounded } from './proxy.js';
 export type ExactLog = (level: 'info' | 'warn' | 'error', msg: string, fields: Record<string, unknown>) => void;
 
 export interface ExactOffer {
-  /** CCD per call in microCCD (at least the €0.05 equivalent). */
+  /** CCD per call in microCCD (at least the €0.05 equivalent, {@link exactFloorMicroCcd}). */
   readonly priceMicroCcd: bigint;
   /** The facilitator's sponsor (`GET /supported` → kinds[0].extra.feePayer). */
   readonly feePayer: string;
@@ -80,6 +80,23 @@ export interface ExactOffer {
 
 /** Default bound on an exact-paid upstream body (the tab middleware's default too). */
 export const DEFAULT_EXACT_MAX_RESPONSE_BYTES = 8 << 20;
+
+/**
+ * The least an exact accept should ask, in microEUR: €0.05 (spec §4). The facilitator's sponsor pays
+ * each exact transfer's fee (about €0.013 on testnet), and a smaller payment would cost the
+ * operator a large share of what it pays the seller. The facilitator itself enforces no amount.
+ */
+export const EXACT_FLOOR_MICRO_EUR = 50_000n;
+
+/**
+ * {@link EXACT_FLOOR_MICRO_EUR} in microCCD at a CCD/EUR rate (the chain's `microGTUPerEuro`, which
+ * the facilitator's EUR ledger uses too), rounded up.
+ */
+export function exactFloorMicroCcd(microCcdPerEuro: { readonly numerator: bigint; readonly denominator: bigint }, floorMicroEur: bigint = EXACT_FLOOR_MICRO_EUR): bigint {
+  const per = microCcdPerEuro.denominator * 1_000_000n;
+  if (per <= 0n) throw new RangeError('the CCD/EUR rate has no denominator');
+  return (floorMicroEur * microCcdPerEuro.numerator + per - 1n) / per;
+}
 
 /**
  * How long a sender nonce stays reserved after a call whose payment settled, or may have settled
