@@ -43,15 +43,19 @@ configured off (`src/handshake.ts`; `main.ts` builds them from `registryAdapters
 
 | Check | Refuses | Reads, cold | Setting |
 |---|---|---|---|
-| the buyer's badge, recomputed locally | `403 badge_invalid`, unless the seller policy has `admitBadgeInvalid` | `agentOf`, one card fetch (SSRF-safe, hashed against `metadata_hash`) | `HANDSHAKE_BADGE_CHECK` |
+| the buyer's badge, recomputed locally | `403 badge_invalid`, unless the seller policy has `admitBadgeInvalid`; `503 chain_unavailable` when its card could not be fetched (admitted under the same policy) | `agentOf`, one card fetch (SSRF-safe, hashed against `metadata_hash`) | `HANDSHAKE_BADGE_CHECK` |
 | every credential of the line owner valid through the line's `valid_until` | `403 owner_credential_expired` | `getAccountInfo` | `HANDSHAKE_CREDENTIAL_CHECK` |
 | this seller's card hashes to its `metadata_hash` and declares `aud.url` | `503 card_unavailable`, `403 url_not_in_card` | `agentOf`, one card fetch | `HANDSHAKE_CARD_CHECK` |
-| per buyer badge, once the line authenticated it | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_BADGE_BURST` (5), `HANDSHAKE_BADGE_PER_MINUTE` (6) |
+| per buyer badge, as soon as the line authenticates it, before the badge and credential reads | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_BADGE_BURST` (5), `HANDSHAKE_BADGE_PER_MINUTE` (6) |
 | per client, before the body is read | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_SOURCE_BURST` (30), `HANDSHAKE_SOURCE_PER_MINUTE` (60) |
 
 The badge and credential reads start only once the line pins the presented key and names the
-presented badge, so an unauthenticated hello never makes the gate fetch a card. Badges, cards and
-credentials are cached per token or account for `HANDSHAKE_CACHE_TTL_MS` (5 min). At start the gate
+presented badge, and only within that badge's budget, so an unauthenticated hello never makes the
+gate fetch a card. Badges, cards and credentials are cached per token or account for
+`HANDSHAKE_CACHE_TTL_MS` (5 min). A failed read or card fetch is never cached: a buyer whose card
+host fails once is answered `503` for that handshake and checked again on the next, not refused for
+5 minutes; a card host that keeps failing is fetched once per handshake its badge's budget allows.
+At start the gate
 fetches its own card and logs an error when handshakes would be refused for it (`own card does not
 declare the handshake URL`, `own card is missing or does not hash to its on-chain metadata_hash`);
 it still starts, since the tabs already open keep being served.
@@ -59,7 +63,9 @@ it still starts, since the tabs already open keep being served.
 The per-client limit counts the socket's remote address, or with `TRUST_PROXY=1` the last
 `X-Forwarded-For` entry: set it only behind a proxy that appends the address it saw, as an agent's
 edge on Railway does (it forwards the header Railway's proxy set; a client's own entries come
-before it). A burst of 0 turns a limit off.
+before it). Without the header the gate counts the socket address, which behind the edge is the
+edge's own: every client then shares one bucket (30 at once, then 60 a minute), which shows as
+`rate_limited` on `/metrics`. A burst of 0 turns a limit off.
 
 `/metrics` carries, as Prometheus histograms (seconds, buckets from 5 ms to 30 s):
 

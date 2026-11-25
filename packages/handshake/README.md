@@ -70,15 +70,18 @@ encodeOpenTabParams(openTab); // the openTab parameter
 
 | Port | Side | Verifies | Reads, cold | Cache (`registryAdapters`) |
 |---|---|---|---|---|
-| `badges.verifyBadge(token)` | seller: the buyer; buyer: the seller | `recomputeBadge` of `@opentab/registry`: Active agent, card at `agent_uri` fetched (SSRF-safe), SHA-256 = `metadata_hash`, the badge extension block (token address, owner, contracts, verify URL) | `agentOf`, one HTTPS card fetch | per token, `cache.ttlMs` (5 min) |
-| `cards.verifiedCard(token)` | seller: its own card; buyer: the seller's | the card at `agent_uri` hashes to `metadata_hash`; `isUrlDeclared` then checks `aud.url` / the dialled URL against it | `agentOf`, one HTTPS card fetch | per token, 5 min; the seller also memoizes its own for `selfCacheTtlMs` |
+| `badges.verifyBadge(token)` | seller: the buyer; buyer: the seller | `recomputeBadge` of `@opentab/registry`: Active agent, card at `agent_uri` fetched (SSRF-safe), SHA-256 = `metadata_hash`, the badge extension block (token address, owner, contracts, verify URL). A card that could not be fetched throws rather than counting as an invalid badge | `agentOf`, one HTTPS card fetch | per token, `cache.ttlMs` (5 min); failures not cached |
+| `cards.verifiedCard(token)` | seller: its own card; buyer: the seller's | the card at `agent_uri` hashes to `metadata_hash`; `isUrlDeclared` then checks `aud.url` / the dialled URL against it. A card that could not be fetched throws | `agentOf`, one HTTPS card fetch | per token, 5 min, failures not cached; the seller also memoizes its own for `selfCacheTtlMs` |
 | `credentials.credentialExpiries(owner)` | seller | every credential of the line owner stays valid through the line's `valid_until` | `getAccountInfo` | per account, 5 min |
-| `perBadgeLimit` | seller | token bucket per buyer badge, after the line authenticated it | none | |
+| `perBadgeLimit` | seller | token bucket per buyer badge, taken as soon as the line authenticates the badge; a hello over budget starts no badge or credential read | none | |
 | `perSourceLimit` | seller (`createHandshakeHandler`) | token bucket per client source, before the body is read | none | |
 
 The seller starts the badge and credential checks only once `lineOf` shows that the line pins the
-presented session key and names the presented badge, so a hello from a key no line pins never makes
-it fetch a card. They run alongside the other chain reads, so a cold P1 handshake costs about one
+presented session key and names the presented badge, and only within that badge's budget, so a
+hello from a key no line pins never makes it fetch a card. A badge check that throws (its card could
+not be fetched) is not an invalid badge: the seller answers `503 chain_unavailable`, or admits the
+buyer when its policy admits invalid badges, and the buyer reports `card_unavailable` when the
+seller's card host is down (`chain_unavailable` when only the badge check failed). They run alongside the other chain reads, so a cold P1 handshake costs about one
 card fetch more than a P0 one; a warm one costs nothing more. The bench below measures both.
 
 Every failure is a `HandshakeError` with a `code` (`seller_rejected` carries the seller's answer in

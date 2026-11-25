@@ -129,7 +129,7 @@ The seller carries the credit risk of each tab up to its limit (§3).
 ### 5.4 Handshake (`packages/handshake`)
 
 What runs. The package has two sets of checks. The P0 checks run on every handshake. The P1 checks
-are on by default since 26 Nov 2026 in tab-gate, Scout and Lapse; each can be turned off by
+are on by default in the code of tab-gate, Scout and Lapse (26 Nov 2026); each can be turned off by
 configuration, and the Railway topology turns none off (`infra/test/topology.test.ts` keeps it so):
 
 - on the seller side (`services/tab-gate/src/handshake.ts`, `src/main.ts`): the buyer's badge is
@@ -137,18 +137,23 @@ configuration, and the Railway topology turns none off (`infra/test/topology.tes
   `admitBadgeInvalid` (Meter's does not, Notary's does); every credential of the line owner must
   stay valid through the line's `valid_until` (`owner_credential_expired`); the seller's own card at
   its `agent_uri` must hash to its `metadata_hash` and declare `aud.url` (`card_unavailable`,
-  `url_not_in_card`); a per-badge token bucket (5, then 6 a minute) counts handshakes once the line
-  has authenticated the badge, and a per-client bucket (30, then 60 a minute) counts requests before
-  the body is read, keyed on the last `X-Forwarded-For` entry, which the agent's edge forwards from
-  Railway's proxy (`TRUST_PROXY=1`; tab-gate is on the private network, so buyers reach it only
-  through the edge);
+  `url_not_in_card`); a per-badge token bucket (5, then 6 a minute) counts every hello as soon as
+  its line authenticates the badge, before any P1 read starts, and a per-client bucket (30, then 60
+  a minute) counts requests before the body is read, keyed on the last `X-Forwarded-For` entry,
+  which the agent's edge forwards from Railway's proxy (`TRUST_PROXY=1`; tab-gate is on the private
+  network, so buyers reach it only through the edge; without the header the gate counts the edge's
+  socket address, and every client shares one bucket);
 - on the buyer side (`agents/scout/src/wiring.ts`, `agents/lapse/src/main.ts`,
   `HANDSHAKE_SELLER_CHECKS`): before the hello is sent, the seller's badge must recompute valid and
   its card at `agent_uri` must hash to its `metadata_hash` and declare the URL dialled.
 
 The seller starts the badge and credential reads only once `lineOf` shows the line pins the
-presented session key and names the presented badge, so a hello from a key no line pins never makes
-it fetch a card. Badges, cards and credentials are cached per token or account for 5 minutes. Before
+presented session key and names the presented badge, and only within that badge's budget, so a
+hello from a key no line pins never makes it fetch a card. Badges, cards and credentials are cached
+per token or account for 5 minutes; a read or card fetch that fails is never cached. A card that
+could not be fetched (an HTTP error, a timeout, a DNS failure) says nothing about the badge: the
+gate answers `503 chain_unavailable` (or admits the buyer, if its policy admits invalid badges) and
+fetches again on the next handshake, and the buyer reports the seller's as `card_unavailable`. Before
 the checks were turned on, a read-only run of the same adapters against the hosted agents
 (`services/tab-gate/scripts/preflight.ts`, 25 Nov 2026) found every hosted agent passing: the badges
 of Scout, Meter, Notary, the Bureau and Lapse-1 to Lapse-3 recompute valid, Meter's and Notary's
@@ -162,13 +167,13 @@ and the timings of each check and chain read).
 
 | | Threat | Impact | Mitigation now | Residual | Before mainnet |
 |---|---|---|---|---|---|
-| S | A party impersonates a buyer or seller agent | A tab opened with the wrong party, or paying the wrong wallet | Both envelopes are signed by CIS-8-bound session keys; the seller checks the line, standing, key binding, registry module pins and that `aud.url` is one of its own URLs (`src/responder.ts`, `src/checks.ts`); the buyer checks the seller key binding, `payTo` = the registered snapshot wallet and every term (`src/initiator.ts`). A clone at another URL that relays to the real seller fails: the hello names the clone's URL in `aud.url`, which the real seller refuses. P1 (above): the buyer dials only a URL the seller's hash-pinned card declares, and only a seller whose badge verifies; the seller refuses a buyer whose badge does not verify and a line whose owner credential ends before the line, and serves only at a URL its own pinned card declares | Answers are cached for 5 minutes, so a card pinned again, a badge that stops verifying or a credential removed within that window is seen up to 5 minutes late; a seller whose policy admits invalid badges (Notary's, a badge clinic) accepts them; a stand-alone gate configured with a check off runs without it | Cache entries keyed on the on-chain `metadata_hash`, so a new pin is seen at once |
+| S | A party impersonates a buyer or seller agent | A tab opened with the wrong party, or paying the wrong wallet | Both envelopes are signed by CIS-8-bound session keys; the seller checks the line, standing, key binding, registry module pins and that `aud.url` is one of its own URLs (`src/responder.ts`, `src/checks.ts`); the buyer checks the seller key binding, `payTo` = the registered snapshot wallet and every term (`src/initiator.ts`). A clone at another URL that relays to the real seller fails: the hello names the clone's URL in `aud.url`, which the real seller refuses. P1 (above): the buyer dials only a URL the seller's hash-pinned card declares, and only a seller whose badge verifies; the seller refuses a buyer whose badge does not verify and a line whose owner credential ends before the line, and serves only at a URL its own pinned card declares | Answers are cached for 5 minutes, so a card pinned again, a badge that stops verifying or a credential removed within that window is seen up to 5 minutes late; a seller whose policy admits invalid badges (Notary's, a badge clinic) accepts them, and a buyer whose card could not be fetched; a stand-alone gate configured with a check off runs without it | Cache entries keyed on the on-chain `metadata_hash`, so a new pin is seen at once |
 | T | A term is changed in transit | Wrong limit, wallet or price schedule in the agreement | Bodies must be the exact RFC 8785 serialization; strict schemas (`src/wire.ts`); the agreement carries a transcript hash; both parties sign it | None known | None |
 | R | A party denies the agreement | Disputes | Both sign the `TabAgreementV1`; `openTab` records it | None | None |
-| D | Handshake floods turn into chain reads | Seller unavailable; load on the public node | Bodies 16 KiB; the per-client bucket before the body is read and the per-badge bucket once the line authenticated the badge (`src/rateLimit.ts`, `services/tab-gate/src/handshake.ts`); 30 s cache of the seller's own records and 5 min caches of badges, cards and credentials (`src/cache.ts`, `src/adapters/registry.ts`) | Within its budget, each hello that passes parsing still costs several chain reads, and with P1 a credential read and a card fetch once its line binds; each client address has its own budget; the buckets live in one gate process | Own node; limits shared across gate replicas |
+| D | Handshake floods turn into chain reads | Seller unavailable; load on the public node | Bodies 16 KiB; the per-client bucket before the body is read and the per-badge bucket as soon as the line authenticates the badge, before any P1 read (`src/rateLimit.ts`, `src/responder.ts`, `services/tab-gate/src/handshake.ts`); 30 s cache of the seller's own records and 5 min caches of badges, cards and credentials (`src/cache.ts`, `src/adapters/registry.ts`) | Within its budget, each hello that passes parsing still costs several chain reads, and with P1, once its line binds and within its badge's budget, a credential read and a card fetch; failures are not cached, so a buyer card that keeps failing is fetched on each such hello; each client address has its own budget, unless the edge stops forwarding `X-Forwarded-For` and all share the edge's; the buckets live in one gate process | Own node; limits shared across gate replicas |
 | T | A hello is replayed | A second agreement from one hello | Nonce store (in memory, 100,000 entries, `src/replay.ts`); `iat`/`exp` within 10 s; hello TTL at most 60 s | The default store is lost on restart; the buyer must still sign any agreement | A durable store shared across instances |
 | I | The buyer's transport is pointed at a private address | SSRF from the buyer's network | `fetchTransport` refuses http, redirects and private IP literals (`src/transport.ts`) | It does not pin DNS answers (README) | Use the DNS-pinning fetch of `@opentab/registry` (`src/safeFetch.ts`) |
-| I | A buyer's card URL makes the seller fetch from a host of the buyer's choosing | SSRF from the seller's network; outbound requests on a third party | The badge check fetches through `@opentab/registry`'s SSRF-safe fetch (https only, public addresses, DNS answer pinned, 64 KiB, 5 s, 3 redirects), only for a line that pins the presented key and badge, and once per buyer per 5 minutes | A buyer with a line can point one fetch every 5 minutes at a public host | None |
+| I | A buyer's card URL makes the seller fetch from a host of the buyer's choosing | SSRF from the seller's network; outbound requests on a third party | The badge check fetches through `@opentab/registry`'s SSRF-safe fetch (https only, public addresses, DNS answer pinned, 64 KiB, 5 s, 3 redirects), only for a line that pins the presented key and badge and within that badge's budget; a fetched card's verdict is cached for 5 minutes, a failed fetch is not | A buyer with a line can point one fetch every 5 minutes at a public host, or, when that host does not answer 200, one per hello its badge's budget allows (5 at once, then 6 a minute) | None |
 
 ### 5.5 The Bureau attestor and verifier (`services/verifier`)
 
