@@ -20,7 +20,12 @@ export async function connectOwner(wallet: WalletPort, expected: string, what: s
   const chain = await wallet.selectedChain();
   if (chain === null) throw new WalletError('locked', 'The wallet is locked. Unlock it and try again.');
   if (chain.toLowerCase() !== TESTNET_GENESIS_HEX) throw new UserFacingError('Switch Browser Wallet to Concordium testnet, then connect again.');
-  if (!accounts.includes(expected)) throw new UserFacingError(`Connect the account that ${what}: ${expected}. Select it in Browser Wallet, then connect again.`);
+  if (!accounts.includes(expected)) {
+    // Browser Wallet connects a site per account; a page cannot ask for one more account.
+    throw new UserFacingError(
+      `Connect the account that ${what}: ${expected}. In Browser Wallet, select that account; if the wallet’s header says “Not connected” for this site, use Connect there (or remove this site under Connected sites and connect again, choosing that account). Then connect again here.`,
+    );
+  }
   return expected;
 }
 
