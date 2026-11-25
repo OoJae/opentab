@@ -167,11 +167,12 @@ describe('startIndexer: one node budget, the CIS-8 key repair and the undecodabl
       const reads = [...n.reads];
       expect(reads.length, JSON.stringify(reads)).toBeGreaterThanOrEqual(6);
       // The budget spaces operations, not reads: one operation can send more than one read in its
-      // slot (blockHashes: getBlocksAtHeight, then the getAncestors stream, the same millisecond).
-      // So count the slots (distinct start times): S slots span at least S - 1 intervals, less one
-      // slot of slack for a timer that fired late and 2 ms of timer rounding (CI measured 1799 ms
-      // for 1800). Without the budget the first reads go out within a few ms.
-      const slots = new Set(reads.map((r) => r.at)).size;
+      // slot (blockHashes: getBlocksAtHeight, then the getAncestors stream, within a few ms on a
+      // loaded machine: 2 ms apart was seen). So count the slots: a read starts a new slot when it
+      // starts more than half an interval after the previous read. S slots span at least S - 1
+      // intervals, less one slot of slack for a timer that fired late and 2 ms of timer rounding (CI
+      // measured 1799 ms for 1800). Without the budget the first reads go out within a few ms.
+      const slots = reads.filter((r, i) => i === 0 || r.at - (reads[i - 1]?.at ?? 0) > INTERVAL_MS / 2).length;
       const span = (reads.at(-1)?.at ?? 0) - (reads[0]?.at ?? 0);
       expect(span, JSON.stringify(reads)).toBeGreaterThanOrEqual((slots - 2) * INTERVAL_MS - 2);
       // The badge check's own reads (the CIS-8004 module check, then agentOf) wait for slots of the

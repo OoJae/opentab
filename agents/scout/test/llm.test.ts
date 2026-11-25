@@ -246,18 +246,21 @@ describe('redactLinksAndAddresses', () => {
     // may take about 8 times as long, where a quadratic pattern takes 64 times. Each size keeps its
     // fastest run, since load only ever adds time, and the sizes are timed alternately so a busy
     // spell slows both. Runs of URL-scheme characters with no `://` (`ab-`, `a-b.c+`) were quadratic.
+    // The small inputs are large enough (several ms) to be preempted like the big ones: a run of
+    // about 3 ms fits in one scheduler slice on a loaded machine, so its time understated the
+    // machine's slowdown and the ratio read 48 where the growth was linear.
     const time = (t: string): number => {
       const started = performance.now();
       r(t);
       return performance.now() - started;
     };
-    for (const [unit, n] of [['x', 32_000], ['3 ', 500], ['ab-', 2_000], ['a-b.c+', 1_000]] as const) {
+    for (const [unit, n] of [['x', 256_000], ['3 ', 4_000], ['ab-', 16_000], ['a-b.c+', 8_000]] as const) {
       const small = unit.repeat(n);
       const big = unit.repeat(8 * n);
       r(small); // the patterns' first run compiles them
       let fastSmall = Infinity;
       let fastBig = Infinity;
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 7; i++) {
         fastSmall = Math.min(fastSmall, time(small));
         fastBig = Math.min(fastBig, time(big));
       }
