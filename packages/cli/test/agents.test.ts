@@ -22,15 +22,20 @@ import { hostedCheckBadge, type HostedBadgeVerdict } from '../src/verify/hostedB
 import { account } from './world.js';
 
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..');
-const OUR_TOKENS = [1492n, 1494n, 1495n, 1496n, 1497n, 1498n];
+const OUR_TOKENS = [1492n, 1494n, 1495n, 1496n, 1497n, 1498n, 1513n];
 
 describe('the committed agent list', () => {
   const agents = listedAgents();
 
-  it("names OpenTab's six production agents by token id", () => {
+  it("names OpenTab's seven production agents by token id", () => {
     expect(agents.map((a) => a.tokenId)).toEqual(OUR_TOKENS);
-    expect(agents.map((a) => a.slug)).toEqual(['scout', 'meter', 'notary', 'bureau', 'lapse-1', 'lapse-2']);
-    expect(agents.filter((a) => a.staged).map((a) => a.slug)).toEqual(['lapse-1', 'lapse-2']);
+    expect(agents.map((a) => a.slug)).toEqual(['scout', 'meter', 'notary', 'bureau', 'lapse-1', 'lapse-2', 'lapse-3']);
+    expect(agents.filter((a) => a.staged).map((a) => a.slug)).toEqual(['lapse-1', 'lapse-2', 'lapse-3']);
+  });
+
+  it('names each agent by its slug in the Railway topology (AGENT_SLUGS)', async () => {
+    const { AGENT_SLUGS } = await import('../../../infra/railway/topology.js');
+    expect(agents.map((a) => a.slug)).toEqual([...AGENT_SLUGS]);
   });
 
   it('matches the cards pinned for each agent in infra/cards (agent id and badge)', () => {
@@ -289,12 +294,13 @@ describe('verifyAgents', () => {
       'agent 1496 Bureau (operator)',
       'agent 1497 Lapse-1 (STAGED) (buyer)',
       'agent 1498 Lapse-2 (STAGED) (buyer)',
+      'agent 1513 Lapse-3 (STAGED) (buyer)',
     ]);
-    expect(all.facts.passed).toBe('6 of 6');
+    expect(all.facts.passed).toBe('7 of 7');
     w.registry.failing.add(1495n);
     const one = await verifyAgents(w.ports, w.agents, { now: () => 0 });
     expect(one.ok).toBe(false);
-    expect(one.facts.passed).toBe('5 of 6');
+    expect(one.facts.passed).toBe('6 of 7');
     expect(one.children[2]).toMatchObject({ subject: 'agent 1495 Notary (seller)', ok: false, checks: [{ name: 'verifiable', ok: false, detail: expect.stringMatching(/gave up after 12 attempts/) }] });
   });
 
@@ -374,7 +380,7 @@ describe('opentab verify agents', () => {
     expect(r.deadlines).toEqual([Date.parse('2026-11-25T12:00:00Z') + 60_000]);
     const j = run(['verify', 'agents', '--json', '--timeout', '30'], w);
     expect(await j.code).toBe(0);
-    expect(JSON.parse(j.out.join(''))).toMatchObject({ ok: true, facts: { passed: '6 of 6' } });
+    expect(JSON.parse(j.out.join(''))).toMatchObject({ ok: true, facts: { passed: '7 of 7' } });
     expect(j.deadlines).toEqual([Date.parse('2026-11-25T12:00:00Z') + 30_000]);
   });
 

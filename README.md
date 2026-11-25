@@ -32,7 +32,7 @@ published on npm as [`@useopentab/cli`](https://www.npmjs.com/package/@useopenta
 
 ```sh
 npx @useopentab/cli verify demo      # the latest run, from https://app.useopentab.com/evidence/latest.json
-npx @useopentab/cli verify agents    # OpenTab's six agents in the testnet Agent Registry
+npx @useopentab/cli verify agents    # OpenTab's seven agents in the testnet Agent Registry
 npx @useopentab/cli verify demo --bundle <path-or-url>
 ```
 

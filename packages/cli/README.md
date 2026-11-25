@@ -22,7 +22,7 @@ is needed to check OpenTab's public record:
 
 ```sh
 npx @useopentab/cli verify demo      # the latest recorded run, https://app.useopentab.com/evidence/latest.json
-npx @useopentab/cli verify agents    # OpenTab's six agents in the testnet Agent Registry
+npx @useopentab/cli verify agents    # OpenTab's seven agents in the testnet Agent Registry
 npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
 npx @useopentab/cli verify tx <hash>
 npx @useopentab/cli --help
@@ -33,8 +33,8 @@ its web app and re-checks every transaction, line, tab, settlement and receipt l
 The bundle only says what to look at: a bundle that claims something the chain does not show fails.
 `OPENTAB_EVIDENCE_URL` (or `--bundle`) points it at another bundle.
 
-`verify agents` checks each of OpenTab's six production agents (Scout 1492, Meter 1494, Notary 1495,
-Bureau 1496, and the STAGED demo agents Lapse-1 1497 and Lapse-2 1498; the list is
+`verify agents` checks each of OpenTab's seven production agents (Scout 1492, Meter 1494, Notary 1495,
+Bureau 1496, and the STAGED demo agents Lapse-1 1497, Lapse-2 1498 and Lapse-3 1513; the list is
 `agents` in [docs/deployments/testnet.json](https://github.com/OoJae/opentab/blob/main/docs/deployments/testnet.json),
 built into the package): registered in the CIS-8004 registry `<12802,0>` and Active, its
 agentWallet set and not its owner, the card served at its `agent_uri` hashing to the on-chain

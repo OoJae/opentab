@@ -23,7 +23,7 @@ needs no checkout, only Node.js 22.19 or later:
 
 ```sh
 npx @useopentab/cli verify demo      # the latest run, from https://app.useopentab.com/evidence/latest.json
-npx @useopentab/cli verify agents    # OpenTab's six agents in the testnet Agent Registry
+npx @useopentab/cli verify agents    # OpenTab's seven agents in the testnet Agent Registry
 npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
 npx @useopentab/cli verify tx <hash>
 ```
@@ -117,8 +117,8 @@ Node reads that hit a rate limit or a slow spell are retried within that time (b
 
 **agents**: OpenTab's own agents, as listed in
 [`docs/deployments/testnet.json`](deployments/testnet.json) (`agents`: Scout 1492, Meter 1494,
-Notary 1495, Bureau 1496, and the STAGED demo agents Lapse-1 1497 and Lapse-2 1498; the published
-CLI carries the list). For each one:
+Notary 1495, Bureau 1496, and the STAGED demo agents Lapse-1 1497, Lapse-2 1498 and Lapse-3 1513;
+the published CLI carries the list). For each one:
 
 1. `agentOf(token)` on the testnet CIS-8004 registry `<12802,0>` finds it. The kit first checks that
    both registries (`<12802,0>` and CIS-8 `<12801,0>`) run the module refs it pins;

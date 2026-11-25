@@ -93,6 +93,13 @@
       "role": "buyer",
       "tokenId": "1498",
       "staged": true
+    },
+    {
+      "slug": "lapse-3",
+      "name": "Lapse-3 (STAGED)",
+      "role": "buyer",
+      "tokenId": "1513",
+      "staged": true
     }
   ],
   "agentsRegisteredAt": "2026-11-25"

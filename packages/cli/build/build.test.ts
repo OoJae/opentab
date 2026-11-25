@@ -252,7 +252,7 @@ describe('the bundle', () => {
       expect(agents.packages).not.toContain('@modelcontextprotocol/sdk');
       // The list is inlined: an install from npm has no docs/ directory.
       const listed = built.files.find((f) => f.inputs.includes('docs/deployments/testnet.json'));
-      expect(readFileSync(listed!.path, 'utf8')).toMatch(/tokenId: "1498"/);
+      expect(readFileSync(listed!.path, 'utf8')).toMatch(/tokenId: "1513"/);
     }, 60_000);
 
     it('the other commands load their own code (the records above are real)', () => {
