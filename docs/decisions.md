@@ -429,3 +429,25 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     none of them has a valid badge (local recomputation agrees with the indexer on valid agents).
   - Scout settled tab 32 on its own at the end of the cycle: `settleTab` `5d6e4aa9…0920a1` (14:03 UTC),
     20 CCD on time to Meter's agentWallet, acked by Meter's CloseAck; `opentab verify settlement` passes.
+- 25 Nov 2026 (evening): Meter's data calls cost 0.005 CCD (was 1 CCD) and Scout reports on every
+  Active agent (`bb9455d`, `153c964`).
+  - Meter's seller policy was registered again with the new `price_schedule_hash` (`registerSeller`
+    `58bfb694…510c4065`; `register-agents.ts` re-runs it when a stored seller policy changes), and
+    tab-gate's `PRICES` follows. Scout's planner then refused its held tab 32, whose agreement still
+    charged 1 CCD a call ("200 times" the offer); tab 32 was closed from Meter's side (`closeTab`
+    `8b031adb…692090be`, nothing owed) and Scout opened tab 33.
+  - The first full run (1,222 agents, 1,298 paid calls) left 778 agents unknown: the public node
+    rate-limited the evidence reads. It cost about $40 of Claude, $37 of it the planner resending its
+    history uncached over 51 turns. Evidence reads now retry with backoff at concurrency 4, and the
+    planner's history is cached.
+  - Tab 33's first settlement (`263abb10…8bccf893`, 6.49 CCD) was 11 s past its 3 min grace: the
+    facilitator's per-owner daily sponsorship budget (€0.50 by default) refused Scout's first two
+    attempts. `OWNER_DAILY_BUDGET_EUR` is now 5 on the facilitator and Scout checks settlements every
+    15 s (`SETTLE_EVERY_MS=15000`). Recorded on chain as late; paid in full; no default.
+  - The re-run `20261125T163104Z-e35d9e`: 1,223 agents, 1,299 paid calls, planner 16 turns. Unknowns
+    fell to almost none (badge valid: 230 pass, the indexer's count; 260 warn where the local and
+    hosted verdicts disagree; 733 fail). Report hash `7cb15cfd…6fae0bfc` anchored by `3282eff6…c3203362`.
+    About $13 of Claude: extraction $10.21 (898 agents with readable cards), planner $2.98 (2.46M
+    tokens read from cache), synthesis $0.07. Tab 33 settled on time (`56fa5ab3…a38e4d1`, 6.495 CCD,
+    acked). Open: the model's summary says every call "settled" before the settlement was sent;
+    the wording check should catch that.
