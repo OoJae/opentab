@@ -1,13 +1,14 @@
 # Scheme: `batch-settlement` on `Concordium`
 
-Status: draft 0.1 (18 Nov 2026), for ccd-tab/v1 draft 0.2. This document binds the upstream x402
+Status: draft 0.2 (26 Nov 2026), for ccd-tab/v1 draft 0.4. This document binds the upstream x402
 [`batch-settlement`](https://github.com/x402-foundation/x402/blob/main/specs/schemes/batch-settlement/scheme_batch_settlement.md)
 scheme to Concordium. Every byte that is signed, hashed or sent to the contract is defined in
 [`ccd-tab-v1.md`](ccd-tab-v1.md) (cited below as "ccd-tab §n"); this document says how those
 messages travel in x402 and what each party must check. The reference implementation is
 `packages/x402-batch-settlement-concordium` (x402 scheme interfaces of `@x402/core` 2.31.0), over
 `packages/client` (buyer), `packages/seller` and `services/tab-gate` (seller), and
-`services/facilitator` (redemption).
+`services/facilitator` (redemption). The text proposed upstream is a self-contained version of this
+document; see [Upstream proposal](#upstream-proposal).
 
 ## Summary
 
@@ -33,10 +34,22 @@ every seller that reads the bureau refuses it.
 | **Trust model** | credit-backed, seller-underwritten; no intermediary guarantees repayment |
 | **Redemption** | the buyer, once per cycle: one sponsored `tab_bureau.settleTab` that forwards the CCD atomically |
 | **Dynamic pricing** | yes: the voucher authorizes `max_price`; the receipt states `charged ≤ max_price` |
+| **Voucher management** | by the resource server (the seller); the facilitator holds no voucher state |
 
 ---
 
 ## Tab lifecycle
+
+### On-chain components
+
+- **CIS-8004 Agent Registry.** Buyer and seller are registered agents, each with an owner account and
+  an `agentWallet` account.
+- **CIS-8 key registry.** An agent's owner binds an ed25519 **session key** under namespace
+  `ccdtab:session-v1`. Session keys sign vouchers, receipts and closes; wallet keys never sign per
+  call.
+- **`tab_bureau`** (ccd-tab §3), named by `extra.bureau` in every requirement. It records sellers,
+  lines and tabs, verifies settlements and defaults, and answers `check_spend`. It holds no value
+  between transactions.
 
 ### Credit line (once per agent)
 
@@ -92,17 +105,17 @@ the tab.
 
 ## 402 Response (`PaymentRequirements`)
 
-A seller offers the tab in its `402 Payment Required` answer. The `PAYMENT-REQUIRED` header is
-base64 of the JSON `PaymentRequired`. tab-gate (and `@opentab/seller`'s `tabPayment`) sends this
-exact object, key order included, optionally after an `exact` accept for one-off CCD payments
-(ccd-tab §4):
+The seller offers the tab in `accepts` of its `402 Payment Required` answer. The `PAYMENT-REQUIRED`
+header is base64 of the JSON `PaymentRequired`. In this repository, tab-gate (and
+`@opentab/seller`'s `tabPayment`) sends this exact object, key order included, optionally after an
+`exact` accept for one-off CCD payments (ccd-tab §4):
 
 <!-- wire: tab-gate-payment-required -->
 ```json
 {
   "x402Version": 2,
   "error": "payment_required",
-  "resource": { "url": "<the requested URL>" },
+  "resource": { "url": "<the resource URL at the seller's public origin>" },
   "accepts": [
     {
       "scheme": "exact",
@@ -152,6 +165,10 @@ The body of that 402 is a JSON error:
 | `extra.maxPricePerCall` | string | yes | Equal to `amount`. |
 | `extra.corrective` | object | corrective only | See [Corrective 402](#corrective-402). |
 
+`resource.url` and `termsUrl` use the seller's public origin, not a private proxy address, so that a
+client can match them to the origin it dialled. tab-gate builds `termsUrl` from its configured
+public URL, and `resource.url` from the URL of the request it receives.
+
 A client with no open tab with this seller uses `extra` to open one (handshake at
 `<origin>/.well-known/ccd-tab/handshake`, then `openTab`), or pays `exact` instead.
 
@@ -165,7 +182,7 @@ sends the same `batch-settlement` accept, byte for byte. It builds the accept wi
 {
   "x402Version": 2,
   "error": "Payment required",
-  "resource": { "url": "<the requested URL>", "description": "<route description>", "mimeType": "<route mime type>" },
+  "resource": { "url": "<the resource URL at the seller's public origin>", "description": "<route description>", "mimeType": "<route mime type>" },
   "accepts": [
     {
       "scheme": "batch-settlement",
@@ -299,9 +316,9 @@ because lane continuity and idempotency depend on the seller's receipts.
 
 ### Verification rules
 
-The seller checks each voucher in this order, cheapest first, and refuses at the first failure
-(`@opentab/seller` `SellerEngine.begin`). The codes are those of tab-gate (see
-[Error codes](#error-codes)).
+The seller MUST check each voucher in this order and refuse at the first failure, with the code in
+parentheses (see [Error codes](#error-codes)). `@opentab/seller`'s `SellerEngine.begin` implements
+these checks.
 
 1. **Shape.** The header and payload parse strictly; `tabId` and `lane` match the voucher
    (`malformed_payment`). The scheme is `batch-settlement` (`unsupported_scheme`) and the network
@@ -405,14 +422,18 @@ The SDK path can replay a stored response only when re-serializing it gives the 
 cannot, it adds `"retained": false` to `extra`, and the body is a `response_not_retained` notice.
 tab-gate signals the same case with `409 response_not_retained`, which still carries the receipt.
 
-**Client checks.** A client MUST accept both forms. Before a lane moves on, the client MUST check
-that the receipt decodes, and that it has the voucher's domain, tab, lane and `seq`. It also checks
-`voucher_hash = commitmentId`, `charged ≤ max_price`, and
-`charged_cumulative = acked_cumulative + charged`. The response hash must equal H(response body as
-received), unless the seller says the body was not retained. The signature must verify under the
-tab's snapshot seller key (`tabOf(tab_id).seller_key`), and `commitmentId` and `charged` in the
-object must agree with the receipt. A receipt that fails any check leaves the lane blocked until a
-resync.
+**Client verification rules.** A client MUST accept both forms. Before a lane moves on, the client
+MUST check that:
+
+1. the receipt decodes, and has the voucher's `genesis`, `bureau`, `tab_id`, `lane` and `seq`;
+2. `voucher_hash = commitmentId` of the voucher it sent;
+3. `charged ≤ max_price` and `charged_cumulative = acked_cumulative + charged`;
+4. `response_hash` is H(response body as received), unless the seller says the body was not
+   retained;
+5. the signature verifies under the tab's snapshot seller key (`tabOf(tab_id).seller_key`);
+6. `commitmentId` and `charged` in the receipt object agree with the receipt.
+
+A receipt that fails any check leaves the lane blocked until a resync from a seller-signed receipt.
 
 ### Refusals
 
@@ -547,8 +568,8 @@ version 1 `UpdateContract` of `tab_bureau.settleTab`. The buyer wallet signs it 
 names the facilitator's sponsor with no sponsor signature yet. Before forwarding, the facilitator
 checks the following:
 
-- the entrypoint is `tab_bureau.settleTab` on the bureau in `extra`, and the transaction is
-  sponsored;
+- the entrypoint is `tab_bureau.settleTab` on the bureau in `extra`, and the transaction names one
+  of the facilitator's sponsor accounts (`not_sponsored` otherwise);
 - the close's `tab_id` is the payload's `tabId`, and its genesis and bureau match;
 - the attached amount is non-zero and equal to `amount`;
 - `payTo` is `tabOf(tab_id).seller_wallet`;
@@ -669,9 +690,9 @@ seller is guaranteed instead:
   `per_seller_max`, the tier cap ladder).
 - **Proof and a freeze at every seller.** The buyer's own signed vouchers prove a default
   on-chain, with no seller testimony. The default flags the owner's standing key, and the linked
-  account key for T1/T2. `check_spend` then answers `OwnerDefaulted`, and the bureau refuses new
-  lines and tabs (`Flagged`), at **every seller that reads the bureau**, until the default is cured
-  or reviewed.
+  account key for T1/T2. `check_spend` then answers `OwnerDefaulted` for the owner's other tabs,
+  and the bureau refuses new lines and tabs (`Flagged`), at **every seller that reads the bureau**,
+  until the default is cured, the flag is cleared after review, or the flag expires (`flag_ttl_ms`).
 - **Accountable identity.** Every line is opened by a CIS-8004 agent owner with a Concordium
   identity, after an eligibility proof bound to the line's terms. Accountable is not endorsed: the
   proof does not show that the owner will pay, and identity is not uniqueness (see
@@ -705,12 +726,13 @@ The codes are bare snake_case, as tab-gate sends them.
 | `unknown_tab`, `wrong_seller`, `lane_out_of_range` | seller, facilitator | the tab is unknown, with another seller, or has no such lane |
 | `key_not_bound`, `bad_signature` | seller, facilitator | not signed by the line's pinned `ccdtab:session-v1` key |
 | `max_price_too_low` | seller, facilitator | `max_price < amount` |
-| `tab_not_active` … `over_limit` | seller, facilitator | check_spend NoGo reasons (ccd-tab §3.9) |
+| `tab_not_active`, `line_not_active`, `line_expired`, `owner_defaulted`, `registry_changed`, `agent_revoked`, `owner_changed`, `key_revoked_or_displaced`, `seller_not_active`, `over_limit` | seller, facilitator | check_spend NoGo reasons (ccd-tab §3.9) |
 | `lane_out_of_sync` | seller | corrective: the voucher does not continue its lane |
 | `lane_busy`, `voucher_in_flight`, `voucher_conflict` | seller | concurrency on a lane or a commitment |
 | `past_due` | seller | a finished cycle is unsettled past its grace |
 | `request_too_large`, `response_not_retained`, `receipt_unavailable`, `chain_unavailable` | seller | limits and availability |
 | `close_mismatch` | seller | the close does not match the receipts (corrective snapshot) |
+| `accepted_mismatch` | facilitator | the payload's `accepted` names another scheme or network than the requirement |
 | `invalid_payload_type` | facilitator | `settle` of a voucher |
 | `invalid_redeem_payload`, `invalid_transaction`, `entrypoint_not_allowed`, `wrong_instance`, `not_sponsored`, `tab_id_mismatch` | facilitator | the redemption is not a sponsored `settleTab` of this tab |
 | `nothing_due`, `amount_mismatch`, `total_mismatch`, `payto_not_seller_wallet`, `tab_not_found` | facilitator | the amount or payee is not what the contract would accept |
@@ -749,6 +771,9 @@ The codes are bare snake_case, as tab-gate sends them.
    provable default is capped at `settled_total + limit` per tab.
 8. **Clocks.** OnTime comes from block time. PastDue and default evidence are dated by the seller
    from its receipts and the buyer's `issued_at`.
+9. **Facilitator scope.** The facilitator co-signs only a `settleTab` of the bureau it serves, naming
+   one of its sponsor accounts, with an attached amount equal to what the contract will accept and
+   a payee that is the tab's snapshot seller wallet. It sponsors no other entrypoint.
 
 ---
 
@@ -780,6 +805,21 @@ How this binding answers the seven requirements of the generic scheme:
   every verification refusal with 402.
 - **Error codes** are not prefixed. The EVM and SVM bindings use `invalid_batch_settlement_<network>_*`.
 
+### Upstream proposal
+
+The version proposed for `specs/schemes/batch-settlement/` of x402-foundation/x402 is self-contained:
+
+- it inlines the byte layouts of `VoucherV1`, `ReceiptV1`, `CloseVoucherV1`, `CloseAckV1`,
+  `SettleTabParams` and `TabAgreementV1`, the handshake in outline, the parts of `tab_bureau` it
+  relies on, and two golden vectors, instead of citing ccd-tab;
+- it keeps only the x402 v2 forms: the standard `PAYMENT-SIGNATURE`, the `SettleResponse` receipt,
+  refusals as 402, and `extra.corrective`. The tab-gate forms under
+  [Deviations](#deviations-from-x402-v2) are left out;
+- it names no OpenTab service; OpenTab appears once, as the reference implementation;
+- it proposes adding a seller-underwritten credit model to requirement 7 of the generic scheme.
+
+`packages/x402-batch-settlement-concordium/UPSTREAM.md` describes the matching mechanism package.
+
 ### Related work
 
 - [x402-foundation/x402#2051](https://github.com/x402-foundation/x402/pull/2051) added the generic
@@ -796,3 +836,4 @@ How this binding answers the seven requirements of the generic scheme:
 | Version | Date | Changes |
 |---|---|---|
 | 0.1 | 2026-11-18 | Initial draft against ccd-tab/v1 draft 0.2 |
+| 0.2 | 2026-11-26 | Aligned with the upstream proposal: on-chain components, the seller's public origin, numbered client verification rules, the facilitator's sponsor check, flag expiry, the NoGo codes in full, facilitator scope |
