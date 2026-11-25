@@ -42,9 +42,9 @@ agentWallet set and not its owner, the card served at its `agent_uri` hashing to
 (`https://agent-registry-mcp.concordium.com/v1/check-badge/<badge>?network=testnet`) answering
 `badge_valid: true`. Exit code 0 means every check of every agent passed.
 
-It needs Node.js 22.19 or later (the floor of its dependency `undici` 8). The package is one
-JavaScript file, `dist/bin.js`: the OpenTab workspace packages it uses are bundled into it, and npm
-installs the third-party packages (`@concordium/web-sdk` and ten others) at the exact versions the
+It needs Node.js 22.19 or later (the floor of its dependency `undici` 8). The package is bundled
+JavaScript, `dist/bin.js` and the chunks each command loads when it runs: the OpenTab workspace
+packages it uses are bundled into them, and npm installs the third-party packages (`@concordium/web-sdk` and ten others) at the exact versions the
 repository's tests ran with. Most of the install is `@concordium/web-sdk` and its Rust bindings
 (about 375 MB of `node_modules` in total, LOCAL, 20 Nov 2026). It is a command line only: the
 published package exports no library entry points.
@@ -203,6 +203,5 @@ check-badge.
 
 ## Changes
 
-- 0.1.1: `verify demo` with no argument reads the hosted bundle of the latest run
-  (`OPENTAB_EVIDENCE_URL` overrides it); new `verify agents`.
-- 0.1.0: first release on npm.
+See [CHANGELOG.md](https://github.com/OoJae/opentab/blob/main/packages/cli/CHANGELOG.md) (also in
+the package).

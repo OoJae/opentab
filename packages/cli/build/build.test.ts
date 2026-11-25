@@ -41,9 +41,11 @@ describe('the published manifest', () => {
     expect(readFileSync(path.join(PACKAGE_DIR, 'LICENSE'), 'utf8')).toBe(readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8'));
   });
 
-  it('runs its bin from dist and ships only dist, the README and the LICENSE', () => {
+  it('runs its bin from dist and ships only dist, the README, the changelog and the LICENSE', () => {
     expect(manifest.bin).toEqual({ opentab: './dist/bin.js' });
-    expect(manifest.files).toEqual(['dist', 'README.md', 'LICENSE']);
+    expect(manifest.files).toEqual(['dist', 'README.md', 'CHANGELOG.md', 'LICENSE']);
+    // The changelog has an entry for the version being published.
+    expect(readFileSync(path.join(PACKAGE_DIR, 'CHANGELOG.md'), 'utf8')).toContain(`\n## ${manifest.version} `);
   });
 
   it('has only exact, installable versions in dependencies (no workspace: range)', () => {
