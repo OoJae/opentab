@@ -124,6 +124,10 @@ between them:
   reach the deadline is not started, so the check fails with the last error, for example `TIMEOUT: no
   complete response within 9500 ms; out of time after 2 attempts in 25.0 s`.
 
+`init` checks the agent's hosted card with the same fetch and the same retries. It has no
+`--timeout`, so a card host that cannot be reached halts it at `pending_hosting` after up to 60 s;
+a 404 halts it at once.
+
 LOCAL, 20 Nov 2026 (laptop, public node, read-only): 8 consecutive `verify demo --bundle
 e2e/runs/<id>.json` runs over the four recorded bundles all passed in 3.8–26.6 s (as the report
 measures it); three of them retried 36–68 reads. Details: [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md#when-the-node-is-busy).

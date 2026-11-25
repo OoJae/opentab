@@ -17,11 +17,15 @@ reads Concordium testnet only.
   nor an alias of the owner; the card at its on-chain `agent_uri` hashing to the on-chain
   `metadata_hash`; and the hosted check-badge answering `badge_valid: true`. 3 agents at a time,
   within `--timeout` from the command's start.
-- The verify kit checks five more calls of `tab_bureau`, and bundles accept them as transaction
-  kinds: `closeLine` (by the owner, releasing exactly the line's unused limit), `raiseLimit` (the
-  grant signed by the pinned seller key, the tab and line moved by exactly the raise), `pruneExpired`
-  (every key left as the rule says), `clearFlag` and `resolveDefault` (from the admin, logging
-  `FlagCleared` with the decision record's hash, after `DefaultCured` for `resolveDefault`).
+- The verify kit checks four more calls of `tab_bureau`, and bundles accept them as transaction
+  kinds: `raiseLimit` (the grant signed by the pinned seller key, the tab and line moved by exactly
+  the raise), `pruneExpired` (every key left as the rule says), `clearFlag` and `resolveDefault`
+  (from the admin, logging `FlagCleared` with the decision record's hash, after `DefaultCured` for
+  `resolveDefault`).
+- `closeLine`, already a bundle kind in 0.1.0 (checked there only as a call of
+  `tab_bureau.closeLine` on this bureau whose events decode), is re-derived like those four: sent
+  by the line's owner, the line Closed after, the owner's standing released by exactly the line's
+  unused limit.
 - `verify agents` asks again for a card after a transient failure: a timeout, a refused, dropped or
   unresolved connection, HTTP 429 or 5xx. Up to 4 attempts of up to 15 s each (0.1.0's card fetch
   made one attempt of 5 s, which failed cards on a slow network or a loaded machine), with waits of
@@ -40,6 +44,9 @@ reads Concordium testnet only.
   `verify demo` and `verify agents` and every wait between retries: the bundle download (20 s at
   most), the node reads, the card fetches and the check-badge requests. Each attempt gets at most the
   time left, and a wait that would reach the deadline is not started.
+- `init` checks the agent's hosted card with the same fetch, so it too asks again after a transient
+  failure. It has no `--timeout`: a card host that cannot be reached now halts at `pending_hosting`
+  after up to 60 s, where 0.1.0 gave up after one attempt of 5 s. A 404 still halts at once.
 - A bundle URL follows the rule of every other URL: https, or http to this machine (`localhost`,
   `127.0.0.1`). 0.1.0 accepted `OPENTAB_EVIDENCE_URL=http://localhost:…` in its configuration and
   then refused to download it.
