@@ -23,7 +23,7 @@ import {
   utf8,
 } from '../../packages/codec/src/index.js';
 import { parseReviewArgs } from '../../scripts/ops/review/cli.js';
-import { DECISION_FORMAT, DecisionError, decisionTemplate, evidenceHash, parseDecision } from '../../scripts/ops/review/decision.js';
+import { DECISION_FORMAT, DecisionError, decisionTemplate, evidenceHash, parseDecision, PLACEHOLDER } from '../../scripts/ops/review/decision.js';
 import {
   type AdminSender,
   afterProblems,
@@ -45,6 +45,12 @@ const OWNER_KEY: StandingKey = { kind: 'account', account: accountAddressFromBas
 const NOW = 1_795_000_000_000n;
 const ZERO: Standing = { k: 0, openLimits: 0n, openDefaults: 0, flagUntil: 0n, defaultsTotal: 0, onTimeCycles: 0 };
 const FLAGGED: Standing = { ...ZERO, openLimits: 20_000_000n, openDefaults: 1, defaultsTotal: 1, flagUntil: NOW + 3_600_000n };
+
+/** The template with the operator's reasons written in. */
+function filledIn(template: string): string {
+  const record = JSON.parse(template) as Record<string, unknown>;
+  return `${JSON.stringify({ ...record, reasons: 'The report was a test double; the seller withdrew it.' }, null, 2)}\n`;
+}
 
 function decisionBytes(over: Record<string, unknown> = {}): Uint8Array {
   return utf8(
@@ -97,9 +103,25 @@ describe('the decision record', () => {
     expect(() => parseDecision(utf8('not json'))).toThrow(DecisionError);
   });
 
-  it('writes a template that parses as a record', () => {
+  it('writes a template that is refused until the operator writes the reasons', () => {
     const t = decisionTemplate({ bureau: BUREAU_TEXT, reviewId: 'r-1', action: 'resolve_default', standingKey: OWNER, tabId: '9', now: new Date('2026-11-26T10:00:00Z') });
-    expect(parseDecision(utf8(t))).toMatchObject({ action: 'resolve_default', tabId: '9', reviewId: 'r-1' });
+    expect(() => parseDecision(utf8(t))).toThrow(/^reasons: still the template's "FILL IN" text/);
+    expect(parseDecision(utf8(filledIn(t)))).toMatchObject({ action: 'resolve_default', tabId: '9', reviewId: 'r-1', decidedAt: '2026-11-26T10:00:00.000Z' });
+  });
+
+  it('refuses the placeholder wherever it is left, and only in capitals', () => {
+    const msg = (over: Record<string, unknown>): string => {
+      try {
+        parseDecision(decisionBytes(over));
+        return 'ok';
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    expect(msg({ reasons: `${PLACEHOLDER}: what the request said` })).toMatch(/^reasons: still the template/);
+    expect(msg({ reasons: `The seller withdrew the report. ${PLACEHOLDER}: the chain facts` })).toMatch(/^reasons: still the template/);
+    expect(msg({ reviewer: `${PLACEHOLDER}` })).toMatch(/^reviewer: still the template/);
+    expect(msg({ reasons: 'The owner was asked to fill in the seller’s form; the seller withdrew the report.' })).toBe('ok');
   });
 });
 
@@ -353,6 +375,7 @@ describe('scripts/ops/review.ts', () => {
   it('prints a decision template for the deployed bureau without a node or a key', async () => {
     const r = await script(['template', '--review', 'r-1', '--action', 'clear_flag', '--key', OWNER]);
     expect(r.code).toBe(0);
-    expect(parseDecision(utf8(r.stdout))).toMatchObject({ bureau: BUREAU_TEXT, standingKey: OWNER, action: 'clear_flag' });
+    expect(() => parseDecision(utf8(r.stdout))).toThrow(DecisionError);
+    expect(parseDecision(utf8(filledIn(r.stdout)))).toMatchObject({ bureau: BUREAU_TEXT, standingKey: OWNER, action: 'clear_flag' });
   });
 });
