@@ -2,8 +2,10 @@
  * The live `verify demo` deadline wiring (src/live.ts): `liveEnv` must hand the command's deadline
  * (start + `--timeout`) to the gRPC verify chain it builds, so a slow node cannot keep the command
  * past it. The real environment runs here with only the gRPC client replaced: `createTestnetGrpcClient`
- * returns a node in a slow spell (no network). Without the wiring, each read keeps its own 60 s
- * budget and these tests time out.
+ * returns a node in a slow spell (no network). Without the wiring, each read keeps only its own
+ * budget (VERIFY_READ_RETRY in src/verify/grpc.ts, 60 s, over @opentab/registry's 30 s default),
+ * which the fake clock below never reaches, so both tests fail with "the command did not end at
+ * its deadline".
  */
 import { BlockHash } from '@concordium/web-sdk';
 import { TESTNET_GENESIS_HEX, utf8 } from '@opentab/codec';
@@ -48,7 +50,7 @@ function slowNode(answersGenesis: boolean): { calls: string[] } {
   return { calls };
 }
 
-/** The process I/O with a real clock and the bundle as the only file. */
+/** The process I/O with the bundle as the only file. Its clock is Date.now, which the tests fake. */
 function io(bundle: string): { io: CliIo; out: string[]; err: string[] } {
   const out: string[] = [];
   const err: string[] = [];
@@ -102,7 +104,8 @@ async function endsAtDeadline(argv: readonly string[], c: CliIo, inFlight: () =>
   await settle(ended, 50);
   expect(code, 'ended before its deadline').toBeUndefined();
   await vi.advanceTimersByTimeAsync(1);
-  // Without the deadline wiring each read keeps its own 30 s budget, and the command is still waiting.
+  // Without the deadline wiring each read keeps its own 60 s budget, so the command is still waiting
+  // here; with it, the command ends within a few real event-loop turns (30 s only bounds a hang).
   await settle(ended, 30_000);
   if (failure !== undefined) throw failure;
   if (code === undefined) throw new Error('the command did not end at its deadline');
