@@ -145,8 +145,9 @@ and is what `drp verify` does.
 `pnpm --dir sim/pg-offline test` (about 20 s after the build):
 
 - `test/disclosure.rs`: every pair of the three guardians reveals idCredPub for both accounts; one
-  guardian is refused, and its share alone is not idCredPub and matches no record (a duplicate
-  share counts once); the revealed idCredPub is the same for both accounts and is PERSON-A's record
+  guardian is refused, and its share alone is not idCredPub and matches no record; a guardian
+  listed twice is refused, even beside a second guardian (`[1, 1, 3]`), because interpolating a
+  repeated share gives a wrong value; the revealed idCredPub is the same for both accounts and is PERSON-A's record
   at IP-0; a credential of another identity reveals another idCredPub, and shares mixed across
   credentials match nothing; guardian keys of another network reveal nothing; the linking key from
   any two shares finds exactly counters 0 and 1 and not the control, and one share finds nothing;

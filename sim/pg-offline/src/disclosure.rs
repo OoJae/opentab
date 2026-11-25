@@ -44,7 +44,8 @@ pub struct LinkingKeyShare {
 pub enum DisclosureError {
     /// Fewer shares than the threshold the identity was issued with.
     BelowThreshold { have: usize, need: u8 },
-    /// The same guardian's share twice: it would count once.
+    /// The same guardian's share twice. Refused outright, even with enough other guardians:
+    /// concordium_base's interpolation would add the repeated share twice and return a wrong value.
     DuplicateGuardian(ArIdentity),
     /// The guardian holds no share of this credential or record.
     NotAGuardian(ArIdentity),
@@ -66,7 +67,7 @@ impl fmt::Display for DisclosureError {
 
 impl std::error::Error for DisclosureError {}
 
-/// Refuses fewer distinct guardians than the threshold, and duplicates.
+/// Refuses any guardian listed twice, then fewer guardians than the threshold.
 pub fn check_threshold(
     threshold: Threshold,
     guardians: impl IntoIterator<Item = ArIdentity>,

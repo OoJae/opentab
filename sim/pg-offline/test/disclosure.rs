@@ -111,10 +111,26 @@ fn one_of_three_guardians_cannot_reveal_id_cred_pub() {
         assert_ne!(alone, truth, "guardian {g}");
         assert!(f.world.idp.find(&alone).is_none(), "guardian {g}");
     }
-    // The same guardian twice is still one guardian.
+    // The same guardian twice is not two guardians: refused, even beside a second guardian,
+    // because interpolating a repeated share gives a wrong value.
     assert_eq!(
         reveal(&f, &f.a0, &[1, 1]),
         Err(DisclosureError::DuplicateGuardian(id(1)))
+    );
+    assert_eq!(
+        reveal(&f, &f.a0, &[1, 1, 3]),
+        Err(DisclosureError::DuplicateGuardian(id(1)))
+    );
+    let share = |g: u32| {
+        f.world
+            .guardian(g)
+            .unwrap()
+            .decrypt_id_cred_pub_share(&f.a0.credential)
+            .unwrap()
+    };
+    assert_ne!(
+        interpolate_id_cred_pub(&[share(1), share(1), share(3)]),
+        truth
     );
     assert_eq!(
         check_threshold(threshold(), []),
