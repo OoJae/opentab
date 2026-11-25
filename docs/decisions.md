@@ -410,3 +410,20 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   committed and referenced on `scout`, `meter`, `notary`, `lapse` and `bureau` (`LLM_DRAFTS=on`,
   10 drafts an hour; the memo route stays off without `OPERATOR_TOKEN`). The CLI is published on npm
   as `@useopentab/cli` 0.1.0: npm refuses the unscoped `opentab` as too similar to `open-tab`.
+- 25 Nov 2026 (afternoon, continued): the first hosted agent runs on the consent lines. The hosted
+  agents have no shell, so `RUN_ON_START` now starts one command when the service starts: `run` on
+  Scout (one paid report run; `RUN_EVERY_MS` stays set at 7 days so its settlement checks run),
+  and `run`, `probe` or `cure` on Lapse (`6e84874`).
+  - STAGED Lapse drill on line 4, tab 31 with Meter (2 min cycle; Meter chose a 12 s grace; the
+    bureau's settle window is 10 min): `TabOpened` `28f10386…5b223c` (13:32 UTC); six paid calls
+    planned by Claude, then the payment switch; `DefaultReported` `b537f007…7c34ee` (13:45 UTC) sent by
+    Meter's tab-gate through the facilitator relay, proven by Lapse's own vouchers (5 CCD); a new tab
+    refused with 403 `owner_defaulted` (13:46 UTC); the cure `82aeefd0…2bb33b` (13:48 UTC) settled
+    6 CCD late to Meter's agentWallet and logged `TabSettled` and `DefaultCured`. `opentab verify tx`
+    and `opentab verify settlement` pass both (bureau balance 0 after).
+  - Scout run `20261125T133235Z-49e7d3` on line 3: `TabOpened` `84d2aa5a…21aac7f` (tab 32, 30 min
+    cycle); 200 in-scope agents; report hash `754e2eca…470c0ae` anchored by `b80aee65…0d97387b`;
+    published at `https://scout.useopentab.com/v1/report.md`. Meter charged 20 calls (the 20 CCD tab at
+    1 CCD a call) and refused 180, which the report's headline counted as paid; the headline now
+    counts charged calls (`ae54309`). The scope is the 200 lowest token ids, the oldest agents, and
+    none of them has a valid badge (local recomputation agrees with the indexer on valid agents).
