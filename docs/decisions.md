@@ -457,3 +457,17 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     Scout unable to buy from that seller for a report window, since the per-seller cap counts the
     closing tab. The synthesis prompt now says the report is written before its tab settles, and
     the wording check replaces prose that says the calls settled.
+- 25 Nov 2026 (night): the Scout test run `20261125T201509Z-413275` (1,225 agents, 950 paid calls)
+  settled on time inside the run (`settleTab` `78a9c726…19962e0ea0`, 4.75 CCD, acked; tab 33's cycle
+  ended mid-run), so its report's "the tab has not yet settled" was wrong; the prose now makes no
+  settlement-status claim either way (`d46075b`). Meter answered all 950 calls 200, but 50 were
+  registry-only fallbacks after the indexer's per-client limit (300 a minute) answered 429; Meter
+  now waits out a busy indexer before falling back (`c72ecc9`), and the report lists failed calls by
+  cause (`d349d6c`). Push CI had been red since 20 Nov on one indexer timing test, and bailing there
+  hid every later suite; CI now runs every package (`--no-bail`), which showed 24 of 26 passing.
+- 25 Nov 2026: S4b goes to its T0 fallback (the owner's decision): a second STAGED agent under O3
+  shows that a default follows the owner account. Lapse-3, token 1513 (badge
+  `JyP9YHSdzEp59ysfKxdZy`), owner O3, agentWallet W_lapse3 (`4EZu1ALA…zi`, lapse / 4): register
+  `834b25f1…632dcd5`, setAgentWallet `7bfca046…670eb5c`, session key `d04d2cdb…` bound
+  `8da5d2ce…57a19`, card pinned `0211bfd8…98413` (`e987c1b4…`, served by `lapse`); badge_valid. It
+  runs as its own Railway service `lapse-3` (no domain). Its line waits for the owner's consent.
