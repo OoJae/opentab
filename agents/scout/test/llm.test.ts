@@ -218,6 +218,8 @@ describe('redactLinksAndAddresses', () => {
     expect(r('Mail ops@evil.example now.')).toBe('Mail [link removed] now.');
     expect(r('Call 203.0.113.7:8080/x or javascript:alert(1)')).toBe('Call [link removed] or [link removed]');
     expect(r('see пример.рф and xn--e1afmkfd.xn--p1ai')).toBe('see [link removed] and [link removed]');
+    // The scheme starts at the first word start of its run; the characters before it stay.
+    expect(r('Step 1-https://evil.example/x and 2.hxxp://x now')).toBe('Step 1-[link removed] and 2.[link removed] now');
   });
 
   it('removes account addresses, bare or CAIP-10, and long hex identifiers', () => {
@@ -240,12 +242,28 @@ describe('redactLinksAndAddresses', () => {
   });
 
   it('stays linear on long adversarial input', () => {
-    for (const t of ['x'.repeat(64_000), '3 '.repeat(8_000), 'ab-'.repeat(8_000)]) {
+    // Growth, not a wall-clock bound (a shared runner can be slow by any factor): 8 times the input
+    // may take about 8 times as long, where a quadratic pattern takes 64 times. Each size keeps its
+    // fastest run, since load only ever adds time, and the sizes are timed alternately so a busy
+    // spell slows both. Runs of URL-scheme characters with no `://` (`ab-`, `a-b.c+`) were quadratic.
+    const time = (t: string): number => {
       const started = performance.now();
       r(t);
-      expect(performance.now() - started, t.slice(0, 6)).toBeLessThan(1_500);
+      return performance.now() - started;
+    };
+    for (const [unit, n] of [['x', 32_000], ['3 ', 500], ['ab-', 2_000], ['a-b.c+', 1_000]] as const) {
+      const small = unit.repeat(n);
+      const big = unit.repeat(8 * n);
+      r(small); // the patterns' first run compiles them
+      let fastSmall = Infinity;
+      let fastBig = Infinity;
+      for (let i = 0; i < 5; i++) {
+        fastSmall = Math.min(fastSmall, time(small));
+        fastBig = Math.min(fastBig, time(big));
+      }
+      expect(fastBig / fastSmall, `${JSON.stringify(unit)}: ${fastSmall.toFixed(2)} ms, 8x: ${fastBig.toFixed(2)} ms`).toBeLessThan(24);
     }
-  });
+  }, 60_000);
 
   it('keeps ordinary prose that only looks like groups of Base58', () => {
     for (const t of [
