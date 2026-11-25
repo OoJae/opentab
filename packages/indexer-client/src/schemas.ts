@@ -305,9 +305,18 @@ export const metricsSchema = z.object({
   tabs: decimalSchema,
   settledCycles: decimalSchema,
   settledMicroCcd: decimalSchema,
+  /** Paid calls the settlements' close vouchers proved (the sum of `TabSettled` calls). */
+  settledCalls: decimalSchema,
   defaults: decimalSchema,
   cures: decimalSchema,
   vouchersReported: decimalSchema,
+  /** Sponsored exact payments into Notary's agentWallet: repairs paid for, whatever came of them. */
+  notaryPaidRepairs: decimalSchema,
+  /**
+   * Paid repairs that were completed: after the payment, an agent of the payer (owned by it, or
+   * with it as agentWallet) was re-pinned with setAgentURI, and that agent's badge check after its
+   * latest URI change is valid.
+   */
   notaryRepairs: decimalSchema,
   sponsoredTx: decimalSchema,
   sponsorSpendMicroCcd: decimalSchema,

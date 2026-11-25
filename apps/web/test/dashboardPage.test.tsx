@@ -14,9 +14,11 @@ const empty: Metrics = {
   tabs: '0',
   settledCycles: '0',
   settledMicroCcd: '0',
+  settledCalls: '0',
   defaults: '0',
   cures: '0',
   vouchersReported: '0',
+  notaryPaidRepairs: '0',
   notaryRepairs: '0',
   sponsoredTx: '0',
   sponsorSpendMicroCcd: '0',
@@ -51,7 +53,16 @@ describe('/dashboard', () => {
   });
 
   it('shows measured values, the ledger and the derived ratio', async () => {
-    const ours: Metrics = { ...empty, sellers: '2', settledMicroCcd: '12500000', paidCallsPerSponsoredTx: '400', registryChecksPerCall: '0.5' };
+    const ours: Metrics = {
+      ...empty,
+      sellers: '2',
+      settledMicroCcd: '12500000',
+      settledCalls: '3573',
+      notaryPaidRepairs: '2',
+      notaryRepairs: '1',
+      paidCallsPerSponsoredTx: '400',
+      registryChecksPerCall: '0.5',
+    };
     const external: Metrics = { ...empty, sellers: '1234' };
     const ledger: MetricsLedger = {
       exact: { perCallEurMicro: '40000', basis: 'median fee of 12 sponsored transfers', txHashes: ['ab'.repeat(32)] },
@@ -63,6 +74,12 @@ describe('/dashboard', () => {
     expect(screen.getByTestId('ours-sellers').textContent).toBe('2');
     expect(screen.getByTestId('external-sellers').textContent).toBe('1,234');
     expect(screen.getByTestId('ours-settledMicroCcd').textContent).toBe('12.5 CCD');
+    expect(screen.getByTestId('ours-settledCalls').textContent).toBe('3,573');
+    expect(screen.getByTestId('ours-notaryPaidRepairs').textContent).toBe('2');
+    expect(screen.getByTestId('ours-notaryRepairs').textContent).toBe('1');
+    expect(screen.getByText('Badge repairs paid to Notary')).toBeTruthy();
+    expect(screen.getByText('Badge repairs completed (re-pinned, badge valid)')).toBeTruthy();
+    expect(screen.getByTestId('repairs-note').textContent).toContain('setAgentURI');
     expect(screen.getByTestId('kpi-calls-ours').textContent).toBe('400');
     expect(screen.getByTestId('kpi-registry-ours').textContent).toBe('0.5');
     expect(screen.getByText('€0.04')).toBeTruthy();
@@ -74,6 +91,16 @@ describe('/dashboard', () => {
     const link = screen.getAllByRole('link').find((a) => a.getAttribute('href')?.endsWith('ab'.repeat(32)));
     expect(link?.getAttribute('href')).toBe(`https://ccdexplorer.io/testnet/transaction/${'ab'.repeat(32)}`);
     expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('reads an indexer deployed before settledCalls and notaryPaidRepairs: "not measured yet", never zero', async () => {
+    const { settledCalls: _calls, notaryPaidRepairs: _paid, ...older } = empty;
+    renderAt('/dashboard', services(older, older, unmeasured));
+    await screen.findByText('Measured € ledger, per paid call');
+    for (const id of ['ours-settledCalls', 'external-settledCalls', 'ours-notaryPaidRepairs', 'external-notaryPaidRepairs']) {
+      expect(screen.getByTestId(id).textContent, id).toBe('not measured yet');
+    }
+    expect(screen.getByTestId('ours-notaryRepairs').textContent).toBe('0');
   });
 
   it('shows indexer failures with a retry', async () => {

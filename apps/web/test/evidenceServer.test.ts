@@ -1,7 +1,7 @@
 /**
- * The server's run records (`/evidence/*`): `latest.json` is the newest default-path record,
- * `index.json` lists every record, and `<id>.json` opens one record by its run id, from one
- * allow-listed directory and nothing else.
+ * The server's run records (`/evidence/*`): `latest.json` is the newest hosted record, else the
+ * newest default-path record, `index.json` lists every record, and `<id>.json` opens one record by
+ * its run id, from one allow-listed directory and nothing else.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { contentSecurityPolicy, createWebServer, routeClass } from '../server/ap
 import { connectOrigins, DEFAULT_EVIDENCE_DIR, DEFAULT_NODE_URL, loadServerConfig } from '../server/config.js';
 import { listEvidence } from '../server/evidence.js';
 import { jsonLogger } from '../server/log.js';
-import { evidenceIndexSchema, evidenceKind, isEvidenceId } from '../src/lib/evidence.js';
+import { evidenceIndexSchema, evidenceKind, isEvidenceId, latestOf, newestFirst } from '../src/lib/evidence.js';
 import { runtimeConfig } from './fakes.js';
 
 const env = {
@@ -29,11 +29,18 @@ const DEFAULT_OLD = '2026-11-19-golden-path-222502Z';
 const EXTENDED_SAME_DAY = '2026-11-20-golden-path-extended-082242Z';
 const DEFAULT_NEW = '2026-11-20-golden-path-083936Z';
 const EXTENDED_NEWER = '2026-11-21-golden-path-extended-010101Z';
+/** A hosted record (scripts/evidence/hosted-bundle.ts), older than EXTENDED_NEWER. */
+const HOSTED = '2026-11-20-hosted-203920Z';
 
 describe('run record ids', () => {
-  it('accepts the golden-path runner’s ids only', () => {
-    for (const id of [DEFAULT_OLD, DEFAULT_NEW, EXTENDED_SAME_DAY, EXTENDED_NEWER]) expect(isEvidenceId(id), id).toBe(true);
+  it('accepts the golden-path runner’s and the hosted records’ ids only', () => {
+    for (const id of [DEFAULT_OLD, DEFAULT_NEW, EXTENDED_SAME_DAY, EXTENDED_NEWER, HOSTED]) expect(isEvidenceId(id), id).toBe(true);
     for (const id of [
+      '2026-11-20-hosted-extended-203920Z',
+      '2026-11-20-golden-path-hosted-203920Z',
+      '2026-11-20-hosted-20392Z',
+      '2026-11-20-HOSTED-203920Z',
+      `${HOSTED}.json`,
       '',
       'latest',
       'index',
@@ -51,9 +58,20 @@ describe('run record ids', () => {
     }
   });
 
-  it('tells default-path records from extended ones', () => {
+  it('tells default-path records from extended and hosted ones', () => {
     expect(evidenceKind(DEFAULT_NEW)).toBe('default');
     expect(evidenceKind(EXTENDED_SAME_DAY)).toBe('extended');
+    expect(evidenceKind(HOSTED)).toBe('hosted');
+  });
+
+  it('orders by date and time whatever the kind, and picks the newest hosted record as latest, else the newest default-path one', () => {
+    const ids = [DEFAULT_OLD, HOSTED, EXTENDED_SAME_DAY, DEFAULT_NEW, EXTENDED_NEWER].sort(newestFirst);
+    expect(ids).toEqual([EXTENDED_NEWER, HOSTED, DEFAULT_NEW, EXTENDED_SAME_DAY, DEFAULT_OLD]);
+    expect(latestOf(ids)).toBe(HOSTED);
+    expect(latestOf(ids.filter((id) => id !== HOSTED))).toBe(DEFAULT_NEW);
+    expect(latestOf([EXTENDED_NEWER])).toBeNull();
+    // A newer default-path record does not replace a hosted one: the hosted agents' activity is the demo.
+    expect(latestOf(['2026-11-30-golden-path-000000Z', HOSTED].sort(newestFirst))).toBe(HOSTED);
   });
 });
 
@@ -105,6 +123,9 @@ describe('/evidence/* from the evidence directory', () => {
     writeFileSync(join(dist, 'evidence', 'latest.json'), '{"from":"the build"}');
     writeFileSync(join(root, 'secret.json'), SECRET);
     for (const id of [DEFAULT_OLD, EXTENDED_SAME_DAY, DEFAULT_NEW, EXTENDED_NEWER]) writeFileSync(join(dir, `${id}.json`), record(id));
+    // A second directory that also holds a hosted record.
+    mkdirSync(join(root, 'with-hosted'));
+    for (const id of [DEFAULT_NEW, EXTENDED_NEWER, HOSTED]) writeFileSync(join(root, 'with-hosted', `${id}.json`), record(id));
     // Never served: the runner's summary, a half-written record, other names, a directory, a link out.
     writeFileSync(join(dir, `${DEFAULT_NEW}.md`), SECRET);
     writeFileSync(join(dir, '2026-11-22-golden-path-000000Z.tmp.json'), SECRET);
@@ -139,6 +160,21 @@ describe('/evidence/* from the evidence directory', () => {
       [DEFAULT_OLD, 'default'],
     ]);
     expect(index.records[1]?.bytes).toBe(record(DEFAULT_NEW).length);
+  });
+
+  it('serves the newest hosted record as latest.json when there is one, and lists it as hosted', async () => {
+    const hosted = createWebServer({ runtime: runtimeConfig, distDir: dist, evidenceDir: join(root, 'with-hosted'), logger: jsonLogger(() => undefined) });
+    const res = await hosted.request('/evidence/latest.json');
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(record(HOSTED));
+    const index = evidenceIndexSchema.parse(await (await hosted.request('/evidence/index.json')).json());
+    expect(index.latest).toBe(HOSTED);
+    expect(index.records.map((r) => [r.id, r.kind])).toEqual([
+      [EXTENDED_NEWER, 'extended'],
+      [HOSTED, 'hosted'],
+      [DEFAULT_NEW, 'default'],
+    ]);
+    expect(await (await hosted.request(`/evidence/${HOSTED}.json`)).text()).toBe(record(HOSTED));
   });
 
   it('opens a record by id, an extended one included', async () => {
@@ -206,15 +242,22 @@ describe('/evidence/* from the evidence directory', () => {
 });
 
 describe('the repository’s own run records (e2e/runs)', () => {
-  it('serves the newest default-path record as latest, as the nightly workflow picks it', async () => {
-    // .github/workflows/nightly-testnet.yml: ls e2e/runs/*-golden-path-[0-9]*Z.json | sort | tail -n 1
-    const newest = readdirSync(DEFAULT_EVIDENCE_DIR)
-      .filter((f) => /-golden-path-[0-9].*Z\.json$/.test(f) && !f.endsWith('.tmp.json'))
+  it('serves the newest hosted record as latest, and still lists the default-path record the nightly workflow picks', async () => {
+    const files = readdirSync(DEFAULT_EVIDENCE_DIR).filter((f) => !f.endsWith('.tmp.json'));
+    // scripts/evidence/hosted-bundle.ts: <date>-hosted-<HHMMSS>Z.json
+    const newest = files
+      .filter((f) => /^\d{4}-\d{2}-\d{2}-hosted-\d{6}Z\.json$/.test(f))
       .sort()
       .at(-1);
     expect(newest).toBeDefined();
+    // .github/workflows/nightly-testnet.yml: ls e2e/runs/*-golden-path-[0-9]*Z.json | sort | tail -n 1
+    const nightly = files
+      .filter((f) => /-golden-path-[0-9].*Z\.json$/.test(f))
+      .sort()
+      .at(-1);
     const listed = await listEvidence(DEFAULT_EVIDENCE_DIR);
     expect(listed.latest).toBe(newest?.replace(/\.json$/, ''));
+    expect(listed.records.find((r) => `${r.id}.json` === nightly)?.kind).toBe('default');
     expect(listed.records.some((r) => r.kind === 'extended')).toBe(true);
     const dist = mkdtempSync(join(tmpdir(), 'opentab-web-'));
     try {

@@ -33,6 +33,26 @@ describe('parseBundle', () => {
     expect(view.transactions).toEqual([{ hash: OPEN_TAB_TX, kind: 'registerAgent', label: 'registerAgent', expectEvents: [], expect: null }]);
   });
 
+  it('reads the committed hosted record: labelled hosted, not CI, every bureau transaction with its event', () => {
+    const text = readFileSync(join(import.meta.dirname, '..', '..', '..', 'e2e', 'runs', '2026-11-25-hosted-203920Z.json'), 'utf8');
+    const view = parseBundle(text);
+    expect(view.runId).toBe('2026-11-25-hosted-203920Z');
+    expect(view.labels).toHaveLength(1);
+    expect(view.labels[0]).toMatch(/^HOSTED \(not CI\): /);
+    expect(view.labels[0]).toContain('STAGED');
+    expect(view.receiptLogs).toEqual([]);
+    const events = (kind: string): string[] => view.transactions.filter((t) => t.kind === kind).flatMap((t) => t.expectEvents.map((e) => e.kind));
+    expect(events('openLine')).toEqual(['LineOpened', 'LineOpened']);
+    expect(events('openTab')).toEqual(['TabOpened', 'TabOpened', 'TabOpened']);
+    expect(events('settleTab')).toEqual(Array(5).fill('TabSettled'));
+    expect(events('reportDefault')).toEqual(['DefaultReported']);
+    expect(events('closeTab')).toEqual(['TabClosed']);
+    expect(view.transactions.filter((t) => t.kind === 'anchorVRA' || t.kind === 'anchorVAA')).toHaveLength(4);
+    // Every transaction states who sent it; the browser checks it against the indexer.
+    expect(view.transactions.every((t) => t.expect?.sender !== undefined)).toBe(true);
+    expect(view.transactions.filter(needsNode)).toEqual([]);
+  });
+
   it('checks at most MAX_BROWSER_SIGNATURES messages and counts the rest', () => {
     const b = bundleJson();
     const call = b.receipts[0]!.calls[0]!;

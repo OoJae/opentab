@@ -173,7 +173,8 @@ check-badge.
 ## Needs testnet accounts, services or the domain
 
 - `verify demo` with no `--bundle` reads `https://app.useopentab.com/evidence/latest.json` (the web
-  app serves `apps/web/public/evidence/latest.json` there), or the bundle at `OPENTAB_EVIDENCE_URL`.
+  app serves there the newest hosted record of `e2e/runs`, else the newest golden-path record), or
+  the bundle at `OPENTAB_EVIDENCE_URL`.
 - `verify agents` reads the testnet node, the agents' cards on `*.useopentab.com` and the hosted
   Agent Registry. The bundle schema is also exported as
   `opentab/bundle` (codec and zod only) inside this repository, which the web app's `/verify` page uses.

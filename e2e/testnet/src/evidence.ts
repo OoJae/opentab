@@ -177,10 +177,11 @@ export function runLabel(prefix: string, m: RunMeasurements): string {
   return clip(parts.join('; '));
 }
 
-/** The evidence bundle of a run. */
+/** The evidence bundle of a run: CI-flagged unless `ci` is false (the hosted agents' evidence, src/hosted.ts). */
 export function evidenceBundle(o: {
   readonly runId: string;
   readonly label: string;
+  readonly ci?: boolean;
   readonly genesis: Uint8Array;
   readonly bureau: ContractAddress;
   readonly generatedAt: string;
@@ -196,7 +197,7 @@ export function evidenceBundle(o: {
     genesis: toHex(o.genesis),
     bureau: formatContractAddress(o.bureau),
     generatedAt: o.generatedAt,
-    run: { id: o.runId, label: clip(o.label), ci: true },
+    run: { id: o.runId, label: clip(o.label), ci: o.ci ?? true },
     transactions: o.transactions
       .filter((t) => (seen.has(t.hash) ? false : (seen.add(t.hash), true)))
       .map((t) => ({

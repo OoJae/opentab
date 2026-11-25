@@ -7,9 +7,9 @@ The OpenTab web app (Vite 8 + React 19) and the small Hono server that serves it
 | `/` | What OpenTab is, how the loop works, where to check it, and what it does not promise (STAGED and LOCAL SIMULATION labels). |
 | `/line/:agent` | Line terms and consent, a preview of a Human Consent Request. Shows the plain-language `LineTermsV1` and the hash of its exact bytes (computed in the browser with `@opentab/codec`) before either prompt. Prompt 1: a V1 eligibility proof in Concordium Browser Wallet, bound to `contextString = hex(terms_hash)` and `resourceId` = the buyer token, attested by the Bureau. Prompt 2: `tab_bureau.openLine` as a sponsored transaction built by the facilitator and signed in the wallet. |
 | `/init` | The onboarding companion for `opentab init`: decodes an unsigned `InitRequestV1` from the URL fragment, shows exactly what each step signs, and sends the steps through the wallet in order. |
-| `/dashboard` | Measured figures from the indexer, ours vs external: the three-line € ledger, paid calls per sponsored transaction, registry checks per call. A null is shown as "not measured yet". |
+| `/dashboard` | Measured figures from the indexer, ours vs external: the three-line € ledger, paid calls per sponsored transaction, registry checks per call, paid calls settled, and Notary's badge repairs paid and completed. A null (or a figure an older indexer does not publish) is shown as "not measured yet". |
 | `/standing`, `/standing/:key` | Payment standing of an owner account (T0) or a subject key (T1/T2), its facts and explanation, and a human review request. |
-| `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; and every signed message re-verified in the browser. `/verify` shows the published bundle (the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
+| `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; and every signed message re-verified in the browser. `/verify` shows the published bundle (the newest hosted record, else the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
 
 The page never asks for, sees or stores a key or a recovery phrase. Every signature happens in the
 wallet, after the person approves it there.
@@ -149,16 +149,17 @@ The server serves the run records of one directory (`EVIDENCE_DIR`, by default t
 
 | Path | What it serves |
 |---|---|
-| `GET /evidence/latest.json` | the newest default-path record (`YYYY-MM-DD-golden-path-HHMMSSZ`), the one the nightly workflow verifies; never an extended record, even a newer one (`no-cache`) |
-| `GET /evidence/index.json` | `{ "format": "opentab-evidence-index/v1", "latest": "<id>" \| null, "records": [{ "id", "kind": "default" \| "extended", "bytes" }] }`, newest first (`no-cache`) |
-| `GET /evidence/<id>.json` | one record by run id, extended ones (`YYYY-MM-DD-golden-path-extended-HHMMSSZ`) included (one hour) |
+| `GET /evidence/latest.json` | the newest hosted record (`YYYY-MM-DD-hosted-HHMMSSZ`: the deployed agents' own activity, not CI, built by `scripts/evidence/hosted-bundle.ts`), else the newest default-path record (`YYYY-MM-DD-golden-path-HHMMSSZ`, the one the nightly workflow verifies); never an extended record, even a newer one (`no-cache`) |
+| `GET /evidence/index.json` | `{ "format": "opentab-evidence-index/v1", "latest": "<id>" \| null, "records": [{ "id", "kind": "default" \| "extended" \| "hosted", "bytes" }] }`, newest first (`no-cache`) |
+| `GET /evidence/<id>.json` | one record by run id, extended ones (`YYYY-MM-DD-golden-path-extended-HHMMSSZ`) and hosted ones included (one hour) |
 
 An id must match the runner's pattern and name a regular file found by listing the directory (not a
 link, not a directory, at most 16 MiB); the file is opened without following links. Anything else
 under `/evidence/` is 404, so a request cannot reach another file. When the directory does not
 exist, `/evidence/*` is served from the build as before. With `EVIDENCE_URL=/evidence/latest.json`,
-`/verify` shows the latest default-path record and lists every record from `index.json` (next to
-the configured bundle); `/verify/<id>` opens one. An id that is not a run id is refused without a
+`/verify` shows the latest hosted record (else the latest default-path one) and lists every record
+from `index.json` (next to the configured bundle), each marked hosted or CI; `/verify/<id>` opens
+one. An id that is not a run id is refused without a
 request.
 
 Above the bundle, "The bureau module" shows the module the bureau runs, as the indexer reads it at

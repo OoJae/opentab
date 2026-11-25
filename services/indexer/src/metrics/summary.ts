@@ -2,11 +2,15 @@
  * Usage metrics, split ours vs external by docs/provenance.md, and the three-line EUR ledger.
  *
  * Split rules (CI lines, opened with a flagged CI attestor, are excluded from usage metrics):
- * - sellers by the seller owner; buyers, lines, tabs, settlements, defaults, cures and reported
- *   vouchers by the line owner;
+ * - sellers by the seller owner; buyers, lines, tabs, settlements (cycles, CCD and the calls their
+ *   close vouchers proved), defaults, cures and reported vouchers by the line owner;
  * - sponsored transactions, sponsor spend and Notary repairs by the transaction sender, over the
- *   finalized transactions a team sponsor paid for; a Notary repair is a sponsored exact payment
- *   (CCD transfer) into Notary's agentWallet.
+ *   finalized transactions a team sponsor paid for. A paid Notary repair is a sponsored exact
+ *   payment (CCD transfer) into Notary's agentWallet. It counts as a completed repair only when,
+ *   after it, an agent the payer controls (owner or agentWallet) was re-pinned with setAgentURI and
+ *   that agent's badge verdict (local first, as the agent routes show it), checked after its latest
+ *   URI change, is valid. The payment names no agent on chain, so a repair paid for someone else's
+ *   agent is never counted as completed: the figure errs low.
  * - paid calls per sponsored transaction come from the team's facilitator and tab-gates (their
  *   counters cannot tell buyers apart), so they are reported under `ours` and are null under
  *   `external`, and null when no metrics source is configured.
@@ -54,6 +58,33 @@ async function pair(q: Queryable, sql: string, params: readonly unknown[]): Prom
   return out;
 }
 
+/**
+ * Paid Notary repairs ($3 is Notary's agentWallet; none without it) and the completed ones, split by
+ * the payer ($1, team accounts), over transfers a team sponsor ($2) paid for. "After the payment" is
+ * by (block, transaction index); a URI change in the payment's own block without a known index does
+ * not count. Only paid repairs run the agent lookup.
+ */
+const REPAIRS_SQL = `
+  SELECT COUNT(*) FILTER (WHERE o)::text AS paid_o, COUNT(*) FILTER (WHERE NOT o)::text AS paid_e,
+         COUNT(*) FILTER (WHERE o AND done)::text AS done_o, COUNT(*) FILTER (WHERE NOT o AND done)::text AS done_e
+  FROM (
+    SELECT r.sender = ANY($1::text[]) AS o,
+           EXISTS (
+             SELECT 1
+             FROM agents a
+             JOIN LATERAL (SELECT valid, checked_at_ms FROM badges WHERE token = a.token ORDER BY (source = 'local') DESC LIMIT 1) b ON true
+             CROSS JOIN LATERAL (SELECT MAX(at_ms) AS last_uri_ms FROM events
+                                 WHERE source = 'cis8004' AND kind = 'URIUpdated' AND token = a.token) u
+             WHERE (a.owner = r.sender OR a.agent_wallet = r.sender) AND a.status = 'Active'
+               AND b.valid AND b.checked_at_ms >= u.last_uri_ms
+               AND EXISTS (SELECT 1 FROM events e
+                           WHERE e.source = 'cis8004' AND e.kind = 'URIUpdated' AND e.token = a.token
+                             AND (e.block_height, COALESCE(e.tx_index, -1)) > (r.block_height, r.tx_index))
+           ) AS done
+    FROM txs r
+    WHERE r.sponsor = ANY($2::text[]) AND r.kind = 'transfer' AND $3::text IS NOT NULL AND r.transfer_to = $3::text
+  ) x`;
+
 export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: PaidCallReading | null, nowMs: number): Promise<MetricsSummary> {
   const team = [...cfg.team];
   const sellers = await pair(
@@ -78,8 +109,9 @@ export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: 
   const settled = await pair(
     q,
     `SELECT COUNT(*) FILTER (WHERE o)::text AS cycles_o, COUNT(*) FILTER (WHERE NOT o)::text AS cycles_e,
-            COALESCE(SUM(amount_micro_ccd) FILTER (WHERE o), 0)::text AS amount_o, COALESCE(SUM(amount_micro_ccd) FILTER (WHERE NOT o), 0)::text AS amount_e
-     FROM (SELECT s.amount_micro_ccd, l.owner = ANY($1::text[]) AS o
+            COALESCE(SUM(amount_micro_ccd) FILTER (WHERE o), 0)::text AS amount_o, COALESCE(SUM(amount_micro_ccd) FILTER (WHERE NOT o), 0)::text AS amount_e,
+            COALESCE(SUM(calls) FILTER (WHERE o), 0)::text AS calls_o, COALESCE(SUM(calls) FILTER (WHERE NOT o), 0)::text AS calls_e
+     FROM (SELECT s.amount_micro_ccd, s.calls, l.owner = ANY($1::text[]) AS o
            FROM settlements s JOIN tabs t ON t.tab_id = s.tab_id JOIN lines l ON l.line_id = t.line_id WHERE NOT l.ci) x`,
     [team],
   );
@@ -100,13 +132,11 @@ export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: 
     q,
     `SELECT COUNT(*) FILTER (WHERE o)::text AS tx_o, COUNT(*) FILTER (WHERE NOT o)::text AS tx_e,
             COALESCE(SUM(sponsor_cost_micro_ccd) FILTER (WHERE o), 0)::text AS spend_o,
-            COALESCE(SUM(sponsor_cost_micro_ccd) FILTER (WHERE NOT o), 0)::text AS spend_e,
-            COUNT(*) FILTER (WHERE repair AND o)::text AS repairs_o, COUNT(*) FILTER (WHERE repair AND NOT o)::text AS repairs_e
-     FROM (SELECT sponsor_cost_micro_ccd, sender = ANY($1::text[]) AS o,
-                  (kind = 'transfer' AND $3::text IS NOT NULL AND transfer_to = $3::text) AS repair
-           FROM txs WHERE sponsor = ANY($2::text[])) x`,
-    [team, [...cfg.sponsors], cfg.notaryWallet],
+            COALESCE(SUM(sponsor_cost_micro_ccd) FILTER (WHERE NOT o), 0)::text AS spend_e
+     FROM (SELECT sponsor_cost_micro_ccd, sender = ANY($1::text[]) AS o FROM txs WHERE sponsor = ANY($2::text[])) x`,
+    [team, [...cfg.sponsors]],
   );
+  const repairs = await pair(q, REPAIRS_SQL, [team, [...cfg.sponsors], cfg.notaryWallet]);
   const pick = (s: Record<string, Split>, name: string, side: keyof Split): string => s[name]?.[side] ?? '0';
   const build = (side: keyof Split, paidCallsPerSponsoredTx: string | null): Metrics => ({
     sellers: pick(sellers, 'sellers', side),
@@ -115,10 +145,12 @@ export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: 
     tabs: pick(tabs, 'tabs', side),
     settledCycles: pick(settled, 'cycles', side),
     settledMicroCcd: pick(settled, 'amount', side),
+    settledCalls: pick(settled, 'calls', side),
     defaults: pick(defaults, 'defaults', side),
     cures: pick(defaults, 'cures', side),
     vouchersReported: pick(defaults, 'vouchers', side),
-    notaryRepairs: pick(sponsored, 'repairs', side),
+    notaryPaidRepairs: pick(repairs, 'paid', side),
+    notaryRepairs: pick(repairs, 'done', side),
     sponsoredTx: pick(sponsored, 'tx', side),
     sponsorSpendMicroCcd: pick(sponsored, 'spend', side),
     paidCallsPerSponsoredTx,

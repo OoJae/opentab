@@ -1,0 +1,31 @@
+{
+  "format": "opentab-hosted-evidence-spec/v1",
+  "title": "25 Nov 2026, Scout buying from Meter and the STAGED Lapse-1 default drill",
+  "agents": {
+    "1492": "Scout",
+    "1494": "Meter",
+    "1495": "Notary",
+    "1496": "Bureau",
+    "1497": "Lapse-1 STAGED",
+    "1498": "Lapse-2 STAGED"
+  },
+  "transactions": [
+    { "hash": "a4c151ded449590f5077c54a73614cf71750153bf702d50531b38c3053781b79", "note": "owner consent in Browser Wallet" },
+    { "hash": "1cb743691c0406589b04a29011d6800b1c660a19cc84f08af3272fcd1bebd054", "note": "owner consent in Browser Wallet" },
+    { "hash": "28f10386fab696be9a9ba1cb3ee42245e0aa7f8242ab525f93cceb14de5b223c" },
+    { "hash": "84d2aa5a66e023ae4ea2dd0b2223ce98dc45b1b52f9bf343dcfa795b021aac7f" },
+    { "hash": "b80aee659e42f69e6ff89ce2b56c2c497b69a4d07cc23f09253e32e30d97387b", "note": "Scout run 20261125T133235Z-49e7d3" },
+    { "hash": "b537f00742b32946924d9f4c5c5d9cf60c0273411d1431556f4f32d38b7c34ee", "note": "STAGED drill" },
+    { "hash": "82aeefd07ccf20dab3d095748f6a288c0c7019dfa85dfa1eec6d4ed6a52bb33b", "note": "STAGED drill" },
+    { "hash": "5d6e4aa9a3d351e93d0863ba0283375f03ba567191e6f10ef0a45de4e70920a1" },
+    { "hash": "58bfb6944bf8d25fb7003a5d9ef4a4d0345e5db47e77d32234252ae3510c4065", "note": "Meter's new prices, 0.005 CCD a data call" },
+    { "hash": "8b031adb1f0fd4ee4b39fc096ddcce2b3f0f9512f54d8f379cdca305692090be", "note": "after the price change" },
+    { "hash": "8731bba0fa9320581a13bafe88cca072ff366d24b949e017cd1b77092c1719c6" },
+    { "hash": "7f07bf7ccad199576823e654f22ea1e013cc4ea71d0966eaeaf1e79d2817d372" },
+    { "hash": "263abb1034015afc727ad0389595e6ee6f457343c7d34e73d4d91da98bccf893" },
+    { "hash": "3282eff6db6a5f30da02ce661e9cc9769f114550e72b11a829b2ea35c3203362", "note": "Scout run 20261125T163104Z-e35d9e" },
+    { "hash": "56fa5ab343eafb5ff0e71b9d53c5c13d1d8a3032270d2ec04db56b673a38e4d1" },
+    { "hash": "78a9c726ce861b92166cfff5b300b22201c47095e7a7522d77c57f19962e0ea0" },
+    { "hash": "a1c7069e8c5f86842aa5754337efd26a07af929bff6f3982a1fdfd4dfb773668", "note": "Scout run 20261125T201509Z-413275" }
+  ]
+}

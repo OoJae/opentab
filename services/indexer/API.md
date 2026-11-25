@@ -330,15 +330,16 @@ transfer, or CCD a contract sent to an account).
 ## Metrics
 
 ```ts
-Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, defaults, cures, vouchersReported,
-          notaryRepairs, sponsoredTx, sponsorSpendMicroCcd, paidCallsPerSponsoredTx: string|null }
+Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, settledCalls, defaults, cures, vouchersReported,
+          notaryPaidRepairs, notaryRepairs, sponsoredTx, sponsorSpendMicroCcd, paidCallsPerSponsoredTx: string|null }
 ```
 
 ### `GET /v1/metrics/summary`
 
 ```json
 { "ours": { "sellers": "2", "buyers": "1", "lines": "1", "tabs": "2", "settledCycles": "6", "settledMicroCcd": "400000000",
-            "defaults": "0", "cures": "0", "vouchersReported": "0", "notaryRepairs": "1", "sponsoredTx": "12",
+            "settledCalls": "2400", "defaults": "0", "cures": "0", "vouchersReported": "0", "notaryPaidRepairs": "2",
+            "notaryRepairs": "1", "sponsoredTx": "12",
             "sponsorSpendMicroCcd": "600000", "paidCallsPerSponsoredTx": "33.33" },
   "external": { "…": "0", "paidCallsPerSponsoredTx": null },
   "generatedAt": "2026-11-21T12:00:00.000Z" }
@@ -346,11 +347,18 @@ Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, defaults
 
 - Lines opened with a flagged CI attestor are excluded.
 - `sellers` split by seller owner; `buyers` (distinct buyer tokens), `lines`, `tabs`,
-  `settledCycles`, `settledMicroCcd` (CCD forwarded by settleTab), `defaults`, `cures`,
-  `vouchersReported` (vouchers in reportDefault parameters) split by line owner.
-- `sponsoredTx`, `sponsorSpendMicroCcd` (the sponsor's fee share) and `notaryRepairs` (sponsored exact
-  payments into Notary's agentWallet) count finalized transactions a team sponsor paid for, split by
-  sender.
+  `settledCycles`, `settledMicroCcd` (CCD forwarded by settleTab), `settledCalls` (the paid calls the
+  settlements' close vouchers proved: per lane, the seq increase over the tab's previous settlement,
+  the `calls` of each `TabSettled`), `defaults`, `cures`, `vouchersReported` (vouchers in
+  reportDefault parameters) split by line owner.
+- `sponsoredTx`, `sponsorSpendMicroCcd` (the sponsor's fee share) and `notaryPaidRepairs` (sponsored
+  exact payments into Notary's agentWallet) count finalized transactions a team sponsor paid for,
+  split by sender.
+- `notaryRepairs` counts the paid repairs that were completed: after the payment (by block and
+  transaction index), an Active agent the payer controls (its owner or its agentWallet) logged
+  `URIUpdated` (setAgentURI), and that agent's badge verdict (local first, as `/v1/agents` shows it),
+  checked at or after its latest URI change, is valid. A payment names no agent on chain, so a
+  repair paid for another account's agent is not counted: the figure errs low. Split by payer.
 - `paidCallsPerSponsoredTx` (two decimals) comes from the team's facilitator
   (`facilitator_ledger_paid_calls / facilitator_ledger_onchain_transactions`) or, without it, from the
   tab-gates (`Σ tabgate_paid_calls_total / ours.sponsoredTx`). Those counters cannot tell buyers

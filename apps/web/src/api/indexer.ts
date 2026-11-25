@@ -7,6 +7,7 @@
 import {
   agentDetailSchema,
   bureauModuleSchema,
+  decimalSchema,
   explainSchema,
   ledgerSchema,
   lineRecordSchema,
@@ -57,8 +58,14 @@ export type MetricsLedger = Ledger;
 /**
  * Metrics as the dashboard reads them: the indexer's metrics plus `registryChecksPerCall`, which
  * the indexer does not publish yet (tab-gate measures it); absent means "not measured yet".
+ * `settledCalls` and `notaryPaidRepairs` are optional too, so the page still reads an indexer
+ * deployed before them (it then shows "not measured yet" for both).
  */
-export const metricsSchema = indexerMetricsSchema.extend({ registryChecksPerCall: ratioSchema.nullable().optional() });
+export const metricsSchema = indexerMetricsSchema.extend({
+  settledCalls: decimalSchema.optional(),
+  notaryPaidRepairs: decimalSchema.optional(),
+  registryChecksPerCall: ratioSchema.nullable().optional(),
+});
 export type Metrics = z.infer<typeof metricsSchema>;
 const metricsSummarySchema = z.object({ ours: metricsSchema, external: metricsSchema, generatedAt: z.iso.datetime() });
 export type MetricsSummary = z.infer<typeof metricsSummarySchema>;

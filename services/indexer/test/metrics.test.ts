@@ -5,10 +5,10 @@ import { microCcdToMicroEur, roundDiv } from '../src/metrics/eur.js';
 import { PaidCallScraper, parsePrometheus, total } from '../src/metrics/prometheus.js';
 import { ledger, type MetricsConfig, metricsSummary, ratio } from '../src/metrics/summary.js';
 import { silentLogger } from '../src/log.js';
-import { SPONSOR, TEAM, W_NOTARY } from './helpers/builders.js';
+import { addr, O2, SPONSOR, TEAM, W_NOTARY, W_SCOUT } from './helpers/builders.js';
 import { txHash } from './helpers/chain.js';
 import { newDb } from './helpers/db.js';
-import { buildWorld, CI_OWNER, DEPLOYER, followAll, worldFollower } from './helpers/world.js';
+import { buildWorld, CI_OWNER, DEPLOYER, EXT_OWNER, followAll, worldFollower } from './helpers/world.js';
 
 let sql: Sql;
 let close: () => Promise<void>;
@@ -32,10 +32,14 @@ describe('metricsSummary', () => {
       tabs: '1',
       settledCycles: '2',
       settledMicroCcd: '6000000',
+      // settle0 proved 2 + 1 calls, settle1 3 more on lane 0 (lane 1 unchanged).
+      settledCalls: '6',
       defaults: '0',
       cures: '0',
       vouchersReported: '0',
-      notaryRepairs: '1',
+      // Scout's wallet paid Notary once; no agent of it was re-pinned afterwards.
+      notaryPaidRepairs: '1',
+      notaryRepairs: '0',
       // openLine, openTab, two settlements, the repair, and the CI line (sponsored, sent by CI_OWNER).
       sponsoredTx: '6',
       sponsorSpendMicroCcd: String(40_000 + 30_000 + 50_000 + 20_000 + 6_000 + 10_000),
@@ -48,9 +52,11 @@ describe('metricsSummary', () => {
       tabs: '1',
       settledCycles: '1',
       settledMicroCcd: '4000000',
+      settledCalls: '4',
       defaults: '1',
       cures: '1',
       vouchersReported: '2',
+      notaryPaidRepairs: '0',
       notaryRepairs: '0',
       // the external exact payment, openLine2 and openTab2.
       sponsoredTx: '3',
@@ -85,6 +91,92 @@ describe('metricsSummary', () => {
   });
 });
 
+describe('completed Notary repairs', () => {
+  const SCOUT_TOKEN = 9;
+  let repair: { height: number; index: number; atMs: number };
+
+  beforeEach(async () => {
+    const row = (await sql.query<{ h: string; i: number; at: string }>(`SELECT block_height::text AS h, tx_index AS i, at_ms::text AS at FROM txs WHERE hash = $1`, [txHash('repair')]))[0];
+    if (row === undefined) throw new Error('the world has no repair payment');
+    repair = { height: Number(row.h), index: row.i, atMs: Number(row.at) };
+  });
+
+  async function agent(token: number, owner: string, wallet: string | null): Promise<void> {
+    await sql.query(`INSERT INTO agents (token, owner, agent_wallet, status, registered_at_ms, updated_at_ms) VALUES ($1, $2, $3, 'Active', 0, 0)`, [token, owner, wallet]);
+  }
+
+  /** A CIS-8004 URIUpdated of `token` (setAgentURI) at `height`, transaction `index`. */
+  async function uriUpdated(token: number, height: number, index: number | null, atMs: number): Promise<void> {
+    await sql.query(
+      `INSERT INTO events (source, block_height, block_hash, tx_hash, tx_index, event_index, at_ms, tag, kind, data, raw_hex, origin, token)
+       VALUES ('cis8004', $1, $2, $3, $4, 0, $5, 241, 'URIUpdated', '{}'::jsonb, '', 'chain', $6)`,
+      [height, 'ab'.repeat(32), txHash(`setAgentURI ${token} ${height} ${index}`), index, atMs, token],
+    );
+  }
+
+  async function badge(token: number, source: 'local' | 'hosted', valid: boolean, checkedAtMs: number): Promise<void> {
+    await sql.query(`INSERT INTO badges (token, source, valid, reasons, checked_at_ms) VALUES ($1, $2, $3, '[]'::jsonb, $4)`, [token, source, valid, checkedAtMs]);
+  }
+
+  const counted = async (): Promise<[string, string]> => {
+    const m = await metricsSummary(sql, CFG, null, NOW);
+    return [m.ours.notaryPaidRepairs, m.ours.notaryRepairs];
+  };
+
+  it('counts a paid repair once the payer’s agent is re-pinned and its badge then checks valid', async () => {
+    await agent(SCOUT_TOKEN, O2, W_SCOUT);
+    expect(await counted()).toEqual(['1', '0']);
+    await uriUpdated(SCOUT_TOKEN, repair.height + 1, 0, repair.atMs + 1_000);
+    expect(await counted()).toEqual(['1', '0']);
+    await badge(SCOUT_TOKEN, 'local', true, repair.atMs + 2_000);
+    expect(await counted()).toEqual(['1', '1']);
+    // The external side paid no repair, and the split stays by payer.
+    expect((await metricsSummary(sql, CFG, null, NOW)).external.notaryRepairs).toBe('0');
+  });
+
+  it('also links a repair paid from the agent’s owner account', async () => {
+    await agent(SCOUT_TOKEN, W_SCOUT, null);
+    await uriUpdated(SCOUT_TOKEN, repair.height, repair.index + 1, repair.atMs);
+    await badge(SCOUT_TOKEN, 'local', true, repair.atMs);
+    expect(await counted()).toEqual(['1', '1']);
+  });
+
+  it('needs the URI change after the payment, and the valid check after the latest URI change', async () => {
+    await agent(SCOUT_TOKEN, O2, W_SCOUT);
+    await badge(SCOUT_TOKEN, 'local', true, repair.atMs + 10_000);
+    // Before the payment, or in its block without a known transaction index: not a repair's re-pin.
+    await uriUpdated(SCOUT_TOKEN, repair.height - 1, 0, repair.atMs - 1_000);
+    await uriUpdated(SCOUT_TOKEN, repair.height, null, repair.atMs);
+    expect(await counted()).toEqual(['1', '0']);
+    // After it, but the agent's URI changed again after its last badge check.
+    await uriUpdated(SCOUT_TOKEN, repair.height + 1, 0, repair.atMs + 5_000);
+    await uriUpdated(SCOUT_TOKEN, repair.height + 2, 0, repair.atMs + 20_000);
+    expect(await counted()).toEqual(['1', '0']);
+    await sql.query(`UPDATE badges SET checked_at_ms = $1 WHERE token = $2`, [repair.atMs + 20_000, SCOUT_TOKEN]);
+    expect(await counted()).toEqual(['1', '1']);
+  });
+
+  it('takes the local verdict over the hosted one, and ignores agents the payer does not control', async () => {
+    await agent(SCOUT_TOKEN, O2, W_SCOUT);
+    await uriUpdated(SCOUT_TOKEN, repair.height + 1, 0, repair.atMs + 1_000);
+    await badge(SCOUT_TOKEN, 'hosted', true, repair.atMs + 2_000);
+    await badge(SCOUT_TOKEN, 'local', false, repair.atMs + 2_000);
+    expect(await counted()).toEqual(['1', '0']);
+    await agent(50, EXT_OWNER, addr('another wallet'));
+    await uriUpdated(50, repair.height + 1, 1, repair.atMs + 1_000);
+    await badge(50, 'local', true, repair.atMs + 2_000);
+    expect(await counted()).toEqual(['1', '0']);
+  });
+
+  it('counts nothing without Notary’s wallet', async () => {
+    await agent(SCOUT_TOKEN, O2, W_SCOUT);
+    await uriUpdated(SCOUT_TOKEN, repair.height + 1, 0, repair.atMs + 1_000);
+    await badge(SCOUT_TOKEN, 'local', true, repair.atMs + 2_000);
+    const m = await metricsSummary(sql, { ...CFG, notaryWallet: null }, null, NOW);
+    expect([m.ours.notaryPaidRepairs, m.ours.notaryRepairs]).toEqual(['0', '0']);
+  });
+});
+
 describe('ledger', () => {
   it('computes the three lines from measured fees and proven calls only', async () => {
     const l = await ledger(sql, CFG);
@@ -116,6 +208,7 @@ describe('ledger', () => {
     const m = await metricsSummary(ci.sql, CFG, null, NOW);
     expect(m.ours.tabs).toBe('1');
     expect(m.ours.settledCycles).toBe('2');
+    expect(m.ours.settledCalls).toBe('6');
     await ci.close();
   });
 

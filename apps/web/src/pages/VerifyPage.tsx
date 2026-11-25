@@ -654,6 +654,12 @@ function BureauModuleSection() {
   );
 }
 
+const RUN_KIND_TEXT: Readonly<Record<EvidenceIndex['records'][number]['kind'], string>> = {
+  hosted: 'hosted agents, not CI',
+  default: 'CI golden path',
+  extended: 'CI golden path with optional legs',
+};
+
 /** The run records the server publishes next to the configured bundle (`index.json`), newest first. */
 function RunRecords({ index, current }: { index: EvidenceIndex; current: string | null }) {
   if (index.records.length === 0) return null;
@@ -661,9 +667,10 @@ function RunRecords({ index, current }: { index: EvidenceIndex; current: string 
     <section className="card" aria-labelledby="runs-title">
       <h2 id="runs-title">Run records</h2>
       <p className="small">
-        Recorded runs of the golden path on testnet, newest first. A default-path record is a run without optional legs, the path the
+        Recorded runs on testnet, newest first. A hosted record is the deployed agents’ own activity on lines their owners opened, not
+        CI; it is the one shown by default. A default-path record is a run of the CI golden path without optional legs, the path the
         nightly workflow runs; an extended record adds optional legs (a rejected openLine, a cap step, a DRP-1 anchor). Each record’s own
-        label says how it ran and what in it is CI-flagged.
+        label says how it ran and what in it is CI-flagged or staged.
       </p>
       <ul className="runs" data-testid="run-records">
         {index.records.map((r) => (
@@ -671,7 +678,8 @@ function RunRecords({ index, current }: { index: EvidenceIndex; current: string 
             <Link to={`/verify/${r.id}`} className="mono">
               {r.id}
             </Link>{' '}
-            ({r.kind === 'default' ? (r.id === index.latest ? 'default path, the latest' : 'default path') : 'extended: optional legs'})
+            ({RUN_KIND_TEXT[r.kind]}
+            {r.id === index.latest ? ', the latest' : ''})
           </li>
         ))}
       </ul>

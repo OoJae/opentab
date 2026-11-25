@@ -211,13 +211,31 @@ run, which also sets up the sellers and the line, takes a minute or two longer. 
 bureau transaction costs about 15 to 50 CCD in fees, at testnet rates. The bundle records each
 fee, and who paid it, per transaction.
 
+## Hosted records (not CI)
+
+`src/hosted.ts` builds the other kind of record in `e2e/runs`: the hosted agents' own activity on
+lines their owners opened with the production attestor, gathered after the fact from transaction
+hashes. `scripts/evidence/hosted-bundle.ts <spec.json>` reads each listed transaction from the
+public node (and the CCDVRA/CCDVAA anchors each openLine names, the tabs' and lines' views), then
+writes `<date>-hosted-<HHMMSS>Z.json` (`run.ci = false`, label "HOSTED (not CI): …") and its
+Markdown companion. It sends nothing. It refuses a line with `ci = true`, a failed transaction, or
+a hash that is not finalized. The web app's `/evidence/latest.json` serves the newest hosted record;
+the nightly workflow still verifies the newest golden-path default record.
+
+```sh
+rtk proxy pnpm exec tsx scripts/evidence/hosted-bundle.ts scripts/evidence/hosted-2026-11-25.json
+rtk proxy pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/2026-11-25-hosted-203920Z.json"
+```
+
 ## Tests
 
 The runner's pure parts have unit tests: receipt logs from the wire, labels, the bundle, the curl
 record, retries, the line and seller policy, key paths and the CI record, and for the optional legs
 (`test/legs.test.ts`) the leg selection, their accounts and terms, seller 3's policy, the extra
 lines, the record that keeps them, the close-withholding fetch, the Bureau's environment, the
-DRP-1 case, the bundle expectations and the Markdown sections.
+DRP-1 case, the bundle expectations and the Markdown sections. `test/hosted.test.ts` covers the
+hosted records: the anchors an openLine names, the calls each settlement proved (and none claimed
+when a tab's settlements do not chain), the labels, the refusals and the Markdown companion.
 
 ```sh
 rtk proxy pnpm --dir e2e/testnet exec vitest run
