@@ -9,12 +9,16 @@
  */
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const CLI = path.resolve(import.meta.dirname, '..');
+// tsx is the workspace root's devDependency, not this package's: a fresh install links no
+// node_modules/.bin/tsx here, so resolve its CLI the way Node finds the package.
+const TSX_CLI = createRequire(import.meta.url).resolve('tsx/cli');
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -38,7 +42,7 @@ describe('the opentab process entry', () => {
       [key]: 1,
     };
     await writeFile(file, JSON.stringify(log));
-    const child = spawn(path.join(CLI, 'node_modules', '.bin', 'tsx'), ['src/bin.ts', 'verify', 'receipts', file, '--offline', '--json'], {
+    const child = spawn(process.execPath, [TSX_CLI, 'src/bin.ts', 'verify', 'receipts', file, '--offline', '--json'], {
       cwd: CLI,
       env: { PATH: process.env['PATH'] ?? '', HOME: process.env['HOME'] ?? '' },
       stdio: ['ignore', 'pipe', 'pipe'],
