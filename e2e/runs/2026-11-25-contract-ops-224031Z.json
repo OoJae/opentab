@@ -1,0 +1,49 @@
+{
+  "format": "opentab-evidence/v1",
+  "network": "testnet",
+  "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+  "bureau": "<13064,0>",
+  "generatedAt": "2026-11-25T22:40:59.520Z",
+  "run": {
+    "id": "2026-11-25-contract-ops-224031Z",
+    "label": "CI contract operations on testnet: raise-limit (CI accounts and lines only)",
+    "ci": true
+  },
+  "transactions": [
+    {
+      "hash": "bb8fcc92b755f2c6fd416bf1ca9fb2a634cc830f076cc675c911c882716edf9f",
+      "kind": "openTab",
+      "label": "openTab 34 on CI line 0 with ci-seller-1 at 1.000000 CCD, sent by CI_WALLET (agreement signed in … | 6303 NRG, fee 52.140484 CCD paid by CI_WALLET | https://ccdexplorer.io/testnet/transaction/bb8fcc92b755f2c6fd416bf1ca9fb2a634cc830f076cc675c911c882716edf9f",
+      "expect": {
+        "sender": "4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1",
+        "tabId": "34"
+      }
+    },
+    {
+      "hash": "ccdc0316233a2523d86780ebf625949aba766740f83a52c2a2fd6eddb7f4f40a",
+      "kind": "raiseLimit",
+      "label": "raiseLimit tab 34: 1.000000 -> 2.000000 CCD, LimitV1 signed by ci-seller-1's key in keyd,… | 2932 NRG, fee 24.254466 CCD paid by CI_SELLER1_WALLET | https://ccdexplorer.io/testnet/transaction/ccdc0316233a2523d86780ebf625949aba766740f83a52c2a2fd6eddb7f4f40a",
+      "expect": {
+        "sender": "4REvxqE1oc48FXfHj6ZTiqHdFxHfmSHP6ry4KC9NjdAvk16gaq"
+      }
+    },
+    {
+      "hash": "67d3457f97f66fd46ac076641dcfb4d46e8a5950bb426378f742536046e09abc",
+      "kind": "closeTab",
+      "label": "closeTab 34 by ci-seller-1's wallet: the raise leg's tab, 2.000000 CCD released | 2257 NRG, fee 18.670645 CCD paid by CI_SELLER1_WALLET | https://ccdexplorer.io/testnet/transaction/67d3457f97f66fd46ac076641dcfb4d46e8a5950bb426378f742536046e09abc",
+      "expect": {
+        "sender": "4REvxqE1oc48FXfHj6ZTiqHdFxHfmSHP6ry4KC9NjdAvk16gaq",
+        "tabId": "34"
+      }
+    }
+  ],
+  "lines": [],
+  "tabs": [
+    {
+      "tabId": "34",
+      "openTx": "bb8fcc92b755f2c6fd416bf1ca9fb2a634cc830f076cc675c911c882716edf9f",
+      "settlements": []
+    }
+  ],
+  "receipts": []
+}

@@ -564,3 +564,15 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     EURQ settlement with a witness (item 6) waits for witness-free settlement under PLL Enhanced
     (Mar 2027). The devnet PLL Simple tab (item 8) moves to the roadmap (mid-Dec 2026, if Protocol 11
     reaches public testnet).
+- 25 Nov 2026 (late): contract operations run on testnet, CI accounts only, in two records so the
+  one-time legs keep their own record.
+  [`e2e/runs/2026-11-25-contract-ops-223956Z`](../e2e/runs/2026-11-25-contract-ops-223956Z.json):
+  closeLine 2 from CI_OWNER2 (`15ac27fa…faf4420a`, 20 CCD released) and pruneExpired of CI_OWNER2's
+  expired record (`9cf69ac7…1c80d74ab`, flag ended 21 Nov).
+  [`e2e/runs/2026-11-25-contract-ops-224031Z`](../e2e/runs/2026-11-25-contract-ops-224031Z.json):
+  openTab 34 on CI line 0 with ci-seller-1 at 1 CCD (`bb8fcc92…16edf9f`), raiseLimit to 2 CCD with a
+  LimitV1 signed by ci-seller-1's key in keyd and sent by its wallet, unsponsored
+  (`ccdc0316…aba766740f`), and closeTab by the seller (`67d3457f…6e09abc`). `verify demo` passes on
+  both. Every entrypoint of `tab_bureau` except the admin's clearFlag and resolveDefault has now run
+  on testnet; those two wait for a real review request. `docs/deployments/testnet-ci.json` still
+  names line 2, now closed; the golden path treats a closed line as unusable and opens a new one.
