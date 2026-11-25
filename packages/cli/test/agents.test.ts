@@ -37,8 +37,10 @@ describe('the committed agent list', () => {
   });
 
   it('names each agent by its slug in the Railway topology (AGENT_SLUGS)', async () => {
+    // Deliberately coupled: an agent added to infra/railway/topology.ts must also be added to the
+    // `agents` of docs/deployments/testnet.json (and OUR_TOKENS above), so `verify agents` checks it.
     const { AGENT_SLUGS } = await import('../../../infra/railway/topology.js');
-    expect(agents.map((a) => a.slug)).toEqual([...AGENT_SLUGS]);
+    expect(agents.map((a) => a.slug), 'testnet.json `agents` lists AGENT_SLUGS of infra/railway/topology.ts, in order').toEqual([...AGENT_SLUGS]);
   });
 
   it('matches the cards pinned for each agent in infra/cards (agent id and badge)', () => {
