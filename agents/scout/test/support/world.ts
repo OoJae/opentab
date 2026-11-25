@@ -1,9 +1,10 @@
 /**
  * A full local world for Scout, TEST ONLY: the real buyer client and keyd core (in-process
  * signers), the real facilitator (PGlite ledger), and a fake Meter seller that is the real tab-gate
- * (full mode, both accepts) over real HTTP in front of a Meter-like upstream. The chain is e2e/local's
- * FakeBureau and FakeNode, which verify every signature and nonce and record every transaction.
- * Report subjects come from a fake indexer and fake chain reads.
+ * (full mode, both accepts) over real HTTP in front of a Meter-like upstream. With `notary`, a second
+ * seller: another real tab-gate (tabs only, 2 CCD a call) in front of a Notary-like detailed lint.
+ * The chain is e2e/local's FakeBureau and FakeNode, which verify every signature and nonce and
+ * record every transaction. Report subjects come from a fake indexer and fake chain reads.
  */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -32,13 +33,13 @@ import { LocalKeyring } from '@opentab/keyd';
 import { HttpRelayClient, SqliteSellerStore } from '@opentab/seller';
 import { createTabGate, parsePrices } from '@opentab/tab-gate';
 import { Hono } from 'hono';
-import type { SellerConfig } from '../../src/config.js';
+import { NOTARY_BULK_LINT_PATH, type SellerConfig } from '../../src/config.js';
 import { ClientPayments, ExactGuard, TabStateFile } from '../../src/money/payments.js';
 import { FileReportStore } from '../../src/report/store.js';
 import type { ScoutDeps } from '../../src/run.js';
 import { meterPath } from '../../src/sellers/meter.js';
 import { cardFetcher, FakeChain, fakeAnthropic, fakeClaude, hostedBadges, indexerApp, indexerClient, memoryLog, runConfig } from './fakes.js';
-import { CCD, type FixtureAgent, makeAgent, meterAgentAnswer, meterKeysAnswer, meterWalletAnswer, population, T0 } from './fixtures.js';
+import { CCD, type FixtureAgent, makeAgent, meterAgentAnswer, meterKeysAnswer, meterWalletAnswer, notaryLintReport, population, T0 } from './fixtures.js';
 
 export const BUREAU = contractAddress(9100n, 0n);
 export const GENESIS = testnetGenesis();
@@ -122,6 +123,30 @@ function meterUpstream(agents: readonly FixtureAgent[]): Hono & { served: () => 
   return Object.assign(app, { served: () => served });
 }
 
+/** Notary's detailed lint (`POST /v1/lint/bulk {token}`): odd tokens fail `badge.present`, even ones pass. */
+function notaryUpstream(): Hono & { served: () => number } {
+  let served = 0;
+  const app = new Hono();
+  app.post(NOTARY_BULK_LINT_PATH, async (c) => {
+    const body = (await c.req.json()) as { token?: unknown };
+    if (typeof body.token !== 'string' || !/^[0-9]{1,20}$/.test(body.token)) return c.json({ error: 'bad_request', message: 'token' }, 400);
+    served++;
+    const token = BigInt(body.token);
+    return c.json(token % 2n === 1n ? notaryLintReport(token, { failed: ['badge.present'], message: 'the card carries no badge' }) : notaryLintReport(token));
+  });
+  app.all('*', (c) => c.json({ error: 'not_found', message: 'no such route' }, 404));
+  return Object.assign(app, { served: () => served });
+}
+
+/** Serves `fetch` on a fresh local port; the URL and how to stop it. */
+async function listen(fetchFn: (req: Request) => Response | Promise<Response>): Promise<{ readonly url: string; readonly close: () => Promise<void> }> {
+  let server: ReturnType<typeof serve> | undefined;
+  const port = await new Promise<number>((resolve) => {
+    server = serve({ fetch: fetchFn, hostname: '127.0.0.1', port: 0 }, (info) => resolve(info.port));
+  });
+  return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((resolve) => (server === undefined ? resolve() : server.close(() => resolve()))) };
+}
+
 export interface ScoutWorld {
   readonly clock: Clock;
   readonly node: FakeNode;
@@ -129,6 +154,8 @@ export interface ScoutWorld {
   readonly scout: Party;
   readonly meter: Party;
   readonly seller: SellerConfig;
+  /** The Notary seller, when the world has one. */
+  readonly notary: { readonly party: Party; readonly seller: SellerConfig; readonly served: () => number } | null;
   readonly agents: FixtureAgent[];
   readonly fake: FakeClaudeClient;
   readonly upstreamServed: () => number;
@@ -139,7 +166,7 @@ export interface ScoutWorld {
   close(): Promise<void>;
 }
 
-export async function startScoutWorld(): Promise<ScoutWorld> {
+export async function startScoutWorld(opts: { readonly notary?: boolean } = {}): Promise<ScoutWorld> {
   const clock = new Clock();
   const now = BigInt(T0);
   const tmp = await mkdtemp(path.join(tmpdir(), 'scout-world-'));
@@ -151,19 +178,27 @@ export async function startScoutWorld(): Promise<ScoutWorld> {
   const relay = testAccount('scout world relay');
   const scout = party('scout', 101n);
   const meter = party('meter', 201n);
+  const notary = opts.notary === true ? party('notary', 202n) : null;
   node.addAccount(sponsor, 1_000n * CCD);
   node.addAccount(relay, 1_000n * CCD);
-  for (const p of [scout, meter]) {
+  for (const p of notary === null ? [scout, meter] : [scout, meter, notary]) {
     node.addAccount(p.owner, 10n * CCD);
     node.addAccount(p.wallet, p === scout ? 1_000n * CCD : 0n);
     bureau.setAgent(agentView(p, now));
     bureau.bindKey({ owner: p.owner.raw, externalKey: p.keyId, proofScheme: PROOF_SCHEME_SOLANA_ED25519, metadata: [], status: 'Active', lastUpdated: now });
   }
   bureau.setSeller(meter.token, sellerView(meter, now));
+  if (notary !== null) bureau.setSeller(notary.token, sellerView(notary, now));
   bureau.setLine(1n, lineView(scout, now));
 
   const buyerKeys = await LocalKeyring.open({ keys: [{ name: 'scout', role: 'buyer', seed: scout.seed }], bureau: BUREAU, genesis: GENESIS, tabs: node.tabDirectory(), now: clock.now });
-  const sellerKeys = await LocalKeyring.open({ keys: [{ name: 'meter', role: 'seller', seed: meter.seed }], bureau: BUREAU, genesis: GENESIS, tabs: node.tabDirectory(), now: clock.now });
+  const sellerKeys = await LocalKeyring.open({
+    keys: [{ name: 'meter', role: 'seller', seed: meter.seed }, ...(notary === null ? [] : [{ name: 'notary', role: 'seller' as const, seed: notary.seed }])],
+    bureau: BUREAU,
+    genesis: GENESIS,
+    tabs: node.tabDirectory(),
+    now: clock.now,
+  });
   closers.push(() => buyerKeys.close(), () => sellerKeys.close());
 
   const pg = new PGlite();
@@ -224,10 +259,55 @@ export async function startScoutWorld(): Promise<ScoutWorld> {
   closers.push(() => gate.stop());
   handler = (req) => gate.app.fetch(req);
 
+  // Notary: its own gate, tabs only, the detailed lint at 2 CCD a call.
+  let notaryWorld: ScoutWorld['notary'] = null;
+  if (notary !== null) {
+    const lint = notaryUpstream();
+    let notaryHandler: (req: Request) => Response | Promise<Response> = () => new Response('not ready', { status: 503 });
+    const served = await listen((req) => notaryHandler(req));
+    closers.push(served.close);
+    const notaryStore = new SqliteSellerStore(path.join(tmp, 'notary.sqlite'));
+    closers.push(() => notaryStore.close());
+    const notaryGate = createTabGate({
+      config: {
+        genesis: GENESIS,
+        bureau: BUREAU,
+        sellerToken: notary.token,
+        publicUrl: served.url,
+        payTo: notary.wallet.address,
+        upstream: new URL('http://notary-upstream.local'),
+        prices: parsePrices(`{"POST ${NOTARY_BULK_LINT_PATH}": "${2n * CCD}"}`),
+        mode: 'full',
+      },
+      signer: sellerKeys.seller('notary'),
+      bureau: node.sellerBureau(),
+      store: notaryStore,
+      relay: new HttpRelayClient({ baseUrl: FACILITATOR_URL }),
+      handshakeChain: node.handshakeChain(),
+      events: node.events(),
+      fetch: async (input, init) => lint.fetch(new Request(input, init)),
+      clock: () => BigInt(clock.now()),
+    });
+    notaryGate.watch();
+    closers.push(() => notaryGate.stop());
+    notaryHandler = (req) => notaryGate.app.fetch(req);
+    notaryWorld = {
+      party: notary,
+      seller: { id: 'notary', origin: served.url, token: notary.token, probePath: NOTARY_BULK_LINT_PATH, api: 'notary', maxPricePerCall: 2n * CCD },
+      served: lint.served,
+    };
+  }
+
   const subjects = new FakeChain();
   for (const a of agents) subjects.addAgent(a.view);
   subjects.addAgent(makeAgent(meter.token, meter.owner.address, { wallet: meter.wallet.address }).view);
-  const indexer = indexerClient(indexerApp({ agents: agents.map((a) => a.summary), sellers: { [meter.token.toString()]: meter.wallet.address } }));
+  if (notary !== null) subjects.addAgent(makeAgent(notary.token, notary.owner.address, { wallet: notary.wallet.address }).view);
+  const indexer = indexerClient(
+    indexerApp({
+      agents: agents.map((a) => a.summary),
+      sellers: { [meter.token.toString()]: meter.wallet.address, ...(notary === null ? {} : { [notary.token.toString()]: notary.wallet.address }) },
+    }),
+  );
   const seller: SellerConfig = { id: 'meter', origin: gateUrl, token: meter.token, probePath: '/v1/agents/1000' };
   const fake = new FakeClaudeClient();
   const anchors: Uint8Array[] = [];
@@ -241,6 +321,7 @@ export async function startScoutWorld(): Promise<ScoutWorld> {
     scout,
     meter,
     seller,
+    notary: notaryWorld,
     agents,
     fake,
     upstreamServed: upstream.served,
@@ -264,7 +345,7 @@ export async function startScoutWorld(): Promise<ScoutWorld> {
         maxExactAmount: 25n * CCD,
       });
       const payments = new ClientPayments({ client, guard, fetch, network, state: new TabStateFile(outputDir) });
-      const config = runConfig([seller]);
+      const config = runConfig(notaryWorld === null ? [seller] : [seller, notaryWorld.seller]);
       await payments.restore(config.sellers);
       return {
         config,

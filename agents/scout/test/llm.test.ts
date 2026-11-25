@@ -202,8 +202,8 @@ describe('runPlanner', () => {
     expect((await p).status).toBe('aborted');
   });
 
-  it('declares the six tools in a fixed order', () => {
-    expect(TOOL_NAMES).toEqual(['meter_catalog', 'choose_payment', 'meter_query', 'fetch_card_safe', 'notary_lint', 'write_report']);
+  it('declares the seven tools in a fixed order', () => {
+    expect(TOOL_NAMES).toEqual(['meter_catalog', 'choose_payment', 'meter_query', 'fetch_card_safe', 'notary_lint', 'notary_bulk_lint', 'write_report']);
   });
 });
 

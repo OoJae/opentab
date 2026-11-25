@@ -2,10 +2,12 @@
  * @opentab/tab-gate: a reverse proxy that puts any HTTP API on OpenTab tabs. `createTabGate` builds
  * the Hono app over its ports; `main.ts` wires the testnet adapters and keyd.
  */
-export { createTabGate, type TabGate, type TabGateConfig, type TabGateDeps, type TabGateMode } from './app.js';
+export { createTabGate, publicResourceUrl, type TabGate, type TabGateConfig, type TabGateDeps, type TabGateMode } from './app.js';
 export { loadEnv, type TabGateEnv } from './config.js';
 export {
   DEFAULT_EXACT_MAX_RESPONSE_BYTES,
+  EXACT_FLOOR_MICRO_EUR,
+  exactFloorMicroCcd,
   type ExactLog,
   exactNonceKey,
   type ExactOffer,

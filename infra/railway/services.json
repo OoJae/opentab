@@ -269,7 +269,8 @@
         "MODE": "full",
         "STORE_PATH": "/data/tab-gate.sqlite",
         "KEYD_STATE_DIR": "/data/keyd-state",
-        "UPSTREAM_TIMEOUT_MS": "60000"
+        "UPSTREAM_TIMEOUT_MS": "60000",
+        "EXACT_PRICE_MICROCCD": "25000000"
       },
       "variablesAfterAgents": {},
       "secretVariables": [
@@ -468,7 +469,7 @@
         "INDEXER_URL": "http://${{indexer.RAILWAY_PRIVATE_DOMAIN}}:8080",
         "NOTARY_URL": "https://notary.${{shared.PUBLIC_DOMAIN}}",
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
-        "SELLERS": "[{\"id\":\"meter\",\"origin\":\"https://meter.${{shared.PUBLIC_DOMAIN}}\",\"token\":\"<set after register-agents: meter tokenId>\",\"probePath\":\"/v1/agents?limit=1\"}]",
+        "SELLERS": "[{\"id\":\"meter\",\"origin\":\"https://meter.${{shared.PUBLIC_DOMAIN}}\",\"token\":\"<set after register-agents: meter tokenId>\",\"probePath\":\"/v1/agents?limit=1\"},{\"id\":\"notary\",\"origin\":\"https://notary.${{shared.PUBLIC_DOMAIN}}\",\"token\":\"<set after register-agents: notary tokenId>\",\"api\":\"notary\",\"maxPricePerCallMicroCcd\":\"2000000\"}]",
         "SETTLE_EVERY_MS": "60000",
         "CARDS_DIR": "/repo/infra/cards/scout",
         "CARD_SHA256": "<set after register-agents: scout cardSha256>"

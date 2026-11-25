@@ -3,6 +3,11 @@
  * private network only (`API_PORT`); buyers reach it through tab-gate, which takes the payment,
  * signs the receipt and charges only answers with a status below 400.
  *
+ * An agent record from the registry fallback (the indexer could not answer; no history, no keys)
+ * is not what `GET /v1/agents/:token` sells, so that answer, and an `ask` that returns it, carry
+ * {@link CHARGE_HEADER} `0`: tab-gate receipts the call at 0 (an exact payment is not settled) and
+ * removes the header. The buyer still gets the record, marked `source: "registry"`.
+ *
  * Routes (prices in {@link METER_PRICES}): `GET /v1/agents`, `/v1/agents/:token`,
  * `/v1/agents/:token/wallet-history`, `/v1/agents/:token/badge`, `/v1/cis8/keys`,
  * `/v1/cis8/keys/:namespace/:keyId`, `/v1/check`, `POST /v1/ask`, and `GET /healthz`.
@@ -30,7 +35,19 @@ function problem(c: Context, status: 400 | 404 | 413 | 415 | 422 | 500 | 503, er
   return c.json({ error, message }, status);
 }
 
+/**
+ * tab-gate's upstream-stated charge (`@opentab/seller`'s `CHARGE_HEADER`; Meter runs without the
+ * seller package, and a test keeps the two equal).
+ */
+export const CHARGE_HEADER = 'ccd-tab-charge';
+
+/** Marks a partial answer as free for tab-gate. */
+function uncharged(c: Context, a: Answer): void {
+  if (a.status === 200 && a.partial === true) c.header(CHARGE_HEADER, '0');
+}
+
 function answer(c: Context, a: Answer): Response {
+  uncharged(c, a);
   return c.json(a.body, a.status);
 }
 
@@ -111,6 +128,7 @@ export function createMeterApi(deps: MeterApiDeps): Hono {
     if (!resolved.ok) return problem(c, resolved.status, resolved.error, resolved.message);
     const result = await runQuery(service, resolved.query);
     if (result.status !== 200) return answer(c, result);
+    uncharged(c, result);
     return c.json({ query: resolved.query, result: result.body }, 200);
   });
 

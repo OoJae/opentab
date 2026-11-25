@@ -20,8 +20,8 @@ only on Railway's private network (`http://<service>.railway.internal:<port>`).
 | `cvs` | Concordium credential-verification-service 0.3.1 | `infra/cvs/Dockerfile` | 8001 (health check); API 8000 (private) | private | | |
 | `verifier` | the Bureau consent attestor | `services/verifier/Dockerfile` | 8080 | `verify` | attestor key | `/data` |
 | `indexer` | indexer and standing API | `services/indexer/Dockerfile` | 8080 | `index` | | |
-| `tab-gate-meter` | Meter's tab-gate (`PRICES` = Meter's table) | `services/tab-gate/Dockerfile` | 8403 | private | `meter` | `/data` |
-| `tab-gate-notary` | Notary's tab-gate (`PRICES` = Notary's table) | `services/tab-gate/Dockerfile` | 8403 | private | `notary` | `/data` |
+| `tab-gate-meter` | Meter's tab-gate (`PRICES` = Meter's table; x402 exact at `EXACT_PRICE_MICROCCD` = 25 CCD) | `services/tab-gate/Dockerfile` | 8403 | private | `meter` | `/data` |
+| `tab-gate-notary` | Notary's tab-gate (`PRICES` = Notary's table; tabs only: Notary serves its exact-paid repair itself) | `services/tab-gate/Dockerfile` | 8403 | private | `notary` | `/data` |
 | `meter` | Meter (seller) | `agents/meter/Dockerfile` | 8080 | `meter` | | |
 | `notary` | Notary (seller) | `agents/notary/Dockerfile` | 8080 | `notary` | | |
 | `scout` | Scout (buyer) | `agents/scout/Dockerfile` | 8080 | `scout` | `scout` | `/data` |

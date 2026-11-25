@@ -8,7 +8,15 @@ import type { KeyRef, MeterData } from './data/port.js';
 import type { AgentListQuery, KeyListQuery } from './params.js';
 
 export type Answer =
-  | { readonly status: 200; readonly body: Readonly<Record<string, unknown>> }
+  | {
+      readonly status: 200;
+      readonly body: Readonly<Record<string, unknown>>;
+      /**
+       * The answer is the registry fallback's agent record: the current CIS-8004 record alone, without
+       * the history and keys the route sells. The paid routes charge it nothing.
+       */
+      readonly partial?: true;
+    }
   | { readonly status: 404; readonly body: { readonly error: 'not_found'; readonly message: string } };
 
 export interface MeterServiceDeps {
@@ -40,7 +48,9 @@ export class MeterService {
 
   async agent(token: bigint): Promise<Answer> {
     const rec = await this.#deps.data.agent(token);
-    return rec === null ? notFound(`no agent ${token}`) : { status: 200, body: { source: rec.source, agent: rec.agent } };
+    if (rec === null) return notFound(`no agent ${token}`);
+    const body = { source: rec.source, agent: rec.agent };
+    return rec.source === 'registry' ? { status: 200, body, partial: true } : { status: 200, body };
   }
 
   async walletHistory(token: bigint): Promise<Answer> {

@@ -22,7 +22,7 @@ import {
   readBody,
 } from '@opentab/client';
 import { z } from 'zod';
-import type { SellerConfig } from '../config.js';
+import { probeMethod, type SellerConfig } from '../config.js';
 import { readOffer, type SellerOffer, type TabAccept } from './offers.js';
 import type { HeldTab, PaymentMethod } from './policy.js';
 
@@ -66,8 +66,8 @@ export interface PaymentsPort {
   pinExact(seller: SellerConfig, pin: { readonly payTo: string; readonly maxAmount: bigint }): void;
   /** Handshake and agent-sent `openTab`; one chain transaction. */
   openTab(seller: SellerConfig, accept: TabAccept, terms: TabTerms): Promise<{ readonly tabId: bigint; readonly txHash: string }>;
-  /** One paid GET of `pathAndQuery` on the seller's origin. */
-  pay(seller: SellerConfig, method: PaymentMethod, pathAndQuery: string): Promise<PaidResult>;
+  /** One paid call of `pathAndQuery` on the seller's origin: a GET, or a POST of `json` when given. */
+  pay(seller: SellerConfig, method: PaymentMethod, pathAndQuery: string, json?: string): Promise<PaidResult>;
   /** Settles a cycle of the held tab; null when nothing is due or no tab is held. */
   settle(seller: SellerConfig, through: 'previous' | 'current'): Promise<SettlementSummary | null>;
   /**
@@ -137,9 +137,19 @@ export class ExactGuard {
   }
 }
 
-/** Requests the seller's priced probe path without payment and reads both accepts of its 402. */
+/** The request of a paid call: a GET, or a POST of a JSON body. */
+function paidInit(json: string | undefined): RequestInit {
+  if (json === undefined) return { headers: { accept: 'application/json' } };
+  return { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: json };
+}
+
+/**
+ * Requests the seller's priced probe path without payment and reads both accepts of its 402. A POST
+ * probe (Notary's lint) sends an empty JSON object: tab-gate answers 402 before it reads a body.
+ */
 export async function probeSeller(fetchFn: typeof fetch, seller: SellerConfig, network: string): Promise<SellerOffer> {
-  const res = await fetchFn(new URL(seller.probePath, seller.origin), { headers: { accept: 'application/json' }, redirect: 'manual' });
+  const init = probeMethod(seller) === 'POST' ? paidInit('{}') : paidInit(undefined);
+  const res = await fetchFn(new URL(seller.probePath, seller.origin), { ...init, redirect: 'manual' });
   await res.body?.cancel().catch(() => undefined);
   return readOffer(seller.id, res.status, res.headers.get(PAYMENT_REQUIRED_HEADER), network);
 }
@@ -303,10 +313,10 @@ export class ClientPayments implements PaymentsPort {
     return { tabId: held.tabId, txHash: opened.openTx.txHash };
   }
 
-  async pay(seller: SellerConfig, method: PaymentMethod, pathAndQuery: string): Promise<PaidResult> {
+  async pay(seller: SellerConfig, method: PaymentMethod, pathAndQuery: string, json?: string): Promise<PaidResult> {
     const url = new URL(pathAndQuery, seller.origin);
     if (url.origin !== seller.origin) throw new PaymentError('wrong_origin', 'the path leaves the seller origin');
-    const init: RequestInit = { headers: { accept: 'application/json' } };
+    const init = paidInit(json);
     if (method === 'tab') {
       const tab = this.#o.client.tabAt(seller.origin);
       if (tab === undefined || !this.#held.has(seller.id)) throw new PaymentError('no_tab', `no tab is held with ${seller.id}`);

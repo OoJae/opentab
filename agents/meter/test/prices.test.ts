@@ -1,7 +1,8 @@
-import { maxPrice, parsePrices, priceOf } from '@opentab/tab-gate';
+import { DEFAULT_MAX_EXACT_AMOUNT } from '@opentab/client';
+import { exactFloorMicroCcd, maxPrice, parsePrices, priceOf } from '@opentab/tab-gate';
 import { describe, expect, it } from 'vitest';
 import { pricedRoutes } from '@opentab/agent-kit';
-import { CCD, METER_ENDPOINTS, METER_PRICES, meterCatalog, meterPricesJson } from '../src/index.js';
+import { CCD, METER_ENDPOINTS, METER_EXACT_PRICE_MICROCCD, METER_PRICES, meterCatalog, meterPricesJson } from '../src/index.js';
 
 /** A concrete request path for a catalog path template. */
 function concrete(path: string): string {
@@ -43,6 +44,23 @@ describe('METER_PRICES', () => {
   it('is the table the seller policy was registered with', () => {
     expect(METER_PRICES).toEqual({ 'GET /v1/*': '5000', 'POST /v1/ask': '3000000' });
     expect(Object.isFrozen(METER_PRICES)).toBe(true);
+  });
+});
+
+describe('METER_EXACT_PRICE_MICROCCD', () => {
+  it('meets the EUR 0.05 floor at the 25 Nov 2026 testnet rate and default buyers can pay it', () => {
+    // microGTUPerEuro read from the testnet node on 25 Nov 2026 (about 418.37 CCD per EUR).
+    const floor = exactFloorMicroCcd({ numerator: 11_331_806_909_088_137_216n, denominator: 27_085_609_807n });
+    expect(METER_EXACT_PRICE_MICROCCD).toBeGreaterThanOrEqual(floor);
+    // It stays above the floor up to 500 CCD per EUR.
+    expect(exactFloorMicroCcd({ numerator: 500_000_000n, denominator: 1n })).toBe(METER_EXACT_PRICE_MICROCCD);
+    expect(METER_EXACT_PRICE_MICROCCD).toBeLessThanOrEqual(DEFAULT_MAX_EXACT_AMOUNT);
+    // Above every tab price, so a tab is always the cheaper way to buy.
+    expect(METER_EXACT_PRICE_MICROCCD).toBeGreaterThan(maxPrice(parsePrices(meterPricesJson())));
+  });
+
+  it('is what the catalog states for exact payments', () => {
+    expect(meterCatalog('https://meter.opentab.example').exact).toMatchObject({ scheme: 'exact', priceMicroCcd: '25000000' });
   });
 });
 

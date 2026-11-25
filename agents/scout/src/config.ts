@@ -7,6 +7,10 @@ import { envFields, loadEnv } from '@opentab/agent-kit';
 import { contractAddress } from '@opentab/codec';
 import { z } from 'zod';
 
+/** What a seller sells: `meter`, decoded registry data (Meter); `notary`, detailed card lints (Notary). */
+export const SELLER_APIS = ['meter', 'notary'] as const;
+export type SellerApi = (typeof SELLER_APIS)[number];
+
 /** A seller Scout may buy from (an allow-list entry). */
 export interface SellerConfig {
   /** Short id the planner uses, e.g. `meter`. */
@@ -15,8 +19,33 @@ export interface SellerConfig {
   readonly origin: string;
   /** The seller agent's CIS-8004 token id. */
   readonly token: bigint;
-  /** A priced path; an unpaid GET answers 402 with the seller's accepts. */
+  /** A priced path; an unpaid request to it answers 402 with the seller's accepts. */
   readonly probePath: string;
+  /** What it sells (default `meter`). */
+  readonly api?: SellerApi;
+  /** The probe's method (default: GET for Meter, POST for Notary, whose paid route is a POST). */
+  readonly probeMethod?: 'GET' | 'POST';
+  /** The most one tab call to this seller may charge, microCCD, in place of the policy's `maxPricePerCall`. */
+  readonly maxPricePerCall?: bigint;
+}
+
+/** Notary's tab-paid detailed lint: one card per call (agents/notary `NOTARY_PRICES`). */
+export const NOTARY_BULK_LINT_PATH = '/v1/lint/bulk';
+const DEFAULT_PROBE_PATH: Readonly<Record<SellerApi, string>> = { meter: '/v1/agents?limit=1', notary: NOTARY_BULK_LINT_PATH };
+
+/** What the seller sells. */
+export function sellerApi(seller: SellerConfig): SellerApi {
+  return seller.api ?? 'meter';
+}
+
+/** The method of the seller's unpaid probe. */
+export function probeMethod(seller: SellerConfig): 'GET' | 'POST' {
+  return seller.probeMethod ?? (sellerApi(seller) === 'notary' ? 'POST' : 'GET');
+}
+
+/** The most one tab call to the seller may charge: its own cap, else the policy's. */
+export function tabPriceCap(seller: SellerConfig, policy: SpendPolicy): bigint {
+  return seller.maxPricePerCall ?? policy.maxPricePerCall;
 }
 
 /** Hard caps. The model never sees a way around them; deterministic code enforces each one. */
@@ -84,17 +113,36 @@ const u64 = z
   .transform((v) => BigInt(v))
   .refine((v) => v < 1n << 64n, 'out of u64 range');
 
-/** One `SELLERS` entry. */
-export const SellerConfigSchema = z.strictObject({
-  id: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'lowercase id, at most 32 characters'),
-  origin: OriginSchema,
-  token: u64,
-  probePath: z
-    .string()
-    .max(512)
-    .regex(/^\/[A-Za-z0-9._~\-/?=&%]*$/, 'an absolute path')
-    .default('/v1/agents?limit=1'),
-});
+/**
+ * One `SELLERS` entry. `api` (default `meter`) says what the seller sells; `probePath` defaults to
+ * a priced path of that API. `maxPricePerCallMicroCcd` is this seller's own tab price cap (Notary's
+ * lint costs 2 CCD a call, Meter's data 0.005 CCD).
+ */
+export const SellerConfigSchema = z
+  .strictObject({
+    id: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'lowercase id, at most 32 characters'),
+    origin: OriginSchema,
+    token: u64,
+    api: z.enum(SELLER_APIS).optional(),
+    probePath: z
+      .string()
+      .max(512)
+      .regex(/^\/[A-Za-z0-9._~\-/?=&%]*$/, 'an absolute path')
+      .optional(),
+    probeMethod: z.enum(['GET', 'POST']).optional(),
+    maxPricePerCallMicroCcd: z.string().regex(/^(0|[1-9][0-9]{0,19})$/, 'microCCD as a decimal integer').transform(BigInt).optional(),
+  })
+  .transform(
+    (s): SellerConfig => ({
+      id: s.id,
+      origin: s.origin,
+      token: s.token,
+      probePath: s.probePath ?? DEFAULT_PROBE_PATH[s.api ?? 'meter'],
+      ...(s.api === undefined ? {} : { api: s.api }),
+      ...(s.probeMethod === undefined ? {} : { probeMethod: s.probeMethod }),
+      ...(s.maxPricePerCallMicroCcd === undefined ? {} : { maxPricePerCall: s.maxPricePerCallMicroCcd }),
+    }),
+  );
 
 const SellersSchema = z
   .string()

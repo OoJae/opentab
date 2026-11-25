@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import type { SellerView } from '@opentab/codec';
 import { ReadRetryExhaustedError, retryLogFields, TESTNET_GENESIS, WrongNetworkError } from '@opentab/registry';
 import { afterEach, describe, expect, it } from 'vitest';
-import { main, type MainDeps, startupChecks } from '../src/main.js';
+import { checkExactFloor, main, type MainDeps, startupChecks } from '../src/main.js';
+import { EXACT_FLOOR_MICRO_EUR, exactFloorMicroCcd } from '../src/index.js';
 import { type Fixture, fixture } from './helpers.js';
 
 type Grpc = Parameters<typeof startupChecks>[0];
@@ -84,6 +85,35 @@ describe('tab-gate startup reads', () => {
     const b = bureau(0, null);
     await expect(startupChecks(node(0).client, b, 77n, undefined, { now: c.now, sleep: c.sleep })).rejects.toThrow(/seller token 77 is not registered/);
     expect(b.calls()).toBe(1);
+  });
+});
+
+describe('the exact price floor (EUR 0.05 at the chain rate)', () => {
+  // microGTUPerEuro read from the testnet node on 25 Nov 2026: about 418.37 CCD per EUR.
+  const RATE_25_NOV = { numerator: 11_331_806_909_088_137_216n, denominator: 27_085_609_807n };
+
+  it('converts EUR 0.05 to microCCD at the chain rate, rounding up', () => {
+    expect(EXACT_FLOOR_MICRO_EUR).toBe(50_000n);
+    expect(exactFloorMicroCcd(RATE_25_NOV)).toBe(20_918_501n);
+    expect(exactFloorMicroCcd({ numerator: 400_000_000n, denominator: 1n })).toBe(20_000_000n);
+    expect(exactFloorMicroCcd({ numerator: 400_000_001n, denominator: 1n })).toBe(20_000_001n);
+    expect(() => exactFloorMicroCcd({ numerator: 1n, denominator: 0n })).toThrow(RangeError);
+  });
+
+  it('warns about a price under the floor, never refuses to start, and says when the rate cannot be read', async () => {
+    const lines: { level: string; msg: string; fields?: Record<string, unknown> }[] = [];
+    const log = (level: 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void lines.push({ level, msg, ...(fields === undefined ? {} : { fields }) });
+    const chain = { getBlockChainParameters: async () => ({ microGTUPerEuro: RATE_25_NOV }) };
+    await checkExactFloor(chain, 20_000_000n, log);
+    await checkExactFloor(chain, 25_000_000n, log);
+    await checkExactFloor({ getBlockChainParameters: async () => Promise.reject(new Error('14 UNAVAILABLE')) }, 25_000_000n, log);
+    expect(lines.map((l) => [l.level, l.fields?.['floorMicroCcd'] ?? null])).toEqual([
+      ['warn', '20918501'],
+      ['info', '20918501'],
+      ['warn', null],
+    ]);
+    expect(lines[0]?.msg).toMatch(/under the EUR 0.05 floor/);
+    expect(lines[2]?.msg).toMatch(/could not be read/);
   });
 });
 

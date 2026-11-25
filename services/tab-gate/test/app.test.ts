@@ -1,7 +1,8 @@
 import { decodeReceiptV1, ed25519PublicKey, ReceiptV1Codec, sha256, toHex } from '@opentab/codec';
 import { encodeTabAuthHeader, encodeTabStatusRequestV1, TAB_AUTH_HEADER } from '@opentab/keyd';
 import { afterEach, describe, expect, it } from 'vitest';
-import { exactPayload, exactPaymentId, ExactPaymentLog, INTERNAL_PAID_HEADER, MemoryExactDeliveryStore, termsDocument } from '../src/index.js';
+import { CHARGE_HEADER } from '@opentab/seller';
+import { exactPayload, exactPaymentId, ExactPaymentLog, INTERNAL_PAID_HEADER, MemoryExactDeliveryStore, publicResourceUrl, termsDocument } from '../src/index.js';
 import { IdempotentFacilitator } from './exactFacilitator.js';
 import { BUREAU, decodeB64, exactHeader as syntheticExact, type Fixture, fixture, GENESIS, NETWORK, PAY_TO, PUBLIC, SECRET, SELLER_SEED, SELLER_TOKEN, voucherHeader } from './helpers.js';
 
@@ -98,6 +99,31 @@ describe('paid routes in full mode', () => {
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ error: 'owner_defaulted' });
     expect(fx().upstream.calls).toHaveLength(0);
+  });
+
+  it('names the public resource URL in its 402 when reached on its private address (behind the edge)', async () => {
+    f = await fixture();
+    const res = await fx().gate.app.request('http://tab-gate-meter.railway.internal:8403/v1/quote?limit=1');
+    expect(res.status).toBe(402);
+    const pr = decodeB64<{ resource: { url: string } }>(res.headers.get('PAYMENT-REQUIRED'));
+    expect(pr.resource).toEqual({ url: `${PUBLIC}/v1/quote?limit=1` });
+    expect(publicResourceUrl('https://meter.example/ignored/path', 'http://10.0.0.1:8403/v1/a%20b?x=1&y=2')).toBe('https://meter.example/v1/a%20b?x=1&y=2');
+  });
+
+  it('charges what the upstream states in ccd-tab-charge, and the buyer never sees the header', async () => {
+    f = await fixture();
+    fx().upstream.respond = () => Response.json({ source: 'registry' }, { headers: { [CHARGE_HEADER]: '0' } });
+    const res = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': voucherHeader('GET', '/v1/quote').header } });
+    expect(res.status).toBe(200);
+    expect(res.headers.has(CHARGE_HEADER)).toBe(false);
+    expect(await res.json()).toEqual({ source: 'registry' });
+    expect(decodeB64<{ charged: string }>(res.headers.get('PAYMENT-RESPONSE')).charged).toBe('0');
+    // A stated charge above the route price is the price; no statement is the price.
+    fx().upstream.respond = () => Response.json({}, { headers: { [CHARGE_HEADER]: '999999' } });
+    const over = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': voucherHeader('GET', '/v1/quote', { lane: 1 }).header } });
+    expect(decodeB64<{ charged: string }>(over.headers.get('PAYMENT-RESPONSE')).charged).toBe('1000');
+    // An unpaid 402 never carries it either (the gate answers before the upstream).
+    expect((await req('/v1/quote')).headers.has(CHARGE_HEADER)).toBe(false);
   });
 
   it('charges nothing when the upstream fails, and still receipts the call', async () => {
@@ -312,6 +338,24 @@ describe('x402 exact in full mode', () => {
     expect(settles()).toBe(0);
     fx().upstream.respond = () => new Response('ok', { status: 200 });
     expect((await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } })).status).toBe(200);
+  });
+
+  it('settles nothing for an answer the upstream states is free, and settles in full for any other stated charge', async () => {
+    const { settles } = await withIdempotentFacilitator();
+    fx().upstream.respond = () => Response.json({ source: 'registry' }, { headers: { [CHARGE_HEADER]: '0' } });
+    const free = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(free.status).toBe(200);
+    expect(await free.json()).toEqual({ source: 'registry' });
+    expect(free.headers.has('PAYMENT-RESPONSE')).toBe(false);
+    expect(free.headers.has(CHARGE_HEADER)).toBe(false);
+    expect(settles()).toBe(0);
+    // The payment was not used, so it pays for the next answer; a partial statement settles in full.
+    fx().upstream.respond = () => Response.json({ source: 'indexer' }, { headers: { [CHARGE_HEADER]: '1' } });
+    const paid = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(paid.status).toBe(200);
+    expect(paid.headers.has(CHARGE_HEADER)).toBe(false);
+    expect(decodeB64<{ success: boolean }>(paid.headers.get('PAYMENT-RESPONSE')).success).toBe(true);
+    expect(settles()).toBe(1);
   });
 });
 

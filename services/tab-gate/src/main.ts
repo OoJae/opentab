@@ -22,7 +22,7 @@ import { type BureauPort, FinalizedBlockWatcher, GrpcBureauReader, HttpRelayClie
 import { z } from 'zod';
 import { createTabGate, type TabGate } from './app.js';
 import { loadEnv, type TabGateEnv } from './config.js';
-import { ExactPaymentLog } from './exact.js';
+import { ExactPaymentLog, exactFloorMicroCcd } from './exact.js';
 import { SqliteExactDeliveryStore } from './exactStore.js';
 
 /**
@@ -43,6 +43,29 @@ export async function startupChecks(
   const seller = await startupRead(`sellerOf ${sellerToken}`, () => bureau.sellerOf(sellerToken), onRetry, retry);
   if (seller === null) throw new Error(`seller token ${sellerToken} is not registered in the bureau (registerSeller first)`);
   return seller;
+}
+
+/** The chain read {@link checkExactFloor} makes (web-sdk's `getBlockChainParameters`). */
+export interface ChainRatesReader {
+  getBlockChainParameters(): Promise<{ readonly microGTUPerEuro: { readonly numerator: bigint; readonly denominator: bigint } }>;
+}
+
+/**
+ * Logs whether the exact price meets the €0.05 floor at the chain's current CCD/EUR rate. The rate
+ * moves while a price is fixed, so a price under the floor is a warning, never a refusal to start;
+ * so is a rate that cannot be read.
+ */
+export async function checkExactFloor(chain: ChainRatesReader, priceMicroCcd: bigint, log: GateLog): Promise<void> {
+  let floor: bigint;
+  try {
+    floor = exactFloorMicroCcd((await chain.getBlockChainParameters()).microGTUPerEuro);
+  } catch (e) {
+    log('warn', 'exact price not checked against the EUR 0.05 floor: the chain rate could not be read', { error: e instanceof Error ? e.message : String(e) });
+    return;
+  }
+  const fields = { priceMicroCcd: priceMicroCcd.toString(), floorMicroCcd: floor.toString() };
+  if (priceMicroCcd < floor) log('warn', 'exact price is under the EUR 0.05 floor at the chain rate; raise EXACT_PRICE_MICROCCD', fields);
+  else log('info', 'exact price meets the EUR 0.05 floor at the chain rate', fields);
 }
 
 /** Reads an owner-only secret file (passthrough mode). */
@@ -109,6 +132,7 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
   const grpc = createTestnetGrpcClient(env.grpc);
   const bureau = new GrpcBureauReader(grpc, env.bureau);
   const seller = await startupChecks(grpc, bureau, env.sellerToken, (r) => log('warn', 'node read retry', retryLogFields(r)));
+  if (env.exactPriceMicroCcd !== null) await checkExactFloor(grpc, env.exactPriceMicroCcd, log);
   const exact =
     env.exactPriceMicroCcd === null
       ? null

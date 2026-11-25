@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { METER_PRICES, meterPricesJson } from '../../agents/meter/src/prices.js';
+import { METER_EXACT_PRICE_MICROCCD, METER_PRICES, meterPricesJson } from '../../agents/meter/src/prices.js';
 import { NOTARY_PRICES, notaryPricesJson } from '../../agents/notary/src/prices.js';
 import { DOCKERIGNORE, renderAll, servicesJson } from '../railway/render.js';
 import {
@@ -32,6 +32,12 @@ describe('topology', () => {
     expect(byName.get('tab-gate-notary')?.env.PRICES).toBe(notaryPricesJson());
     expect(JSON.parse(byName.get('tab-gate-meter')?.env.PRICES ?? '')).toEqual(METER_PRICES);
     expect(JSON.parse(byName.get('tab-gate-notary')?.env.PRICES ?? '')).toEqual(NOTARY_PRICES);
+  });
+
+  it("offers x402 exact on Meter's gate at Meter's exact price, and tabs only on Notary's", () => {
+    expect(byName.get('tab-gate-meter')?.env.EXACT_PRICE_MICROCCD).toBe(METER_EXACT_PRICE_MICROCCD.toString());
+    expect(byName.get('tab-gate-meter')?.env.EXACT_PRICE_MICROCCD).toBe('25000000');
+    expect(byName.get('tab-gate-notary')?.env).not.toHaveProperty('EXACT_PRICE_MICROCCD');
   });
 
   it('assigns every public role at most once, and names the unassigned ones', () => {
@@ -299,7 +305,7 @@ describe('values known after register-agents', () => {
         }
       }
     }
-    expect(seen).toBe(18);
+    expect(seen).toBe(19);
   });
 
   it('resolve from the agents’ registrations, leaving out only what a person sets', () => {
@@ -317,6 +323,7 @@ describe('values known after register-agents', () => {
     expect(resolved.get('scout')?.env).toMatchObject({ SCOUT_TOKEN: '2000', CARD_SHA256: '0'.repeat(64) });
     expect(JSON.parse(resolved.get('scout')?.env.SELLERS ?? '')).toEqual([
       { id: 'meter', origin: 'https://meter.${{shared.PUBLIC_DOMAIN}}', token: '2001', probePath: '/v1/agents?limit=1' },
+      { id: 'notary', origin: 'https://notary.${{shared.PUBLIC_DOMAIN}}', token: '2002', api: 'notary', maxPricePerCallMicroCcd: '2000000' },
     ]);
     expect(resolved.get('verifier')?.env).toEqual(byName.get('verifier')?.env);
   });

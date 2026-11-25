@@ -142,7 +142,7 @@ export function hostedBadges(invalid: ReadonlySet<string> = new Set(), down = fa
 
 export interface FakeSellerScript {
   readonly offer: SellerOffer;
-  /** Body served for a paid path, by path; default `{}`. */
+  /** Body served for a paid call, by path (a GET) or `<path> <json>` (a POST); otherwise a 404. */
   readonly bodies?: Readonly<Record<string, string>>;
   /** Price charged per call. */
   readonly charge?: bigint;
@@ -151,7 +151,7 @@ export interface FakeSellerScript {
 /** A PaymentsPort that records every attempted payment and never touches a network. */
 export class FakePayments implements PaymentsPort {
   readonly sellers: Map<string, FakeSellerScript>;
-  readonly paid: { sellerId: string; method: PaymentMethod; path: string }[] = [];
+  readonly paid: { sellerId: string; method: PaymentMethod; path: string; json?: string }[] = [];
   readonly opened: { sellerId: string; accept: TabAccept; terms: TabTerms }[] = [];
   readonly pins: { sellerId: string; payTo: string; maxAmount: bigint }[] = [];
   readonly #held = new Map<string, HeldTab>();
@@ -187,10 +187,10 @@ export class FakePayments implements PaymentsPort {
     return { tabId, txHash: 'ab'.repeat(32) };
   }
 
-  async pay(seller: SellerConfig, method: PaymentMethod, path: string): Promise<PaidResult> {
-    this.paid.push({ sellerId: seller.id, method, path });
+  async pay(seller: SellerConfig, method: PaymentMethod, path: string, json?: string): Promise<PaidResult> {
+    this.paid.push({ sellerId: seller.id, method, path, ...(json === undefined ? {} : { json }) });
     const s = this.sellers.get(seller.id);
-    const body = s?.bodies?.[path];
+    const body = s?.bodies?.[json === undefined ? path : `${path} ${json}`];
     return { method, status: body === undefined ? 404 : 200, body: new TextEncoder().encode(body ?? '{"error":"not_found","message":"x"}'), charged: s?.charge ?? CCD };
   }
 

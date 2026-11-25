@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SellerConfig } from '../src/config.js';
+import { probeMethod, type SellerConfig, SellerConfigSchema, sellerApi, tabPriceCap } from '../src/config.js';
 import { readOffer } from '../src/money/offers.js';
 import { ExactGuard, probeSeller, ProbeOnlyPayments, TabStateFile } from '../src/money/payments.js';
 import { decidePayment, SpendLedger, type VetResult } from '../src/money/policy.js';
@@ -253,6 +253,41 @@ describe('probing and dry-run payments', () => {
     await expect(dry.pay()).rejects.toMatchObject({ code: 'dry_run' });
     await expect(dry.openTab()).rejects.toMatchObject({ code: 'dry_run' });
     expect(await dry.settle()).toBeNull();
+  });
+
+  it("probes a Notary seller's paid lint with a POST, as tab-gate prices it", async () => {
+    const seen: { method: string; url: string; type: string | null; body: string }[] = [];
+    const f: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      seen.push({ method: req.method, url: req.url, type: req.headers.get('content-type'), body: await req.text() });
+      return new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': header([batchAccept()]) } });
+    };
+    const notary: SellerConfig = { id: 'notary', origin: 'https://notary.opentab.example', token: 202n, probePath: '/v1/lint/bulk', api: 'notary' };
+    const o = await probeSeller(f, notary, NETWORK);
+    expect(seen).toEqual([{ method: 'POST', url: 'https://notary.opentab.example/v1/lint/bulk', type: 'application/json', body: '{}' }]);
+    expect(o.tab).not.toBeNull();
+    expect(o.exact).toBeNull();
+  });
+});
+
+describe('seller allow-list entries', () => {
+  it('reads a Notary entry with its defaults and its own price cap, and leaves a Meter entry as it was', () => {
+    const sellers = SellerConfigSchema.array().parse([
+      { id: 'meter', origin: 'https://meter.opentab.example', token: '201' },
+      { id: 'notary', origin: 'https://notary.opentab.example', token: '202', api: 'notary', maxPricePerCallMicroCcd: '2000000' },
+    ]);
+    expect(sellers).toEqual([
+      { id: 'meter', origin: 'https://meter.opentab.example', token: 201n, probePath: '/v1/agents?limit=1' },
+      { id: 'notary', origin: 'https://notary.opentab.example', token: 202n, probePath: '/v1/lint/bulk', api: 'notary', maxPricePerCall: 2_000_000n },
+    ]);
+    const [m, n] = sellers as [SellerConfig, SellerConfig];
+    expect([sellerApi(m), probeMethod(m), sellerApi(n), probeMethod(n)]).toEqual(['meter', 'GET', 'notary', 'POST']);
+    expect(policy.maxPricePerCall).toBe(CCD);
+    expect([tabPriceCap(m, policy), tabPriceCap(n, policy)]).toEqual([CCD, 2n * CCD]);
+    expect(probeMethod({ ...n, probeMethod: 'GET' })).toBe('GET');
+    for (const bad of [{ api: 'bank' }, { probeMethod: 'PUT' }, { maxPricePerCallMicroCcd: '-1' }, { maxPricePerCallMicroCcd: 2 }]) {
+      expect(SellerConfigSchema.safeParse({ id: 'x', origin: 'https://x.example.com', token: '1', ...bad }).success, JSON.stringify(bad)).toBe(false);
+    }
   });
 });
 

@@ -15,8 +15,14 @@ export const CCD = 1_000_000n;
 /** tab-gate's `PRICES` for Notary. */
 export const NOTARY_PRICES: Readonly<Record<string, string>> = Object.freeze({ 'POST /v1/lint/bulk': (2n * CCD).toString() });
 
-/** The repair API's exact price: 20 CCD. */
-export const REPAIR_PRICE_MICROCCD = 20n * CCD;
+/**
+ * The repair API's exact price: 25 CCD. An x402 exact accept asks at least the €0.05 equivalent
+ * (spec §4): at the testnet chain's `microGTUPerEuro` on 25 Nov 2026 (418.37 CCD per EUR) that is
+ * 20.92 CCD, so the 20 CCD it was had fallen under it; 25 CCD holds up to 500 CCD per EUR. It is
+ * also the most an exact payment may cost by default in @opentab/client, so default buyers can pay.
+ * Not in the seller policy's `price_schedule_hash` (tab prices only).
+ */
+export const REPAIR_PRICE_MICROCCD = 25n * CCD;
 
 /** {@link NOTARY_PRICES} as the JSON value of tab-gate's `PRICES` variable. */
 export function notaryPricesJson(): string {

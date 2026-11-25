@@ -6,7 +6,8 @@
  *
  * Flow: verify the payment, serve the call, read the upstream body in full (bounded), then settle;
  * a call is only answered with the upstream body when the settlement succeeded (otherwise 402).
- * Nothing is settled when the upstream answers an error, its body fails or it is too large. Once
+ * Nothing is settled when the upstream answers an error, states the answer is free
+ * (`ccd-tab-charge: 0`, which the buyer then gets unpaid), or its body fails or is too large. Once
  * the payment has settled, every answer carries the settlement in `PAYMENT-RESPONSE` (a delivery
  * failure after settlement is a 502 with it, and is logged), so a caller is never charged by a
  * bare 5xx. A payment the facilitator submitted but could not confirm (`success: false` with a
@@ -52,6 +53,7 @@
  * answered `409 payment_in_flight`.
  */
 import { accountAddressFromBase58, jcs, sha256, toHex } from '@opentab/codec';
+import { statedCharge } from '@opentab/seller';
 import type { PaymentRequirements } from '@x402/core/types';
 import type { Context, MiddlewareHandler, Next } from 'hono';
 import { z } from 'zod';
@@ -62,7 +64,7 @@ import { readBounded } from './proxy.js';
 export type ExactLog = (level: 'info' | 'warn' | 'error', msg: string, fields: Record<string, unknown>) => void;
 
 export interface ExactOffer {
-  /** CCD per call in microCCD (at least the €0.05 equivalent). */
+  /** CCD per call in microCCD (at least the €0.05 equivalent, {@link exactFloorMicroCcd}). */
   readonly priceMicroCcd: bigint;
   /** The facilitator's sponsor (`GET /supported` → kinds[0].extra.feePayer). */
   readonly feePayer: string;
@@ -78,6 +80,23 @@ export interface ExactOffer {
 
 /** Default bound on an exact-paid upstream body (the tab middleware's default too). */
 export const DEFAULT_EXACT_MAX_RESPONSE_BYTES = 8 << 20;
+
+/**
+ * The least an exact accept should ask, in microEUR: €0.05 (spec §4). The facilitator's sponsor pays
+ * each exact transfer's fee (about €0.013 on testnet), and a smaller payment would cost the
+ * operator a large share of what it pays the seller. The facilitator itself enforces no amount.
+ */
+export const EXACT_FLOOR_MICRO_EUR = 50_000n;
+
+/**
+ * {@link EXACT_FLOOR_MICRO_EUR} in microCCD at a CCD/EUR rate (the chain's `microGTUPerEuro`, which
+ * the facilitator's EUR ledger uses too), rounded up.
+ */
+export function exactFloorMicroCcd(microCcdPerEuro: { readonly numerator: bigint; readonly denominator: bigint }, floorMicroEur: bigint = EXACT_FLOOR_MICRO_EUR): bigint {
+  const per = microCcdPerEuro.denominator * 1_000_000n;
+  if (per <= 0n) throw new RangeError('the CCD/EUR rate has no denominator');
+  return (floorMicroEur * microCcdPerEuro.numerator + per - 1n) / per;
+}
 
 /**
  * How long a sender nonce stays reserved after a call whose payment settled, or may have settled
@@ -601,8 +620,10 @@ export function exactPayment(
         return;
       }
       await next();
-      // An upstream error is passed on and nothing is settled (the nonce is freed below).
-      if (c.res.status >= 400) {
+      // An upstream error is passed on and nothing is settled (the nonce is freed below); so is an
+      // answer the upstream states is free (`ccd-tab-charge: 0`). An exact payment moves its whole
+      // amount or nothing, so any other stated charge settles in full.
+      if (c.res.status >= 400 || statedCharge(c.res.headers) === 0n) {
         setPaymentResponse(c, null);
         return;
       }

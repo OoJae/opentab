@@ -1,8 +1,18 @@
 /**
- * Notary's free pass/fail lint over HTTP (agents/notary): `POST <NOTARY_URL>/v1/lint {token}`
- * answering `{ pass, mode, failed: [ruleId], warnings: [ruleId] }`. The answer is untrusted: it is
- * size-capped and validated, and its rule ids are only ever shown to a model inside a quoted block.
+ * What Scout reads from Notary (agents/notary):
+ *
+ * - the free pass/fail lint over HTTP: `POST <NOTARY_URL>/v1/lint {token}` answering
+ *   `{ pass, mode, failed: [ruleId], warnings: [ruleId] }` ({@link HttpNotary});
+ * - the tab-paid detailed lint, bought like Meter's data: `POST /v1/lint/bulk {token}` (one card per
+ *   call) answering a `LintReport`, every rule with its status, severity and message
+ *   ({@link parseLintReport}). The body is built here from an in-scope token, never by the model.
+ *
+ * Answers are untrusted: they are size-capped and validated, the report must be about the token
+ * asked for and agree with itself, its rule ids are only ever shown to a model inside a quoted
+ * block, and the planner sees counts only. Messages are kept (cleaned, cut short) for the owner's
+ * private detail file.
  */
+import { sanitizeUntrusted } from '@opentab/agent-kit';
 import { readBody } from '@opentab/client';
 import { z } from 'zod';
 import type { NotaryLint, NotaryPort } from '../ports.js';
@@ -50,4 +60,72 @@ export class HttpNotary implements NotaryPort {
     if (!parsed.success) throw new Error('notary answer does not match the lint schema');
     return { pass: parsed.data.pass, issues: [...parsed.data.failed.map((id) => `failed: ${id}`), ...parsed.data.warnings.map((id) => `warning: ${id}`)] };
   }
+}
+
+/** What Scout buys from a Notary seller: the detailed lint of one agent's registered card. */
+export const NOTARY_QUERY_KINDS = ['lint_report'] as const;
+export type NotaryQueryKind = (typeof NOTARY_QUERY_KINDS)[number];
+
+/** The JSON body of a paid lint of `token`'s registered card. */
+export function lintRequestBody(token: bigint): string {
+  return JSON.stringify({ token: token.toString() });
+}
+
+const ruleResult = z.looseObject({
+  id: ruleId,
+  status: z.enum(['pass', 'fail', 'skip']),
+  severity: z.enum(['error', 'warn']),
+  message: z.string().max(4096),
+});
+/** Notary's `LintReport` in token mode (agents/notary `src/lint.ts`). */
+const LintReportSchema = z.looseObject({
+  pass: z.boolean(),
+  mode: z.literal('token'),
+  token: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
+  failed: z.array(ruleId).max(64),
+  warnings: z.array(ruleId).max(64),
+  results: z.array(ruleResult).min(1).max(64),
+});
+
+/** Longest rule message kept for the owner's detail file. */
+const MAX_MESSAGE_CHARS = 200;
+
+function cleanMessage(s: string): string {
+  const one = sanitizeUntrusted(s).replace(/\s+/g, ' ').trim();
+  return one.length <= MAX_MESSAGE_CHARS ? one : `${one.slice(0, MAX_MESSAGE_CHARS - 1)}…`;
+}
+
+const sameIds = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
+
+export type LintReportParse =
+  | { readonly ok: true; readonly lint: NotaryLint; readonly summary: Record<string, number> }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Validates a 200 body of `POST /v1/lint/bulk {token}`: Notary's report in token mode, about the
+ * agent asked for, whose failed and warning lists are exactly its failed `error` and `warn` rules,
+ * and which passes exactly when no `error` rule failed. Returns the lint as evidence (failed rules
+ * with their cleaned messages, then warnings) and counts for the planner.
+ */
+export function parseLintReport(token: bigint, body: Uint8Array): LintReportParse {
+  let json: unknown;
+  try {
+    json = JSON.parse(UTF8.decode(body));
+  } catch {
+    return { ok: false, error: 'not_json' };
+  }
+  const p = LintReportSchema.safeParse(json);
+  if (!p.success) return { ok: false, error: 'schema_mismatch' };
+  const r = p.data;
+  if (r.token !== token.toString()) return { ok: false, error: 'wrong_agent' };
+  const failedRules = r.results.filter((x) => x.status === 'fail' && x.severity === 'error');
+  const warnRules = r.results.filter((x) => x.status === 'fail' && x.severity === 'warn');
+  const consistent =
+    sameIds(r.failed, failedRules.map((x) => x.id)) && sameIds(r.warnings, warnRules.map((x) => x.id)) && r.pass === (r.failed.length === 0) && new Set(r.results.map((x) => x.id)).size === r.results.length;
+  if (!consistent) return { ok: false, error: 'inconsistent_report' };
+  return {
+    ok: true,
+    lint: { pass: r.pass, issues: [...failedRules.map((x) => `failed: ${x.id}: ${cleanMessage(x.message)}`), ...warnRules.map((x) => `warning: ${x.id}`)], detailed: true },
+    summary: { pass: r.pass ? 1 : 0, failedRules: failedRules.length, warnings: warnRules.length, rulesChecked: r.results.filter((x) => x.status !== 'skip').length },
+  };
 }

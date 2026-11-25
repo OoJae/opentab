@@ -48,9 +48,9 @@ describe('Notary prices', () => {
     expect(NOTARY_PRICES).toEqual({ 'POST /v1/lint/bulk': '2000000' });
   });
 
-  it('lists the repair at 20 CCD exact and the other free routes in the catalog', () => {
-    expect(REPAIR_PRICE_MICROCCD).toBe(20n * CCD);
-    expect(NOTARY_ENDPOINTS.find((e) => e.path === '/v1/repair')).toMatchObject({ payment: 'exact', priceMicroCcd: '20000000' });
+  it('lists the repair at 25 CCD exact and the other free routes in the catalog', () => {
+    expect(REPAIR_PRICE_MICROCCD).toBe(25n * CCD);
+    expect(NOTARY_ENDPOINTS.find((e) => e.path === '/v1/repair')).toMatchObject({ payment: 'exact', priceMicroCcd: '25000000' });
     expect(NOTARY_ENDPOINTS.find((e) => e.path === '/v1/lint/bulk')).toMatchObject({ payment: 'tab', priceMicroCcd: '2000000' });
     expect(NOTARY_ENDPOINTS.filter((e) => e.payment === 'free').map((e) => e.path)).toEqual(['/v1/catalog', '/v1/rules', '/v1/lint', '/v1/recheck/:token']);
   });

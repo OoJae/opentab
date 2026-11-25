@@ -32,13 +32,25 @@ tab-gate's `PRICES` to `meterPricesJson()`.
 | Route | Price | Answer |
 |---|---|---|
 | `GET /v1/agents?status=&owner=&limit=(≤500)&cursor=` | 0.005 CCD | `{ source: 'indexer', items: AgentSummary[], next }`: Active lists, lists by owner |
-| `GET /v1/agents/:token` | 0.005 CCD | `{ source: 'indexer', agent: AgentDetail }` (history and keys), or `{ source: 'registry', agent: ChainAgent }` when the indexer is down |
+| `GET /v1/agents/:token` | 0.005 CCD; 0 for the registry fallback | `{ source: 'indexer', agent: AgentDetail }` (history and keys), or `{ source: 'registry', agent: ChainAgent }` when the indexer is down |
 | `GET /v1/agents/:token/wallet-history` | 0.005 CCD | `{ source, token, items: { wallet, txHash, at }[] }` |
 | `GET /v1/agents/:token/badge` | 0.005 CCD | `{ token, badge: BadgeResult \| null, hosted: BadgeResult \| null }` |
 | `GET /v1/cis8/keys?owner=&namespace=&status=&limit=&cursor=` | 0.005 CCD | `{ source: 'indexer', items: Cis8Key[], next }` |
 | `GET /v1/cis8/keys/:namespace/:keyId?keyType=ed25519` | 0.005 CCD | `{ source, key }` (exact ExternalKeyId; registry fallback) |
 | `GET /v1/check?token=&payTo=` | 0.005 CCD | `CheckResult`: `ok` only if the agent is Active, `payTo` is its current agentWallet (re-read on chain before an `ok` from a cached badge) and not its owner, its badge is valid for that wallet and its owner account is not flagged; `reasons[]` otherwise |
 | `POST /v1/ask` `{ question }` (3..1000 chars, at least one letter) | 3 CCD | `{ query, result }` |
+
+**Without a tab**, every paid route takes one x402 `exact` CCD payment per call of
+`METER_EXACT_PRICE_MICROCCD` = 25 CCD (tab-gate has one exact price for all routes; the catalog's
+`exact`). Spec §4 asks for at least the €0.05 equivalent, which keeps the sponsored transfer's fee
+(about €0.013, paid by the facilitator's sponsor; the facilitator enforces no amount itself) a
+small share of the payment. At the testnet chain's `microGTUPerEuro` on 25 Nov 2026 (418.37 CCD
+per EUR) the floor is 20.92 CCD; 25 CCD stays above it while the rate is under 500 CCD per EUR (it
+was 462 on 4 Nov), and tab-gate logs a warning at start when the price is under the floor at the
+current rate. 25 CCD is also the most an exact payment may cost by default in `@opentab/client` and
+in Scout, so default buyers can pay it. A tab call costs 0.005 CCD: exact is for a one-off call.
+Exact prices are not in the seller policy's `price_schedule_hash`, so a change needs no new
+`registerSeller`.
 
 Types are the indexer contract's (`@opentab/indexer-client`). Every input is parsed strictly
 (unknown query parameters are a 400). tab-gate charges an answer only when its status is below
@@ -49,6 +61,19 @@ Types are the indexer contract's (`@opentab/indexer-client`). Every input is par
 - `ask`: `422 ask_refused` (`stop_reason: "refusal"`), `422 ask_unanswerable` (invalid or truncated
   model output), `422 unsupported_question`, `503 llm_unavailable`, `503 ask_unavailable` (no key);
   and from the public edge, `429 rate_limited` (below), which never reaches tab-gate.
+
+One `200` is not charged either: an agent record from the **registry fallback**. When the indexer
+cannot answer a single agent lookup (down, or still busy after six attempts: 429 and 503 are retried
+with waits of 0.25 s doubling to 8 s), `GET /v1/agents/:token` answers the current CIS-8004 record
+read on chain, `{ source: 'registry', agent: ChainAgent }`. It has no history and no keys, which is
+what the route sells, and a buyer that needs them (Scout reports it as `registry_fallback`) cannot
+use it. So the paid API marks that answer, and an `ask` whose result is one, with
+`ccd-tab-charge: 0` (tab-gate's upstream-stated charge, `services/tab-gate/README.md`): a tab call
+is receipted at 0, an exact payment is not settled, and tab-gate removes the header. On 25 Nov
+2026, before this and before the busy-indexer backoff, 50 of 950 paid calls were such answers and
+were charged. Other answers that use the fallback are charged as usual, because they answer what
+was asked: `GET /v1/cis8/keys/:namespace/:keyId` (the owner and status of one exact key) and
+`GET /v1/check` (decided from the current record).
 
 ### ask
 
@@ -123,7 +148,7 @@ enables `ask`), `REGISTRY_READS` (on), `HOSTED_BADGE_REFRESH` (on), `BADGE_TTL_M
 tab-gate for Meter: `UPSTREAM_URL=http://<meter private host>:<API_PORT>`,
 `PUBLIC_URL=<PUBLIC_BASE_URL>`, `PRICES=<meterPricesJson()>`, `UPSTREAM_TIMEOUT_MS=60000` (an
 `ask` makes one model call of at most 25 s per attempt, with one retry), and for buyers without a
-tab `EXACT_PRICE_MICROCCD` of at least the €0.05 equivalent.
+tab `EXACT_PRICE_MICROCCD=<METER_EXACT_PRICE_MICROCCD>` (25 CCD, below).
 
 ## Run
 

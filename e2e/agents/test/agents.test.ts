@@ -61,6 +61,11 @@ function scriptScout(): void {
     toolTurn({ name: 'write_report', input: { highlights: ['Some agents changed wallets recently.'], scopeNote: 'Every Active agent in this local simulation.' } }),
     fakeMessage.text('Research done.'),
   );
+  scriptAfterPlanner();
+}
+
+/** Extraction answers each subject's own RiskRecord, then the prose. */
+function scriptAfterPlanner(): void {
   w.fake.script(
     'scout.extract',
     ...w.subjects.map(() => (req: FakeRequest) => {
@@ -200,4 +205,35 @@ describe('agents on the local world', () => {
     const tampered = { ...scoutLog, calls: [{ ...call, receiptSig: `${call.receiptSig.slice(0, -2)}${call.receiptSig.endsWith('00') ? '01' : '00'}` }, ...scoutLog.calls.slice(1)] };
     expect((await verifyReceipts(tampered, null, GENESIS)).ok).toBe(false);
   });
+
+  // Last: it adds transactions the evidence bundle above does not list.
+  it("Scout buys Notary's detailed lint through Notary's real API on a second tab, and settles that tab on its own", async () => {
+    const deps = await w.scoutDeps({ notarySeller: true });
+    const tokens = w.subjects.slice(0, 2).map((s) => s.token.toString());
+    w.fake.script(
+      'scout.plan',
+      toolTurn({ name: 'meter_catalog', input: {} }),
+      toolTurn({ name: 'choose_payment', input: { seller: 'notary', method: 'tab', reason: 'Notary sells detailed lints on a tab.' } }),
+      toolTurn({ name: 'notary_bulk_lint', input: { seller: 'notary', tokens } }),
+      toolTurn({ name: 'write_report', input: { highlights: ['Two cards linted in detail.'], scopeNote: 'Two agents in this local simulation.' } }),
+      fakeMessage.text('Research done.'),
+    );
+    scriptAfterPlanner();
+    const wallet = w.scout.wallet.address;
+    const sentBefore = w.node.sent.length;
+    const notaryBefore = w.node.balanceOf(w.notary.party.wallet.address);
+
+    const r = await runReport(deps, { dryRun: false });
+    // Notary's real reports pass Scout's checks: about the agent asked for, consistent, token mode.
+    expect(r.report.payments.decisions.map((d) => [d.sellerId, d.outcome, d.action])).toEqual([['notary', 'accepted', 'open_tab']]);
+    expect(r.report.payments.sellers).toEqual([expect.objectContaining({ seller: 'notary', calls: 2, failedCalls: 0, chargedMicroCcd: String(4n * CCD), byMethod: { tab: 2, exact: 0 } })]);
+    expect(w.notary.served()).toBe(2);
+    expect(w.node.sent.slice(sentBefore).map((t) => [t.sender, t.receiveName, t.ok])).toEqual([[wallet, 'tab_bureau.openTab', true]]);
+
+    // Meter's tab was settled before; only Notary's is due, and its settleTab pays Notary's wallet.
+    const settled = await settleTabs(deps, 'current');
+    expect(settled).toEqual([expect.objectContaining({ sellerId: 'notary', cycle: 0, amount: 4n * CCD, acked: true })]);
+    expect(w.node.sent.slice(sentBefore + 1).map((t) => [t.sender, t.receiveName, t.amount, t.ok])).toEqual([[wallet, 'tab_bureau.settleTab', 4n * CCD, true]]);
+    expect(w.node.balanceOf(w.notary.party.wallet.address) - notaryBefore).toBe(4n * CCD);
+  }, 120_000);
 });

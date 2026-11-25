@@ -60,9 +60,9 @@ export function meterSkills(catalog: Catalog): A2aSkill[] {
       return {
         parts: [
           {
-            text: `${s.name} is sold over HTTP on OpenTab tabs at ${catalog.baseUrl}. Open a tab with the handshake at ${catalog.handshakeUrl}, then pay each call with a voucher. The free catalog is at ${catalog.baseUrl}/v1/catalog.`,
+            text: `${s.name} is sold over HTTP on OpenTab tabs at ${catalog.baseUrl}. Open a tab with the handshake at ${catalog.handshakeUrl}, then pay each call with a voucher; without a tab, a call takes one x402 exact payment of ${catalog.exact.priceMicroCcd} microCCD. The free catalog is at ${catalog.baseUrl}/v1/catalog.`,
           },
-          { data: { skill: s.id, paid: true, baseUrl: catalog.baseUrl, termsUrl: catalog.termsUrl, handshakeUrl: catalog.handshakeUrl, endpoints }, mediaType: 'application/json' },
+          { data: { skill: s.id, paid: true, baseUrl: catalog.baseUrl, termsUrl: catalog.termsUrl, handshakeUrl: catalog.handshakeUrl, exact: catalog.exact, endpoints }, mediaType: 'application/json' },
         ],
       };
     },
