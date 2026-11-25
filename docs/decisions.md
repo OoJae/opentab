@@ -357,6 +357,30 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     block 46,650,578) with "unknown CIS-8 event tag 234", and restarts the whole backfill;
   - its memory grew by about 0.15 GB an hour while it caught up;
   - its badge checks get many HTTP 429 answers from the public node.
-- Open: the second tier (both tab-gates and the agents) and the custom domain are not deployed. The
-  owner registers `useopentab.com` before 22 Nov, and the second tier follows the steps in
-  `infra/railway/README.md`.
+- 24 Nov 2026: `useopentab.com` registered (Namecheap BasicDNS). Railway custom domains attached for
+  `app`, `index`, `pay`, `verify`, `meter`, `notary`, `scout`, `bureau` and `lapse`, with their 18 CNAME
+  and TXT records at Namecheap; all nine certificates issued.
+- 25 Nov 2026: domain day (`scripts/deploy/domain-day.ts`). The first tier was redeployed from
+  `dba1149`, which fixes the staged indexer's three defects above. The six agents are registered
+  wallet-first on testnet and served on the domain (cards in `infra/cards/`):
+
+  | Agent | Token | Owner | Hosted check-badge |
+  |---|---|---|---|
+  | Scout (buyer) | 1492 | O2 | `badge_valid: true` |
+  | Meter (seller) | 1494 | O1 | `badge_valid: true`; `registerSeller` `968463b5…a1cf10` |
+  | Notary (seller) | 1495 | O1 | `badge_valid: true`; `registerSeller` `f9c49920…27dbe3` |
+  | Bureau (operator) | 1496 | O4 | `badge_valid: true` |
+  | Lapse-1 (STAGED) | 1497 | O3 | `badge_valid: true` |
+  | Lapse-2 (STAGED) | 1498 | O3p | `badge_valid: true` |
+
+  The Bureau's and Lapse's first cards declared placeholder skills (`standing`, `staged`), but the
+  agents serve `explain-standing`, `review-request`, `drp-build` and `lapse-status`, and agent-kit
+  refuses to serve a skill its pinned card does not declare, so both crashed at start. Their skills
+  now come from dependency-free catalogues their own cards and `register-agents.ts` share; the
+  script's `refreshCard` rebuilt the three cards and pinned them again with `setAgentURI` for the
+  same tokens. Railway's `volume add` panics on a service name (it takes IDs); the domain-day adapter
+  now passes IDs. Both tab-gates are deployed and the indexer scrapes them (`TAB_GATE_URLS`).
+- Open: Scout's and Lapse's lines wait for their owners' consent (V1 proof in Browser Wallet, spike
+  S4); `LINE_ID` is set on `scout` and `lapse` after that. The sealed shared `ANTHROPIC_API_KEY` is
+  still a staged, uncommitted change in Railway, so the agents run without Claude until it is
+  committed and referenced on `scout`, `meter`, `notary` and `lapse`.
