@@ -72,6 +72,9 @@ function envFactory(parts: EnvParts) {
       if (parts.world === undefined) throw new Error('no chain');
       return parts.world.chain;
     },
+    agentRegistry: async () => {
+      throw new Error('no agent registry');
+    },
     indexer: () => (parts.events === undefined ? null : { events: async () => parts.events ?? [] }),
     onboardChain: async () => {
       if (parts.onboardChain === undefined) throw new Error('no onboard chain');
@@ -107,6 +110,7 @@ describe('usage', () => {
     expect(await runCli(['--help'], c.io, envFactory({}))).toBe(0);
     expect(text(c)).toMatch(/verify tx <hash>/);
     // The default bundle of `verify demo`, and the variable that changes it.
+    expect(text(c)).toContain('verify agents [--timeout <s>]');
     expect(text(c)).toContain(`OPENTAB_EVIDENCE_URL (default ${DEFAULT_EVIDENCE_URL})`);
     expect(text(c)).toMatch(/Environment: OPENTAB_EVIDENCE_URL \(the bundle of `verify demo` without --bundle;/);
     expect(await runCli([], captureIo().io, envFactory({}))).toBe(2);

@@ -1,8 +1,9 @@
 /**
  * CLI configuration from the environment. Every public URL of OpenTab's services comes from here.
- * Two addresses are built in so that the published CLI works with no checkout and no
- * configuration: the public testnet node and the evidence bundle `verify demo` reads by default
- * ({@link DEFAULT_EVIDENCE_URL}). The chain defaults are the testnet deployment in
+ * A few addresses are built in so that the published CLI works with no checkout and no
+ * configuration: the public testnet node, the evidence bundle `verify demo` reads by default
+ * ({@link DEFAULT_EVIDENCE_URL}), and the hosted Agent Registry `verify agents` asks
+ * (@opentab/registry's constants). The chain defaults are the testnet deployment in
  * docs/deployments/testnet.json.
  */
 import { homedir } from 'node:os';

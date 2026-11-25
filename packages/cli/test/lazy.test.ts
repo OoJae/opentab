@@ -125,6 +125,16 @@ describe('lazy command loading', () => {
     for (const m of NOT_FOR_VERIFY) expect(loaded.has(m), m).toBe(false);
   });
 
+  it('verify agents loads the verify kit and the registry reads only (no onboarding, no MCP client)', async () => {
+    const { runCli } = await import('../src/cli.js');
+    const { liveEnv } = await import('../src/live.js');
+    const c = io();
+    expect(await runCli(['verify', 'agents'], c.io, liveEnv)).toBe(1);
+    expect(c.err.join('')).toMatch(/^opentab: wrong_network: /);
+    expect(loadedNow()).toEqual(['@opentab/registry', 'commands/verify']);
+    for (const m of NOT_FOR_VERIFY) expect(loaded.has(m), m).toBe(false);
+  });
+
   it('the other commands load their own module when they run (the records above work)', async () => {
     const { runCli } = await import('../src/cli.js');
     const { liveEnv } = await import('../src/live.js');

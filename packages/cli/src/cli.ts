@@ -29,6 +29,8 @@ export const USAGE = `usage: opentab <command> [options] [--json]
   verify demo [--bundle <path-or-url>] [--timeout <s>]
                                          every item of an evidence bundle; without --bundle, the one at
                                          OPENTAB_EVIDENCE_URL (default https://app.useopentab.com/evidence/latest.json)
+  verify agents [--timeout <s>]          OpenTab's own agents: registered and Active, agentWallet not the owner,
+                                         card at agent_uri = on-chain metadata_hash, hosted check-badge valid
 
   init --role buyer|seller --name <n> --owner <acct> --wallet <acct> [--base-url <https>]
        [--owner-key <export>] [--wallet-key <export>] [--step <s> --tx <hash>] [--wallet-signature <hex>]

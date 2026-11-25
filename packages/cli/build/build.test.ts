@@ -241,6 +241,20 @@ describe('the bundle', () => {
       expect(demo.packages).toContain('@concordium/web-sdk');
     }, 60_000);
 
+    it('verify agents carries the committed agent list and loads neither onboarding nor the MCP client', () => {
+      // The same unanswering node: the genesis read runs out of time.
+      const agents = loads('verify', 'agents', '--timeout', '1');
+      expect(agents.status, agents.stderr).toBe(1);
+      expect(agents.stderr).toMatch(/^opentab: node_unavailable: getConsensusStatus: /);
+      const sources = sourcesOf(agents.own);
+      for (const src of ['packages/cli/src/verify/agents.ts', 'packages/cli/src/verify/agentList.ts', 'packages/cli/src/verify/agentReads.ts', 'docs/deployments/testnet.json']) expect(sources).toContain(src);
+      expect(sources.filter(notForVerify)).toEqual([]);
+      expect(agents.packages).not.toContain('@modelcontextprotocol/sdk');
+      // The list is inlined: an install from npm has no docs/ directory.
+      const listed = built.files.find((f) => f.inputs.includes('docs/deployments/testnet.json'));
+      expect(readFileSync(listed!.path, 'utf8')).toMatch(/tokenId: "1498"/);
+    }, 60_000);
+
     it('the other commands load their own code (the records above are real)', () => {
       const settle = loads('tab', 'settle', '1', '--url', 'https://seller.opentab.example', '--wallet-key', '/nonexistent/w.export', '--key', 'buyer');
       expect(settle.status).toBe(2);

@@ -54,5 +54,46 @@
   "verifiableBuildImage": "concordium/verifiable-sc-wasm32v1:1@sha256:c839542a0ba402019a1f430d4279f519f43c40aff82ec44e6c467e70cd395e78",
   "verifiableBuildImageDigest": "sha256:c839542a0ba402019a1f430d4279f519f43c40aff82ec44e6c467e70cd395e78",
   "verifiableBuildSourceArchiveSha256": "ace1ed259359dfcc456c0e99a72ce7f1652f19fd6859936c681eb02853d49723",
-  "verifiableBuildRecord": "docs/deployments/verifiable-build.json"
+  "verifiableBuildRecord": "docs/deployments/verifiable-build.json",
+  "agents": [
+    {
+      "slug": "scout",
+      "name": "Scout",
+      "role": "buyer",
+      "tokenId": "1492"
+    },
+    {
+      "slug": "meter",
+      "name": "Meter",
+      "role": "seller",
+      "tokenId": "1494"
+    },
+    {
+      "slug": "notary",
+      "name": "Notary",
+      "role": "seller",
+      "tokenId": "1495"
+    },
+    {
+      "slug": "bureau",
+      "name": "Bureau",
+      "role": "operator",
+      "tokenId": "1496"
+    },
+    {
+      "slug": "lapse-1",
+      "name": "Lapse-1 (STAGED)",
+      "role": "buyer",
+      "tokenId": "1497",
+      "staged": true
+    },
+    {
+      "slug": "lapse-2",
+      "name": "Lapse-2 (STAGED)",
+      "role": "buyer",
+      "tokenId": "1498",
+      "staged": true
+    }
+  ],
+  "agentsRegisteredAt": "2026-11-25"
 }
