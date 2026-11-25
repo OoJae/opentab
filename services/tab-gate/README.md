@@ -13,7 +13,7 @@ stays in keyd; tab-gate reaches it over keyd's socket.
 | `GET /.well-known/ccd-tab/terms` | the canonical (JCS) terms document; `H(bytes)` is every agreement's `terms_hash` |
 | `POST /tab/:id/close` | `{ ack, sig }` or `409 close_mismatch` with a lane snapshot |
 | `GET /tab/:id` | for the tab's buyer only (`CCD-TAB-AUTH`, below): receipted, settled, outstanding, `settlementDue`, `pastDue`, lane snapshot; `401` for anyone else |
-| `GET /healthz`, `GET /metrics` | health; Prometheus counters (paid calls, refusals, handshakes, reports, check_spend reads) |
+| `GET /healthz`, `GET /metrics` | health; Prometheus counters (paid calls, refusals, handshakes, reports, check_spend reads) and the handshake latency histograms (below) |
 | every priced route | paid by a voucher (batch-settlement) or by x402 `exact`, then proxied |
 
 Unpriced routes answer `404 no_such_route`. A priced route without payment answers `402` with
@@ -33,6 +33,79 @@ nothing) when an answer should not cost the route price, for example a partial o
   answer unpaid, without `PAYMENT-RESPONSE`, and can use the same payment again); any other value
   settles in full.
 - The gate removes the header from every answer, so buyers never see it.
+
+## Handshake checks
+
+The handshake (`@opentab/handshake`) always runs its P0 checks: the hello's signature, audience,
+times and nonce, the line, the buyer's standing and agent, the session keys' CIS-8 bindings, the
+registry module pins and the proposed terms. tab-gate also runs the P1 checks, each on unless
+configured off (`src/handshake.ts`; `main.ts` builds them from `registryAdapters`):
+
+| Check | Refuses | Reads, cold | Setting |
+|---|---|---|---|
+| the buyer's badge, recomputed locally | `403 badge_invalid`, unless the seller policy has `admitBadgeInvalid`; `503 chain_unavailable` when its card could not be fetched (admitted under the same policy) | `agentOf`, one card fetch (SSRF-safe, hashed against `metadata_hash`) | `HANDSHAKE_BADGE_CHECK` |
+| every credential of the line owner valid through the line's `valid_until` | `403 owner_credential_expired` | `getAccountInfo` | `HANDSHAKE_CREDENTIAL_CHECK` |
+| this seller's card hashes to its `metadata_hash` and declares `aud.url` | `503 card_unavailable`, `403 url_not_in_card` | `agentOf`, one card fetch | `HANDSHAKE_CARD_CHECK` |
+| per buyer badge, as soon as the line authenticates it, before the badge and credential reads | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_BADGE_BURST` (5), `HANDSHAKE_BADGE_PER_MINUTE` (6) |
+| per client, before the body is read | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_SOURCE_BURST` (30), `HANDSHAKE_SOURCE_PER_MINUTE` (60) |
+
+The badge and credential reads start only once the line pins the presented key and names the
+presented badge, and only within that badge's budget, so an unauthenticated hello never makes the
+gate fetch a card. Badges, cards and credentials are cached per token or account for
+`HANDSHAKE_CACHE_TTL_MS` (5 min). A failed read or card fetch is never cached: a buyer whose card
+host fails once is answered `503` for that handshake and checked again on the next, not refused for
+5 minutes; a card host that keeps failing is fetched once per handshake its badge's budget allows.
+At start the gate
+fetches its own card and logs an error when handshakes would be refused for it (`own card does not
+declare the handshake URL`, `own card is missing or does not hash to its on-chain metadata_hash`);
+it still starts, since the tabs already open keep being served.
+
+The per-client limit counts the socket's remote address, or with `TRUST_PROXY=1` the last
+`X-Forwarded-For` entry: set it only behind a proxy that appends the address it saw, as an agent's
+edge on Railway does (it forwards the header Railway's proxy set; a client's own entries come
+before it). Without the header the gate counts the socket address, which behind the edge is the
+edge's own: every client then shares one bucket (30 at once, then 60 a minute), which shows as
+`rate_limited` on `/metrics`. A burst of 0 turns a limit off.
+
+`/metrics` carries, as Prometheus histograms (seconds, buckets from 5 ms to 30 s):
+
+- `tabgate_handshake_duration_seconds{outcome}`: each handshake request, from arrival to answer,
+  by outcome (`accepted` or the refusal code);
+- `tabgate_handshake_check_duration_seconds{check,result}`: each `badge`, `credentials` and `card`
+  call, cache hits included (`result` is `error` when it threw);
+- `tabgate_handshake_chain_read_duration_seconds{read,result}`: each chain read of the responder.
+
+Quantiles come from the buckets, for example
+`histogram_quantile(0.95, rate(tabgate_handshake_duration_seconds_bucket{outcome="accepted"}[1h]))`.
+
+`scripts/preflight.ts` runs the same checks, read-only, against OpenTab's hosted agents (and any
+`--buyer <token>`), and `scripts/bench-handshake.ts` times whole handshakes, cold and warm, with and
+without the P1 checks, over fakes with configurable delays:
+
+```sh
+rtk proxy pnpm --dir services/tab-gate exec tsx scripts/preflight.ts            # node reads and HTTPS GETs only
+CHAIN_MS=150 CARD_MS=650 rtk proxy pnpm --dir services/tab-gate exec tsx scripts/bench-handshake.ts
+```
+
+Measured 26 Nov 2026 on a laptop shared with other jobs (load average 6 to 20), 30 handshakes per
+cell (15 in `e2e/local`), p50 / p95 in ms. "Gate" is the gate's answer; "buyer" is the buyer's whole
+`open()`, its own checks of the seller included:
+
+| Setting | P0 cold | P0 warm | P1 cold | P1 warm |
+|---|---|---|---|---|
+| bench, no delay: gate | 7.9 / 27.8 | 6.5 / 24.6 | 10.7 / 18.0 | 7.4 / 15.0 |
+| bench, reads 50 ms, cards 100 ms: gate | 113 / 127 | 110 / 123 | 232 / 325 | 124 / 165 |
+| bench, reads 50 ms, cards 100 ms: buyer | 228 / 254 | 222 / 270 | 426 / 556 | 260 / 410 |
+| bench, reads 150 ms, cards 650 ms: gate | 312 / 343 | 310 / 321 | 966 / 972 | 311 / 318 |
+| bench, reads 150 ms, cards 650 ms: buyer | 628 / 695 | 624 / 653 | 1,785 / 1,810 | 623 / 634 |
+| `e2e/local` (HTTP, keyd sockets, no delay): buyer | 32.0 / 35.2 | 30.9 / 40.0 | 36.4 / 43.3 | 30.2 / 32.7 |
+
+150 ms and 650 ms are the p50 of one testnet node read and of one cold fetch of Meter's card,
+measured from the same laptop (`LIVE=1 pnpm --dir packages/handshake bench`). Cold, the gate waits
+for `lineOf`, then for the buyer's `agentOf` and card fetch: about one card fetch more than P0. The
+buyer's checks of the seller add about the same before it dials. Warm, every P1 answer comes from a
+cache. Handshakes are rare (one per tab), so most hosted ones will be cold; their numbers come from
+`/metrics`.
 
 ## Tab status authentication (an addition to spec §4)
 
@@ -218,7 +291,7 @@ Environment variables, listed in [.env.example](.env.example): `PUBLIC_URL`, `UP
 price for every priced route; at least €0.05 at the chain's CCD/EUR rate, spec §4: at start the gate
 reads `microGTUPerEuro` and logs a warning when the price is under that floor, without refusing to
 start, since the rate moves),
-`PAY_TO`, `STORE_PATH` (the receipt store, and the exact payments' delivery state in a table of the same file), `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
+`PAY_TO`, `STORE_PATH` (the receipt store, and the exact payments' delivery state in a table of the same file), the handshake settings (`HANDSHAKE_*`, `TRUST_PROXY`: "Handshake checks" above), `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
 `GRPC_STREAM_TIMEOUT_MS`, default 24 h, because the web-sdk applies a client's call deadline to streams too), `REPORT_INTERVAL_MS`,
 `UPSTREAM_TIMEOUT_MS`, `MAX_REQUEST_BYTES` (1 MiB; larger bodies get 413, also on unpaid passthrough calls). At start it checks the node is testnet and the seller is registered, and
 takes `payTo` from the seller's registered snapshot wallet.
@@ -248,9 +321,14 @@ finishes before anything is served. `e2e/local/test/exact.test.ts` (LOCAL SIMULA
 real facilitator, gates over HTTP and the buyer client's `ExactPayer`: a facilitator that stops
 after the transfer landed, a gate that stops while it waits for `/settle`, and three transfers
 signed with one nonce.
+`test/handshake.test.ts` runs the handshake with the real P1 adapters over an in-memory chain and
+cards served over HTTP (`test/handshakeWorld.ts`): every refusal of the table above, at the gate and
+at the buyer, and the metrics.
 `e2e/local` runs two tab-gates over real HTTP against the facilitator, keyd daemons and a fake
-bureau. `main.ts` wires the live adapters: `GrpcBureauReader`, `FinalizedBlockWatcher`,
-`registryChain`, `HttpRelayClient`, `SqliteSellerStore` and `KeydClient`.
+bureau; `startLoop({ handshakeChecks: true })` runs them with every handshake check on
+(`e2e/local/test/handshake.test.ts`). `main.ts` wires the live adapters: `GrpcBureauReader`,
+`FinalizedBlockWatcher`, `registryAdapters` (the handshake's chain, badges, cards and credentials),
+`HttpRelayClient`, `SqliteSellerStore` and `KeydClient`.
 
 ## Needs funded testnet accounts
 

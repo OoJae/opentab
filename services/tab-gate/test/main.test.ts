@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import type { SellerView } from '@opentab/codec';
 import { ReadRetryExhaustedError, retryLogFields, TESTNET_GENESIS, WrongNetworkError } from '@opentab/registry';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkExactFloor, main, type MainDeps, startupChecks } from '../src/main.js';
+import { checkExactFloor, checkOwnCard, main, type MainDeps, startupChecks } from '../src/main.js';
 import { EXACT_FLOOR_MICRO_EUR, exactFloorMicroCcd } from '../src/index.js';
 import { type Fixture, fixture } from './helpers.js';
 
@@ -114,6 +114,23 @@ describe('the exact price floor (EUR 0.05 at the chain rate)', () => {
     ]);
     expect(lines[0]?.msg).toMatch(/under the EUR 0.05 floor/);
     expect(lines[2]?.msg).toMatch(/could not be read/);
+  });
+});
+
+describe('the own card check at start', () => {
+  const URL_ = 'https://api.seller.example/.well-known/ccd-tab/handshake';
+  const card = (json: unknown) => ({ verifiedCard: async (tokenId: bigint) => ({ tokenId, json }) });
+
+  it('says at start whether handshakes will be refused for the card, without refusing to start', async () => {
+    const lines: { level: string; msg: string }[] = [];
+    const log = (level: 'info' | 'warn' | 'error', msg: string) => void lines.push({ level, msg });
+    await checkOwnCard(card({ supportedInterfaces: [{ url: 'https://api.seller.example/a2a/v1' }] }), 77n, URL_, log);
+    await checkOwnCard(card({ url: 'https://clone.example/a2a/v1' }), 77n, URL_, log);
+    await checkOwnCard({ verifiedCard: async () => null }, 77n, URL_, log);
+    await checkOwnCard({ verifiedCard: async () => Promise.reject(new Error('DNS_FAILED')) }, 77n, URL_, log);
+    expect(lines.map((l) => l.level)).toEqual(['info', 'error', 'error', 'warn']);
+    expect(lines[1]?.msg).toMatch(/url_not_in_card/);
+    expect(lines[2]?.msg).toMatch(/card_unavailable/);
   });
 });
 

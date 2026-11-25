@@ -40,6 +40,21 @@ describe('topology', () => {
     expect(byName.get('tab-gate-notary')?.env).not.toHaveProperty('EXACT_PRICE_MICROCCD');
   });
 
+  it('runs the handshake checks on both gates and in both buyers, counting clients by the address the edge forwards', () => {
+    for (const gate of ['tab-gate-meter', 'tab-gate-notary']) {
+      const env = allEnv(byName.get(gate)!);
+      // Private behind the agent's edge: the socket address is always the edge's.
+      expect(byName.get(gate)?.publicRole, gate).toBeNull();
+      expect(env.TRUST_PROXY, gate).toBe('1');
+      // Every P1 check and limit stays at its default (on): nothing here turns one off.
+      for (const name of ['HANDSHAKE_BADGE_CHECK', 'HANDSHAKE_CREDENTIAL_CHECK', 'HANDSHAKE_CARD_CHECK']) expect(env[name] ?? 'on', `${gate} ${name}`).toBe('on');
+      for (const name of ['HANDSHAKE_BADGE_BURST', 'HANDSHAKE_SOURCE_BURST']) expect(env[name] ?? 'default', `${gate} ${name}`).not.toBe('0');
+    }
+    for (const buyer of ['scout', 'lapse', 'lapse-3']) expect(allEnv(byName.get(buyer)!).HANDSHAKE_SELLER_CHECKS ?? 'on', buyer).toBe('on');
+    // No other service trusts a forwarded address it was not given by its own proxy.
+    expect(SERVICES.filter((s) => allEnv(s).TRUST_PROXY !== undefined).map((s) => s.name).sort()).toEqual(['indexer', 'tab-gate-meter', 'tab-gate-notary', 'verifier']);
+  });
+
   it('assigns every public role at most once, and names the unassigned ones', () => {
     const roles = SERVICES.flatMap((s) => (s.publicRole === null ? [] : [s.publicRole]));
     expect(new Set(roles).size).toBe(roles.length);

@@ -255,6 +255,11 @@ function tabGate(seller: 'meter' | 'notary', prices: Readonly<Record<string, str
       MODE: 'full',
       STORE_PATH: '/data/tab-gate.sqlite',
       KEYD_STATE_DIR: '/data/keyd-state',
+      // The handshake's P1 checks (badge, owner credentials, own card) and its rate limits are on by
+      // default. Behind the agent's edge every request comes from the edge, so the per-client limit
+      // counts the last X-Forwarded-For entry: the client address Railway's proxy appended, which
+      // the edge forwards.
+      TRUST_PROXY: '1',
       ...extra,
     },
     secrets: [

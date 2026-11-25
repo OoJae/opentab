@@ -28,6 +28,8 @@ import {
   toHex,
 } from '@opentab/codec';
 import { CIS8, CIS8004, type AgentView as RegistryAgentView, type RegistryGrpcClient } from '@opentab/registry';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import {
   registryAdapters,
@@ -53,6 +55,7 @@ import {
   SELLER_TOKEN,
   SELLER_WALLET,
   sellerRecord,
+  STRANGER,
   SUBJECT_KEY,
 } from './fakes.js';
 
@@ -245,6 +248,54 @@ describe('registryBadgeVerifier', () => {
     expect(verdict.valid).toBe(false);
     expect(verdict.issues).toContain('card has no Concordium badge');
   });
+
+  it('throws, and caches nothing, when the card could not be fetched; the badge and card sources alike', async () => {
+    // A card host on 127.0.0.1 (allowed by the test-only origin list) that answers 503 until told otherwise.
+    const cardBytes = new TextEncoder().encode('{}');
+    let status = 503;
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(status === 200 ? cardBytes : 'unavailable');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const fetch = { testOnlyAllowOrigins: [origin] };
+      const view = registryAgent(`${origin}/cards/1.json`, toHex(sha256(cardBytes)));
+      const badges = registryBadgeVerifier({ agentOf: async () => view }, { fetch });
+      const cards = registryCardSource(
+        { agentOf: async () => ({ ...agent(BUYER_TOKEN, BUYER_OWNER, BUYER_WALLET, view.agentUri), metadataHash: sha256(cardBytes) }) },
+        { fetch },
+      );
+      // A failed fetch is not an invalid badge: it throws, every time, and each call fetches again.
+      await expect(badges.verifyBadge(BUYER_TOKEN)).rejects.toThrow('card fetch failed: HTTP 503');
+      await expect(badges.verifyBadge(BUYER_TOKEN)).rejects.toThrow('card fetch failed: HTTP 503');
+      await expect(cards.verifiedCard(BUYER_TOKEN)).rejects.toThrow('card fetch failed: HTTP 503');
+      await expect(cards.verifiedCard(BUYER_TOKEN)).rejects.toThrow('card fetch failed: HTTP 503');
+      expect(requests).toBe(4);
+      // Once the host answers, the verdict and the card are cached.
+      status = 200;
+      expect(await badges.verifyBadge(BUYER_TOKEN)).toMatchObject({ valid: false, issues: expect.arrayContaining(['card has no Concordium badge']) });
+      expect(await badges.verifyBadge(BUYER_TOKEN)).toMatchObject({ valid: false });
+      expect(await cards.verifiedCard(BUYER_TOKEN)).toEqual({ tokenId: BUYER_TOKEN, json: {} });
+      expect(await cards.verifiedCard(BUYER_TOKEN)).toEqual({ tokenId: BUYER_TOKEN, json: {} });
+      expect(requests).toBe(6);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('throws for a card URI no fetch can serve, as the card source does', async () => {
+    const view = registryAgent('data:;base64,%%%', null);
+    await expect(registryBadgeVerifier({ agentOf: async () => view }).verifyBadge(BUYER_TOKEN)).rejects.toThrow(/card fetch failed/);
+    // No agent_uri: nothing to fetch, so the verdict (invalid) stands and is cached.
+    expect(await registryBadgeVerifier({ agentOf: async () => registryAgent(null, null) }).verifyBadge(BUYER_TOKEN)).toMatchObject({
+      valid: false,
+      issues: expect.arrayContaining(['agent has no agent_uri']),
+    });
+  });
 });
 
 describe('registryCredentialSource', () => {
@@ -267,6 +318,32 @@ describe('registryCredentialSource', () => {
     });
     expect(await source.credentialExpiries(BUYER_OWNER)).toEqual([BigInt(Date.UTC(2028, 0, 1)), BigInt(Date.UTC(2028, 3, 1))]);
     expect(seen).toEqual([accountAddressToBase58(BUYER_OWNER)]);
+  });
+
+  it('caches each account for the TTL and never caches a failure', async () => {
+    let t = 0;
+    let calls = 0;
+    let failing = true;
+    const source = registryCredentialSource(
+      {
+        accountEvidence: async (address: string) => {
+          calls++;
+          if (failing) throw new Error('node down');
+          return { address, accountIndex: 1n, accountThreshold: 1, isInitialAccount: false, credentials: [] };
+        },
+      },
+      { ttlMs: 1_000, now: () => t },
+    );
+    await expect(source.credentialExpiries(BUYER_OWNER)).rejects.toThrow('node down');
+    failing = false;
+    expect(await source.credentialExpiries(BUYER_OWNER)).toEqual([]);
+    expect(await source.credentialExpiries(BUYER_OWNER)).toEqual([]);
+    expect(calls).toBe(2);
+    await source.credentialExpiries(STRANGER);
+    expect(calls).toBe(3);
+    t = 1_000;
+    await source.credentialExpiries(BUYER_OWNER);
+    expect(calls).toBe(4);
   });
 
   it('yearMonthExpiryMs validates its input', () => {

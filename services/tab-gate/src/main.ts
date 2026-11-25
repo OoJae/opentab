@@ -8,7 +8,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { accountAddressToBase58, type SellerView, TESTNET_CIS8, TESTNET_CIS8004, testnetGenesis } from '@opentab/codec';
-import { registryChain } from '@opentab/handshake';
+import { type CardSource, HANDSHAKE_PATH, isUrlDeclared, registryAdapters } from '@opentab/handshake';
 import { defaultSocketPath, KeydClient } from '@opentab/keyd';
 import {
   assertTestnet,
@@ -24,6 +24,7 @@ import { createTabGate, type TabGate } from './app.js';
 import { loadEnv, type TabGateEnv } from './config.js';
 import { ExactPaymentLog, exactFloorMicroCcd } from './exact.js';
 import { SqliteExactDeliveryStore } from './exactStore.js';
+import { handshakeChecks, handshakeLimits } from './handshake.js';
 
 /**
  * The chain reads made before serving: the node's genesis must be testnet's, and the seller token
@@ -66,6 +67,29 @@ export async function checkExactFloor(chain: ChainRatesReader, priceMicroCcd: bi
   const fields = { priceMicroCcd: priceMicroCcd.toString(), floorMicroCcd: floor.toString() };
   if (priceMicroCcd < floor) log('warn', 'exact price is under the EUR 0.05 floor at the chain rate; raise EXACT_PRICE_MICROCCD', fields);
   else log('info', 'exact price meets the EUR 0.05 floor at the chain rate', fields);
+}
+
+/**
+ * Logs whether this seller's registered card hashes to its on-chain `metadata_hash` and declares the
+ * handshake URL buyers dial. With the card check on, every handshake is refused while it does not,
+ * so this says so at start (and fills the card cache) instead of at the first buyer. Never a
+ * refusal to start: the gate still serves the tabs already open.
+ */
+export async function checkOwnCard(cards: CardSource, sellerToken: bigint, handshakeUrl: string, log: GateLog): Promise<void> {
+  let card: Awaited<ReturnType<CardSource['verifiedCard']>>;
+  try {
+    card = await cards.verifiedCard(sellerToken);
+  } catch (e) {
+    log('warn', 'own card not checked at start: it could not be fetched; each handshake fetches it again', { error: e instanceof Error ? e.message : String(e) });
+    return;
+  }
+  if (card === null) {
+    log('error', 'own card is missing or does not hash to its on-chain metadata_hash: handshakes are refused (card_unavailable) until the card is served or pinned again', { sellerToken: sellerToken.toString() });
+  } else if (!isUrlDeclared(handshakeUrl, card.json)) {
+    log('error', 'own card does not declare the handshake URL: handshakes are refused (url_not_in_card) until a card that does is pinned', { handshakeUrl });
+  } else {
+    log('info', 'own card declares the handshake URL', { handshakeUrl });
+  }
 }
 
 /** Reads an owner-only secret file (passthrough mode). */
@@ -133,6 +157,19 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
   const bureau = new GrpcBureauReader(grpc, env.bureau);
   const seller = await startupChecks(grpc, bureau, env.sellerToken, (r) => log('warn', 'node read retry', retryLogFields(r)));
   if (env.exactPriceMicroCcd !== null) await checkExactFloor(grpc, env.exactPriceMicroCcd, log);
+  // The handshake's chain reads and its P1 checks over one client; badges, cards and credentials
+  // are cached per token or account for HANDSHAKE_CACHE_TTL_MS.
+  const adapters = registryAdapters({ client: grpc, bureau: env.bureau, cache: { ttlMs: env.handshake.cacheTtlMs } });
+  const checks = handshakeChecks(env.handshake, adapters);
+  log('info', 'handshake checks', {
+    badge: checks.badges !== undefined,
+    credentials: checks.credentials !== undefined,
+    card: checks.cards !== undefined,
+    perBadgeLimit: env.handshake.perBadgeLimit,
+    perSourceLimit: env.handshake.perSourceLimit,
+    trustProxy: env.handshake.trustProxy,
+  });
+  if (checks.cards !== undefined) await checkOwnCard(checks.cards, env.sellerToken, `${env.publicUrl}${HANDSHAKE_PATH}`, log);
   const exact =
     env.exactPriceMicroCcd === null
       ? null
@@ -165,13 +202,15 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
         mode: env.mode,
         upstreamTimeoutMs: env.upstreamTimeoutMs,
         maxRequestBytes: env.maxRequestBytes,
+        handshake: handshakeLimits(env.handshake),
         ...(env.passthroughSecretFile === null ? {} : { passthroughSecret: readSecret(env.passthroughSecretFile) }),
       },
       signer: keyd.seller(env.keydSellerKey),
       bureau,
       store,
       relay: new HttpRelayClient({ baseUrl: env.facilitatorUrl }),
-      handshakeChain: registryChain({ client: grpc, bureau: env.bureau }),
+      handshakeChain: adapters.chain,
+      handshakeChecks: checks,
       // Its own client: a stream on `grpc` would be cut at every GRPC_TIMEOUT_MS deadline.
       events: new FinalizedBlockWatcher(createTestnetGrpcClient(env.grpcStream), { bureau: env.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }),
       ...(exact === null || deliveries === null ? {} : { exact, exactPayments: new ExactPaymentLog({ store: deliveries }) }),

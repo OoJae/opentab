@@ -27,7 +27,19 @@ export {
   MemoryExactDeliveryStore,
   SqliteExactDeliveryStore,
 } from './exactStore.js';
-export { Metrics } from './metrics.js';
+export {
+  DEFAULT_HANDSHAKE,
+  type HandshakeChecks,
+  handshakeChecks,
+  type HandshakeLimits,
+  handshakeLimits,
+  type HandshakeSettings,
+  handshakeSource,
+  timedChain,
+  timedChecks,
+  type TimingObserver,
+} from './handshake.js';
+export { LATENCY_BUCKETS_SECONDS, Metrics } from './metrics.js';
 export { maxPrice, parsePrices, type PriceRule, priceOf } from './prices.js';
 export { forward, INTERNAL_PAID_HEADER, PAYMENT_HEADERS, type ProxyOptions, upstreamUrl } from './proxy.js';
 export { TERMS_PATH, termsDocument, type TermsDocument, type TermsInput } from './terms.js';

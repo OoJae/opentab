@@ -5,6 +5,7 @@
  */
 export { BureauReject, type BureauState, type CallContext, type CallEffects, FakeBureau, type FakeBureauConfig } from './fakeBureau.js';
 export { FakeNode, NODE_RATES, type PendingTransaction, type SentTransaction } from './fakeNode.js';
+export { badgeCard, type CheckPorts, type LoopCards, loopCards } from './handshakeChecks.js';
 export {
   BUREAU,
   CCD,
@@ -15,6 +16,7 @@ export {
   type HttpServer,
   listen,
   type Loop,
+  type LoopOptions,
   type Party,
   PRICE,
   SETTLE_WINDOW_MS,

@@ -229,6 +229,49 @@ describe('preflight: nothing is sent when the chain says the tab cannot open', (
       },
     });
     await expectCode(failing.open(REQUEST), 'card_unavailable');
+    const card = (json: unknown) => ({ verifiedCard: async (tokenId: bigint) => ({ tokenId, json }) });
+    const elsewhere = makeInitiator(world, transport, { cards: card({ url: 'https://other-seller.example/a2a' }) });
+    await expectCode(elsewhere.open(REQUEST), 'url_not_in_card');
+    expect(transport.sent).toHaveLength(0);
+    // The handshake path at the origin of a declared URL is declared (RFC 8615).
+    const declares = makeInitiator(world, transport, { cards: card({ supportedInterfaces: [{ url: 'https://seller.example/a2a/v1' }] }) });
+    await expect(declares.open(REQUEST)).resolves.toMatchObject({ url: SELLER_URL });
+  });
+
+  it('recomputes the seller\'s badge when asked, and refuses one that does not verify', async () => {
+    const world = makeWorld();
+    const transport = makeTransport(makeResponder(world));
+    const asked: bigint[] = [];
+    const verifier = (valid: boolean) => ({
+      verifyBadge: async (tokenId: bigint) => {
+        asked.push(tokenId);
+        return { valid, issues: valid ? [] : ['card SHA-256 differs from on-chain metadata_hash'] };
+      },
+    });
+    const invalid = makeInitiator(world, transport, { badges: verifier(false) });
+    await expect(invalid.open(REQUEST)).rejects.toMatchObject({ code: 'seller_badge_invalid', message: expect.stringContaining('metadata_hash') });
+    const failing = makeInitiator(world, transport, {
+      badges: {
+        verifyBadge: async () => {
+          throw new Error('node down');
+        },
+      },
+    });
+    await expectCode(failing.open(REQUEST), 'chain_unavailable');
+    expect(transport.sent).toHaveLength(0);
+    await expect(makeInitiator(world, transport, { badges: verifier(true) }).open(REQUEST)).resolves.toMatchObject({ url: SELLER_URL });
+    expect(asked).toEqual([SELLER_TOKEN, SELLER_TOKEN]);
+  });
+
+  it('reports a seller card host that is down as card_unavailable, whichever of its two fetches fails first', async () => {
+    const world = makeWorld();
+    const transport = makeTransport(makeResponder(world));
+    const down = (ms: number) => new Promise<never>((_, reject) => setTimeout(() => reject(new Error('card fetch failed: HTTP 503')), ms));
+    const initiator = makeInitiator(world, transport, {
+      cards: { verifiedCard: () => down(20) },
+      badges: { verifyBadge: () => down(0) },
+    });
+    await expectCode(initiator.open(REQUEST), 'card_unavailable');
     expect(transport.sent).toHaveLength(0);
   });
 

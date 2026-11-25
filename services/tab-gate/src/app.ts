@@ -8,7 +8,8 @@
  * - every other route: priced by the price table, paid by a voucher (@opentab/seller middleware:
  *   voucher checks, check_spend, PastDue, ReceiptV1) or by x402 `exact` through the facilitator,
  *   then proxied to the upstream API;
- * - `GET /healthz`, `GET /metrics`.
+ * - `GET /healthz`, `GET /metrics` (handshake latency by outcome, and the timings of its checks
+ *   and chain reads: `handshake.ts`).
  *
  * The reporter submits reportDefault through the facilitator relay once a cycle's report window
  * opens; a chain event source (finalized-block watcher) invalidates the check_spend cache.
@@ -47,6 +48,7 @@ import {
 import { type Context, Hono } from 'hono';
 import type { PaymentRequirements } from '@x402/core/types';
 import { exactPayload, exactPayment, type ExactOffer, type ExactPaymentLog, exactRequirement } from './exact.js';
+import { type HandshakeChecks, type HandshakeLimits, handshakeSource, timedChain, timedChecks } from './handshake.js';
 import { Metrics } from './metrics.js';
 import { maxPrice, type PriceRule, priceOf } from './prices.js';
 import { forward } from './proxy.js';
@@ -74,6 +76,8 @@ export interface TabGateConfig {
   readonly maxRequestBytes?: number;
   readonly maxClockSkewMs?: number;
   readonly termsConditions?: string;
+  /** Rate limits of the handshake route and how it finds the client (`handshake.ts`). Default: none. */
+  readonly handshake?: HandshakeLimits;
 }
 
 export interface TabGateDeps {
@@ -86,6 +90,8 @@ export interface TabGateDeps {
   readonly relay: RelayPort;
   /** Chain reads of the handshake responder. */
   readonly handshakeChain: HandshakeChain;
+  /** The P1 checks of the handshake (`handshake.ts`); `main.ts` turns them on. Default: none. */
+  readonly handshakeChecks?: HandshakeChecks;
   /** Finalized-block events that invalidate the check_spend cache. */
   readonly events?: ChainEventSource;
   /** Offer and accept x402 `exact` (full mode). */
@@ -183,8 +189,14 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     prices: cfg.prices,
     ...(cfg.termsConditions === undefined ? {} : { conditions: cfg.termsConditions }),
   });
+  const limits = cfg.handshake ?? {};
+  const checks = timedChecks(deps.handshakeChecks ?? {}, (check, result, seconds) =>
+    metrics.observe('tabgate_handshake_check_duration_seconds', { check, result }, seconds),
+  );
   const responder = new HandshakeResponder({
-    chain: deps.handshakeChain,
+    chain: timedChain(deps.handshakeChain, (read, result, seconds) =>
+      metrics.observe('tabgate_handshake_chain_read_duration_seconds', { read, result }, seconds),
+    ),
     signer: deps.signer,
     genesis: cfg.genesis,
     bureau: cfg.bureau,
@@ -192,11 +204,20 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     publicUrls: [`${publicUrl}${HANDSHAKE_PATH}`],
     termsHash: terms.hash,
     now: () => Number(clock()),
+    ...checks,
+    ...(limits.perBadgeLimit === undefined ? {} : { perBadgeLimit: limits.perBadgeLimit }),
     ...(deps.localPolicy === undefined ? {} : { localPolicy: deps.localPolicy }),
     ...(deps.replay === undefined ? {} : { replay: deps.replay }),
   });
   const handshake = createHandshakeHandler(responder, {
-    observe: (o: HandshakeObservation) => metrics.inc('tabgate_handshakes_total', { code: o.code ?? 'accepted' }),
+    ...(limits.perSourceLimit === undefined ? {} : { perSourceLimit: limits.perSourceLimit }),
+    // A monotonic clock: durations below a millisecond, and the per-source buckets refill in real time.
+    now: () => performance.now(),
+    observe: (o: HandshakeObservation) => {
+      const outcome = o.code ?? 'accepted';
+      metrics.inc('tabgate_handshakes_total', { code: outcome });
+      metrics.observe('tabgate_handshake_duration_seconds', { outcome }, o.durationMs / 1000);
+    },
   });
   metrics.gauge('tabgate_check_spend_reads', () => gate.stats.chainReads);
   metrics.gauge('tabgate_check_spend_invalidations', () => gate.stats.invalidations);
@@ -218,7 +239,7 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   app.get('/healthz', (c) => c.json({ status: 'ok', mode: cfg.mode, sellerToken: cfg.sellerToken.toString() }));
   app.get('/metrics', (c) => c.text(metrics.render(), 200, { 'content-type': 'text/plain; version=0.0.4' }));
   app.get(TERMS_PATH, () => new Response(terms.bytes, { status: 200, headers: { 'content-type': 'application/json' } }));
-  app.all(HANDSHAKE_PATH, handshakeHonoHandler(handshake));
+  app.all(HANDSHAKE_PATH, handshakeHonoHandler(handshake, { sourceOf: handshakeSource(limits.trustProxy ?? false) }));
   app.post('/tab/:id/close', tabCloseHandler(engine));
   app.get('/tab/:id', tabStatusHandler(engine));
 

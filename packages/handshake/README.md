@@ -58,13 +58,31 @@ await handler.fetch(request, remoteAddress);       // any Fetch API server
 await handler.handle({ method, contentType, contentLength, body, source }); // node:http, Express
 
 // Buyer
-const initiator = new HandshakeInitiator({ chain, signer /* keyd BuyerSigner */, genesis, bureau, buyerToken: 101n, lineId: 7n, cards });
+const initiator = new HandshakeInitiator({ chain, signer /* keyd BuyerSigner */, genesis, bureau, buyerToken: 101n, lineId: 7n, cards, badges });
 const { openTab, handshakeHash, agreement } = await initiator.open({
   url: 'https://api.example/.well-known/ccd-tab/handshake', sellerBadge, limit: 10_000_000n, cycleMs: 3_600_000n, maxLanes: 4,
   expectedPayTo, expectedTermsHash, // optional
 });
 encodeOpenTabParams(openTab); // the openTab parameter
 ```
+
+### P1 checks: what each one verifies and costs
+
+| Port | Side | Verifies | Reads, cold | Cache (`registryAdapters`) |
+|---|---|---|---|---|
+| `badges.verifyBadge(token)` | seller: the buyer; buyer: the seller | `recomputeBadge` of `@opentab/registry`: Active agent, card at `agent_uri` fetched (SSRF-safe), SHA-256 = `metadata_hash`, the badge extension block (token address, owner, contracts, verify URL). A card that could not be fetched throws rather than counting as an invalid badge | `agentOf`, one HTTPS card fetch | per token, `cache.ttlMs` (5 min); failures not cached |
+| `cards.verifiedCard(token)` | seller: its own card; buyer: the seller's | the card at `agent_uri` hashes to `metadata_hash`; `isUrlDeclared` then checks `aud.url` / the dialled URL against it. A card that could not be fetched throws | `agentOf`, one HTTPS card fetch | per token, 5 min, failures not cached; the seller also memoizes its own for `selfCacheTtlMs` |
+| `credentials.credentialExpiries(owner)` | seller | every credential of the line owner stays valid through the line's `valid_until` | `getAccountInfo` | per account, 5 min |
+| `perBadgeLimit` | seller | token bucket per buyer badge, taken as soon as the line authenticates the badge; a hello over budget starts no badge or credential read | none | |
+| `perSourceLimit` | seller (`createHandshakeHandler`) | token bucket per client source, before the body is read | none | |
+
+The seller starts the badge and credential checks only once `lineOf` shows that the line pins the
+presented session key and names the presented badge, and only within that badge's budget, so a
+hello from a key no line pins never makes it fetch a card. A badge check that throws (its card could
+not be fetched) is not an invalid badge: the seller answers `503 chain_unavailable`, or admits the
+buyer when its policy admits invalid badges, and the buyer reports `card_unavailable` when the
+seller's card host is down (`chain_unavailable` when only the badge check failed). They run alongside the other chain reads, so a cold P1 handshake costs about one
+card fetch more than a P0 one; a warm one costs nothing more. The bench below measures both.
 
 Every failure is a `HandshakeError` with a `code` (`seller_rejected` carries the seller's answer in
 `remote`). `lineSpendDecision`, `checkTerms`, `isSameOwner`, `keyBoundTo` and `isUrlDeclared` are
@@ -89,7 +107,8 @@ the handshake uses `keyId`, `publicKey`, `signHello` / `signAccept` and `signAgr
 | `perBadgeLimit`, `perSourceLimit` | seller | off | P1 token buckets |
 | `badges`, `credentials`, `cards` | seller | off | P1 badge recomputation, owner credential expiry, `aud.url` in own card |
 | `explainUrl(lineId)` | seller | none | link sent with `owner_defaulted` |
-| `cards` | buyer | off | P1: the dialled URL must be declared in the seller's registered card |
+| `cards` | buyer | off | P1: the seller's card at `agent_uri` hashes to its `metadata_hash` and declares the dialled URL |
+| `badges` | buyer | off | P1: the seller's badge recomputes valid, else `seller_badge_invalid` |
 | `checkSellerKeyBinding` | buyer | true | read `ownerOfKey` for the seller key |
 | `helloTtlSec` | buyer | 30 | `exp - iat`, at most 60 |
 | `minOpenWindowMs` | buyer | 60 s | the agreement must leave this long to land `openTab` |
@@ -102,11 +121,16 @@ rtk proxy pnpm --dir packages/handshake exec vitest run
 pnpm --dir packages/handshake typecheck
 pnpm --dir packages/handshake bench                      # fake reads, warm/cold p50/p95
 READ_LATENCY_MS=25 pnpm --dir packages/handshake bench   # with simulated read latency
-LIVE=1 BUREAU='<i,0>' LINE_ID=… SELLER_TOKEN=… pnpm --dir packages/handshake bench   # live read set
+LIVE=1 BUREAU='<i,0>' LINE_ID=… SELLER_TOKEN=… pnpm --dir packages/handshake bench   # live read set, P1 reads too
 ```
 
 The bench reports in-process numbers with fake reads. They measure this package's own work and
-the round structure of its reads (two sequential read rounds per side), not network latency.
+the round structure of its reads (two sequential read rounds per side), not network latency. Its
+live mode times the responder's read set and each P1 read against testnet, read-only, paced by
+`PAUSE_MS` (1 s) under the public node's rate limit. From a laptop on 26 Nov 2026 (line 3, Meter
+1494, 12 samples, p50 / p95 ms): read set 337 / 456; badge cold 812 / 954, warm 0.1 / 17; credentials
+cold 165 / 242; own card cold 794 / 891; the three P1 reads in parallel, cold, 815 / 1,013. Whole
+handshakes through tab-gate, with and without the P1 checks: `services/tab-gate/scripts/bench-handshake.ts`.
 
 ## Mocked and live
 

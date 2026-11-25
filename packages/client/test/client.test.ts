@@ -75,6 +75,31 @@ describe('openTab', () => {
       c.openTab({ url: ORIGIN, sellerToken: 77n, limit: 1n, cycleMs: 60_000n, maxLanes: 1, maxPricePerCall: PRICE }),
     ).rejects.toSatisfy(code('terms_unavailable'));
   });
+
+  it('hands the seller card and badge checks to the handshake', async () => {
+    const seen: string[] = [];
+    // Every chain read fails: the handshake fails closed, after starting its reads together.
+    const down = new Proxy({}, { get: () => async () => Promise.reject(new Error('node down')) }) as HandshakeChain;
+    const c = new OpenTabClient({
+      genesis: GENESIS,
+      bureau: BUREAU,
+      buyerToken: 5n,
+      lineId: LINE_ID,
+      signer: s.buyer,
+      wallet: testWallet('buyer wallet'),
+      chain,
+      facilitator: new FakeFacilitator(),
+      handshakeChain: down,
+      cards: { verifiedCard: async (tokenId) => (seen.push(`card ${tokenId}`), null) },
+      badges: { verifyBadge: async (tokenId) => (seen.push(`badge ${tokenId}`), { valid: true, issues: [] }) },
+      fetch: async () => new Response('{"terms":"test"}', { status: 200, headers: { 'content-type': 'application/json' } }),
+      now: clock.now,
+    });
+    await expect(
+      c.openTab({ url: ORIGIN, sellerToken: 77n, limit: 1n, cycleMs: 60_000n, maxLanes: 1, maxPricePerCall: PRICE }),
+    ).rejects.toMatchObject({ name: 'HandshakeError', code: 'chain_unavailable' });
+    expect(seen.sort()).toEqual(['badge 77', 'card 77']);
+  });
 });
 
 describe('attach', () => {

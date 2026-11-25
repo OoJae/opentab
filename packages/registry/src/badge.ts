@@ -293,7 +293,10 @@ export function evaluateBadge(
 export interface RecomputeBadgeOptions {
   /** Options for the card fetch (caps, resolver, test-only allow-list). */
   readonly fetch?: SafeFetchOptions;
-  /** Replace the card fetcher (tests). */
+  /**
+   * Replace the card fetcher: tests, or a caller whose fetcher throws on a failed fetch so that no
+   * verdict is evaluated from it (@opentab/handshake's badge verifier, which caches verdicts).
+   */
   readonly fetchCard?: (uri: string) => Promise<CardFetch>;
   readonly blockHash?: string;
 }

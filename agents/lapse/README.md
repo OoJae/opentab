@@ -84,6 +84,7 @@ deployed settings the default becomes reportable 2 min + 12 s + 10 min after `op
 | `TAB_LIMIT_MICROCCD`, `MAX_LANES` | default 200 CCD, 4 lanes |
 | `DRILL_CYCLE_MS`, `DRILL_GRACE_MS`, `DRILL_SETTLE_WINDOW_MS` | default 120 000, 60 000, 60 000 |
 | `LLM_PLANNER` | `on` (default; needs `ANTHROPIC_API_KEY`) or `off` |
+| `HANDSHAKE_SELLER_CHECKS` | `on` (default): before a tab is opened, Meter's badge recomputes valid and its card at agent_uri hashes to the on-chain metadata_hash and declares the handshake URL; `off` skips both |
 | `LOG_LEVEL` | default `info` |
 
 ## Run

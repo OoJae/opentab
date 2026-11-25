@@ -2,11 +2,20 @@
  * Which URLs an agent card declares, and whether a dialled handshake URL is one of them.
  *
  * Declared URLs are read from the A2A card fields `url`, `supportedInterfaces[].url` and
- * `additionalInterfaces[].url`, and from `services[]` / `endpoints[]` entries (`url` or `endpoint`).
+ * `additionalInterfaces[].url`, from `services[]` / `endpoints[]` entries (`url` or `endpoint`), and
+ * from the `handshakeUrl` of the card's ccd-tab/v1 extension (`urn:ccd-tab:v1`), where onboarding
+ * names a seller's handshake, also when it is served from another origin than the agent's.
  * A dialled URL is declared when it equals a declared URL, or when it is the well-known handshake
  * path at the origin of a declared URL: `/.well-known/` paths belong to the origin (RFC 8615).
  */
 import { HANDSHAKE_PATH } from './wire.js';
+
+/**
+ * The URI of OpenTab's A2A card extension, whose params name a seller's `handshakeUrl`. The one
+ * exported constant is `CCD_TAB_EXTENSION_URI` of @opentab/agent-kit, which builds the extension;
+ * this package does not depend on agent-kit, so it keeps the spec's URN (spec §5) privately.
+ */
+const CCD_TAB_EXTENSION_URI = 'urn:ccd-tab:v1';
 
 /** At most this many entries are read from each card list. */
 const MAX_ENTRIES = 64;
@@ -38,6 +47,10 @@ export function declaredUrls(card: unknown): URL[] {
   }
   for (const list of [card.services, card.endpoints]) {
     for (const e of entries(list)) if (isRecord(e)) raw.push(e.url, e.endpoint);
+  }
+  const extensions = isRecord(card.capabilities) ? card.capabilities.extensions : undefined;
+  for (const e of entries(extensions)) {
+    if (isRecord(e) && e.uri === CCD_TAB_EXTENSION_URI && isRecord(e.params)) raw.push(e.params.handshakeUrl);
   }
   return raw.map(parseHttpUrl).filter((u): u is URL => u !== null);
 }

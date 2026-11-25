@@ -212,6 +212,11 @@ export const runEnvShape = {
   WALLET_KEY_FILE: z.string().max(1024).optional(),
   WALLET_SIGNER: z.enum(['keyfile', 'ccd-signer']).default('keyfile'),
   ANCHOR_REPORTS: z.enum(['0', '1']).default('0'),
+  /**
+   * P1, before a tab is opened: the seller's badge recomputes valid, and its card at agent_uri hashes
+   * to the on-chain metadata_hash and declares the handshake URL dialled (`off` to skip).
+   */
+  HANDSHAKE_SELLER_CHECKS: z.enum(['on', 'off']).default('on'),
   LOG_LEVEL: envFields.logLevel(),
 } as const;
 

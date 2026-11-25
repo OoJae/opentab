@@ -15,7 +15,7 @@
 import { agentCards, createClaude, createLogger, EnvError, type Logger, startServer } from '@opentab/agent-kit';
 import { GrpcClientChain, HttpFacilitator, OpenTabClient } from '@opentab/client';
 import { testnetGenesis } from '@opentab/codec';
-import { registryChain } from '@opentab/handshake';
+import { registryAdapters } from '@opentab/handshake';
 import { KeydClient, KeyFileAccountSigner } from '@opentab/keyd';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { clientTabs } from './adapters/client.js';
@@ -32,6 +32,7 @@ import { FileStateStore } from './state.js';
 async function drillDeps(config: DrillConfig, log: Logger) {
   const grpc = createTestnetGrpcClient({ host: config.grpc.host, port: config.grpc.port });
   const keyd = new KeydClient({ socketPath: config.keydSocket });
+  const handshake = registryAdapters({ client: grpc, bureau: config.bureau });
   const client = new OpenTabClient({
     genesis: testnetGenesis(),
     bureau: config.bureau,
@@ -41,7 +42,9 @@ async function drillDeps(config: DrillConfig, log: Logger) {
     wallet: await KeyFileAccountSigner.fromFile(config.walletKeyFile),
     chain: new GrpcClientChain(grpc, { bureau: config.bureau }),
     facilitator: new HttpFacilitator({ baseUrl: config.facilitatorUrl }),
-    handshakeChain: registryChain({ client: grpc, bureau: config.bureau }),
+    handshakeChain: handshake.chain,
+    // Meter's badge and card are checked before every handshake (HANDSHAKE_SELLER_CHECKS).
+    ...(config.sellerChecks ? { cards: handshake.cards, badges: handshake.badges } : {}),
   });
   const first = config.meterQueries[0];
   if (first === undefined) throw new Error('METER_QUERIES is empty');
