@@ -1,10 +1,15 @@
 /**
  * Run records and how the page and the server name them. A run record is an `opentab-evidence/v1`
- * bundle the golden-path runner writes to e2e/runs as `<id>.json`, where the id is
- * `YYYY-MM-DD-golden-path-HHMMSSZ` (the default path) or `YYYY-MM-DD-golden-path-extended-HHMMSSZ`
- * (a run with optional legs). The server serves them from one directory (server/evidence.ts):
+ * bundle in e2e/runs as `<id>.json`, where the id is
  *
- *   GET /evidence/latest.json   the newest default-path record
+ * - `YYYY-MM-DD-golden-path-HHMMSSZ`: the CI golden path's default path (e2e/testnet);
+ * - `YYYY-MM-DD-golden-path-extended-HHMMSSZ`: a golden-path run with optional legs;
+ * - `YYYY-MM-DD-hosted-HHMMSSZ`: the hosted agents' own activity, not CI, built from transaction
+ *   hashes by scripts/evidence/hosted-bundle.ts (the time is its newest transaction's).
+ *
+ * The server serves them from one directory (server/evidence.ts):
+ *
+ *   GET /evidence/latest.json   the newest hosted record, else the newest default-path record
  *   GET /evidence/index.json    every record, newest first ({@link EvidenceIndex})
  *   GET /evidence/<id>.json     one record by id
  *
@@ -13,27 +18,42 @@
  */
 import { z } from 'zod';
 
-/** The golden-path runner's run ids (e2e/testnet/src/evidence.ts `runIdFor`). */
-export const EVIDENCE_ID = /^(\d{4}-\d{2}-\d{2})-golden-path-(extended-)?(\d{6})Z$/;
+/**
+ * Run ids: the golden-path runner's (e2e/testnet/src/evidence.ts `runIdFor`) and the hosted
+ * records' (e2e/testnet/src/hosted.ts `hostedRunId`). Groups: 1 date, 2 `extended-`, 3 `hosted`, 4 time.
+ */
+export const EVIDENCE_ID = /^(\d{4}-\d{2}-\d{2})-(?:golden-path-(extended-)?|(hosted)-)(\d{6})Z$/;
 
 export const EVIDENCE_INDEX_FORMAT = 'opentab-evidence-index/v1';
 
-export type EvidenceKind = 'default' | 'extended';
+export const EVIDENCE_KINDS = ['default', 'extended', 'hosted'] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
 export function isEvidenceId(id: string): boolean {
   return EVIDENCE_ID.test(id);
 }
 
-/** Whether a run id names a default-path run or one with optional legs. Call with a valid id. */
+/** Whether a run id names a default-path run, one with optional legs, or hosted activity. Call with a valid id. */
 export function evidenceKind(id: string): EvidenceKind {
-  return EVIDENCE_ID.exec(id)?.[2] === undefined ? 'default' : 'extended';
+  const m = EVIDENCE_ID.exec(id);
+  if (m?.[3] !== undefined) return 'hosted';
+  return m?.[2] === undefined ? 'default' : 'extended';
+}
+
+/**
+ * The record `latest.json` serves: the newest hosted record, the activity of the deployed agents,
+ * else the newest default-path record (what the nightly workflow verifies). Never an extended one.
+ * `ids` must be newest first.
+ */
+export function latestOf(ids: readonly string[]): string | null {
+  return ids.find((id) => evidenceKind(id) === 'hosted') ?? ids.find((id) => evidenceKind(id) === 'default') ?? null;
 }
 
 /** Newest first, by the run's date and time (the id's kind part is not part of the order). */
 export function newestFirst(a: string, b: string): number {
   const at = (id: string): string => {
     const m = EVIDENCE_ID.exec(id);
-    return m === null ? '' : `${m[1]}T${m[3]}`;
+    return m === null ? '' : `${m[1]}T${m[4]}`;
   };
   const ka = at(a);
   const kb = at(b);
@@ -45,13 +65,13 @@ const evidenceIdSchema = z.string().max(64).refine(isEvidenceId, 'a run record i
 
 export const evidenceIndexSchema = z.strictObject({
   format: z.literal(EVIDENCE_INDEX_FORMAT),
-  /** The newest default-path record (what `latest.json` serves), or null when there is none. */
+  /** What `latest.json` serves ({@link latestOf}), or null when there is no such record. */
   latest: evidenceIdSchema.nullable(),
   records: z
     .array(
       z.strictObject({
         id: evidenceIdSchema,
-        kind: z.enum(['default', 'extended']),
+        kind: z.enum(EVIDENCE_KINDS),
         bytes: z.number().int().min(0),
       }),
     )

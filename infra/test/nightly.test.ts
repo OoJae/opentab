@@ -222,7 +222,7 @@ describe('the nightly verify step', () => {
     return { status: r.status, stdout: r.stdout, cwd };
   }
 
-  it('verifies the newest default-path record, not a same-day record with optional legs', async () => {
+  it('verifies the newest default-path record, not a same-day record with optional legs or a hosted one', async () => {
     const r = await verifyStep([
       '2026-11-19-golden-path-235959Z.json',
       '2026-11-20-golden-path-083936Z.json',
@@ -231,6 +231,8 @@ describe('the nightly verify step', () => {
       '2026-11-20-golden-path-extended-082242Z.json',
       // A record the runner is still writing (record.ts writes `.<name>.tmp`, then renames it).
       '.2026-11-20-golden-path-100000Z.json.tmp',
+      // The hosted agents' record (scripts/evidence/hosted-bundle.ts) is not the CI run's own.
+      '2026-11-25-hosted-203920Z.json',
     ]);
     expect(r.status).toBe(0);
     expect(r.stdout.trim()).toBe(`pnpm --dir packages/cli opentab verify demo --bundle ${r.cwd}/e2e/runs/2026-11-20-golden-path-083936Z.json`);

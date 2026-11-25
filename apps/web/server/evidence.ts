@@ -2,8 +2,9 @@
  * The run records under `/evidence/*`, served from one directory (`EVIDENCE_DIR`, by default the
  * repository's e2e/runs, which the image contains):
  *
- *   GET /evidence/latest.json   the newest default-path record (`YYYY-MM-DD-golden-path-HHMMSSZ`), the
- *                               record the nightly workflow verifies; never an extended one
+ *   GET /evidence/latest.json   the newest hosted record (`YYYY-MM-DD-hosted-HHMMSSZ`, the deployed
+ *                               agents' activity, not CI), else the newest default-path record
+ *                               (`YYYY-MM-DD-golden-path-HHMMSSZ`); never an extended one
  *   GET /evidence/index.json    every record, newest first, and which one is latest
  *   GET /evidence/<id>.json     one record by run id, an extended one included
  *
@@ -16,7 +17,7 @@ import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Context, Hono } from 'hono';
 import { MAX_BUNDLE_BYTES } from '@useopentab/cli/bundle';
-import { EVIDENCE_INDEX_FORMAT, type EvidenceIndex, evidenceKind, isEvidenceId, newestFirst } from '../src/lib/evidence.js';
+import { EVIDENCE_INDEX_FORMAT, type EvidenceIndex, evidenceKind, isEvidenceId, latestOf, newestFirst } from '../src/lib/evidence.js';
 
 /** Lists the directory's run records, newest first. A missing or unreadable directory lists none. */
 export async function listEvidence(dir: string): Promise<EvidenceIndex> {
@@ -37,7 +38,7 @@ export async function listEvidence(dir: string): Promise<EvidenceIndex> {
     records.push({ id, kind: evidenceKind(id), bytes: stat.size });
   }
   records.sort((a, b) => newestFirst(a.id, b.id));
-  return { format: EVIDENCE_INDEX_FORMAT, latest: records.find((r) => r.kind === 'default')?.id ?? null, records };
+  return { format: EVIDENCE_INDEX_FORMAT, latest: latestOf(records.map((r) => r.id)), records };
 }
 
 const JSON_TYPE = 'application/json; charset=utf-8';

@@ -239,6 +239,7 @@ describe('/verify: the node', () => {
 });
 
 describe('/verify: choosing a run record', () => {
+  const HOSTED_ID = '2026-11-25-hosted-203920Z';
   const index = {
     format: 'opentab-evidence-index/v1',
     latest: DEFAULT_ID,
@@ -254,8 +255,23 @@ describe('/verify: choosing a run record', () => {
     renderAt('/verify', s);
     const list = await screen.findByTestId('run-records');
     const items = within(list).getAllByRole('listitem').map((li) => li.textContent);
-    expect(items).toEqual([`${DEFAULT_ID} (default path, the latest)`, `${EXTENDED_ID} (extended: optional legs)`]);
+    expect(items).toEqual([`${DEFAULT_ID} (CI golden path, the latest)`, `${EXTENDED_ID} (CI golden path with optional legs)`]);
     expect(within(list).getByRole('link', { name: EXTENDED_ID }).getAttribute('href')).toBe(`/verify/${EXTENDED_ID}`);
+  });
+
+  it('marks a hosted record as the hosted agents’ activity, not CI', async () => {
+    const s = services();
+    const withHosted = { ...index, latest: HOSTED_ID, records: [{ id: HOSTED_ID, kind: 'hosted', bytes: 40_000 }, ...index.records] };
+    s.evidence.set('/evidence/index.json', JSON.stringify(withHosted));
+    renderAt('/verify', s);
+    const list = await screen.findByTestId('run-records');
+    const items = within(list).getAllByRole('listitem').map((li) => li.textContent);
+    expect(items).toEqual([
+      `${HOSTED_ID} (hosted agents, not CI, the latest)`,
+      `${DEFAULT_ID} (CI golden path)`,
+      `${EXTENDED_ID} (CI golden path with optional legs)`,
+    ]);
+    expect(within(list).getByRole('link', { name: HOSTED_ID }).getAttribute('href')).toBe(`/verify/${HOSTED_ID}`);
   });
 
   it('opens a record by id, an extended one included', async () => {
