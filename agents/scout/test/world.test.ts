@@ -63,7 +63,7 @@ describe('Scout over the local world', () => {
     // One chain transaction (the agent-sent openTab), then 42 paid calls with none.
     const calls = w.agents.length * KINDS.length;
     expect(r.report.payments.paidCalls).toBe(calls);
-    expect(r.report.payments.sellers).toEqual([{ seller: 'meter', calls, failedCalls: 0, reservedMicroCcd: String(calls * 1_000_000), chargedMicroCcd: String(calls * 1_000_000), byMethod: { tab: calls, exact: 0 } }]);
+    expect(r.report.payments.sellers).toEqual([{ seller: 'meter', calls, failedCalls: 0, failedBy: {}, reservedMicroCcd: String(calls * 1_000_000), chargedMicroCcd: String(calls * 1_000_000), byMethod: { tab: calls, exact: 0 } }]);
     expect(w.upstreamServed()).toBe(calls);
     expect(w.node.sent).toHaveLength(1);
     expect(w.node.sent[0]).toMatchObject({ sender: wallet, receiveName: 'tab_bureau.openTab', ok: true });

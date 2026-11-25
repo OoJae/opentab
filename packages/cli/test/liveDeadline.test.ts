@@ -7,7 +7,7 @@
  */
 import { BlockHash } from '@concordium/web-sdk';
 import { TESTNET_GENESIS_HEX, utf8 } from '@opentab/codec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../src/cli.js';
 import type { CliIo } from '../src/io.js';
 import { liveEnv } from '../src/live.js';
@@ -75,33 +75,65 @@ function io(bundle: string): { io: CliIo; out: string[]; err: string[] } {
   };
 }
 
+/**
+ * Runs the command on a fake clock (the command's `now`, the reads' budgets and their cut timers)
+ * and returns its exit code once it ends: it must still be waiting on the node 1 ms before
+ * start + `--timeout`, and must have ended at that instant. On the real clock this was a wall-clock
+ * window, which a loaded machine overran.
+ */
+async function endsAtDeadline(argv: readonly string[], c: CliIo, inFlight: () => boolean, timeoutMs: number): Promise<number> {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  let code: number | undefined;
+  let failure: unknown;
+  void runCli([...argv], c, liveEnv).then(
+    (x) => void (code = x),
+    (e: unknown) => void (failure = e),
+  );
+  /** Real turns of the event loop (neither setImmediate nor performance is faked) until `done`, for at most `ms` of real time. */
+  const settle = async (done: () => boolean, ms: number): Promise<void> => {
+    const until = performance.now() + ms;
+    while (!done() && performance.now() < until) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const ended = (): boolean => code !== undefined || failure !== undefined;
+  // The reads start once the bundle is parsed and the node client module is loaded (real I/O).
+  await settle(inFlight, 30_000);
+  expect(inFlight()).toBe(true);
+  await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+  await settle(ended, 50);
+  expect(code, 'ended before its deadline').toBeUndefined();
+  await vi.advanceTimersByTimeAsync(1);
+  // Without the deadline wiring each read keeps its own 30 s budget, and the command is still waiting.
+  await settle(ended, 30_000);
+  if (failure !== undefined) throw failure;
+  if (code === undefined) throw new Error('the command did not end at its deadline');
+  return code;
+}
+
 describe('liveEnv: verify demo ends at its deadline on a slow node', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('fails the genesis check as node_unavailable once --timeout has passed', async () => {
     const node = slowNode(false);
     injected.created.length = 0;
     const c = io(JSON.stringify(makeWorld().bundle()));
-    const started = Date.now();
-    const code = await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '2'], c.io, liveEnv);
-    const elapsed = Date.now() - started;
+    const code = await endsAtDeadline(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '2'], c.io, () => node.calls.length > 0, 2_000);
     expect(code).toBe(1);
-    expect(c.err.join('')).toMatch(/^opentab: node_unavailable: getConsensusStatus: out of time after 1 attempt in 2\.\d s \(2(\.\d)? s allowed\); the last attempt got no answer\n$/);
-    expect(elapsed).toBeGreaterThanOrEqual(1_900);
-    expect(elapsed).toBeLessThan(4_000);
+    expect(c.err.join('')).toBe('opentab: node_unavailable: getConsensusStatus: out of time after 1 attempt in 2.0 s (2 s allowed); the last attempt got no answer\n');
     // The live client of the testnet node, created once.
     expect(injected.created).toEqual([{ host: 'grpc.testnet.concordium.com', port: 20000, timeoutMs: 30_000 }]);
     expect(node.calls).toEqual(['getConsensusStatus']);
-  }, 15_000);
+  }, 90_000);
 
   it('cuts every item read at the shared deadline and reports the bundle as not checked in time', async () => {
     const node = slowNode(true);
     const w = makeWorld();
     const bundle = w.bundle();
     const c = io(JSON.stringify(bundle));
-    const started = Date.now();
-    const code = await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '2', '--json'], c.io, liveEnv);
-    const elapsed = Date.now() - started;
+    const reading = (): boolean => node.calls.some((n) => n !== 'getConsensusStatus');
+    const code = await endsAtDeadline(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '2', '--json'], c.io, reading, 2_000);
     expect(code).toBe(1);
-    expect(elapsed).toBeLessThan(4_000);
     const report = JSON.parse(c.out.join('')) as { ok: boolean; checks: { name: string; ok: boolean }[]; children: { subject: string; ok: boolean; error?: string }[] };
     expect(report.ok).toBe(false);
     expect(report.checks.find((x) => x.name === 'checked in under 2 s')?.ok).toBe(false);
@@ -109,5 +141,5 @@ describe('liveEnv: verify demo ends at its deadline on a slow node', () => {
     expect(report.children.length).toBeGreaterThan(0);
     expect(report.children.every((ch) => !ch.ok)).toBe(true);
     expect(node.calls.filter((n) => n !== 'getConsensusStatus').length).toBeGreaterThan(0);
-  }, 15_000);
+  }, 90_000);
 });

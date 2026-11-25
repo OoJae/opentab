@@ -4,7 +4,7 @@
  * @opentab/registry), and fail at once on another network or an unregistered seller. Importing the
  * module does not start the gate; started as the entry (`tsx src/main.ts`), it runs.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SellerView } from '@opentab/codec';
@@ -88,22 +88,33 @@ describe('tab-gate startup reads', () => {
 });
 
 describe('tab-gate process entry', () => {
-  it('runs when started as the container does (`tsx src/main.ts`): with no configuration it fails at once', () => {
+  it('runs when started as the container does (`tsx src/main.ts`): with no configuration it fails at once', async () => {
     // Importing the module (above) starts nothing; started as the entry, it reads the environment.
     const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
     // tsx is a devDependency of the workspace root only (the image runs it from there too), so a
     // clean install has no services/tab-gate/node_modules/.bin/tsx.
     const tsx = path.resolve(dir, '..', '..', 'node_modules', '.bin', 'tsx');
-    const run = spawnSync(tsx, ['src/main.ts'], {
+    // The exit status and the message prove it: no configuration fails before any I/O. How long tsx
+    // takes to start is not under test (a loaded machine can take a minute to compile the imports),
+    // so the kill only guards against a hang, just inside the test's own timeout, and the child runs
+    // without blocking this worker (spawnSync stalled it for as long as the start took).
+    const child = spawn(tsx, ['src/main.ts'], {
       cwd: dir,
       env: { PATH: process.env['PATH'] ?? '', HOME: process.env['HOME'] ?? '' },
-      encoding: 'utf8',
-      timeout: 60_000,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      timeout: 170_000,
+      killSignal: 'SIGKILL',
     });
-    expect(run.error).toBeUndefined();
-    expect(run.status).toBe(1);
-    expect(run.stderr).toMatch(/^tab-gate failed to start: invalid configuration: /);
-  }, 90_000);
+    const err: Buffer[] = [];
+    child.stderr.on('data', (d: Buffer) => void err.push(d));
+    const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (c, s) => resolve([c, s]));
+    });
+    expect(signal).toBeNull();
+    expect(code).toBe(1);
+    expect(Buffer.concat(err).toString('utf8')).toMatch(/^tab-gate failed to start: invalid configuration: /);
+  }, 180_000);
 });
 
 describe('tab-gate main()', () => {

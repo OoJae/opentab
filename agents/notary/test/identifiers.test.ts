@@ -42,12 +42,28 @@ describe('textIdentifiers', () => {
   });
 
   it('stays linear on long adversarial input', () => {
-    for (const t of ['x'.repeat(64_000), '3 '.repeat(8_000), 'ab-'.repeat(8_000)]) {
+    // Growth, not a wall-clock bound (a shared runner can be slow by any factor): 8 times the input
+    // may take about 8 times as long, where a quadratic scan takes 64 times. Each size keeps its
+    // fastest run, since load only ever adds time, and the sizes are timed alternately so a busy
+    // spell slows both.
+    const time = (t: string): number => {
       const started = performance.now();
       textIdentifiers(t);
-      expect(performance.now() - started, t.slice(0, 6)).toBeLessThan(1_500);
+      return performance.now() - started;
+    };
+    for (const [unit, n] of [['x', 64_000], ['3 ', 500], ['ab-', 4_000], ['a-b.c+', 2_000]] as const) {
+      const small = unit.repeat(n);
+      const big = unit.repeat(8 * n);
+      textIdentifiers(small); // the patterns' first run compiles them
+      let fastSmall = Infinity;
+      let fastBig = Infinity;
+      for (let i = 0; i < 5; i++) {
+        fastSmall = Math.min(fastSmall, time(small));
+        fastBig = Math.min(fastBig, time(big));
+      }
+      expect(fastBig / fastSmall, `${JSON.stringify(unit)}: ${fastSmall.toFixed(2)} ms, 8x: ${fastBig.toFixed(2)} ms`).toBeLessThan(24);
     }
-  });
+  }, 60_000);
 
   it('does not read ordinary prose as a grouped address', () => {
     expect(ids('The agent card has no badge yet: add the badge block, then ask the owner to sign setAgentURI again.')).toEqual([]);

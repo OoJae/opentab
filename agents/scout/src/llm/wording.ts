@@ -36,9 +36,26 @@ export const ADDRESS_REMOVED = '[address removed]';
 const L = String.raw`[\p{L}\p{N}\p{M}_-]`;
 /** Characters a URL runs on with, up to white space, quotes or markup. */
 const TAIL = String.raw`[^\s<>"'\x60]*`;
+/** Characters a URL scheme is written with. */
+const SCHEME = '[a-z0-9+.-]';
+/**
+ * A pattern's match, and in its named group `keep` (when it took part) the text the match starts
+ * with that is not part of the link: it stays in the output.
+ */
 const PATTERNS: readonly { readonly re: RegExp; readonly marker: string }[] = [
-  // URLs of any scheme (`hxxps://` included), and the schemes that need no `//`.
-  { re: new RegExp(String.raw`\b[a-z][a-z0-9+.-]*:\/\/${TAIL}|\b(?:mailto|javascript|vbscript|data|file|tel|sms):[^\s<>"'\x60]+`, 'giu'), marker: LINK_REMOVED },
+  // URLs of any scheme (`hxxps://` included), and the schemes that need no `//`. The scheme is the
+  // run of scheme characters before `://`, from its first word start (`\b[a-z]`). Trying that at
+  // every word start rescans the run each time, quadratic in its length when no `://` follows
+  // (`a-b.c+a-b.c+…`), so a match starts only where a run starts, after one look ahead for its
+  // `://`, and `keep` holds the run's characters before the scheme. It removes what
+  // `\b[a-z][a-z0-9+.-]*:\/\/…` removes.
+  {
+    re: new RegExp(
+      String.raw`(?<!${SCHEME})(?=${SCHEME}*:\/\/)(?<keep>${SCHEME}*?)\b[a-z]${SCHEME}*:\/\/${TAIL}|\b(?:mailto|javascript|vbscript|data|file|tel|sms):[^\s<>"'\x60]+`,
+      'giu',
+    ),
+    marker: LINK_REMOVED,
+  },
   // CAIP-10 account ids (`ccd:<genesis>:<address>`, `eip155:1:0x…`).
   { re: /\b[a-z][a-z0-9-]{2,7}:[A-Za-z0-9-]{1,32}:[A-Za-z0-9]{20,}\b/g, marker: ADDRESS_REMOVED },
   // E-mail addresses and dotted host names whose last label is a word (a TLD shape), with any port and path.
@@ -96,6 +113,13 @@ function removeGroupedAccounts(text: string): { readonly text: string; readonly 
   return { text: out, removed };
 }
 
+/** The `keep` group of a match (see {@link PATTERNS}), from the replacer's last argument: its named groups, when the pattern has any. */
+function keptPrefix(groups: unknown): string {
+  if (typeof groups !== 'object' || groups === null) return '';
+  const keep = (groups as { readonly keep?: unknown }).keep;
+  return typeof keep === 'string' ? keep : '';
+}
+
 const OPENERS: Readonly<Record<string, string>> = { ')': '(', ']': '[', '}': '{' };
 
 /** Sentence punctuation that ends a matched link but belongs to the text around it (a closing bracket only when the link did not open it). */
@@ -144,9 +168,10 @@ export function redactLinksAndAddresses(text: string): string {
       out = grouped.text;
       removed += grouped.removed;
     }
-    out = out.replace(p.re, (match) => {
+    out = out.replace(p.re, (match: string, ...rest: unknown[]) => {
       removed += 1;
-      return p.marker + trailingPunctuation(match);
+      const keep = keptPrefix(rest.at(-1));
+      return keep + p.marker + trailingPunctuation(match.slice(keep.length));
     });
   }
   out = out.replace(BASE58_RE, (run) => {

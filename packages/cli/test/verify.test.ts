@@ -382,6 +382,9 @@ describe('verify demo', () => {
     const late = await verifyDemo(w.ctx, w.bundle(), { now: () => t, startedAt: t - 61_000, deadlineMs: 60_000 });
     expect(late.children.every((c) => c.checks.some((x) => x.detail.includes('over the 60 s limit')))).toBe(true);
     expect(failed(late)).toContain('checked in under 60 s');
+    // At the limit is not under it: the node reads share that deadline and end there.
+    const atLimit = await verifyDemo(w.ctx, w.bundle(), { now: () => t, startedAt: t - 60_000, deadlineMs: 60_000 });
+    expect(failed(atLimit)).toEqual(['checked in under 60 s']);
   });
 
   it('reports how many node reads were retried, when the chain counts them', async () => {
