@@ -7,10 +7,10 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
 | S1 | Raw ed25519 signature over the 162-byte `setAgentWallet` message | proven 19 Nov 2026 | register `827be21c…dd2b9` (token 1307), setAgentWallet `682dee3f…d75729` ([`docs/deployments/testnet-spikes.json`](deployments/testnet-spikes.json)) | none needed (proven by others on testnet) |
 | S2 | CIS-8 `registerExternalKey` under `ccdtab:session-v1` with a `solana-ed25519` proof | proven 19 Nov 2026 | `9916e07d…48fe33`, `ownerOfKey` Active for CI_OWNER ([`docs/deployments/testnet-spikes.json`](deployments/testnet-spikes.json)) | a different namespace convention |
 | S3 | Toy contract: cross-contract `agentOf`/`ownerOfKey`, `contract_module_reference`, `ctx.policies()` in a sponsored tx, payable pass-through with `invoke_transfer` | proven 19 Nov 2026 on `tab_bureau` itself (no toy contract), CI run | sponsored openTab `1df9cdc6…2f899a` (live cross-contract `agentOf` and `ownerOfKey` with the module-ref check); sponsored registerSeller `0ace9c2d…823682` through `/sponsor/build` (`ctx.policies()` in a sponsored tx); sponsored settleTab `7ccc00ad…46a59b` (payable pass-through with `invoke_transfer`, bureau holds 0 after); [`e2e/runs/2026-11-19-golden-path-222502Z.json`](../e2e/runs/2026-11-19-golden-path-222502Z.json) | witnessed exact-transfer settlement (not needed) |
-| S4 | V1 proof from Browser Wallet through self-hosted verifier 0.3.1 with a `contextString` (VRA + VAA) | pending | | pre-recorded labelled fallback for the video only |
+| S4 | V1 proof from Browser Wallet through self-hosted verifier 0.3.1 with a `contextString` (VRA + VAA) | proven 25 Nov 2026 in Browser Wallet 2.12.2 (production attestor, T0) | line 3 (Scout): CCDVRA `8c5c5876…b77226`, CCDVAA `4a4cd6c0…5d3e75`, openLine `a4c151de…3781b79`; line 4 (Lapse-1): CCDVRA `d9bc2650…d7e51907`, CCDVAA `6b3d4f3e…fe45ce5f`, openLine `1cb74369…1bebd054`; both pass `opentab verify line` | pre-recorded labelled fallback for the video only (not needed) |
 | S4b | `RevealAttribute` (idDocNo + idDocIssuer; businessNumber + registrationAuth with IdP 4) | pending | | T0 standing only |
 | S5 | x402 exact CCD payment through the self-hosted facilitator 2.31.0 with ccd-signer adapters | proven 19 Nov 2026 with key-file signers (CI run); the ccd-signer adapters are not exercised live | `3d191c87…deadee`: 0.05 CCD from CI_WALLET to seller 2's registry agentWallet (= `payTo`), sponsored by SPONSOR through the local facilitator ([`e2e/runs/2026-11-19-golden-path-222502Z.json`](../e2e/runs/2026-11-19-golden-path-222502Z.json)) | encrypted-file signer process (key-file signers in use) |
-| S6 | Browser Wallet `sendSponsoredTransaction` for an `UpdateContract` with a non-zero amount | pending | | agent wallets settle through ccd-signer only |
+| S6 | Browser Wallet `sendSponsoredTransaction` for an `UpdateContract` with a non-zero amount | partly proven 25 Nov 2026: a sponsored zero-amount `UpdateContract` (`openLine`) signed in Browser Wallet 2.12.2; the non-zero amount is not exercised | openLine `a4c151de…3781b79` and `1cb74369…1bebd054`, sponsored by SPONSOR `3DG5CPMm…87KEkXrE` | agent wallets settle through ccd-signer only (the current design) |
 | S7 | (optional) `id-app-sdk` `create_account` on testnet | pending | | second Browser Wallet account |
 
 ## Log
@@ -380,7 +380,33 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   script's `refreshCard` rebuilt the three cards and pinned them again with `setAgentURI` for the
   same tokens. Railway's `volume add` panics on a service name (it takes IDs); the domain-day adapter
   now passes IDs. Both tab-gates are deployed and the indexer scrapes them (`TAB_GATE_URLS`).
-- Open: Scout's and Lapse's lines wait for their owners' consent (V1 proof in Browser Wallet, spike
-  S4); `LINE_ID` is set on `scout` and `lapse` after that. The sealed shared `ANTHROPIC_API_KEY` is
-  still a staged, uncommitted change in Railway, so the agents run without Claude until it is
-  committed and referenced on `scout`, `meter`, `notary` and `lapse`.
+- 25 Nov 2026 (afternoon): the first credit lines from owner consent in Browser Wallet. Both owners
+  used a Concordium Wallet restored from the project wallet's recovery phrase, in its own Edge profile.
+
+  | Line | Agent | Owner | openLine | Tier, limit |
+  |---|---|---|---|---|
+  | 3 | Scout (1492) | O2 | `a4c151de…3781b79` | T0, 100 CCD (25 CCD a seller) |
+  | 4 | Lapse-1 (1497, STAGED) | O3 | `1cb74369…1bebd054` | T0, 100 CCD (25 CCD a seller) |
+
+  Both carry `ci = false` (the production attestor) and pass `opentab verify line`. Lines 0 to 2 are
+  the CI golden path's. The first live run found five defects, all fixed and deployed:
+  - `/consent/attest` refused with `anchor_not_finalized`: the page calls it seconds after the CCDVRA
+    anchor. `checkAnchor` now waits up to 60 s for a known anchor to finalize (`08f1e3e`).
+  - The verifier's gRPC channel to the public node went dead after about 10 idle minutes, and every
+    read then hung to `DEADLINE_EXCEEDED`. `chain_unavailable` refusals are now logged with their cause
+    (`fd2d332`), and the shared registry client pings every 60 s and drops a channel idle for 4 min
+    (`5af02c6`); every service was redeployed with it.
+  - The wallet proved with another account of the restored wallet (`credential_not_on_owner`). The
+    page now names the account to prove with and explains the refusal (`bd7053c`).
+  - Browser Wallet refused `sendSponsoredTransaction` before any prompt: it checks the sender with
+    `connectedAccounts.includes(sender)` against base58 strings, and the page passed an
+    `AccountAddress` object. The page now passes the base58 string and shows the wallet's own words
+    for a failure (`5f3f393`).
+  - A second owner account was not connected to the site, and a page cannot request one more
+    account; the error now says how to connect it in the wallet (`7488744`).
+
+  `LINE_ID` is set on `scout` (3, tab limit 20 CCD) and `lapse` (4, tab limit 10 CCD): the defaults
+  (500 and 200 CCD) exceed the lines' 25 CCD a seller. The sealed shared `ANTHROPIC_API_KEY` is
+  committed and referenced on `scout`, `meter`, `notary`, `lapse` and `bureau` (`LLM_DRAFTS=on`,
+  10 drafts an hour; the memo route stays off without `OPERATOR_TOKEN`). The CLI is published on npm
+  as `@useopentab/cli` 0.1.0: npm refuses the unscoped `opentab` as too similar to `open-tab`.
