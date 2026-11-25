@@ -1,0 +1,280 @@
+{
+  "format": "DRP-1",
+  "purpose": "DRP-1 complaint pack for a competent Authority about a suspected malpractice pattern across accounts. It is not a debt-collection tool. Every value in it is public Concordium testnet data. Identity disclosure needs an Authority, a court order in the Privacy Guardians’ jurisdiction, two of three Privacy Guardians and the identity provider; nothing in this pack discloses an identity.",
+  "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "bureau": "<13064,0>",
+  "builtAt": "2026-11-19T12:00:00.000Z",
+  "caseHash": "b4f610f74d23e0bc4866f079dea89b15f4a99ced2412ba6401721c428f6c3062",
+  "claimant": {
+    "sellerToken": "12",
+    "owner": "4hYEfHKKj7EBC39jFxyPiDbKhEawWviNuXvhJZVzQGLwWpsYRr",
+    "wallet": "3K68GxJ3qE2XjyGpAQUt65YrJrxCrGsVFgWpp1PKEyDShJMq7u",
+    "sessionKey": "324fd6813dd31bba8b3bdfc972dda4be64c92332c22a0e254eb18c0ed1d0fdfa"
+  },
+  "defaults": [
+    {
+      "tabId": "1",
+      "lineId": "10",
+      "buyerToken": "100",
+      "owner": "39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U",
+      "standingKey": "account:39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U",
+      "tier": 0,
+      "ci": false,
+      "status": "Defaulted",
+      "limit": "50000000",
+      "settledTotal": "0",
+      "reportedTotal": "30000000",
+      "unpaid": "30000000",
+      "openedAt": "2026-11-18T11:00:00.000Z",
+      "cycleMs": "120000",
+      "graceMs": "60000",
+      "agreementHash": "93c617f78afcbe26361c2aa3d00acc5336d70e88df2cfb25d5d232aa9b5f345d",
+      "termsHash": "8fff0b9a0c494fe28b79136582d48d72f0b21c08238f4a5edabc6d83030fefa7",
+      "reports": [
+        {
+          "txHash": "3dda545c888ef292e9458fd1da98ab044b93c8749a082ce0262e394e23800c6e",
+          "blockHash": "85420018216f024de7e584fc0e22f41b93d55bbb9e43155324d2c21e0b72593e",
+          "blockHeight": "100",
+          "at": "2026-11-18T12:00:00.100Z",
+          "evidenceHash": "8ba979ad57cca5760e4c186c216ce293df46a918bdc5841449db903bacd91cfc"
+        }
+      ]
+    },
+    {
+      "tabId": "2",
+      "lineId": "10",
+      "buyerToken": "100",
+      "owner": "39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U",
+      "standingKey": "account:39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U",
+      "tier": 0,
+      "ci": false,
+      "status": "Defaulted",
+      "limit": "50000000",
+      "settledTotal": "5000000",
+      "reportedTotal": "20000000",
+      "unpaid": "15000000",
+      "openedAt": "2026-11-18T11:00:00.000Z",
+      "cycleMs": "120000",
+      "graceMs": "60000",
+      "agreementHash": "93c617f78afcbe26361c2aa3d00acc5336d70e88df2cfb25d5d232aa9b5f345d",
+      "termsHash": "8fff0b9a0c494fe28b79136582d48d72f0b21c08238f4a5edabc6d83030fefa7",
+      "reports": [
+        {
+          "txHash": "c68ffde555be59a4883a17c1685dcc25bd6f997be40aa0912c030ea66b80065a",
+          "blockHash": "df52bf5bd479d8af3507239f009da5cc4aaff2ece2f8db0cec4309153aa4249d",
+          "blockHeight": "101",
+          "at": "2026-11-18T12:00:00.101Z",
+          "evidenceHash": "f17f654e643e2af0d98d87679908972bba8bb817e8727fc5b8eb603db0413636"
+        }
+      ]
+    },
+    {
+      "tabId": "3",
+      "lineId": "11",
+      "buyerToken": "101",
+      "owner": "3aF4QVdMXTH22sgp64YDNVr241UqyNAqQzZ3JZLMgvXu1p8ZrH",
+      "standingKey": "account:3aF4QVdMXTH22sgp64YDNVr241UqyNAqQzZ3JZLMgvXu1p8ZrH",
+      "tier": 0,
+      "ci": false,
+      "status": "Defaulted",
+      "limit": "50000000",
+      "settledTotal": "0",
+      "reportedTotal": "30000000",
+      "unpaid": "30000000",
+      "openedAt": "2026-11-18T11:00:00.000Z",
+      "cycleMs": "120000",
+      "graceMs": "60000",
+      "agreementHash": "da626c19b71b0b147d935df2bc37b16ff4aeeff6b2b702ecfb4d936cf31c1e42",
+      "termsHash": "0bf1c1ed90ccb85710aa4292a1ee891c18cf13556ef8eeaca5c4011ce471baf3",
+      "reports": [
+        {
+          "txHash": "eaefe5511f61814cba868ccbcefdf162254b96fd9fa257a627ecd2578354aa4e",
+          "blockHash": "cd5ba4788f6034f5a8b8b7becaf9b78561a99f963658af82245fddafb8c00407",
+          "blockHeight": "102",
+          "at": "2026-11-18T12:00:00.102Z",
+          "evidenceHash": "0b5421db6fa48d6ea24eadb6eb3f850b4da6a55877d56370d91cfc3658efa812"
+        }
+      ]
+    }
+  ],
+  "subjects": [
+    {
+      "owner": "39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U",
+      "accountIndex": "4242",
+      "isInitialAccount": false,
+      "credentials": [
+        {
+          "index": 0,
+          "type": "normal",
+          "credId": "70f59d8b6cf3964ef13db203104e4297bcdc273768e310d57984e12f5a3befef4e788ea465f0336cb70e69f439e746f1",
+          "ipIdentity": 0,
+          "policy": {
+            "createdAt": "202611",
+            "validTo": "202711"
+          },
+          "revocationThreshold": 2,
+          "arData": [
+            {
+              "arIdentity": 1,
+              "encIdCredPubShare": "77b9643e960bf68dbe1c220509610842089ccc3fe09ab722c66aac876e4732639aceee00a382567f8d4f0b478e4ead15e6d69c7308942ae70755333c4e446f03dd1e2d2a3f2bc3de2bbdcb37192dc607cbf1a805db6ea121e0b8b02f9570fc3b"
+            },
+            {
+              "arIdentity": 2,
+              "encIdCredPubShare": "995c3da3389f5af1d3f391034246a3d53826dcccb33d406a6f8a749bc72e785b1e1e9b98bf1203e2cf71387e0976d9f49b28d7de6f1a27a1083633f53f155338dba0e51d3394357c1e67e17a51e7d3a4a23cea1b492066fff84762ec2d887803"
+            },
+            {
+              "arIdentity": 3,
+              "encIdCredPubShare": "cae95dcbe42974cb887fc27a70b53af0b9550721ef17f47509f5d27ada23ff1f0d0edd49a8edc0528ab2c596ef7e4bdcbcf9286298e191a09125cc8d1b4a714a8c7c7e7cf0c016733d03992a92514fb7f4b44f5acbb96ba868e190615638e782"
+            }
+          ]
+        }
+      ],
+      "lines": [
+        "10"
+      ],
+      "agents": [
+        {
+          "token": "100",
+          "status": "Active",
+          "currentOwner": "39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U"
+        }
+      ]
+    },
+    {
+      "owner": "3aF4QVdMXTH22sgp64YDNVr241UqyNAqQzZ3JZLMgvXu1p8ZrH",
+      "accountIndex": "4242",
+      "isInitialAccount": false,
+      "credentials": [
+        {
+          "index": 0,
+          "type": "normal",
+          "credId": "fa5aa2c7fce9842744597a3db32ec4ec16d4c8750797b42a4dc73fbae75fd1c081f1ec8fcf14f9ca3a913eadcd16c8e3",
+          "ipIdentity": 0,
+          "policy": {
+            "createdAt": "202611",
+            "validTo": "202711"
+          },
+          "revocationThreshold": 2,
+          "arData": [
+            {
+              "arIdentity": 1,
+              "encIdCredPubShare": "a0447eae38942d369b183c4fa3d56f05fa229347103f58fd3e24741ee6b504cca95e01af34f018833f5c59bfa27d1ce7dbb4632b299c82e773488508d3dbd3493ef07212408d73995ac38f2c166f4c0c7310a3e98c3b0f2cb792a0841d6155e1"
+            },
+            {
+              "arIdentity": 2,
+              "encIdCredPubShare": "a41d3bf88a1fc2c7c9cd114dcc96a7bf3e8bd2c3bddd4f8305c69aaa3d404dff562918befc5efabb9f8d14bb385f45ad727bab5cbfed4367a5bdf93d554caf15dcd7a698b1ac20565ce08aafd77922a81733d1b013663b9e7a98d4952b2c801e"
+            },
+            {
+              "arIdentity": 3,
+              "encIdCredPubShare": "297e7735b98afbf5daf31f67589e8c4030b7b906866c24b5ab29714af9af36c297134f7bd730fe4bb801171dfc8f315ddff261a5a8b77fe0c0ee7b3a212833f9f1673a3e66c121ea2738c63232c790f12d36aef68d0ee5a0d85b1dd33762e646"
+            }
+          ]
+        }
+      ],
+      "lines": [
+        "11"
+      ],
+      "agents": [
+        {
+          "token": "101",
+          "status": "Revoked",
+          "currentOwner": "3aF4QVdMXTH22sgp64YDNVr241UqyNAqQzZ3JZLMgvXu1p8ZrH"
+        }
+      ]
+    }
+  ],
+  "pattern": {
+    "defaultedTabs": 3,
+    "ownerAccounts": 2,
+    "standingKeys": 2,
+    "sharedStandingKeys": [],
+    "identityProviders": [
+      0
+    ],
+    "unpaidMicroCcd": "75000000",
+    "firstReportAt": "2026-11-18T12:00:00.100Z",
+    "lastReportAt": "2026-11-18T12:00:00.102Z"
+  },
+  "legalBasis": [
+    {
+      "id": "proven_default",
+      "requirement": "Each tab has a finalized DefaultReported event of the bureau, proven on chain from the buyer’s own signed vouchers.",
+      "status": "met",
+      "required": true,
+      "detail": "3 DefaultReported event(s) on 3 tab(s); each carries the hash of the buyer-signed vouchers."
+    },
+    {
+      "id": "claimant_is_seller",
+      "requirement": "The claimant is the seller of every tab in the pack.",
+      "status": "met",
+      "required": true,
+      "detail": "Checked against each tab’s seller token on chain."
+    },
+    {
+      "id": "still_unpaid",
+      "requirement": "Every reported tab is still unpaid when the pack is built.",
+      "status": "met",
+      "required": true,
+      "detail": "No listed tab has been settled up to its reported total."
+    },
+    {
+      "id": "pattern_across_accounts",
+      "requirement": "Unpaid defaults by at least 2 distinct owner accounts: a malpractice pattern, not a single unpaid tab.",
+      "status": "met",
+      "required": true,
+      "detail": "2 owner account(s), 2 standing key(s), 0 standing key(s) shared across accounts."
+    },
+    {
+      "id": "terms_signed",
+      "requirement": "Each line was opened on owner-signed terms with an eligibility attestation, and each tab on an agreement signed by both session keys.",
+      "status": "met",
+      "required": true,
+      "detail": "The terms hash of each line and the agreement hash of each tab are recorded on chain."
+    },
+    {
+      "id": "identity_backed",
+      "requirement": "Each owner account carries a credential with anonymity-revoker data, so lawful disclosure is technically possible.",
+      "status": "met",
+      "required": false,
+      "detail": "Every owner account has a normal credential with encrypted IdCredPub shares."
+    },
+    {
+      "id": "credential_policies_current",
+      "requirement": "The owners’ credential policies were valid when the pack was built.",
+      "status": "met",
+      "required": false,
+      "detail": "Every credential policy is within its validity."
+    },
+    {
+      "id": "no_ci_lines",
+      "requirement": "No default is on a CI line: a line opened with the flagged CI attestor is a team test exercise, excluded from metrics.",
+      "status": "met",
+      "required": false,
+      "detail": "Every line in the pack was opened with a production attestor."
+    },
+    {
+      "id": "authority_route",
+      "requirement": "The pack goes to a competent Authority; disclosure needs a court order in the Privacy Guardians’ jurisdiction, two of three Privacy Guardians and the identity provider.",
+      "status": "claimant_to_confirm",
+      "required": true,
+      "detail": "The claimant confirms the Authority it files with."
+    },
+    {
+      "id": "good_faith",
+      "requirement": "The complaint concerns suspected malpractice, not the collection of an ordinary unpaid tab.",
+      "status": "claimant_to_confirm",
+      "required": true,
+      "detail": "The claimant confirms the purpose of the complaint."
+    }
+  ],
+  "readyForAuthority": true,
+  "integrity": {
+    "scheme": "HMAC-SHA256 leaves, SHA-256 Merkle root",
+    "leafCount": 175,
+    "root": "9c24df67249204cce0577a8731d481e8e90fb4c2a01bf044552cfddd3e63eb24",
+    "anchor": {
+      "payload": "4f54445250319c24df67249204cce0577a8731d481e8e90fb4c2a01bf044552cfddd3e63eb24",
+      "txHash": null
+    }
+  }
+}

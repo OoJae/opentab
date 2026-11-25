@@ -30,6 +30,8 @@ paths = [
   '''^target/''',
   # contracts/tab_bureau_props is a cargo workspace of its own, with its own (ignored) build output.
   '''^contracts/tab_bureau_props/target/''',
+  # sim/pg-offline too; its out/ holds local LOCAL SIMULATION transcripts (ignored by git).
+  '''^sim/pg-offline/(target|out)/''',
   '''(^|/)dist/''',
 ]
 

@@ -1,0 +1,11 @@
+{
+  "name": "@opentab/pg-offline",
+  "version": "0.0.0",
+  "private": true,
+  "description": "LOCAL SIMULATION of Privacy Guardian identity disclosure (a Rust crate; this file only gives it pnpm shortcuts)",
+  "license": "Apache-2.0",
+  "scripts": {
+    "start": "cargo run --release --locked --quiet --",
+    "test": "cargo test --release --locked"
+  }
+}

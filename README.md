@@ -50,6 +50,7 @@ owner pinned on chain, and passes the hosted check-badge. See [`docs/verify-kit.
 | `agents/` | Scout (buyer), Meter and Notary (sellers), Bureau (operator), Lapse (STAGED defaulter) |
 | `apps/web` | Credit-line consent page, dashboards, demo verifier |
 | `e2e/` | `local`: the payment loop on a fake chain; `agents`: the agents end to end; `runs`: testnet run records |
+| `sim/pg-offline` | LOCAL SIMULATION of Privacy Guardian identity disclosure on locally generated keys (Rust, `concordium_base`) |
 | `infra/` | Railway deployment (topology, Dockerfiles, container entrypoint); see `infra/railway/README.md` |
 | `.github/workflows/` | CI (typecheck, tests, web build, contract tests, secret scan) and the nightly testnet run |
 | `docs/` | Trust notes, provenance, decisions; the STRIDE threat model is [`docs/threat-model.md`](docs/threat-model.md); a DPIA draft ([`docs/dpia.md`](docs/dpia.md)); the dated [path to production](docs/path-to-production.md); operations runbooks in `docs/runbooks/` |

@@ -1,0 +1,57 @@
+[package]
+name = "pg_offline"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "LOCAL SIMULATION of Privacy Guardian identity disclosure with Concordium's own identity cryptography, on keys generated locally. Never touches a chain."
+
+# A workspace of its own, on purpose (as contracts/tab_bureau_props). The root
+# workspace's Cargo.lock is part of tab_bureau's verifiable build source archive
+# (docs/deployments/verifiable-build.json): making this crate a root member would
+# add concordium_base's whole identity layer to that lock file and change the
+# archive. This crate keeps its own Cargo.lock, seeded from the root one, so it
+# pins the same versions and builds offline from the same crate cache.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pg-offline"
+path = "src/main.rs"
+
+# The repository's TypeScript packages keep tests and fixtures in test/; the
+# fixture path matches .gitleaks.toml's test-fixture allowlist.
+[[test]]
+name = "disclosure"
+path = "test/disclosure.rs"
+
+[[test]]
+name = "cli"
+path = "test/cli.rs"
+
+# Every crate here is already in concordium_base's dependency graph (same
+# versions as the root Cargo.lock); nothing new is downloaded.
+[dependencies]
+concordium_base = "=11.0.0"
+anyhow = "1.0"
+chrono = { version = "0.4.35", default-features = false, features = ["clock", "std"] }
+ed25519-dalek = { version = "2.0", features = ["rand_core"] }
+either = "1.6"
+hex = "0.4"
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+
+# The simulation spends its time in BLS12-381 arithmetic (arkworks) and in the
+# baby-step giant-step search that decrypts the linking key's 32-bit chunks.
+# Unoptimized, both are tens of times slower, so dependencies are optimized in
+# test builds too.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1

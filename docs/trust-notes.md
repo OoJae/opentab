@@ -26,7 +26,8 @@ What OpenTab does and does not guarantee. These notes are shown in the README an
   (extended tier) still needs a witness, because contracts cannot see PLT transfers.
 - **The lawful route is for malpractice.** Identity disclosure needs an Authority, a court order in
   the Privacy Guardians' jurisdiction, two of three Guardians and the identity provider. It is not a
-  way to collect a tab, and it cannot run on testnet: our demo shows a labelled local simulation.
+  way to collect a tab, and it cannot run on testnet: our demo shows a labelled local simulation
+  ([`sim/pg-offline`](../sim/pg-offline), on keys it generates; it decrypts no real credential).
 - **Testnet identities are test-grade.** IdP 0 issues them without documents.
 - **Staged and simulated parts are labelled:** the team-owned defaulter (Lapse), compressed cycles, and
   the Privacy Guardian simulation. Lines opened by CI use a flagged attestor and are excluded from

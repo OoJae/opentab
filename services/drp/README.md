@@ -7,7 +7,9 @@ RegisterData (`"OTDRP1" ‖ root`), and delivered only to the claimant seller.
 
 Identity disclosure is not part of this package and cannot happen on testnet: it needs an
 Authority, a court order in the Privacy Guardians' jurisdiction, two of three Privacy Guardians and
-the identity provider. A labelled LOCAL SIMULATION of that step is planned separately.
+the identity provider. [`sim/pg-offline`](../../sim/pg-offline) is a labelled LOCAL SIMULATION of
+that step on keys it generates: it reads a pack as the Authority's request
+(`test/pgSimFixture.test.ts` keeps its fixture pack in step with this package).
 
 ## What a pack contains
 
