@@ -118,8 +118,10 @@ describe('wordingProblem', () => {
     ['zero fees', 'fee claims'],
     ['safe to pay', 'safety claims'],
     ['<script>x</script>', 'markup'],
-    ['every call settled with nothing failed or overcharged', 'settlement claims (the report is written before its tab settles)'],
-    ['The tab was Settled on chain.', 'settlement claims (the report is written before its tab settles)'],
+    ['every call settled with nothing failed or overcharged', 'settlement status claims (the report does not know whether its tab has settled)'],
+    ['The tab was Settled on chain.', 'settlement status claims (the report does not know whether its tab has settled)'],
+    ['the tab has not yet settled on chain', 'settlement status claims (the report does not know whether its tab has settled)'],
+    ['Unsettled receipts stay on the tab.', 'settlement status claims (the report does not know whether its tab has settled)'],
   ])('flags %s', (text, why) => {
     expect(wordingProblem(text)).toBe(why);
   });
@@ -129,13 +131,11 @@ describe('wordingProblem', () => {
     expect(wordingProblem('Most cards match their registry records; payment standing is unaffected.')).toBeNull();
   });
 
-  it('lets the report say the tab has not settled yet, or will settle at the end of its cycle', () => {
+  it('lets the report say how a tab settles, without claiming whether it has', () => {
     for (const t of [
-      'The calls were charged on the tab and are not yet settled.',
-      'The calls are not settled until the cycle ends.',
-      'The tab will be settled on chain at the end of its cycle.',
-      'The tab settles on chain at the end of its cycle.',
-      'Unsettled receipts stay on the tab until then.',
+      'The paid calls were charged on the tab, each with a voucher and a receipt.',
+      'The tab settles on chain at the end of each of its cycles.',
+      'Settlement is one sponsored transaction per cycle.',
     ]) {
       expect(wordingProblem(t), t).toBeNull();
     }

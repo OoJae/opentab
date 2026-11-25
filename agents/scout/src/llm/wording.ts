@@ -16,8 +16,10 @@ const RULES: readonly { readonly re: RegExp; readonly why: string }[] = [
   { re: /\bendorsed\b|\bapproved by\b|\bofficial(ly)?\b|\bpartnered with\b|\bcertified\b/i, why: 'endorsement claims' },
   { re: /\bzero fees?\b|\bfee-?free\b/i, why: 'fee claims' },
   { re: /\bsafe to (use|pay|trust)\b/i, why: 'safety claims' },
-  // The report is written before its tab settles: "settled" (but not "not yet settled" or "will be settled") claims too much.
-  { re: /(?<!\bnot (?:yet )?)(?<!\bbe )\bsettled\b/i, why: 'settlement claims (the report is written before its tab settles)' },
+  // Whether the tab has settled is not in the report's facts: its settlement runs on its own
+  // schedule, and may finish before or after the report is written. Describing how a tab settles
+  // ("settles at the end of its cycle") is fine; saying it has or has not settled is not.
+  { re: /\b(?:un)?settled\b/i, why: 'settlement status claims (the report does not know whether its tab has settled)' },
   { re: /<[a-z!/][^>]*>/i, why: 'markup' },
 ];
 

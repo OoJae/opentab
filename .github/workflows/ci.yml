@@ -39,7 +39,8 @@ jobs:
         env:
           # e2e/local's load test (2,000 calls, LOCAL SIMULATION) writes its calls/s and memory here.
           LOAD_REPORT: ${{ runner.temp }}/e2e-local-load.json
-        run: pnpm -r --if-present test
+        # --no-bail: every package's tests run and report, so one failure cannot hide the rest.
+        run: pnpm -r --no-bail --if-present test
       - name: Keep the e2e/local load measurements
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
