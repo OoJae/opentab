@@ -603,7 +603,7 @@ export const STEPS: readonly StepDef[] = [
     id: 'register-1',
     part: 'e',
     title: 'register-agents.ts --execute up to pending_hosting',
-    estimate: '10–20 min (about four transactions per agent, six agents, one at a time)',
+    estimate: '10–20 min (about four transactions per agent, seven agents, one at a time)',
     async run(ctx) {
       const progress = await ctx.progress(true);
       const behind = AGENT_SLUGS.filter((slug) => !reachedHosting(progress.get(slug)));

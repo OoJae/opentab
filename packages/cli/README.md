@@ -22,7 +22,7 @@ is needed to check OpenTab's public record:
 
 ```sh
 npx @useopentab/cli verify demo      # the latest recorded run, https://app.useopentab.com/evidence/latest.json
-npx @useopentab/cli verify agents    # OpenTab's six agents in the testnet Agent Registry
+npx @useopentab/cli verify agents    # OpenTab's seven agents in the testnet Agent Registry
 npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
 npx @useopentab/cli verify tx <hash>
 npx @useopentab/cli --help
@@ -33,8 +33,8 @@ its web app and re-checks every transaction, line, tab, settlement and receipt l
 The bundle only says what to look at: a bundle that claims something the chain does not show fails.
 `OPENTAB_EVIDENCE_URL` (or `--bundle`) points it at another bundle.
 
-`verify agents` checks each of OpenTab's six production agents (Scout 1492, Meter 1494, Notary 1495,
-Bureau 1496, and the STAGED demo agents Lapse-1 1497 and Lapse-2 1498; the list is
+`verify agents` checks each of OpenTab's seven production agents (Scout 1492, Meter 1494, Notary 1495,
+Bureau 1496, and the STAGED demo agents Lapse-1 1497, Lapse-2 1498 and Lapse-3 1513; the list is
 `agents` in [docs/deployments/testnet.json](https://github.com/OoJae/opentab/blob/main/docs/deployments/testnet.json),
 built into the package): registered in the CIS-8004 registry `<12802,0>` and Active, its
 agentWallet set and not its owner, the card served at its `agent_uri` hashing to the on-chain
@@ -42,9 +42,9 @@ agentWallet set and not its owner, the card served at its `agent_uri` hashing to
 (`https://agent-registry-mcp.concordium.com/v1/check-badge/<badge>?network=testnet`) answering
 `badge_valid: true`. Exit code 0 means every check of every agent passed.
 
-It needs Node.js 22.19 or later (the floor of its dependency `undici` 8). The package is one
-JavaScript file, `dist/bin.js`: the OpenTab workspace packages it uses are bundled into it, and npm
-installs the third-party packages (`@concordium/web-sdk` and ten others) at the exact versions the
+It needs Node.js 22.19 or later (the floor of its dependency `undici` 8). The package is bundled
+JavaScript, `dist/bin.js` and the chunks each command loads when it runs: the OpenTab workspace
+packages it uses are bundled into them, and npm installs the third-party packages (`@concordium/web-sdk` and ten others) at the exact versions the
 repository's tests ran with. Most of the install is `@concordium/web-sdk` and its Rust bindings
 (about 375 MB of `node_modules` in total, LOCAL, 20 Nov 2026). It is a command line only: the
 published package exports no library entry points.
@@ -59,7 +59,7 @@ published package exports no library entry points.
 | `verify tab <id> [--tx <openTab>] [--settlement <hash>]…` | `TabOpened`; agreement hash = tab's; buyer and seller signatures; tabOf matches the agreement; then each settlement |
 | `verify receipts <file> [--offline]` | Every voucher (buyer key) and receipt (seller key) signature; receipt answers its voucher; charged ≤ max_price; cumulative arithmetic; per-lane seq 1, 2, 3…, ack and `prev_receipt_hash` chain; request/response hashes; on chain: the keys are the line's and the tab's, settled lanes are covered |
 | `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `OPENTAB_EVIDENCE_URL`, else `<PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below). A bundle can also expect an on-chain rejection (`expect.rejectCode`: failed, rejected by that entrypoint with that code; for a `Flagged` openLine, the owner flagged at the block before), a ladder step or none (`expect.capStepped`) and a DRP-1 anchor's root (`expect.drpRoot`); see [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md) |
-| `verify agents [--timeout <s>]` | For each agent listed in `docs/deployments/testnet.json` (built in): `agentOf` on the CIS-8004 registry `<12802,0>` (both registries' module refs checked against the pinned ones) finds it, Active; agentWallet set, not the owner and not an alias of it; the card at the on-chain `agent_uri` (SSRF-safe fetch, https only) hashes to the on-chain `metadata_hash`; the hosted check-badge answers `badge_valid: true` (a 429 is waited out up to 10 s, twice). 3 agents at a time within `--timeout` (default 60 s) from the command's start; node reads are retried as below |
+| `verify agents [--timeout <s>]` | For each agent listed in `docs/deployments/testnet.json` (built in): `agentOf` on the CIS-8004 registry `<12802,0>` (both registries' module refs checked against the pinned ones) finds it, Active; agentWallet set, not the owner and not an alias of it; the card at the on-chain `agent_uri` (SSRF-safe fetch, https only) hashes to the on-chain `metadata_hash`; the hosted check-badge answers `badge_valid: true`. 3 agents at a time within `--timeout` (default 60 s) from the command's start; node reads, card fetches and check-badge requests are retried as below |
 | `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. Checks the owner's balance and prompts for the faucet before any transaction, then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`; without `--owner-key` it prints unsigned payloads, and `--step <s> --tx <hash>` (or `--wallet-signature <hex>`) resumes |
 | `line open --token --owner --session-key` | Prints the web consent URL (`<PUBLIC_BASE_URL>/line/<token>#p=<LineProposalV1>`, default terms 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days); the owner signs openLine in Browser Wallet there |
 | `line status <id>` | lineOf and the standing of its key |
@@ -85,9 +85,10 @@ published package exports no library entry points.
 | `KEYD_SOCKET` | `~/.opentab/run/keyd.sock` | `tab settle`, `gate up` |
 | `KEYD_KEY_DIR` | `~/.opentab/keyd` | `init` (session keys) |
 
-URLs must be https (http only for localhost; a bundle URL must be https). Built in: the public
-testnet node, the default evidence bundle above, and for `verify agents` the hosted Agent
-Registry's check-badge and the agent list. Every other address comes from the environment.
+Every URL, from the environment or `--bundle`, must be https; http only to this machine (`localhost`,
+`127.0.0.1`), for a service run locally. Built in: the public testnet node, the default evidence
+bundle above, and for `verify agents` the hosted Agent Registry's check-badge and the agent list.
+Every other address comes from the environment.
 
 ## When the node is busy (`verify …`)
 
@@ -106,6 +107,26 @@ LB pick"). Every chain read of the verify kit (`src/verify/grpc.ts`, with `retry
   retries;
 - when retries run out: `opentab: node_unavailable: <read>: gave up after 12 attempts in 50.1 s; last
   error: Received HTTP status code 429 (UNAVAILABLE)` (exit 1). The kit only reads; run it again.
+
+The same deadline bounds every HTTP request of these commands, and the time `verify agents` waits
+between them:
+
+- `verify demo` downloads its bundle once, within 20 s or the time left, whichever is shorter. When
+  the download fails in transit, it says why and what to do, for example `opentab: bundle_unavailable:
+  cannot download https://app.useopentab.com/evidence/latest.json: fetch failed (getaddrinfo ENOTFOUND
+  app.useopentab.com); check the network connection, or pass --bundle <path-or-url>` (exit 1);
+- `verify agents` asks again for a card after a timeout, a refused, dropped or unresolved connection,
+  or HTTP 429 or 5xx: up to 4 attempts of up to 15 s each, with waits of 0.5–1 s doubling to 2–4 s
+  (or the server's `Retry-After`, up to 10 s). A 404, a card over 64 KiB or a refused address is an
+  answer and is never retried. The hosted check-badge is asked again on the same failures, and when
+  its verdict only says that the service could not read the chain itself ("on-chain lookup failed"):
+  up to 4 requests of up to 15 s each. Each attempt gets at most the time left, and a wait that would
+  reach the deadline is not started, so the check fails with the last error, for example `TIMEOUT: no
+  complete response within 9500 ms; out of time after 2 attempts in 25.0 s`.
+
+`init` checks the agent's hosted card with the same fetch and the same retries. It has no
+`--timeout`, so a card host that cannot be reached halts it at `pending_hosting` after up to 60 s;
+a 404 halts it at once.
 
 LOCAL, 20 Nov 2026 (laptop, public node, read-only): 8 consecutive `verify demo --bundle
 e2e/runs/<id>.json` runs over the four recorded bundles all passed in 3.8–26.6 s (as the report
@@ -128,6 +149,9 @@ pnpm --dir packages/cli publish              # prepublishOnly: build, then every
 ```
 
 Publishing needs the npm account that owns `@useopentab/cli` and its two-factor code (`--otp`).
+`prepublishOnly` also refuses a CHANGELOG.md whose entry for this version has no release date:
+change `## 0.1.1 (unreleased)` to the day's date, in the form `## 0.1.0 (25 Nov 2026)`, first.
+`pnpm pack` does not check it, so date the entry before packing a tarball for `npm publish`.
 
 `build/build.ts` bundles `src/bin.ts` with esbuild (already in the lockfile through tsx and Vite)
 into `dist/bin.js`, with a `#!/usr/bin/env node` line, no source map and no minification. Each
@@ -163,9 +187,11 @@ deadline exceeded, NOT_FOUND, a failed view) tests the retries, the final `node_
 and the `verify demo` deadline. `init` runs end to end against the onboarding
 fake node with real key files. `test/agents.test.ts` runs `verify agents` over a fake registry, card
 host and check-badge (a revoked agent, a wallet equal to or an alias of the owner, a swapped or
-missing card, an invalid or rate-limited badge, the time limit), its registry reads over recorded
-testnet answers, and the check-badge client over a fake fetch; `verify demo`'s default bundle is
-tested with a fake fetch. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
+missing card, an invalid or rate-limited badge, the time limit, a card host that never answers in
+time on a fake clock), its registry reads over recorded testnet answers, and the check-badge client
+over a fake fetch. `test/httpRetry.test.ts` proves the HTTP retries on a fake clock: what is retried,
+the waits, and that no attempt or wait passes the deadline. `verify demo`'s default bundle is tested
+with a fake fetch, offline included. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
 view equals `docs/deployments/testnet.json`, that `verify tx` passes the S1/S2 spike transactions,
 and that `verify agents` passes against the testnet node, the hosted cards and the hosted
 check-badge.
@@ -184,6 +210,5 @@ check-badge.
 
 ## Changes
 
-- 0.1.1: `verify demo` with no argument reads the hosted bundle of the latest run
-  (`OPENTAB_EVIDENCE_URL` overrides it); new `verify agents`.
-- 0.1.0: first release on npm.
+See [CHANGELOG.md](https://github.com/OoJae/opentab/blob/main/packages/cli/CHANGELOG.md) (also in
+the package).

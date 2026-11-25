@@ -10,7 +10,7 @@ funds are at risk is in [`docs/threat-model.md`](threat-model.md) (§8) and
 
 - `tab_bureau` `<13064,0>` runs a verifiable build, with its source archive attached to the release
   `tab_bureau-v1` (private with the repository until 9 Dec).
-- Twelve services run on Railway, nine of them on `useopentab.com`, and six agents are registered
+- Twelve services run on Railway, nine of them on `useopentab.com`, and seven agents are registered
   wallet-first with valid badges. The first two credit lines were opened from owner consent in
   Browser Wallet with a V1 proof (T0).
 - On those lines: hosted paid runs, on-time and late settlements, a STAGED default, its refusal and

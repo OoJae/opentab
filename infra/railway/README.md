@@ -283,10 +283,11 @@ Read-only. Railway: project `opentab`, environment `production`, the five first-
 Postgres SUCCESS on their 703bb86 deployments, no second-tier service. Blocker: `useopentab.com`
 has no NS and no SOA record yet (not registered), so steps b and c could only be described. It
 would attach `pay`, `verify`, `index` and `app`, add the indexer's `ANCHOR_ACCOUNT`, redeploy the
-first tier from HEAD, run register-agents for all six agents (each owner, O1 to O4 and O3p, held
-20,000 CCD; the attestor key and every owner and wallet export were present), fill 12 variables
-from the registrations, create the seven second-tier services with five volumes, and set their
-secrets once register-agents has created the four keyd session keys.
+first tier from HEAD, run register-agents for all six agents of the time (Lapse-3, the seventh,
+came on 25 Nov; each owner, O1 to O4 and O3p, held 20,000 CCD; the attestor key and every owner and
+wallet export were present), fill 12 variables from the registrations, create the seven
+second-tier services with five volumes, and set their secrets once register-agents has created the
+four keyd session keys.
 
 **By hand, if the script cannot be used.** In this order: attach each `<role>.<domain>` (Settings >
 Networking > **+ Custom Domain**, the port from the table above) and add the CNAME and TXT records

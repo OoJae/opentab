@@ -14,7 +14,10 @@ const u64 = z
 
 const listedAgentSchema = z
   .object({
-    /** The agent's service name in infra/railway/topology.ts. */
+    /**
+     * The agent's entry in AGENT_SLUGS of infra/railway/topology.ts (e.g. `lapse-2`), not a Railway
+     * service name: Lapse-1 and Lapse-2 both run in the `lapse` service.
+     */
     slug: z.string().regex(/^[a-z0-9-]{1,32}$/),
     name: z.string().min(1).max(64),
     role: z.enum(['buyer', 'seller', 'operator']),

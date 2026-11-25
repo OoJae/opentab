@@ -2,7 +2,7 @@
 
 A STRIDE threat model of OpenTab as built on 20 Nov 2026, on Concordium **testnet** only, updated on
 25 Nov 2026 to the deployed system: twelve Railway services and Postgres in one project, nine of
-them on `<role>.useopentab.com`, six agents registered wallet-first with their cards pinned on chain,
+them on `<role>.useopentab.com`, seven agents registered wallet-first with their cards pinned on chain,
 and the first credit lines opened by owners in Browser Wallet (`docs/decisions.md`, 24 and 25 Nov).
 For each component it lists the threat, its impact, the mitigation in the code (with the file that
 implements it), what remains with that mitigation in place, and what we would change before mainnet.
@@ -82,7 +82,7 @@ every residual risk below sits inside them:
 | GitHub secrets of the nightly (environment `testnet-nightly`) | The nightly's CI exports, which include SPONSOR and SPONSOR2 (§5.12) | Everything else | Environment secrets, deployable from `main` only; only the two jobs that declare the environment get them: the gate job checks that they are set, and one step of `golden-path` uses them | Required reviewers on the environment; separate CI-only accounts |
 | Claude API and its key | LLM steps fail; every step falls back (templates, fixed prose, menu order) | All payment and signing paths (no model in them) | Workspace spend limit (manual, `infra/railway/README.md`) | Per-route quotas; alerting on spend |
 | Hosted registry services (MCP builders, check-badge, hosted indexer for the CIS-8004 bootstrap) | Notary uses its local builders; Scout reports disagreement; the bootstrap waits | Local badge recomputation (`@opentab/registry`) | Local fallbacks, cross-checks | Same; not ours to operate |
-| The public domain and DNS | Agent card URLs are pinned on chain by `setAgentURI`; losing the domain breaks every badge, and a new holder of the name could serve other cards at the pinned URLs (they would not hash to the pinned `metadata_hash`, so badges fail) | The chain | `useopentab.com`, registered 24 Nov 2026 (Namecheap, BasicDNS); nine Railway custom domains with their CNAME and TXT records and certificates; the six agents' cards pinned under it (decisions log, 24 and 25 Nov) | Registrar lock, DNSSEC where offered, monitored renewal |
+| The public domain and DNS | Agent card URLs are pinned on chain by `setAgentURI`; losing the domain breaks every badge, and a new holder of the name could serve other cards at the pinned URLs (they would not hash to the pinned `metadata_hash`, so badges fail) | The chain | `useopentab.com`, registered 24 Nov 2026 (Namecheap, BasicDNS); nine Railway custom domains with their CNAME and TXT records and certificates; the seven agents' cards pinned under it (decisions log, 24 and 25 Nov) | Registrar lock, DNSSEC where offered, monitored renewal |
 
 ## 5. Threats by component
 

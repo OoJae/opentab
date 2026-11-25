@@ -1,13 +1,15 @@
 /**
  * `opentab verify agents`: the committed agent list, the hosted check-badge client (fake fetch), the
  * registry reads over recorded testnet answers, the per-agent checks over a fake registry, card host
- * and check-badge, then the command end to end through runCli. The live run is in
- * test/live.test.ts (LIVE=1).
+ * and check-badge, then the command end to end through runCli, once with a card host that never
+ * answers in time on a fake clock. The retries themselves are in test/httpRetry.test.ts; the live
+ * run is in test/live.test.ts (LIVE=1).
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { accountAddressFromBase58, accountAddressToBase58, sha256, TESTNET_GENESIS_HEX, toHex, utf8 } from '@opentab/codec';
-import { type AgentView, agentBadge } from '@opentab/registry';
+import type { CardFetcher } from '@opentab/onboard';
+import { type AgentView, agentBadge, SafeFetchError } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { chainFixture, FixtureGrpcClient } from '../../registry/test/helpers.js';
 import { runCli } from '../src/cli.js';
@@ -15,22 +17,30 @@ import type { CommandEnv } from '../src/commands/env.js';
 import type { cliConfig } from '../src/config.js';
 import { CliError } from '../src/errors.js';
 import type { CliIo } from '../src/io.js';
+import { type CardGet, fetchCard } from '../src/liveCards.js';
 import { type ListedAgent, listedAgents } from '../src/verify/agentList.js';
 import { NodeAgentRegistry } from '../src/verify/agentReads.js';
 import { type AgentCheckPorts, type AgentRegistryReader, CHECK_ACTIVE, CHECK_BADGE, CHECK_CARD, CHECK_REGISTERED, CHECK_WALLET, type CardResult, verifyAgent, verifyAgents } from '../src/verify/agents.js';
-import { hostedCheckBadge, type HostedBadgeVerdict } from '../src/verify/hostedBadge.js';
+import { chainLookupFailure, hostedCheckBadge, type HostedBadgeVerdict } from '../src/verify/hostedBadge.js';
 import { account } from './world.js';
 
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..');
-const OUR_TOKENS = [1492n, 1494n, 1495n, 1496n, 1497n, 1498n];
+const OUR_TOKENS = [1492n, 1494n, 1495n, 1496n, 1497n, 1498n, 1513n];
 
 describe('the committed agent list', () => {
   const agents = listedAgents();
 
-  it("names OpenTab's six production agents by token id", () => {
+  it("names OpenTab's seven production agents by token id", () => {
     expect(agents.map((a) => a.tokenId)).toEqual(OUR_TOKENS);
-    expect(agents.map((a) => a.slug)).toEqual(['scout', 'meter', 'notary', 'bureau', 'lapse-1', 'lapse-2']);
-    expect(agents.filter((a) => a.staged).map((a) => a.slug)).toEqual(['lapse-1', 'lapse-2']);
+    expect(agents.map((a) => a.slug)).toEqual(['scout', 'meter', 'notary', 'bureau', 'lapse-1', 'lapse-2', 'lapse-3']);
+    expect(agents.filter((a) => a.staged).map((a) => a.slug)).toEqual(['lapse-1', 'lapse-2', 'lapse-3']);
+  });
+
+  it('names each agent by its slug in the Railway topology (AGENT_SLUGS)', async () => {
+    // Deliberately coupled: an agent added to infra/railway/topology.ts must also be added to the
+    // `agents` of docs/deployments/testnet.json (and OUR_TOKENS above), so `verify agents` checks it.
+    const { AGENT_SLUGS } = await import('../../../infra/railway/topology.js');
+    expect(agents.map((a) => a.slug), 'testnet.json `agents` lists AGENT_SLUGS of infra/railway/topology.ts, in order').toEqual([...AGENT_SLUGS]);
   });
 
   it('matches the cards pinned for each agent in infra/cards (agent id and badge)', () => {
@@ -84,30 +94,80 @@ describe('hostedCheckBadge', () => {
     expect(invalid).toMatchObject({ badgeValid: false, cardSha256: null, issues: ['card SHA-256 differs', '{"code":"x"}'] });
   });
 
-  it('waits out a short rate limit and asks again, at most twice', async () => {
+  it('waits out a short rate limit and asks again, at most three times', async () => {
     const slept: number[] = [];
     const sleep = async (ms: number) => void slept.push(ms);
     const ok = fakeFetch([json({}, 429, { 'retry-after': '2' }), json({}, 503), json(verdict())]);
-    expect((await hostedCheckBadge(ok.fetch, 1492n, { sleep })).badgeValid).toBe(true);
+    expect((await hostedCheckBadge(ok.fetch, 1492n, { sleep, random: () => 0 })).badgeValid).toBe(true);
+    // Retry-After 2 s, then (none sent) the second backoff step, 1–2 s.
     expect(slept).toEqual([2000, 1000]);
-    const tooMany = fakeFetch([json({}, 429, { 'retry-after': '1' }), json({}, 429, { 'retry-after': '1' }), json({}, 429, { 'retry-after': '1' })]);
-    await expect(hostedCheckBadge(tooMany.fetch, 1492n, { sleep })).rejects.toThrow(/rate limiting \(HTTP 429\); run again in 1 s/);
-    expect(tooMany.urls).toHaveLength(3);
+    const tooMany = fakeFetch([0, 1, 2, 3].map(() => json({}, 429, { 'retry-after': '1' })));
+    await expect(hostedCheckBadge(tooMany.fetch, 1492n, { sleep })).rejects.toThrow(/^the hosted registry is rate limiting \(HTTP 429\); gave up after 4 attempts/);
+    expect(tooMany.urls).toHaveLength(4);
     const long = fakeFetch([json({}, 429, { 'retry-after': '60' })]);
-    await expect(hostedCheckBadge(long.fetch, 1492n, { sleep })).rejects.toThrow(/run again in 60 s/);
+    await expect(hostedCheckBadge(long.fetch, 1492n, { sleep })).rejects.toThrow(/rate limiting \(HTTP 429\); the server asks to wait 60 s: run again then$/);
     expect(long.urls).toHaveLength(1);
   });
 
-  it('refuses an answer about another network or agent, an error status and a body that is not a verdict', async () => {
+  it('asks again after no answer in time, a connection error or a 5xx', async () => {
+    const sleep = async () => undefined;
+    const ok = fakeFetch([
+      () => {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      },
+      () => {
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 1.2.3.4:443'), { code: 'ECONNREFUSED' }) });
+      },
+      json(verdict()),
+    ]);
+    expect((await hostedCheckBadge(ok.fetch, 1492n, { sleep })).badgeValid).toBe(true);
+    expect(ok.urls).toHaveLength(3);
+    const down = fakeFetch([json({}, 500), json({}, 502), json({}, 504), json({ message: 'boom' }, 500)]);
+    await expect(hostedCheckBadge(down.fetch, 1492n, { sleep })).rejects.toThrow(/\?network=testnet: HTTP 500; gave up after 4 attempts/);
+    const offline = fakeFetch([0, 1, 2, 3].map(() => () => {
+      throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND agent-registry-mcp.concordium.com') });
+    }));
+    await expect(hostedCheckBadge(offline.fetch, 1492n, { sleep })).rejects.toThrow(/: fetch failed \(getaddrinfo ENOTFOUND agent-registry-mcp\.concordium\.com\); gave up after 4 attempts/);
+  });
+
+  it("asks again when the service could not read the chain itself, and says so if it never could", async () => {
+    const sleep = async () => undefined;
+    // As answered live on 25 Nov 2026 for an agent whose every on-chain check passed.
+    const rpc502 = {
+      severity: 'error',
+      field: 'on_chain',
+      message: 'on-chain lookup failed: chain RPC failed: invoke agentOf: RPC error: Call failed: status: Internal, message: "protocol error: received message with invalid compression flag: 10 (valid flags are 0 and 1) while receiving response with status: 502 Bad Gateway"',
+    };
+    const lookupFailed = json(verdict({ badge_valid: false, issues: [rpc502], card_sha256: null }));
+    const ok = fakeFetch([lookupFailed, json(verdict())]);
+    expect((await hostedCheckBadge(ok.fetch, 1492n, { sleep })).badgeValid).toBe(true);
+    expect(ok.urls).toHaveLength(2);
+    const never = fakeFetch([0, 1, 2, 3].map(() => lookupFailed));
+    const err = await hostedCheckBadge(never.fetch, 1492n, { sleep }).then(
+      () => new Error('no error'),
+      (e: unknown) => e as Error,
+    );
+    expect(err.message).toMatch(/\?network=testnet: the service could not read the chain \(on-chain lookup failed: chain RPC failed: invoke agentOf: .{20,}…\); gave up after 4 attempts in \d+\.\d s$/);
+    // Any other invalid verdict is the service's answer about the badge: reported at once.
+    const invalid = fakeFetch([json(verdict({ badge_valid: false, issues: [{ field: 'card', message: 'card SHA-256 differs from the on-chain metadata_hash' }] }))]);
+    expect(await hostedCheckBadge(invalid.fetch, 1492n, { sleep })).toMatchObject({ badgeValid: false });
+    expect(invalid.urls).toHaveLength(1);
+    expect(chainLookupFailure(['on-chain lookup failed', { field: 'card', message: 'on-chain lookup failed' }, { field: 'on_chain', message: 'agent not found' }])).toBeNull();
+  });
+
+  it('refuses an answer about another network or agent, an error status and a body that is not a verdict, at once', async () => {
     for (const [answer, why] of [
-      [json(verdict({ network: 'mainnet' })), /for mainnet, not testnet/],
+      [json(verdict({ network: 'mainnet' })), /for mainnet, not testnet$/],
       [json(verdict({ token_address: agentBadge(1n) })), /for badge .*, not /],
-      [json(verdict({ token_id: 7 })), /for token 7, not 1492/],
-      [json({ message: 'boom' }, 500), /HTTP 500/],
-      [() => new Response('<html>'), /not JSON/],
+      [json(verdict({ token_id: 7 })), /for token 7, not 1492$/],
+      [json({ message: 'nope' }, 404), /HTTP 404$/],
+      [() => new Response('<html>'), /not JSON$/],
       [json({ ok: true }), /not a check-badge verdict \(badge_valid/],
+      [() => new Response('{}', { headers: { 'content-length': String(1024 * 1024) } }), /larger than 262144 bytes$/],
     ] as const) {
-      await expect(hostedCheckBadge(fakeFetch([answer]).fetch, 1492n), String(why)).rejects.toThrow(why);
+      const f = fakeFetch([answer]);
+      await expect(hostedCheckBadge(f.fetch, 1492n), String(why)).rejects.toThrow(why);
+      expect(f.urls, String(why)).toHaveLength(1);
     }
   });
 });
@@ -289,12 +349,13 @@ describe('verifyAgents', () => {
       'agent 1496 Bureau (operator)',
       'agent 1497 Lapse-1 (STAGED) (buyer)',
       'agent 1498 Lapse-2 (STAGED) (buyer)',
+      'agent 1513 Lapse-3 (STAGED) (buyer)',
     ]);
-    expect(all.facts.passed).toBe('6 of 6');
+    expect(all.facts.passed).toBe('7 of 7');
     w.registry.failing.add(1495n);
     const one = await verifyAgents(w.ports, w.agents, { now: () => 0 });
     expect(one.ok).toBe(false);
-    expect(one.facts.passed).toBe('5 of 6');
+    expect(one.facts.passed).toBe('6 of 7');
     expect(one.children[2]).toMatchObject({ subject: 'agent 1495 Notary (seller)', ok: false, checks: [{ name: 'verifiable', ok: false, detail: expect.stringMatching(/gave up after 12 attempts/) }] });
   });
 
@@ -310,6 +371,18 @@ describe('verifyAgents', () => {
     expect(check(r, 'checked in under 60 s')?.ok).toBe(false);
   });
 
+  it('fails "checked in under" a run that took the whole time limit (under, not at)', async () => {
+    const w = makeAgents();
+    let t = 0;
+    const atLimit: AgentCheckPorts = { ...w.ports, registry: { ...w.registry, agentOf: async (id) => ((t = 60_000), w.registry.agentOf(id)) } };
+    const r = await verifyAgents(atLimit, w.agents.slice(0, 1), { deadlineMs: 60_000, startedAt: 0, now: () => t });
+    expect(r.children[0]?.ok).toBe(true);
+    expect(check(r, 'checked in under 60 s')).toEqual({ name: 'checked in under 60 s', ok: false, detail: '60.0 s' });
+    t = 0;
+    const justUnder: AgentCheckPorts = { ...w.ports, registry: { ...w.registry, agentOf: async (id) => ((t = 59_999), w.registry.agentOf(id)) } };
+    expect((await verifyAgents(justUnder, w.agents.slice(0, 1), { deadlineMs: 60_000, startedAt: 0, now: () => t })).ok).toBe(true);
+  });
+
   it('fails an empty list', async () => {
     const w = makeAgents();
     expect((await verifyAgents(w.ports, [], { now: () => 0 })).ok).toBe(false);
@@ -317,7 +390,16 @@ describe('verifyAgents', () => {
 });
 
 describe('opentab verify agents', () => {
-  function run(args: string[], w: ReturnType<typeof makeAgents>, fetchImpl?: typeof fetch) {
+  const START = Date.parse('2026-11-25T12:00:00Z');
+
+  interface RunOptions {
+    /** The command's clock. Default: fixed at START. */
+    readonly now?: () => number;
+    /** The card fetch the environment builds for a deadline. Default: the fake card host. */
+    readonly cards?: (deadlineAt: number | undefined) => CardFetcher;
+  }
+
+  function run(args: string[], w: ReturnType<typeof makeAgents>, fetchImpl?: typeof fetch, opts: RunOptions = {}) {
     const out: string[] = [];
     const err: string[] = [];
     const io: CliIo = {
@@ -337,10 +419,11 @@ describe('opentab verify agents', () => {
           const badge = /\/v1\/check-badge\/([1-9A-HJ-NP-Za-km-z]+)\?network=testnet$/.exec(String(u))?.[1];
           return badge === undefined ? new Response('not found', { status: 404 }) : new Response(JSON.stringify({ token_address: badge, badge_valid: true, issues: [], network: 'testnet' }));
         }) as typeof fetch),
-      now: () => Date.parse('2026-11-25T12:00:00Z'),
+      now: opts.now ?? (() => START),
       prompt: async () => '',
     };
     const deadlines: (number | undefined)[] = [];
+    const cardDeadlines: (number | undefined)[] = [];
     const makeEnv = (cio: CliIo, config: ReturnType<typeof cliConfig>): CommandEnv => ({
       io: cio,
       config,
@@ -357,10 +440,13 @@ describe('opentab verify agents', () => {
       },
       mcp: async () => null,
       settler: () => ({ settle: async () => null }),
-      cardFetcher: () => ({ fetch: w.ports.fetchCard }),
+      cardFetcher: (o) => {
+        cardDeadlines.push(o?.deadlineAt);
+        return opts.cards?.(o?.deadlineAt) ?? { fetch: w.ports.fetchCard };
+      },
       close: async () => undefined,
     });
-    return { code: runCli(args, io, makeEnv), out, err, deadlines };
+    return { code: runCli(args, io, makeEnv), out, err, deadlines, cardDeadlines };
   }
 
   it('prints PASS per agent and exits 0; --json is the same report', async () => {
@@ -371,11 +457,42 @@ describe('opentab verify agents', () => {
     expect(text).toMatch(/^PASS OpenTab's agents on testnet/);
     for (const id of OUR_TOKENS) expect(text).toContain(`PASS agent ${id} `);
     expect(text).toContain(`ok   ${CHECK_BADGE}: badge_valid true`);
-    expect(r.deadlines).toEqual([Date.parse('2026-11-25T12:00:00Z') + 60_000]);
+    // The node reads and the card fetches share one deadline: the command's start + --timeout.
+    expect(r.deadlines).toEqual([START + 60_000]);
+    expect(r.cardDeadlines).toEqual([START + 60_000]);
     const j = run(['verify', 'agents', '--json', '--timeout', '30'], w);
     expect(await j.code).toBe(0);
-    expect(JSON.parse(j.out.join(''))).toMatchObject({ ok: true, facts: { passed: '6 of 6' } });
-    expect(j.deadlines).toEqual([Date.parse('2026-11-25T12:00:00Z') + 30_000]);
+    expect(JSON.parse(j.out.join(''))).toMatchObject({ ok: true, facts: { passed: '7 of 7' } });
+    expect(j.deadlines).toEqual([START + 30_000]);
+    expect(j.cardDeadlines).toEqual([START + 30_000]);
+  });
+
+  it('ends by --timeout when the card host never answers in time (fake clock)', async () => {
+    const w = makeAgents();
+    const clock = { t: START };
+    const now = () => clock.t;
+    const sleep = async (ms: number) => void (clock.t += ms);
+    // Every card request uses all of the time it is given, and then times out.
+    const tried: number[] = [];
+    const slowHost: CardGet = async (url, timeoutMs) => {
+      tried.push(timeoutMs);
+      clock.t += timeoutMs;
+      throw new SafeFetchError('TIMEOUT', `no complete response within ${timeoutMs} ms`, url);
+    };
+    const r = run(['verify', 'agents', '--json', '--timeout', '40'], w, undefined, {
+      now,
+      cards: (deadlineAt) => ({ fetch: (url) => fetchCard(url, { get: slowHost, deadlineAt, now, sleep, random: () => 0 }) }),
+    });
+    expect(await r.code).toBe(1);
+    expect(clock.t - START).toBeLessThanOrEqual(40_000);
+    expect(tried.length).toBeGreaterThan(0);
+    expect(tried.every((ms) => ms > 0 && ms <= 15_000)).toBe(true);
+    const report = JSON.parse(r.out.join('')) as { checks: { name: string; ok: boolean }[]; children: { ok: boolean; checks: { name: string; ok: boolean; detail: string }[] }[] };
+    expect(report.checks.find((c) => c.name === 'checked in under 40 s')?.ok).toBe(false);
+    const cardDetails = report.children.flatMap((c) => c.checks.filter((k) => k.name === CHECK_CARD).map((k) => k.detail));
+    expect(cardDetails.length).toBeGreaterThan(0);
+    for (const d of cardDetails) expect(d).toMatch(/: (TIMEOUT: no complete response within \d+ ms; out of time after \d attempts? in \d+\.\d s|not attempted: no time left before the deadline)$/);
+    expect(cardDetails.some((d) => d.includes('out of time'))).toBe(true);
   });
 
   it('exits 1 when a check fails, refuses a node that is not testnet, and takes no argument', async () => {
@@ -384,9 +501,12 @@ describe('opentab verify agents', () => {
     const failed = run(['verify', 'agents'], w);
     expect(await failed.code).toBe(1);
     expect(failed.out.join('')).toMatch(/FAIL agent 1496 Bureau \(operator\)\n.*\n.*\n {4}FAIL agentWallet is set and is not the owner: it is the owner/);
-    const hostedDown = run(['verify', 'agents'], makeAgents(), (async () => new Response('down', { status: 502 })) as typeof fetch);
+    // A 502 is asked again (Retry-After 0: no wait in this test), then fails the badge check.
+    let asked = 0;
+    const hostedDown = run(['verify', 'agents'], makeAgents(), (async () => (asked++, new Response('down', { status: 502, headers: { 'retry-after': '0' } }))) as typeof fetch);
     expect(await hostedDown.code).toBe(1);
-    expect(hostedDown.out.join('')).toMatch(/FAIL hosted check-badge answers badge_valid true: .*HTTP 502/);
+    expect(hostedDown.out.join('')).toMatch(/FAIL hosted check-badge answers badge_valid true: .*HTTP 502; gave up after 4 attempts/);
+    expect(asked).toBe(4 * OUR_TOKENS.length);
     const mainnet = makeAgents();
     mainnet.registry.genesisHex = '00'.repeat(32);
     const wrong = run(['verify', 'agents'], mainnet);

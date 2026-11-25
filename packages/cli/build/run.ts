@@ -5,17 +5,21 @@
  * `--publish` (the `prepublishOnly` script) additionally refuses to publish with anything but pnpm:
  * `pnpm publish` applies `publishConfig.exports` (the development `exports` point at TypeScript
  * source that is not in the tarball) and rewrites `workspace:` ranges; `npm publish` in this
- * directory would do neither.
+ * directory would do neither. It also refuses a CHANGELOG.md whose entry for this version has no
+ * release date (`## 0.1.1 (unreleased)`).
  */
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { buildCli, PACKAGE_DIR, publishRefusal, readManifest } from './build.js';
+import { buildCli, changelogRefusal, PACKAGE_DIR, publishRefusal, readManifest } from './build.js';
 
 const args = process.argv.slice(2);
 if (args.some((a) => a !== '--publish')) {
   process.stderr.write('usage: tsx build/run.ts [--publish]\n');
   process.exit(2);
 }
-const refusal = args.includes('--publish') ? publishRefusal(process.env.npm_config_user_agent) : null;
+const refusal = args.includes('--publish')
+  ? (publishRefusal(process.env.npm_config_user_agent) ?? changelogRefusal(readFileSync(path.join(PACKAGE_DIR, 'CHANGELOG.md'), 'utf8'), readManifest().version))
+  : null;
 if (refusal !== null) {
   process.stderr.write(`opentab build: ${refusal}\n`);
   process.exit(1);

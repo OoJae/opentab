@@ -23,7 +23,7 @@ needs no checkout, only Node.js 22.19 or later:
 
 ```sh
 npx @useopentab/cli verify demo      # the latest run, from https://app.useopentab.com/evidence/latest.json
-npx @useopentab/cli verify agents    # OpenTab's six agents in the testnet Agent Registry
+npx @useopentab/cli verify agents    # OpenTab's seven agents in the testnet Agent Registry
 npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
 npx @useopentab/cli verify tx <hash>
 ```
@@ -117,8 +117,8 @@ Node reads that hit a rate limit or a slow spell are retried within that time (b
 
 **agents**: OpenTab's own agents, as listed in
 [`docs/deployments/testnet.json`](deployments/testnet.json) (`agents`: Scout 1492, Meter 1494,
-Notary 1495, Bureau 1496, and the STAGED demo agents Lapse-1 1497 and Lapse-2 1498; the published
-CLI carries the list). For each one:
+Notary 1495, Bureau 1496, and the STAGED demo agents Lapse-1 1497, Lapse-2 1498 and Lapse-3 1513;
+the published CLI carries the list). For each one:
 
 1. `agentOf(token)` on the testnet CIS-8004 registry `<12802,0>` finds it. The kit first checks that
    both registries (`<12802,0>` and CIS-8 `<12801,0>`) run the module refs it pins;
@@ -132,7 +132,8 @@ CLI carries the list). For each one:
 
 Checks 1 to 4 come from the chain and the card alone; check 5 is the Concordium Agent Registry's own
 verdict, reported next to them. Every agent is checked even when another fails, 3 at a time, within
-`--timeout` (default 60 s) from the command's start, with node reads retried as below.
+`--timeout` (default 60 s) from the command's start, with node reads, card fetches and check-badge
+requests retried as below.
 
 ## When the node is busy
 
@@ -147,11 +148,20 @@ By default the kit reads the public testnet node, which rate-limits (HTTP 429, w
 - **Waits**: 0.25–0.5 s before the second attempt, doubling up to 4–8 s (random within each range,
   so the 8 checks of `verify demo` do not retry in step); at most 12 attempts and 60 s per read. Each
   attempt also has the client's 30 s gRPC deadline.
-- **`verify demo`**: one deadline for the whole command, `--timeout` seconds (default 60) from its
-  start, the bundle download and the genesis check included. No retry waits past it, a read still
-  waiting at the deadline is abandoned (its item fails), and items not started are reported "not
-  checked". So the command ends at the deadline at the latest. When reads were retried, the report
-  says how many (`node reads retried: N`).
+- **`verify demo` and `verify agents`**: one deadline for the whole command, `--timeout` seconds
+  (default 60) from its start, the bundle download, the genesis check, the card fetches and the
+  check-badge requests included. No retry waits past it, a read still waiting at the deadline is
+  abandoned (its item fails), and items not started are reported "not checked". So the command ends
+  at the deadline at the latest. When reads were retried, the report says how many
+  (`node reads retried: N`).
+- **HTTP**: `verify demo` downloads its bundle once, within 20 s or the time left; offline, it says
+  so (`bundle_unavailable`, with the cause, such as `getaddrinfo ENOTFOUND`). `verify agents` asks
+  again for a card after a timeout, a refused, dropped or unresolved connection, or HTTP 429 or 5xx
+  (up to 4 attempts of up to 15 s, waits of 0.5–1 s, 1–2 s and 2–4 s, or the server's `Retry-After`
+  up to 10 s); a 404, a card over 64 KiB or a refused address is an answer and fails at once. The
+  hosted check-badge is asked again on the same failures, and when its verdict only says the service
+  could not read the chain itself ("on-chain lookup failed"), up to 4 requests. Each attempt gets at
+  most the time left before the deadline, and no wait reaches it.
 - **Final error**: when the retries run out, the read fails with `node_unavailable`, naming the read,
   the attempts, the time and the last error, for example
   `opentab: node_unavailable: getConsensusStatus: gave up after 12 attempts in 50.1 s; last error: Received HTTP status code 429 (UNAVAILABLE)`

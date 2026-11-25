@@ -216,6 +216,22 @@ export function publishRefusal(userAgent: string | undefined): string | null {
   return 'publish with pnpm (`pnpm publish` in packages/cli, or `pnpm pack` and then `npm publish <tarball>`); npm would publish the development exports and workspace: ranges';
 }
 
+const MONTHS = 'Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec';
+
+/**
+ * Why CHANGELOG.md must not be published for `version`, or null. The entry is written under
+ * `## <version> (unreleased)` until the release and must carry its date, as `## 0.1.0 (25 Nov 2026)`
+ * does, before it ships: a published tarball cannot be corrected.
+ */
+export function changelogRefusal(changelog: string, version: string): string | null {
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const heading = new RegExp(`^## ${escaped} \\(([^)\\n]*)\\)$`, 'm').exec(changelog);
+  if (heading === null) return `CHANGELOG.md has no "## ${version} (<date>)" heading`;
+  const when = heading[1] ?? '';
+  if (new RegExp(`^([1-9]|[12][0-9]|3[01]) (${MONTHS}) 20[0-9]{2}$`).test(when)) return null;
+  return `CHANGELOG.md's heading for ${version} says "(${when})"; give it the release date, as "## 0.1.0 (25 Nov 2026)", before publishing`;
+}
+
 export interface OutputFile {
   /** Absolute path. */
   readonly path: string;
