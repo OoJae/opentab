@@ -48,9 +48,10 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
             return (await indexer).events(kind, id);
           },
         };
-  const cardFetcher: CardFetcher = {
-    fetch: async (url: string) => (await import('./liveCards.js')).fetchCard(url),
-  };
+  const cardFetcher = (opts?: VerifyChainOptions): CardFetcher => ({
+    fetch: async (url: string) =>
+      (await import('./liveCards.js')).fetchCard(url, { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) }),
+  });
   return {
     io,
     config,
@@ -73,7 +74,7 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
       return new HostedRegistryMcp(registry);
     },
     settler: () => settler,
-    cardFetcher: (): CardFetcher => cardFetcher,
+    cardFetcher,
     close: async () => {
       // A hosted registry that failed to load has already failed its command; nothing to close.
       const registry = await hosted?.catch(() => undefined);

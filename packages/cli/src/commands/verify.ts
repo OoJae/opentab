@@ -111,22 +111,25 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
     }
     case 'agents': {
       if (a.target !== undefined) throw new CliError('usage', 'verify agents takes no argument: it checks the agents listed in docs/deployments/testnet.json');
-      // One clock for the whole command, as for `verify demo`. The module is loaded here so the
-      // other verify commands do not load the agent list, the card fetch or the check-badge client.
+      // One clock for the whole command, as for `verify demo`: the node reads, the card fetches and
+      // the check-badge requests, retries and waits included, all end by the deadline. The modules
+      // are loaded here so the other verify commands do not load the agent list, the card fetch or
+      // the check-badge client.
       const startedAt = env.io.now();
       const deadlineMs = a.timeoutS * 1000;
+      const deadlineAt = startedAt + deadlineMs;
       const [{ verifyAgents }, { listedAgents }, { hostedCheckBadge }] = await Promise.all([
         import('../verify/agents.js'),
         import('../verify/agentList.js'),
         import('../verify/hostedBadge.js'),
       ]);
       const agents = listedAgents();
-      const registry = await env.agentRegistry({ deadlineAt: startedAt + deadlineMs });
+      const registry = await env.agentRegistry({ deadlineAt });
       const genesis = await registry.genesis();
       if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
-      const cards = env.cardFetcher();
+      const cards = env.cardFetcher({ deadlineAt });
       return verifyAgents(
-        { registry, fetchCard: (url) => cards.fetch(url), checkBadge: (tokenId) => hostedCheckBadge(env.io.fetch, tokenId, { now: () => env.io.now() }) },
+        { registry, fetchCard: (url) => cards.fetch(url), checkBadge: (tokenId) => hostedCheckBadge(env.io.fetch, tokenId, { now: () => env.io.now(), deadlineAt }) },
         agents,
         { deadlineMs, startedAt, now: () => env.io.now() },
       );

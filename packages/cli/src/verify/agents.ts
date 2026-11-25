@@ -12,7 +12,8 @@
  * 5. the hosted check-badge of the Concordium Agent Registry answers `badge_valid: true`.
  *
  * Every agent is checked even when another fails, 3 at a time, within one time limit from the
- * command's start (`--timeout`, as for `verify demo`).
+ * command's start (`--timeout`, as for `verify demo`). The node reads, the card fetches and the
+ * check-badge requests retry transient failures, and none of them, nor their waits, runs past it.
  */
 import { sha256, toHex } from '@opentab/codec';
 import { type AgentView, agentBadge, isAccountAlias } from '@opentab/registry';
@@ -38,9 +39,9 @@ export type CardResult = { readonly ok: true; readonly body: Uint8Array } | { re
 
 export interface AgentCheckPorts {
   readonly registry: AgentRegistryReader;
-  /** Fetches the card at an on-chain agent_uri (SSRF-safe in the live environment). */
+  /** Fetches the card at an on-chain agent_uri (SSRF-safe and retried in the live environment, liveCards.ts). */
   readonly fetchCard: (url: string) => Promise<CardResult>;
-  /** The hosted check-badge verdict for a token (hostedBadge.ts); throws when there is none. */
+  /** The hosted check-badge verdict for a token (hostedBadge.ts); throws when there is none in time. */
   readonly checkBadge: (tokenId: bigint) => Promise<HostedBadgeVerdict>;
 }
 
@@ -140,7 +141,9 @@ export async function verifyAgents(ports: AgentCheckPorts, agents: readonly List
   for (const r of results) rb.child(r);
   const elapsed = now() - startedAt;
   rb.check('agents to check', tasks.length > 0, `${tasks.length} agents`);
-  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed <= deadlineMs, `${(elapsed / 1000).toFixed(1)} s`);
+  // Under, not at (as for `verify demo`): every read and fetch shares the deadline, so a run that
+  // reached it had one cut there.
+  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, `${(elapsed / 1000).toFixed(1)} s`);
   rb.fact('passed', `${results.filter((r) => r.ok).length} of ${results.length}`);
   const retries = ports.registry.retries?.() ?? 0;
   if (retries > 0) rb.fact('node reads retried', retries);

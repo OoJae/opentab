@@ -31,8 +31,11 @@ export interface CommandEnv {
   /** null when the hosted registry should not be used. */
   mcp(): Promise<RegistryMcp | null>;
   settler(): TabSettler;
-  /** Fetches hosted cards (SSRF-safe in the live environment, https only). */
-  cardFetcher(): CardFetcher;
+  /**
+   * Fetches hosted cards (SSRF-safe in the live environment, https only), asking again after a
+   * transient failure; with `opts.deadlineAt`, no attempt or wait runs past it.
+   */
+  cardFetcher(opts?: VerifyChainOptions): CardFetcher;
   /** Releases network clients. */
   close(): Promise<void>;
 }

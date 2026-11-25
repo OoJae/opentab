@@ -132,7 +132,8 @@ the published CLI carries the list). For each one:
 
 Checks 1 to 4 come from the chain and the card alone; check 5 is the Concordium Agent Registry's own
 verdict, reported next to them. Every agent is checked even when another fails, 3 at a time, within
-`--timeout` (default 60 s) from the command's start, with node reads retried as below.
+`--timeout` (default 60 s) from the command's start, with node reads, card fetches and check-badge
+requests retried as below.
 
 ## When the node is busy
 
