@@ -6,6 +6,12 @@
  * `e2e/runs/<date>-contract-ops-<HHMMSS>Z.json` (`opentab-evidence/v1`) with a `.md` companion,
  * then re-checked with `opentab verify demo`.
  *
+ * closeLine and pruneExpired cannot be repeated, so no hash may be lost with the run. Each transaction
+ * is noted, and the partial record (`<id>-partial.json`, record.ts) rewritten, after it is signed and
+ * before it is sent; it is rewritten again after each leg, and with the error when the run fails. A
+ * run that finishes writes the complete record and removes the partial one. A run killed outright
+ * leaves the partial record of its last write.
+ *
  * The dry run reads the chain only: the CI record, the lines, the standing records, seller 1, the
  * senders' balances, whether each key file exists (never opened), and dry runs (InvokeInstance) of
  * closeLine and pruneExpired. It sends nothing, starts no keyd and opens no key file. openTab and
@@ -37,15 +43,16 @@ import {
   utf8,
 } from '@opentab/codec';
 import type { KeyInfo } from '@opentab/keyd';
-import { type ContractUpdate, GrpcOnboardChain, KeyFileOwnerSigner, submitUpdate } from '@opentab/onboard';
+import { type ContractUpdate, GrpcOnboardChain, KeyFileOwnerSigner, type OwnerSigner, submitUpdate } from '@opentab/onboard';
 import { RegistryReader } from '@opentab/registry';
 import { planLimitRaise, type RaisePlan, raiseTabLimit, standingAfterPrune } from '@opentab/seller';
 import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, verifyDemo } from '@useopentab/cli';
+import type { EvidenceBundle } from '@useopentab/cli/bundle';
 import { Chain, type TxFacts } from '../chain.js';
 import type { DryRunResult } from '../cli.js';
 import { type AccountName, ACCOUNTS, BUREAU, BUYER, defaultPaths, keyFileOf, type Paths } from '../config.js';
-import { ccd, evidenceBundle, explorerTx, type TxMeasure } from '../evidence.js';
-import { expectEqual, expectThat, log, step } from '../expect.js';
+import { ccd, explorerTx, type TxMeasure } from '../evidence.js';
+import { expectEqual, expectThat, log, step, stepName } from '../expect.js';
 import { assertTestnetGenesis, testnetNode } from '../grpc.js';
 import { findKey, type KeydDaemon, keysOf, startKeyd } from '../keyd.js';
 import { type CiRecord, readCiRecord, type SellerRecord } from '../record.js';
@@ -63,6 +70,7 @@ import {
   sameStanding,
   tabAfterOpen,
 } from './plan.js';
+import { kindOfEntrypoint, opsBundle, type PartialRun, recordFiles, type SentTx } from './record.js';
 import { opsMarkdown, type OpsLegsDone } from './summary.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
@@ -73,6 +81,16 @@ const RAISE_SELLER = 'ci-seller-1';
 
 const nameOf = (address: string | null): string => (address === null ? 'nobody' : (accountName(address) ?? address));
 
+/** The partial record's reason while the run is still going (rewritten when it ends). */
+const IN_PROGRESS = 'the run had not finished when this record was written; it is rewritten when the run ends';
+
+/** Writes `text` to `file` through a temporary file in the same directory, so a reader never sees half of it. */
+async function writeAtomically(file: string, text: string): Promise<void> {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.tmp`);
+  await fsp.writeFile(tmp, text);
+  await fsp.rename(tmp, file);
+}
+
 interface Ctx {
   readonly grpc: ConcordiumGRPCNodeClient;
   readonly chain: Chain;
@@ -80,12 +98,26 @@ interface Ctx {
   readonly env: NodeJS.ProcessEnv;
   readonly paths: Paths;
   readonly txs: TxMeasure[];
+  /** Every transaction signed and sent, noted before it was sent. */
+  readonly sent: SentTx[];
+  /** Writes the partial record (runContractOps sets it; the dry run sends nothing). */
+  persist: () => Promise<void>;
   readonly closers: (() => Promise<void> | void)[];
 }
 
 function context(env: NodeJS.ProcessEnv): Ctx {
   const grpc = testnetNode({ onRetry: (attempt, e) => log('node retry', { attempt, error: e instanceof Error ? e.message : String(e) }) });
-  return { grpc, chain: new Chain(grpc), onboard: new GrpcOnboardChain(grpc, new RegistryReader(grpc)), env, paths: defaultPaths(env), txs: [], closers: [] };
+  return {
+    grpc,
+    chain: new Chain(grpc),
+    onboard: new GrpcOnboardChain(grpc, new RegistryReader(grpc)),
+    env,
+    paths: defaultPaths(env),
+    txs: [],
+    sent: [],
+    persist: async () => {},
+    closers: [],
+  };
 }
 
 function measure(ctx: Ctx, facts: TxFacts, kind: TxMeasure['kind'], what: string, expect: TxMeasure['expect']): TxMeasure {
@@ -257,12 +289,34 @@ const closeLineUpdate = (owner: string, lineId: bigint): ContractUpdate => ({
   amount: 0n,
 });
 
-/** Signs `update` with `name`'s key file, sends it and returns the finalized facts. */
-async function send(ctx: Ctx, name: AccountName, update: Omit<ContractUpdate, 'sender'>, signer?: KeyFileOwnerSigner): Promise<TxFacts> {
+/**
+ * `signer`, running `beforeSend` with each transaction it signs before the transaction is returned
+ * to be sent: a hash that cannot be recorded is never sent.
+ */
+function noting(signer: OwnerSigner, beforeSend: (txHash: string) => Promise<void>): OwnerSigner {
+  return {
+    address: signer.address,
+    signUpdate: async (update, opts) => {
+      const signed = await signer.signUpdate(update, opts);
+      await beforeSend(signed.txHash);
+      return signed;
+    },
+  };
+}
+
+/**
+ * Signs `update` with `name`'s key file, notes it in the partial record (`what` says what it is),
+ * sends it and returns the finalized facts.
+ */
+async function send(ctx: Ctx, name: AccountName, what: string, update: Omit<ContractUpdate, 'sender'>, signer?: KeyFileOwnerSigner): Promise<TxFacts> {
   const own = signer ?? (await KeyFileOwnerSigner.fromFile(keyFileOf(name, ctx.env, ctx.paths.keysDir)));
   try {
     expectEqual(own.address, ACCOUNTS[name], `the key file of ${name}`);
-    const sent = await submitUpdate({ ...update, sender: ACCOUNTS[name] }, { chain: ctx.onboard, signer: own, finalizationTimeoutMs: 180_000 });
+    const recorded = noting(own, async (hash) => {
+      ctx.sent.push({ hash, kind: kindOfEntrypoint(update.receiveName), sender: name, what });
+      await ctx.persist();
+    });
+    const sent = await submitUpdate({ ...update, sender: ACCOUNTS[name] }, { chain: ctx.onboard, signer: recorded, finalizationTimeoutMs: 180_000 });
     expectThat(sent.kind === 'sent', `${update.receiveName} was not sent`);
     const facts = await ctx.chain.tx(sent.outcome.txHash);
     expectThat(facts.ok, `${update.receiveName} ${facts.hash} failed`);
@@ -292,6 +346,23 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
   log('contract-ops', { runId, bureau: bureauText, legs, labelled: 'CI' });
   const done: OpsLegsDone = { close: null, prune: null, raise: null };
   const tabs: { tabId: bigint; openTx: string; settlements: string[] }[] = [];
+  const label = `CI contract operations on testnet: ${legs.join(', ')} (CI accounts and lines only)`;
+  /** Writes the record's two files (each atomically): the complete record, or the partial one. */
+  const writeRecord = async (partial: PartialRun | null): Promise<{ bundle: EvidenceBundle; bundleFile: string; summaryFile: string }> => {
+    const names = recordFiles(runId, partial !== null);
+    const bundle = opsBundle({ runId, label, genesis, bureau: BUREAU, generatedAt: new Date().toISOString(), txs: ctx.txs, sent: ctx.sent, tabs, partial });
+    const summary = opsMarkdown({ runId, startedAt, txs: ctx.txs, legs: done, ...(partial === null ? {} : { partial: { ...partial, sent: ctx.sent } }) });
+    await fsp.mkdir(RUNS_DIR, { recursive: true });
+    const bundleFile = path.join(RUNS_DIR, names.json);
+    const summaryFile = path.join(RUNS_DIR, names.md);
+    await writeAtomically(bundleFile, `${JSON.stringify(bundle, null, 2)}\n`);
+    await writeAtomically(summaryFile, summary);
+    return { bundle, bundleFile, summaryFile };
+  };
+  ctx.persist = async () => {
+    await writeRecord({ stoppedIn: stepName(), reason: IN_PROGRESS });
+  };
+  let complete = false;
   try {
     step('preflight');
     expectThat(env.GITHUB_ACTIONS !== 'true', 'contract-ops runs locally only: CI holds none of its keys');
@@ -310,7 +381,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
       expectThat(owner !== null, `line ${lineId}'s owner is not a team account`);
       const key = { kind: 'account', account: line.owner } as const;
       const before = await ctx.chain.standingOf(key);
-      const facts = await send(ctx, owner, { contract: BUREAU, receiveName: 'tab_bureau.closeLine', parameter: encodeCloseLineParams(lineId), amount: 0n });
+      const facts = await send(ctx, owner, `closeLine ${lineId}: stale ${purpose ?? 'named'} CI line of ${owner}`, { contract: BUREAU, receiveName: 'tab_bureau.closeLine', parameter: encodeCloseLineParams(lineId), amount: 0n });
       expectThat(facts.bureauEvents.some((e) => e.type === 'LineClosed' && e.lineId === lineId), `closeLine ${lineId} logged no LineClosed`);
       const after = await ctx.chain.standingOf(key);
       const released = line.lineLimit - line.openTotal;
@@ -318,6 +389,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
       expectEqual((await ctx.chain.lineOf(lineId))?.status, 'Closed', `line ${lineId} status`);
       measure(ctx, facts, 'closeLine', `closeLine ${lineId}: stale ${purpose ?? 'named'} CI line of ${owner}, ${ccd(released)} CCD released`, { sender: ACCOUNTS[owner], lineId: lineId.toString() });
       done.close = { lineId, purpose, owner, released, txHash: facts.hash };
+      await ctx.persist();
     }
 
     if (s.prune !== null) {
@@ -327,7 +399,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
       const targets = pruneTargets(await readStandings(ctx.chain), null, nowMs).filter((t) => t.effect !== 'skip');
       expectThat(targets.length > 0, 'no CI standing record is expired; pruneExpired would change nothing');
       const sender = targets[0]!.owner;
-      const facts = await send(ctx, sender, { contract: BUREAU, receiveName: 'tab_bureau.pruneExpired', parameter: encodePruneExpiredParams(targets.map((t) => t.key)), amount: 0n });
+      const facts = await send(ctx, sender, `pruneExpired: ${targets.map((t) => t.owner).join(', ')}`, { contract: BUREAU, receiveName: 'tab_bureau.pruneExpired', parameter: encodePruneExpiredParams(targets.map((t) => t.key)), amount: 0n });
       expectEqual(facts.bureauEvents.length, 0, 'bureau events of pruneExpired');
       const results = [];
       for (const t of targets) {
@@ -338,6 +410,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
       }
       measure(ctx, facts, 'pruneExpired', `pruneExpired: ${targets.map((t) => `${t.owner} ${t.effect}`).join(', ')}`, { sender: ACCOUNTS[sender] });
       done.prune = { sender, results, txHash: facts.hash };
+      await ctx.persist();
     }
 
     if (s.raise !== null) {
@@ -381,7 +454,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
       expectEqual(sellerWallet.address, ACCOUNTS.CI_SELLER1_WALLET, 'the key file of CI_SELLER1_WALLET');
       const buyerSig = await buyerKeyd.client.buyer(buyerKey.name).signAgreement(agreement);
       const sellerSig = await sellerKeyd.client.seller(sellerKey.name).signAgreement(agreement);
-      const openFacts = await send(ctx, 'CI_WALLET', { contract: BUREAU, receiveName: 'tab_bureau.openTab', parameter: encodeOpenTabParams({ agreement, buyerSig, sellerSig }), amount: 0n });
+      const openFacts = await send(ctx, 'CI_WALLET', `openTab on CI line ${r.lineId} with ${RAISE_SELLER} at ${ccd(RAISE_TAB.limit)} CCD`, { contract: BUREAU, receiveName: 'tab_bureau.openTab', parameter: encodeOpenTabParams({ agreement, buyerSig, sellerSig }), amount: 0n });
       const opened = openFacts.bureauEvents.find((e) => e.type === 'TabOpened');
       expectThat(opened?.type === 'TabOpened' && opened.lineId === r.lineId, 'openTab logged no TabOpened for the default CI line');
       const tabId = opened.tabId;
@@ -394,7 +467,9 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
         const raised = await raiseTabLimit({
           reads: ctx.chain,
           signer: sellerKeyd.client.seller(sellerKey.name),
-          submit: async (parameter) => ({ txHash: (await send(ctx, 'CI_SELLER1_WALLET', { contract: BUREAU, receiveName: 'tab_bureau.raiseLimit', parameter, amount: 0n }, sellerWallet)).hash }),
+          submit: async (parameter) => ({
+            txHash: (await send(ctx, 'CI_SELLER1_WALLET', `raiseLimit tab ${tabId} to ${ccd(RAISE_TAB.raisedTo)} CCD`, { contract: BUREAU, receiveName: 'tab_bureau.raiseLimit', parameter, amount: 0n }, sellerWallet)).hash,
+          }),
           genesis,
           bureau: BUREAU,
           tabId,
@@ -412,7 +487,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
         expectThat(bytesEqual(raised.signed.limit.genesis, genesis), 'the LimitV1 names testnet');
         measure(ctx, raiseFacts, 'raiseLimit', `raiseLimit tab ${tabId}: ${ccd(RAISE_TAB.limit)} -> ${ccd(RAISE_TAB.raisedTo)} CCD, LimitV1 signed by ${RAISE_SELLER}'s key in keyd, sent by CI_SELLER1_WALLET`, { sender: ACCOUNTS.CI_SELLER1_WALLET });
 
-        const closeFacts = await send(ctx, 'CI_SELLER1_WALLET', { contract: BUREAU, receiveName: 'tab_bureau.closeTab', parameter: encodeCloseTabParams(tabId), amount: 0n }, sellerWallet);
+        const closeFacts = await send(ctx, 'CI_SELLER1_WALLET', `closeTab ${tabId}`, { contract: BUREAU, receiveName: 'tab_bureau.closeTab', parameter: encodeCloseTabParams(tabId), amount: 0n }, sellerWallet);
         expectThat(closeFacts.bureauEvents.some((e) => e.type === 'TabClosed' && e.tabId === tabId), `closeTab ${tabId} logged no TabClosed`);
         closed = true;
         measure(ctx, closeFacts, 'closeTab', `closeTab ${tabId} by ${RAISE_SELLER}'s wallet: the raise leg's tab, ${ccd(RAISE_TAB.raisedTo)} CCD released`, { sender: ACCOUNTS.CI_SELLER1_WALLET, tabId: tabId.toString() });
@@ -427,12 +502,17 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
           expiry: raised.signed.limit.expiry,
           sellerKey: r.seller.sessionKey.publicKey,
         };
+        await ctx.persist();
       } finally {
         if (!closed) {
           // Leave the line as it was: the seller side may close an Active tab at once.
           try {
             const left = await ctx.chain.tabOf(tabId);
-            if (left?.status === 'Active') await send(ctx, 'CI_SELLER1_WALLET', { contract: BUREAU, receiveName: 'tab_bureau.closeTab', parameter: encodeCloseTabParams(tabId), amount: 0n }, sellerWallet);
+            if (left?.status === 'Active') {
+              const what = `closeTab ${tabId} by ${RAISE_SELLER}'s wallet after the raise leg stopped`;
+              const facts = await send(ctx, 'CI_SELLER1_WALLET', what, { contract: BUREAU, receiveName: 'tab_bureau.closeTab', parameter: encodeCloseTabParams(tabId), amount: 0n }, sellerWallet);
+              measure(ctx, facts, 'closeTab', what, { sender: ACCOUNTS.CI_SELLER1_WALLET, tabId: tabId.toString() });
+            }
           } catch (e) {
             log('closing the raise leg tab failed; the golden path closes tabs left open on the line', { tabId, error: e instanceof Error ? e.message : String(e) });
           }
@@ -441,22 +521,10 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
     }
 
     step('evidence');
-    const bundle = evidenceBundle({
-      runId,
-      label: `CI contract operations on testnet: ${legs.join(', ')} (CI accounts and lines only)`,
-      genesis,
-      bureau: BUREAU,
-      generatedAt: new Date().toISOString(),
-      transactions: ctx.txs,
-      lines: [],
-      tabs,
-      receipts: [],
-    });
-    await fsp.mkdir(RUNS_DIR, { recursive: true });
-    const bundleFile = path.join(RUNS_DIR, `${runId}.json`);
-    await fsp.writeFile(bundleFile, `${JSON.stringify(bundle, null, 2)}\n`);
-    const summaryFile = path.join(RUNS_DIR, `${runId}.md`);
-    await fsp.writeFile(summaryFile, opsMarkdown({ runId, startedAt, txs: ctx.txs, legs: done }));
+    const { bundle, bundleFile, summaryFile } = await writeRecord(null);
+    complete = true;
+    const stale = recordFiles(runId, true);
+    for (const name of [stale.json, stale.md]) await fsp.rm(path.join(RUNS_DIR, name), { force: true });
     log('evidence written', { bundle: path.relative(REPO_ROOT, bundleFile), summary: path.relative(REPO_ROOT, summaryFile) });
 
     step('verify demo');
@@ -465,6 +533,18 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
     expectThat(report.ok, 'opentab verify demo did not pass on the run record');
     log('verify demo passed', { bundle: path.relative(REPO_ROOT, bundleFile) });
     return { runId, bundleFile, summaryFile };
+  } catch (e) {
+    // Every hash that went out is kept: the partial record now says where and why the run stopped.
+    if (!complete && ctx.sent.length > 0) {
+      const stoppedIn = stepName();
+      try {
+        const partial = await writeRecord({ stoppedIn, reason: e instanceof Error ? e.message : String(e) });
+        log('partial record written', { stoppedIn, sent: ctx.sent.length, bundle: path.relative(REPO_ROOT, partial.bundleFile), summary: path.relative(REPO_ROOT, partial.summaryFile) });
+      } catch (writeError) {
+        log('the partial record could not be written; the transactions sent are', { sent: ctx.sent.map((t) => t.hash), error: writeError instanceof Error ? writeError.message : String(writeError) });
+      }
+    }
+    throw e;
   } finally {
     for (const close of ctx.closers.reverse()) {
       try {

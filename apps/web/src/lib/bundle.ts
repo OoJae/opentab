@@ -134,6 +134,10 @@ export function parseBundle(textValue: string): EvidenceBundle {
   const bureauText = formatContractAddress(bureau);
 
   const labels: string[] = [];
+  // A partial record (a run that stopped part way) says so before anything else, as verify demo does.
+  if (b.run.partial !== undefined) {
+    labels.push(`PARTIAL record: the run stopped in ${b.run.partial.stoppedIn} (${b.run.partial.reason}); it lists only what went out until then`);
+  }
   if (b.run.label !== undefined) labels.push(b.run.label);
   if (b.run.ci === true) labels.push('CI run: lines opened with the flagged CI attestor (excluded from metrics)');
 

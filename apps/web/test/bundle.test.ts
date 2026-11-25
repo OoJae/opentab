@@ -33,6 +33,16 @@ describe('parseBundle', () => {
     expect(view.transactions).toEqual([{ hash: OPEN_TAB_TX, kind: 'registerAgent', label: 'registerAgent', expectEvents: [], expect: null }]);
   });
 
+  it('labels a partial record first, with where its run stopped', () => {
+    const b = { ...bundleJson(), run: { id: 'ops', label: 'CI contract operations', ci: true, partial: { stoppedIn: 'raise-limit', reason: 'raiseLimit dry run rejected' } } };
+    const view = parseBundle(JSON.stringify(b));
+    expect(view.labels).toEqual([
+      'PARTIAL record: the run stopped in raise-limit (raiseLimit dry run rejected); it lists only what went out until then',
+      'CI contract operations',
+      'CI run: lines opened with the flagged CI attestor (excluded from metrics)',
+    ]);
+  });
+
   it('reads the committed hosted record: labelled hosted, not CI, every bureau transaction with its event', () => {
     const text = readFileSync(join(import.meta.dirname, '..', '..', '..', 'e2e', 'runs', '2026-11-25-hosted-203920Z.json'), 'utf8');
     const view = parseBundle(text);

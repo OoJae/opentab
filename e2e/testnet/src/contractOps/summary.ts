@@ -1,11 +1,14 @@
 /**
  * The Markdown companion of a contract-ops run record: what each leg did and why, every transaction
- * with its energy, fee and payer, and how to re-check the record. Pure: tests feed it values.
+ * with its energy, fee and payer, and how to re-check the record. A partial record's companion says
+ * so first, where the run stopped, and lists the transactions that went out without a recorded
+ * outcome. Pure: tests feed it values.
  */
 import type { Standing } from '@opentab/codec';
 import type { PruneEffect, RaiseCeiling } from '@opentab/seller';
 import type { AccountName } from '../config.js';
 import { ccd, explorerTx, type TxMeasure } from '../evidence.js';
+import { type PartialRun, recordFiles, type SentTx } from './record.js';
 
 export interface OpsLegsDone {
   close: { readonly lineId: bigint; readonly purpose: string | null; readonly owner: AccountName; readonly released: bigint; readonly txHash: string } | null;
@@ -25,14 +28,30 @@ export interface OpsLegsDone {
 
 const iso = (ms: bigint): string => new Date(Number(ms)).toISOString();
 
-export function opsMarkdown(o: { readonly runId: string; readonly startedAt: Date; readonly txs: readonly TxMeasure[]; readonly legs: OpsLegsDone }): string {
-  const out: string[] = [
-    `# ${o.runId}: CI contract operations on testnet`,
-    '',
+export function opsMarkdown(o: {
+  readonly runId: string;
+  readonly startedAt: Date;
+  readonly txs: readonly TxMeasure[];
+  readonly legs: OpsLegsDone;
+  /** Set for a partial record: where the run stopped, and every transaction it sent. */
+  readonly partial?: PartialRun & { readonly sent: readonly SentTx[] };
+}): string {
+  const file = recordFiles(o.runId, o.partial !== undefined).json;
+  const out: string[] = [`# ${o.runId}: CI contract operations on testnet${o.partial === undefined ? '' : ' (PARTIAL RECORD)'}`, ''];
+  if (o.partial !== undefined) {
+    out.push(
+      `**Partial record.** The run stopped in \`${o.partial.stoppedIn}\`: ${o.partial.reason}`,
+      '',
+      'It lists every transaction the run sent before it stopped, so none is lost: closeLine and pruneExpired cannot be',
+      'repeated. Legs after the one it stopped in did not run, and the one it stopped in may be incomplete.',
+      '',
+    );
+  }
+  out.push(
     `Started ${o.startedAt.toISOString()} by \`e2e/testnet/contract-ops.ts --execute\`. Every account is a team CI account`,
     '(docs/provenance.md) and every line a CI line attested by the flagged CI attestor; nothing here is customer activity.',
     '',
-  ];
+  );
   const { close, prune, raise } = o.legs;
   if (close !== null) {
     out.push(
@@ -67,15 +86,19 @@ export function opsMarkdown(o: { readonly runId: string; readonly startedAt: Dat
   }
   out.push('## Transactions', '', '| Kind | What | Transaction | Energy (NRG) | Fee (CCD) | Paid by |', '|---|---|---|---|---|---|');
   for (const t of o.txs) out.push(`| ${t.kind} | ${t.what.replace(/\|/g, '/')} | [${t.hash.slice(0, 8)}…](${explorerTx(t.hash)}) | ${t.energy} | ${ccd(t.feeMicroCcd)} | ${t.feePayer} |`);
+  const measured = new Set(o.txs.map((t) => t.hash));
+  const unrecorded = o.partial?.sent.filter((t) => !measured.has(t.hash)) ?? [];
+  if (unrecorded.length > 0) {
+    out.push('', '### Sent, outcome not recorded', '', 'The run sent these and stopped before it recorded their outcome.', '', '| Kind | What | Transaction | Sent by |', '|---|---|---|---|');
+    for (const t of unrecorded) out.push(`| ${t.kind} | ${t.what.replace(/\|/g, '/')} | [${t.hash.slice(0, 8)}…](${explorerTx(t.hash)}) | ${t.sender} |`);
+  }
+  out.push('', '## Re-check', '', '```sh', `pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/${file}"`);
+  if (o.partial !== undefined) for (const t of o.partial.sent) out.push(`pnpm --dir packages/cli opentab verify tx ${t.hash}`);
+  out.push('```', '');
   out.push(
-    '',
-    '## Re-check',
-    '',
-    '```sh',
-    `pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/${o.runId}.json"`,
-    '```',
-    '',
-    'The verify kit re-derives each call from its parameter and the views around its block (docs/verify-kit.md).',
+    o.partial === undefined
+      ? 'The verify kit re-derives each call from its parameter and the views around its block (docs/verify-kit.md).'
+      : '`verify demo` checks every transaction listed and then refuses the record as a whole (`run.partial`); `verify tx` checks one.',
     '',
   );
   return out.join('\n');

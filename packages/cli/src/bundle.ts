@@ -119,7 +119,19 @@ export const evidenceBundleSchema = z
     genesis: hex32,
     bureau: contract,
     generatedAt: z.string().max(64),
-    run: z.object({ id: z.string().min(1).max(128), label: z.string().max(256).optional(), ci: z.boolean().optional() }).strict(),
+    run: z
+      .object({
+        id: z.string().min(1).max(128),
+        label: z.string().max(256).optional(),
+        ci: z.boolean().optional(),
+        /**
+         * Set on a record of a run that stopped before it finished: it lists every transaction that
+         * went out until then, for the record. `opentab verify demo` checks each of them and then
+         * refuses the record as a whole.
+         */
+        partial: z.object({ stoppedIn: z.string().min(1).max(64), reason: z.string().min(1).max(256) }).strict().optional(),
+      })
+      .strict(),
     transactions: z.array(bundleTxSchema).max(5000),
     lines: z.array(z.object({ lineId: u64, openTx: hex32 }).strict()).max(256),
     tabs: z.array(z.object({ tabId: u64, openTx: hex32, settlements: z.array(hex32).max(1024) }).strict()).max(1024),
