@@ -8,20 +8,31 @@ import { generateKeyFile } from '../../packages/keyd/src/index.js';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const SCRIPT = path.join(ROOT, 'scripts/testnet/register-agents.ts');
 
+/**
+ * The timeout of each test that runs the script as a process. What these tests prove is an exit
+ * status and a message, not how fast `node --import tsx` starts: on a loaded machine compiling the
+ * script's imports (onboarding, the web SDK) took more than vitest's default 5 s. So the limit only
+ * guards against a hang; the child is killed just inside it, so a hang fails with a clear signal.
+ */
+const HANG_GUARD_MS = 180_000;
+
 /** Runs register-agents.ts; its dry run loads no key and touches no network. */
-function run(args: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
+function run(args: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
     const c = spawn(process.execPath, ['--import', 'tsx', SCRIPT, ...args], {
       cwd: ROOT,
       // Nowhere a key could be: the dry run must not need one.
       env: { PATH: process.env.PATH ?? '', HOME: '/nonexistent', OPENTAB_KEYS_DIR: '/nonexistent/keys', KEYD_KEY_DIR: '/nonexistent/keyd', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: HANG_GUARD_MS - 10_000,
+      killSignal: 'SIGKILL',
     });
     let stdout = '';
     let stderr = '';
     c.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
     c.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
-    c.on('exit', (code) => resolve({ code, stdout, stderr }));
+    c.on('error', reject);
+    c.on('close', (code, signal) => resolve({ code, signal, stdout, stderr }));
   });
 }
 
@@ -32,20 +43,22 @@ describe('register-agents.ts', () => {
     // `bureau-attestor`. With `attestor`, the Bureau's register and setAgentWallet transactions would
     // be sent before the sessionKey step failed with "key attestor must already exist".
     const out = await run(['--domain', 'opentab.example', '--only', 'bureau']);
+    expect(out.signal).toBeNull();
     expect(out.code, out.stderr).toBe(0);
     expect(out.stdout).toContain('session key bureau-attestor (attestor, must exist)');
     expect(out.stdout).not.toMatch(/session key attestor\b/);
-  });
+  }, HANG_GUARD_MS);
 
   it('refuses --execute for the Bureau before it saves a plan or reads the chain when keyd has no `bureau-attestor` key', async () => {
     // Nothing can be sent here: HOME, OPENTAB_KEYS_DIR and KEYD_KEY_DIR do not exist. The check comes
     // first, so the Bureau's register and setAgentWallet are never sent for an agent whose sessionKey
     // step cannot finish. (example.com is reserved, and the script only refuses *.example hosts.)
     const out = await run(['--domain', 'opentab.example.com', '--only', 'bureau', '--execute']);
+    expect(out.signal).toBeNull();
     expect(out.code, out.stderr).toBe(2);
     expect(out.stderr).toMatch(/^refusing --execute: the Bureau's attestor key: .+ \(\/nonexistent\/keyd\/bureau-attestor\.key\.json\)\n$/);
     expect(out.stdout).toBe('');
-  });
+  }, HANG_GUARD_MS);
 
   it('refuses --execute for the Bureau when keyd’s `bureau-attestor` is not the allow-listed key', async () => {
     // A throwaway key under the right name in a temporary keyd directory, not the allow-listed one.
@@ -54,13 +67,14 @@ describe('register-agents.ts', () => {
     try {
       await generateKeyFile(keyd, 'bureau-attestor', 'attestor');
       const out = await run(['--domain', 'opentab.example.com', '--only', 'bureau', '--execute'], { KEYD_KEY_DIR: keyd });
+      expect(out.signal).toBeNull();
       expect(out.code, out.stderr).toBe(2);
       expect(out.stderr).toMatch(/^refusing --execute: the Bureau's attestor key: keyd key bureau-attestor is [0-9a-f]{8}…, not the allow-listed attestor 4caeea7e…/);
       expect(out.stdout).toBe('');
     } finally {
       await rm(keyd, { recursive: true, force: true });
     }
-  });
+  }, HANG_GUARD_MS);
 
   it('exports its agents without running, and names the same attestor key as the verifier on Railway', async () => {
     const { AGENTS, ATTESTOR_PUBLIC_KEY } = await import('../../scripts/testnet/register-agents.js');
