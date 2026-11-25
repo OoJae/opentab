@@ -30,7 +30,7 @@ const manifest = readManifest();
 
 describe('the published manifest', () => {
   it('is a public, versioned, licensed package with a repository', () => {
-    expect(manifest.name).toBe('opentab');
+    expect(manifest.name).toBe('@useopentab/cli');
     expect(manifest.version).toBe('0.1.0');
     expect(manifest.private).toBeUndefined();
     expect(manifest.publishConfig?.access).toBe('public');

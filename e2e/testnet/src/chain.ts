@@ -28,7 +28,7 @@ import {
 } from '@opentab/codec';
 import { type HandshakeChain, registryChain } from '@opentab/handshake';
 import { GrpcBureauReader } from '@opentab/seller';
-import { GrpcVerifyChain, type TxRecord } from 'opentab';
+import { GrpcVerifyChain, type TxRecord } from '@useopentab/cli';
 import { BUREAU } from './config.js';
 import { sleep } from './expect.js';
 

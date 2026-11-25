@@ -295,12 +295,12 @@ importers:
       '@opentab/indexer-client':
         specifier: workspace:*
         version: link:../../packages/indexer-client
+      '@useopentab/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
       hono:
         specifier: 4.13.19
         version: 4.13.19
-      opentab:
-        specifier: workspace:*
-        version: link:../../packages/cli
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -386,12 +386,12 @@ importers:
       '@opentab/tab-gate':
         specifier: workspace:*
         version: link:../../services/tab-gate
+      '@useopentab/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
       hono:
         specifier: 4.13.19
         version: 4.13.19
-      opentab:
-        specifier: workspace:*
-        version: link:../../packages/cli
     devDependencies:
       '@electric-sql/pglite':
         specifier: 0.5.16
@@ -493,12 +493,12 @@ importers:
       '@opentab/tab-gate':
         specifier: workspace:*
         version: link:../../services/tab-gate
+      '@useopentab/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
       hono:
         specifier: 4.13.19
         version: 4.13.19
-      opentab:
-        specifier: workspace:*
-        version: link:../../packages/cli
       zod:
         specifier: 4.6.7
         version: 4.6.7

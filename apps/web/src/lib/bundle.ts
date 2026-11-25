@@ -20,8 +20,8 @@
  * checks them against a node with the verify kit's own rules (lib/nodeChecks.ts).
  */
 import { bytesEqual, contractAddressEqual, ed25519Verify, formatContractAddress, fromHex, MESSAGE_CODECS, parseContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
-import { EVIDENCE_FORMAT, evidenceBundleSchema, MAX_BUNDLE_BYTES, type TxKind } from 'opentab/bundle';
-import { checkReceiptLog } from 'opentab/receipts';
+import { EVIDENCE_FORMAT, evidenceBundleSchema, MAX_BUNDLE_BYTES, type TxKind } from '@useopentab/cli/bundle';
+import { checkReceiptLog } from '@useopentab/cli/receipts';
 import type { LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
 import { describeFields } from './fields.js';
 

@@ -1,4 +1,4 @@
-# opentab (CLI)
+# @useopentab/cli
 
 The OpenTab command line, for Concordium **testnet**.
 
@@ -15,12 +15,12 @@ for a signature or for the card to be hosted).
 
 ## Install
 
-`opentab` 0.1.0 is packaged for npm but **not published yet**. After publication:
+`@useopentab/cli` 0.1.0 is packaged for npm but **not published yet**. Its command is `opentab` (for example after `npm i -g @useopentab/cli`). After publication:
 
 ```sh
-npx opentab verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
-npx opentab verify tx <hash>
-npx opentab --help
+npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
+npx @useopentab/cli verify tx <hash>
+npx @useopentab/cli --help
 ```
 
 It needs Node.js 22.19 or later (the floor of its dependency `undici` 8). The package is one

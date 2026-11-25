@@ -13,7 +13,7 @@ import {
   toHex,
   type VoucherV1,
 } from '@opentab/codec';
-import type { EvidenceBundle } from 'opentab/bundle';
+import type { EvidenceBundle } from '@useopentab/cli/bundle';
 import { BUREAU_INDEX, NOW, SESSION_SEED, TESTNET_GENESIS } from './fakes.js';
 
 export const SELLER_SEED = new Uint8Array(32).fill(0x66);

@@ -17,7 +17,7 @@ import {
   termsHash,
   toHex,
 } from '@opentab/codec';
-import type { TxLookup, TxRecord, VerifyChain } from 'opentab/browser';
+import type { TxLookup, TxRecord, VerifyChain } from '@useopentab/cli/browser';
 import type { FacilitatorClient, SponsorBuildRequest, SponsorBuildResult } from '../src/api/facilitator.js';
 import type { AgentDetail, BureauModule, IndexerClient, LineRecord, MetricsLedger, MetricsSummary, ReviewRequest, Standing, Explanation, TabRecord, TxDetail } from '../src/api/indexer.js';
 import type { AttestBody, AttestResult, CreateRequestBody, CreateRequestResult, VerifierClient, VerifierConfig, VerifyResult } from '../src/api/verifier.js';

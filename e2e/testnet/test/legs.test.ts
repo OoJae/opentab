@@ -18,7 +18,7 @@ import {
 } from '@opentab/codec';
 import { parseCase } from '@opentab/drp';
 import { priceScheduleHash } from '@opentab/onboard';
-import { parseEvidenceBundle } from 'opentab/bundle';
+import { parseEvidenceBundle } from '@useopentab/cli/bundle';
 import { describe, expect, it } from 'vitest';
 import {
   ACCOUNTS,

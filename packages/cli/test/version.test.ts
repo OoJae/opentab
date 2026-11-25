@@ -59,7 +59,7 @@ describe('opentab --version', () => {
   it('prints JSON with --json', async () => {
     const c = io();
     expect(await runCli(['--version', '--json'], c.io, noEnv)).toBe(0);
-    expect(JSON.parse(c.out.join(''))).toEqual({ name: 'opentab', version: manifest.version });
+    expect(JSON.parse(c.out.join(''))).toEqual({ name: '@useopentab/cli', version: manifest.version });
   });
 
   it('is listed in the usage text', async () => {

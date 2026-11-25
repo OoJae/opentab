@@ -7,7 +7,7 @@
  */
 import { formatContractAddress, type ContractAddress, sha256, toHex } from '@opentab/codec';
 import type { SentTransaction, WireRecord } from '@opentab/e2e-local';
-import { EVIDENCE_FORMAT, type EvidenceBundle, RECEIPT_LOG_FORMAT, type ReceiptLog, type TxKind } from 'opentab/bundle';
+import { EVIDENCE_FORMAT, type EvidenceBundle, RECEIPT_LOG_FORMAT, type ReceiptLog, type TxKind } from '@useopentab/cli/bundle';
 
 interface PaymentSignature {
   readonly payload?: { readonly tabId?: unknown; readonly voucher?: unknown; readonly sig?: unknown };

@@ -15,8 +15,8 @@ import {
   type VoucherV1,
   zeroHash,
 } from '@opentab/codec';
-import { evidenceBundleSchema, receiptLogSchema } from 'opentab/bundle';
-import { verifyReceipts } from 'opentab';
+import { evidenceBundleSchema, receiptLogSchema } from '@useopentab/cli/bundle';
+import { verifyReceipts } from '@useopentab/cli';
 import { describe, expect, it } from 'vitest';
 import { BUREAU } from '../src/config.js';
 import {

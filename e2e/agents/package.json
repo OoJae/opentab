@@ -26,7 +26,7 @@
     "@opentab/seller": "workspace:*",
     "@opentab/tab-gate": "workspace:*",
     "hono": "4.13.19",
-    "opentab": "workspace:*"
+    "@useopentab/cli": "workspace:*"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.16",

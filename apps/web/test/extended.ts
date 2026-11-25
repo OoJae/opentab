@@ -35,8 +35,8 @@ import {
   toHex,
   utf8,
 } from '@opentab/codec';
-import type { EvidenceBundle } from 'opentab/bundle';
-import type { TxRecord } from 'opentab/browser';
+import type { EvidenceBundle } from '@useopentab/cli/bundle';
+import type { TxRecord } from '@useopentab/cli/browser';
 import type { TxDetail } from '../src/api/indexer.js';
 import { addressFrom, ANCHOR, BUREAU_INDEX, CI_ATTESTOR_PUB, CI_ATTESTOR_SEED, type FakeIndexer, type FakeNode, OWNER, SESSION_PUB, SESSION_SEED, SPONSOR, TESTNET_GENESIS } from './fakes.js';
 

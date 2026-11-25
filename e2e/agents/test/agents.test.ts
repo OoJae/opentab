@@ -18,7 +18,7 @@ import { clientTabs, COMPRESSED_DRILL, DEFAULT_METER_QUERIES, MemoryStateStore, 
 import { runReport, settleTabs } from '@opentab/agent-scout';
 import { decodeReportDefaultParams, ed25519Verify, encodeVoucherV1, sha256, toHex, utf8 } from '@opentab/codec';
 import { CCD, GENESIS, SETTLE_WINDOW_MS } from '@opentab/e2e-local';
-import { parseEvidenceBundle, verifyReceipts } from 'opentab';
+import { parseEvidenceBundle, verifyReceipts } from '@useopentab/cli';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { evidenceBundle, receiptLog } from '../src/evidence.js';
 import { PROSE, riskRecordFor } from '../src/population.js';

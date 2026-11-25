@@ -35,7 +35,7 @@ function bareImports(entry: string): { bare: Set<string>; files: string[] } {
   return { bare, files: [...seen] };
 }
 
-describe('opentab/browser', () => {
+describe('@useopentab/cli/browser', () => {
   it('is the entry the CLI package exports', () => {
     const manifest = JSON.parse(readFileSync(join(CLI_SRC, '..', 'package.json'), 'utf8')) as { exports: Record<string, string> };
     expect(manifest.exports['./browser']).toBe('./src/verify/browser.ts');
@@ -59,7 +59,7 @@ describe('opentab/browser', () => {
   });
 
   it('exports the functions the page calls', async () => {
-    const browser = await import('opentab/browser');
+    const browser = await import('@useopentab/cli/browser');
     for (const name of ['verifyTxWith', 'verifyDrpAnchor', 'drpAnchorRoot', 'bureauEvents', 'NodeVerifyChain', 'ReportBuilder', 'txRecordOf']) {
       expect(typeof (browser as Record<string, unknown>)[name], name).toBe('function');
     }

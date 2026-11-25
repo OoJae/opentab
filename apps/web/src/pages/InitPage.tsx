@@ -48,7 +48,7 @@ export function InitPage({ hash }: { hash: string }) {
       {prepared.kind === 'none' ? (
         <Notice tone="info" title="Nothing to sign yet.">
           <p>
-            Run <code>npx opentab init</code> in a terminal; it opens this page with its unsigned transactions in the link.
+            Run <code>npx @useopentab/cli init</code> in a terminal; it opens this page with its unsigned transactions in the link.
           </p>
         </Notice>
       ) : prepared.kind === 'error' ? (

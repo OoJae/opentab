@@ -70,7 +70,7 @@ import {
   toHex,
   zeroHash,
 } from '@opentab/codec';
-import { GrpcVerifyChain, type TxRecord } from 'opentab';
+import { GrpcVerifyChain, type TxRecord } from '@useopentab/cli';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACCOUNTS, BUREAU } from '../src/config.js';
 import { assertTestnetGenesis, testnetNode } from '../src/grpc.js';

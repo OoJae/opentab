@@ -17,12 +17,12 @@ opentab verify demo [--bundle <path-or-url>]
 Add `--json` for machine-readable output. The exit code is 0 only when every check passed.
 
 From a checkout, run it as `pnpm --dir packages/cli opentab verify …`. The CLI is also packaged for
-npm as `opentab` 0.1.0, which is not published yet. After publication it needs no checkout, only
+npm as `@useopentab/cli` 0.1.0 (command `opentab`), which is not published yet. After publication it needs no checkout, only
 Node.js 22.19 or later:
 
 ```sh
-npx opentab verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
-npx opentab verify tx <hash>
+npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
+npx @useopentab/cli verify tx <hash>
 ```
 
 ## What each command checks

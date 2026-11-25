@@ -15,7 +15,7 @@ import { constants, type Dirent } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Context, Hono } from 'hono';
-import { MAX_BUNDLE_BYTES } from 'opentab/bundle';
+import { MAX_BUNDLE_BYTES } from '@useopentab/cli/bundle';
 import { EVIDENCE_INDEX_FORMAT, type EvidenceIndex, evidenceKind, isEvidenceId, newestFirst } from '../src/lib/evidence.js';
 
 /** Lists the directory's run records, newest first. A missing or unreadable directory lists none. */

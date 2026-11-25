@@ -13,7 +13,7 @@
  * Pure functions: tests feed them recorded values.
  */
 import { formatContractAddress, type ContractAddress, sha256, toHex } from '@opentab/codec';
-import { EVIDENCE_FORMAT, type EvidenceBundle, RECEIPT_LOG_FORMAT, type ReceiptLog, type TxKind } from 'opentab/bundle';
+import { EVIDENCE_FORMAT, type EvidenceBundle, RECEIPT_LOG_FORMAT, type ReceiptLog, type TxKind } from '@useopentab/cli/bundle';
 
 export const EXPLORER = 'https://ccdexplorer.io/testnet';
 export const explorerTx = (hash: string): string => `${EXPLORER}/transaction/${hash}`;

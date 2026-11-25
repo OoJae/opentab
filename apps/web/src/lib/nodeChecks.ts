@@ -30,7 +30,7 @@ import {
   type VerifyContext,
   verifyDrpAnchor,
   verifyTxWith,
-} from 'opentab/browser';
+} from '@useopentab/cli/browser';
 import type { BundleTransaction } from './bundle.js';
 
 /** Reads each transaction and view once: a finalized answer does not change. */

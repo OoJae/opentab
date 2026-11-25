@@ -3,7 +3,7 @@
  * TESTNET_DRP_ANCHOR_ACCOUNTS by default) and, when the verifier answers, its published account.
  */
 import { describe, expect, it } from 'vitest';
-import { TESTNET_DRP_ANCHOR_ACCOUNTS } from 'opentab/browser';
+import { TESTNET_DRP_ANCHOR_ACCOUNTS } from '@useopentab/cli/browser';
 import type { BundleTransaction } from '../src/lib/bundle.js';
 import { checkOnNode, type NodeCheck, type NodeContext } from '../src/lib/nodeChecks.js';
 import { BUREAU, DRP_ANCHOR, DRP_ROOT, drpAnchor, extendedNode } from './extended.js';

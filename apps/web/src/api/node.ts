@@ -11,7 +11,7 @@
  * (random within each range). An answer is never asked again: NOT_FOUND is an absent transaction.
  */
 import type { ContractAddress } from '@opentab/codec';
-import type { ReadFn, VerifyChain, VerifyGrpc } from 'opentab/browser';
+import type { ReadFn, VerifyChain, VerifyGrpc } from '@useopentab/cli/browser';
 
 export const NODE_READ_RETRY = { attempts: 6, baseDelayMs: 500, maxDelayMs: 4_000 } as const;
 /** Deadline of each gRPC-web call. */
@@ -79,7 +79,7 @@ export function createNodeChain(nodeUrl: string, bureau: ContractAddress, opts: 
   let chain: Promise<VerifyChain> | null = null;
   const get = (): Promise<VerifyChain> => {
     if (chain === null) {
-      const loading = Promise.all([import('opentab/browser'), makeClient()]).then(([{ NodeVerifyChain }, client]) => new NodeVerifyChain(client, bureau, read));
+      const loading = Promise.all([import('@useopentab/cli/browser'), makeClient()]).then(([{ NodeVerifyChain }, client]) => new NodeVerifyChain(client, bureau, read));
       // A failed load (no network for the SDK chunk) is tried again on the next read.
       loading.catch(() => {
         if (chain === loading) chain = null;

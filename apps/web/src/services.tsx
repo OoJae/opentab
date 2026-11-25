@@ -3,7 +3,7 @@
  * tests pass fakes.
  */
 import { contractAddress } from '@opentab/codec';
-import type { VerifyChain } from 'opentab/browser';
+import type { VerifyChain } from '@useopentab/cli/browser';
 import { createContext, type ReactNode, useContext } from 'react';
 import { type FacilitatorClient, httpFacilitatorClient } from './api/facilitator.js';
 import { httpIndexerClient, type IndexerClient } from './api/indexer.js';

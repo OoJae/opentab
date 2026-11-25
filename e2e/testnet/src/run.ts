@@ -58,7 +58,7 @@ import {
 import { type ClaimantPack, DrpClaimantError, requestDrpPack } from '@opentab/drp';
 import { HandshakeError } from '@opentab/handshake';
 import { KeydError, KeyFileAccountSigner, type KeyInfo } from '@opentab/keyd';
-import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, type TxKind, verifyDemo } from 'opentab';
+import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, type TxKind, verifyDemo } from '@useopentab/cli';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { Chain, type TxFacts } from './chain.js';
 import type { Leg } from './cli.js';

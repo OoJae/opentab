@@ -5,7 +5,7 @@
  */
 import { BlockHash, TransactionHash } from '@concordium/web-sdk';
 import { contractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
-import type { VerifyGrpc } from 'opentab/browser';
+import type { VerifyGrpc } from '@useopentab/cli/browser';
 import { describe, expect, it } from 'vitest';
 import { createNodeChain, isTransientNodeError, NODE_READ_RETRY, nodeAddress } from '../src/api/node.js';
 
