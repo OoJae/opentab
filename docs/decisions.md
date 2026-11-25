@@ -427,3 +427,5 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     1 CCD a call) and refused 180, which the report's headline counted as paid; the headline now
     counts charged calls (`ae54309`). The scope is the 200 lowest token ids, the oldest agents, and
     none of them has a valid badge (local recomputation agrees with the indexer on valid agents).
+  - Scout settled tab 32 on its own at the end of the cycle: `settleTab` `5d6e4aa9…0920a1` (14:03 UTC),
+    20 CCD on time to Meter's agentWallet, acked by Meter's CloseAck; `opentab verify settlement` passes.
