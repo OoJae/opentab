@@ -4,6 +4,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { encodeJsonBase64url } from '../src/lib/base64url.js';
 import { buildLineTerms, TERMS_TTL_MS } from '../src/lib/terms.js';
+import { ApiError } from '../src/lib/http.js';
 import { agentDetail, BUREAU_INDEX, type FakeServices, fakeServices, NOW, OPEN_TX, OTHER, OWNER, SESSION_PUB, WalletError } from './fakes.js';
 import { proposal } from './payloads.js';
 import { renderAt } from './render.js';
@@ -198,6 +199,17 @@ describe('/line/:agent', () => {
     await connect();
     fireEvent.click(button(/prove eligibility/i));
     await screen.findByText(/The attestation names another set of terms/);
+    expect(button(/open the line/i).disabled).toBe(true);
+  });
+
+  it('tells the owner which account to prove with, and explains a proof from another account', async () => {
+    const services = setup();
+    services.verifier.failAttest = new ApiError(422, 'credential_not_on_owner', 'the credential is not one of the owner account credentials');
+    renderAt(linkPath, services);
+    await connect();
+    expect(screen.getByTestId('proof-account-hint').textContent).toContain(OWNER.slice(0, 6));
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/The proof came from another account/);
     expect(button(/open the line/i).disabled).toBe(true);
   });
 

@@ -41,6 +41,9 @@ const API_TITLES: Readonly<Record<string, string>> = {
   agent_not_owned: 'The connected account does not own this agent on the registry.',
   initial_account: 'Initial accounts cannot open lines. Use an account created from your identity.',
   credential_not_active: 'Your identity credential is not active.',
+  credential_not_on_owner:
+    'The proof came from another account. In Browser Wallet’s proof prompt, choose the account connected on this page (the agent’s owner), then try again.',
+  anchor_not_finalized: 'The proof’s anchors are still finalizing on chain. Try again in a minute.',
   issuer_not_allowed: 'Your identity provider is not accepted for this tier.',
   dry_run_failed: 'The bureau would reject this transaction, so nothing was sent.',
   not_found: 'Not found.',

@@ -158,6 +158,7 @@ export class FakeVerifier implements VerifierClient {
   tamperAttestation: ((a: ConsentAttestationV1) => ConsentAttestationV1) | null = null;
   tamperResult: ((r: AttestResult) => AttestResult) | null = null;
   failVerify: ApiError | null = null;
+  failAttest: ApiError | null = null;
 
   async config(): Promise<VerifierConfig> {
     this.calls.push('config');
@@ -204,6 +205,7 @@ export class FakeVerifier implements VerifierClient {
 
   async attest(body: AttestBody): Promise<AttestResult> {
     this.calls.push('attest');
+    if (this.failAttest !== null) throw this.failAttest;
     this.attested.push(body);
     const terms = decodeLineTermsV1(fromHex(body.terms));
     const tier = this.created.at(-1)?.tier ?? 0;

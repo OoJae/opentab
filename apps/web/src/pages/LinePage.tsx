@@ -378,6 +378,10 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
             </label>
           ))}
         </fieldset>
+        <p className="muted" data-testid="proof-account-hint">
+          When Browser Wallet asks which account to prove with, choose <span className="mono">{shortHex(agent.owner, 6)}</span>, the agent’s owner:
+          the attestor accepts a proof only from a credential on that account.
+        </p>
         <button type="button" className="button button-primary" disabled={!canProve || locked} onClick={() => void prove()}>
           Prove eligibility in Browser Wallet
         </button>
