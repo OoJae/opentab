@@ -15,6 +15,9 @@ import { TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const CLI = path.resolve(import.meta.dirname, '..');
+// tsx is a devDependency of the workspace root only, so a clean install (CI) has no
+// packages/cli/node_modules/.bin/tsx (services/tab-gate's process-entry test does the same).
+const TSX = path.resolve(CLI, '..', '..', 'node_modules', '.bin', 'tsx');
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -38,7 +41,7 @@ describe('the opentab process entry', () => {
       [key]: 1,
     };
     await writeFile(file, JSON.stringify(log));
-    const child = spawn(path.join(CLI, 'node_modules', '.bin', 'tsx'), ['src/bin.ts', 'verify', 'receipts', file, '--offline', '--json'], {
+    const child = spawn(TSX, ['src/bin.ts', 'verify', 'receipts', file, '--offline', '--json'], {
       cwd: CLI,
       env: { PATH: process.env['PATH'] ?? '', HOME: process.env['HOME'] ?? '' },
       stdio: ['ignore', 'pipe', 'pipe'],
