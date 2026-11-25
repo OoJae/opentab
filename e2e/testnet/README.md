@@ -185,10 +185,11 @@ The legs, in order:
 closeLine and pruneExpired cannot be repeated, so no hash is lost with a run that stops. Each
 transaction is noted after it is signed and before it is sent, and the partial record
 `e2e/runs/<UTC date>-contract-ops-<HHMMSS>Z-partial.json` (with its `.md`) is rewritten then and
-after each leg. When the run fails, the partial record is rewritten with the step it stopped in and
+after each leg (`src/contractOps/journal.ts`). A transaction whose note cannot be written is not
+sent. When the run fails, the partial record is rewritten with the step it stopped in and
 the error (`run.partial`, a label that starts `PARTIAL`, and a companion that says so first and
 lists the transactions sent whose outcome was not recorded). A run that finishes writes the complete
-record and removes the partial one. `opentab verify demo` checks every transaction of a partial
+record and removes the partial one; a run never leaves both. `opentab verify demo` checks every transaction of a partial
 record and then refuses it as a whole; `opentab verify tx <hash>` checks one. pruneExpired's effect
 on each key is stated at the block's time, as the contract applies it, not the local clock's.
 

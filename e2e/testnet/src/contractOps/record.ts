@@ -1,8 +1,9 @@
 /**
  * The contract-ops run record: the `opentab-evidence/v1` bundle of a finished run, or of one that
  * stopped part way. closeLine and pruneExpired cannot be repeated (the line is Closed, the record
- * pruned), so a hash that went out must never be lost with the run: run.ts notes each transaction
- * before it is sent ({@link SentTx}) and keeps a partial record on disk until the run finishes.
+ * pruned), so a hash that went out must never be lost with the run: the run's journal (journal.ts)
+ * notes each transaction before it is sent ({@link SentTx}) and keeps a partial record on disk until
+ * the run finishes.
  *
  * A partial record is marked three ways: its file name ends in `-partial`, its `run.partial` says
  * where and why the run stopped, and its label starts with `PARTIAL`. It lists every transaction

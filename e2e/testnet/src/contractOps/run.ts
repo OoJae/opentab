@@ -6,11 +6,11 @@
  * `e2e/runs/<date>-contract-ops-<HHMMSS>Z.json` (`opentab-evidence/v1`) with a `.md` companion,
  * then re-checked with `opentab verify demo`.
  *
- * closeLine and pruneExpired cannot be repeated, so no hash may be lost with the run. Each transaction
- * is noted, and the partial record (`<id>-partial.json`, record.ts) rewritten, after it is signed and
- * before it is sent; it is rewritten again after each leg, and with the error when the run fails. A
- * run that finishes writes the complete record and removes the partial one. A run killed outright
- * leaves the partial record of its last write.
+ * closeLine and pruneExpired cannot be repeated, so no hash may be lost with the run. The run's
+ * journal (journal.ts) notes each transaction, and rewrites the partial record (`<id>-partial.json`,
+ * record.ts), after it is signed and before it is sent; it rewrites it again after each leg, and with
+ * the error when the run fails. A run that finishes writes the complete record and removes the
+ * partial one. A run killed outright leaves the partial record of its last write.
  *
  * The dry run reads the chain only: the CI record, the lines, the standing records, seller 1, the
  * senders' balances, whether each key file exists (never opened), and dry runs (InvokeInstance) of
@@ -43,7 +43,7 @@ import {
   utf8,
 } from '@opentab/codec';
 import type { KeyInfo } from '@opentab/keyd';
-import { type ContractUpdate, GrpcOnboardChain, KeyFileOwnerSigner, type OwnerSigner, submitUpdate } from '@opentab/onboard';
+import { type ContractUpdate, GrpcOnboardChain, KeyFileOwnerSigner, submitUpdate } from '@opentab/onboard';
 import { RegistryReader } from '@opentab/registry';
 import { planLimitRaise, type RaisePlan, raiseTabLimit, standingAfterPrune } from '@opentab/seller';
 import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, verifyDemo } from '@useopentab/cli';
@@ -71,6 +71,7 @@ import {
   sameStanding,
   tabAfterOpen,
 } from './plan.js';
+import { noting, RunJournal } from './journal.js';
 import { kindOfEntrypoint, opsBundle, type PartialRun, recordFiles, type SentTx } from './record.js';
 import { opsMarkdown, type OpsLegsDone } from './summary.js';
 
@@ -81,9 +82,6 @@ const RUNS_DIR = path.join(REPO_ROOT, 'e2e', 'runs');
 const RAISE_SELLER = 'ci-seller-1';
 
 const nameOf = (address: string | null): string => (address === null ? 'nobody' : (accountName(address) ?? address));
-
-/** The partial record's reason while the run is still going (rewritten when it ends). */
-const IN_PROGRESS = 'the run had not finished when this record was written; it is rewritten when the run ends';
 
 /** Writes `text` to `file` through a temporary file in the same directory, so a reader never sees half of it. */
 async function writeAtomically(file: string, text: string): Promise<void> {
@@ -99,10 +97,8 @@ interface Ctx {
   readonly env: NodeJS.ProcessEnv;
   readonly paths: Paths;
   readonly txs: TxMeasure[];
-  /** Every transaction signed and sent, noted before it was sent. */
-  readonly sent: SentTx[];
-  /** Writes the partial record (runContractOps sets it; the dry run sends nothing). */
-  persist: () => Promise<void>;
+  /** Notes each transaction before it is sent and keeps the record (runContractOps sets it; the dry run sends nothing). */
+  journal: RunJournal<OpsRecord> | null;
   readonly closers: (() => Promise<void> | void)[];
 }
 
@@ -115,8 +111,7 @@ function context(env: NodeJS.ProcessEnv): Ctx {
     env,
     paths: defaultPaths(env),
     txs: [],
-    sent: [],
-    persist: async () => {},
+    journal: null,
     closers: [],
   };
 }
@@ -290,19 +285,10 @@ const closeLineUpdate = (owner: string, lineId: bigint): ContractUpdate => ({
   amount: 0n,
 });
 
-/**
- * `signer`, running `beforeSend` with each transaction it signs before the transaction is returned
- * to be sent: a hash that cannot be recorded is never sent.
- */
-function noting(signer: OwnerSigner, beforeSend: (txHash: string) => Promise<void>): OwnerSigner {
-  return {
-    address: signer.address,
-    signUpdate: async (update, opts) => {
-      const signed = await signer.signUpdate(update, opts);
-      await beforeSend(signed.txHash);
-      return signed;
-    },
-  };
+/** The run's journal; only an `--execute` run has one. */
+function journalOf(ctx: Ctx): RunJournal<OpsRecord> {
+  expectThat(ctx.journal !== null, 'this run keeps no record, so it may send nothing');
+  return ctx.journal;
 }
 
 /**
@@ -310,13 +296,11 @@ function noting(signer: OwnerSigner, beforeSend: (txHash: string) => Promise<voi
  * sends it and returns the finalized facts.
  */
 async function send(ctx: Ctx, name: AccountName, what: string, update: Omit<ContractUpdate, 'sender'>, signer?: KeyFileOwnerSigner): Promise<TxFacts> {
+  const journal = journalOf(ctx);
   const own = signer ?? (await KeyFileOwnerSigner.fromFile(keyFileOf(name, ctx.env, ctx.paths.keysDir)));
   try {
     expectEqual(own.address, ACCOUNTS[name], `the key file of ${name}`);
-    const recorded = noting(own, async (hash) => {
-      ctx.sent.push({ hash, kind: kindOfEntrypoint(update.receiveName), sender: name, what });
-      await ctx.persist();
-    });
+    const recorded = noting(own, (hash) => journal.note({ hash, kind: kindOfEntrypoint(update.receiveName), sender: name, what }));
     const sent = await submitUpdate({ ...update, sender: ACCOUNTS[name] }, { chain: ctx.onboard, signer: recorded, finalizationTimeoutMs: 180_000 });
     expectThat(sent.kind === 'sent', `${update.receiveName} was not sent`);
     const facts = await ctx.chain.tx(sent.outcome.txHash);
@@ -331,6 +315,13 @@ async function requireKey(daemon: KeydDaemon, publicKey: string, what: string): 
   const key = findKey(await keysOf(daemon), publicKey);
   expectThat(key !== null, `no keyd key with public key ${publicKey} (${what}) in keyd "${daemon.label}"`);
   return key;
+}
+
+/** A written record: the bundle and its two files. */
+interface OpsRecord {
+  readonly bundle: EvidenceBundle;
+  readonly bundleFile: string;
+  readonly summaryFile: string;
 }
 
 export interface OpsRunResult {
@@ -349,10 +340,10 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
   const tabs: { tabId: bigint; openTx: string; settlements: string[] }[] = [];
   const label = `CI contract operations on testnet: ${legs.join(', ')} (CI accounts and lines only)`;
   /** Writes the record's two files (each atomically): the complete record, or the partial one. */
-  const writeRecord = async (partial: PartialRun | null): Promise<{ bundle: EvidenceBundle; bundleFile: string; summaryFile: string }> => {
+  const write = async (partial: PartialRun | null, sent: readonly SentTx[]): Promise<OpsRecord> => {
     const names = recordFiles(runId, partial !== null);
-    const bundle = opsBundle({ runId, label, genesis, bureau: BUREAU, generatedAt: new Date().toISOString(), txs: ctx.txs, sent: ctx.sent, tabs, partial });
-    const summary = opsMarkdown({ runId, startedAt, txs: ctx.txs, legs: done, ...(partial === null ? {} : { partial: { ...partial, sent: ctx.sent } }) });
+    const bundle = opsBundle({ runId, label, genesis, bureau: BUREAU, generatedAt: new Date().toISOString(), txs: ctx.txs, sent, tabs, partial });
+    const summary = opsMarkdown({ runId, startedAt, txs: ctx.txs, legs: done, ...(partial === null ? {} : { partial: { ...partial, sent } }) });
     await fsp.mkdir(RUNS_DIR, { recursive: true });
     const bundleFile = path.join(RUNS_DIR, names.json);
     const summaryFile = path.join(RUNS_DIR, names.md);
@@ -360,10 +351,12 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
     await writeAtomically(summaryFile, summary);
     return { bundle, bundleFile, summaryFile };
   };
-  ctx.persist = async () => {
-    await writeRecord({ stoppedIn: stepName(), reason: IN_PROGRESS });
+  const remove = async (partial: boolean): Promise<void> => {
+    const names = recordFiles(runId, partial);
+    for (const name of [names.json, names.md]) await fsp.rm(path.join(RUNS_DIR, name), { force: true });
   };
-  let complete = false;
+  const journal = new RunJournal<OpsRecord>({ write, remove }, stepName);
+  ctx.journal = journal;
   try {
     step('preflight');
     expectThat(env.GITHUB_ACTIONS !== 'true', 'contract-ops runs locally only: CI holds none of its keys');
@@ -390,7 +383,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
       expectEqual((await ctx.chain.lineOf(lineId))?.status, 'Closed', `line ${lineId} status`);
       measure(ctx, facts, 'closeLine', `closeLine ${lineId}: stale ${purpose ?? 'named'} CI line of ${owner}, ${ccd(released)} CCD released`, { sender: ACCOUNTS[owner], lineId: lineId.toString() });
       done.close = { lineId, purpose, owner, released, txHash: facts.hash };
-      await ctx.persist();
+      await journal.persist();
     }
 
     if (s.prune !== null) {
@@ -414,7 +407,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
       if (skipped.length > 0) log('pruneExpired skipped keys that were not expired at the block time', { skipped, blockTime: new Date(Number(facts.blockTime)).toISOString() });
       measure(ctx, facts, 'pruneExpired', `pruneExpired: ${results.map((r) => `${r.owner} ${r.effect}`).join(', ')}`, { sender: ACCOUNTS[sender] });
       done.prune = { sender, results, txHash: facts.hash };
-      await ctx.persist();
+      await journal.persist();
     }
 
     if (s.raise !== null) {
@@ -506,7 +499,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
           expiry: raised.signed.limit.expiry,
           sellerKey: r.seller.sessionKey.publicKey,
         };
-        await ctx.persist();
+        await journal.persist();
       } finally {
         if (!closed) {
           // Leave the line as it was: the seller side may close an Active tab at once.
@@ -525,10 +518,7 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
     }
 
     step('evidence');
-    const { bundle, bundleFile, summaryFile } = await writeRecord(null);
-    complete = true;
-    const stale = recordFiles(runId, true);
-    for (const name of [stale.json, stale.md]) await fsp.rm(path.join(RUNS_DIR, name), { force: true });
+    const { bundle, bundleFile, summaryFile } = await journal.finish();
     log('evidence written', { bundle: path.relative(REPO_ROOT, bundleFile), summary: path.relative(REPO_ROOT, summaryFile) });
 
     step('verify demo');
@@ -539,14 +529,11 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
     return { runId, bundleFile, summaryFile };
   } catch (e) {
     // Every hash that went out is kept: the partial record now says where and why the run stopped.
-    if (!complete && ctx.sent.length > 0) {
-      const stoppedIn = stepName();
-      try {
-        const partial = await writeRecord({ stoppedIn, reason: e instanceof Error ? e.message : String(e) });
-        log('partial record written', { stoppedIn, sent: ctx.sent.length, bundle: path.relative(REPO_ROOT, partial.bundleFile), summary: path.relative(REPO_ROOT, partial.summaryFile) });
-      } catch (writeError) {
-        log('the partial record could not be written; the transactions sent are', { sent: ctx.sent.map((t) => t.hash), error: writeError instanceof Error ? writeError.message : String(writeError) });
-      }
+    const kept = await journal.fail(e);
+    if (kept.kind === 'partial written') {
+      log('partial record written', { stoppedIn: kept.stoppedIn, sent: journal.sent.length, bundle: path.relative(REPO_ROOT, kept.record.bundleFile), summary: path.relative(REPO_ROOT, kept.record.summaryFile) });
+    } else if (kept.kind === 'unwritten') {
+      log('the partial record could not be written; the transactions handed to the node are', { sent: kept.sent, error: kept.error instanceof Error ? kept.error.message : String(kept.error) });
     }
     throw e;
   } finally {
