@@ -132,12 +132,16 @@ exact object, key order included, optionally after an `exact` accept for one-off
 }
 ```
 
-The body of that 402 is a JSON error:
+The body of that 402 is a JSON error (a seller that offers no `exact` accept says only
+`this route is paid; open a tab`):
 
 <!-- wire: tab-gate-402-body -->
 ```json
 { "error": "payment_required", "message": "this route is paid; open a tab or pay exact" }
 ```
+
+`resource.url` is the URL the buyer requested, on the seller's public origin: a tab-gate behind an
+agent's edge names its configured public URL, not the private address it was reached on.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

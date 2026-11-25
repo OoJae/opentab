@@ -179,7 +179,9 @@ export function tabPayment(opts: TabPaymentOptions): MiddlewareHandler<TabPaymen
     const header = c.req.header(PAYMENT_SIGNATURE_HEADER);
     if (header === undefined) {
       if (opts.unpaid === 'next') return next();
-      return refuse(c, price, new SellerError(402, 'payment_required', 'this route is paid; open a tab or pay exact'));
+      // Name only the ways this route can be paid: a seller without an exact accept takes tabs only.
+      const ways = opts.offer.exact?.(c, price) === undefined ? 'open a tab' : 'open a tab or pay exact';
+      return refuse(c, price, new SellerError(402, 'payment_required', `this route is paid; ${ways}`));
     }
 
     let ticket: CallTicket;

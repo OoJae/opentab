@@ -52,7 +52,9 @@ describe('tabPayment middleware', () => {
     const exact: PaymentRequirements = { scheme: 'exact', network: 'ccd:4221332d34e1694168c2a0c0b3fd0f27', asset: 'CCD', amount: '19000000', payTo: PAY_TO, maxTimeoutSeconds: 60, extra: {} };
     const res = await app(f, { offer: { payTo: PAY_TO, termsUrl: 'https://seller/terms', exact: () => exact } }).request('/data/x');
     expect(res.status).toBe(402);
-    expect(await res.json()).toMatchObject({ error: 'payment_required' });
+    expect(await res.json()).toEqual({ error: 'payment_required', message: 'this route is paid; open a tab or pay exact' });
+    // Without an exact accept the answer names tabs only.
+    expect(await (await app(f).request('/data/x')).json()).toEqual({ error: 'payment_required', message: 'this route is paid; open a tab' });
     const pr = decodeHeader(res.headers.get('PAYMENT-REQUIRED'));
     expect(pr['x402Version']).toBe(2);
     expect(pr['resource']).toEqual({ url: 'http://localhost/data/x' });
