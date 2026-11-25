@@ -28,8 +28,16 @@ and [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
 
 Every recorded run in `e2e/runs/` can be re-checked from public chain data with the verify kit. From a checkout:
 `pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"`. Without a checkout, use the CLI
-published on npm as [`@useopentab/cli`](https://www.npmjs.com/package/@useopentab/cli):
-`npx @useopentab/cli verify demo --bundle <path-or-url>` (Node.js 22.19 or later).
+published on npm as [`@useopentab/cli`](https://www.npmjs.com/package/@useopentab/cli) (Node.js 22.19 or later):
+
+```sh
+npx @useopentab/cli verify demo      # the latest run, from https://app.useopentab.com/evidence/latest.json
+npx @useopentab/cli verify agents    # OpenTab's six agents in the testnet Agent Registry
+npx @useopentab/cli verify demo --bundle <path-or-url>
+```
+
+`verify agents` checks that each agent is Active, pays to an agentWallet that is not its owner, serves the card its
+owner pinned on chain, and passes the hosted check-badge. See [`docs/verify-kit.md`](docs/verify-kit.md).
 
 ## Layout
 

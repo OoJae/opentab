@@ -1,6 +1,8 @@
 /**
- * `opentab verify tx|tab|line|settlement|receipts|demo`: the verify kit. Every check is re-derived
- * from public chain data and signed bytes; the indexer (when configured) only locates transactions.
+ * `opentab verify tx|tab|line|settlement|receipts|demo|agents`: the verify kit. Every check is
+ * re-derived from public chain data and signed bytes; the indexer (when configured) only locates
+ * transactions. `verify agents` also asks the hosted Agent Registry's check-badge, and reports its
+ * verdict next to the chain's.
  */
 import { fromHex, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { type EvidenceBundle, MAX_BUNDLE_BYTES, parseEvidenceBundle, parseReceiptLog } from '../bundle.js';
@@ -104,12 +106,32 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
       // Node reads retry transient errors only until the deadline, so the command ends by then.
       const startedAt = env.io.now();
       const deadlineMs = a.timeoutS * 1000;
-      const source = a.bundle ?? (env.config.publicBaseUrl === null ? undefined : `${env.config.publicBaseUrl}/evidence/latest.json`);
-      if (source === undefined) throw new CliError('usage', 'pass --bundle <path-or-url>, or set PUBLIC_BASE_URL to read <PUBLIC_BASE_URL>/evidence/latest.json');
-      const bundle: EvidenceBundle = parseEvidenceBundle(await load(env, source));
+      const bundle: EvidenceBundle = parseEvidenceBundle(await load(env, a.bundle ?? env.config.evidenceUrl));
       return verifyDemo(await context(env, { deadlineAt: startedAt + deadlineMs }), bundle, { deadlineMs, startedAt, now: () => env.io.now() });
     }
+    case 'agents': {
+      if (a.target !== undefined) throw new CliError('usage', 'verify agents takes no argument: it checks the agents listed in docs/deployments/testnet.json');
+      // One clock for the whole command, as for `verify demo`. The module is loaded here so the
+      // other verify commands do not load the agent list, the card fetch or the check-badge client.
+      const startedAt = env.io.now();
+      const deadlineMs = a.timeoutS * 1000;
+      const [{ verifyAgents }, { listedAgents }, { hostedCheckBadge }] = await Promise.all([
+        import('../verify/agents.js'),
+        import('../verify/agentList.js'),
+        import('../verify/hostedBadge.js'),
+      ]);
+      const agents = listedAgents();
+      const registry = await env.agentRegistry({ deadlineAt: startedAt + deadlineMs });
+      const genesis = await registry.genesis();
+      if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
+      const cards = env.cardFetcher();
+      return verifyAgents(
+        { registry, fetchCard: (url) => cards.fetch(url), checkBadge: (tokenId) => hostedCheckBadge(env.io.fetch, tokenId, { now: () => env.io.now() }) },
+        agents,
+        { deadlineMs, startedAt, now: () => env.io.now() },
+      );
+    }
     default:
-      throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>]');
+      throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>] | agents');
   }
 }

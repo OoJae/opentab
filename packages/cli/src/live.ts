@@ -4,9 +4,10 @@
  * and the tab settler over @opentab/client + keyd.
  *
  * Every adapter, and the module that holds it, is loaded on first use: building the environment
- * imports none of them, a verify command loads the node client and the verify kit's reader only,
- * and onboarding (with the hosted-registry MCP adapter), the buyer SDK and keyd's client load only
- * for the commands that use them (test/lazy.test.ts).
+ * imports none of them, a verify command loads the node client and the verify kit's reader only
+ * (`verify agents` adds the registry reader and the card fetch), and onboarding (with the
+ * hosted-registry MCP adapter), the buyer SDK and keyd's client load only for the commands that use
+ * them (test/lazy.test.ts).
  */
 import type { CardFetcher, OnboardChain, RegistryMcp } from '@opentab/onboard';
 import type { createTestnetGrpcClient, HostedRegistry } from '@opentab/registry';
@@ -15,6 +16,7 @@ import type { SettleOutcome, SettleRequest, TabSettler } from './commands/tab.js
 import type { CliConfig } from './config.js';
 import type { IndexerPort, IndexedBureauEvent } from './indexer.js';
 import type { CliIo } from './io.js';
+import type { AgentRegistryReader } from './verify/agents.js';
 import type { VerifyChain } from './verify/chain.js';
 
 type NodeClient = ReturnType<typeof createTestnetGrpcClient>;
@@ -23,7 +25,6 @@ type NodeClient = ReturnType<typeof createTestnetGrpcClient>;
 export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
   let grpc: Promise<NodeClient> | undefined;
   let hosted: Promise<HostedRegistry> | undefined;
-  let cards: Promise<CardFetcher> | undefined;
   const client = (): Promise<NodeClient> => {
     grpc ??= import('./liveNode.js').then(({ createTestnetGrpcClient }) =>
       createTestnetGrpcClient({ host: config.grpcHost, port: config.grpcPort, timeoutMs: 30_000 }),
@@ -48,10 +49,7 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
           },
         };
   const cardFetcher: CardFetcher = {
-    fetch: async (url: string) => {
-      cards ??= import('./liveOnboard.js').then(({ SafeCardFetcher }) => new SafeCardFetcher());
-      return (await cards).fetch(url);
-    },
+    fetch: async (url: string) => (await import('./liveCards.js')).fetchCard(url),
   };
   return {
     io,
@@ -59,6 +57,10 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
     verifyChain: async (opts?: VerifyChainOptions): Promise<VerifyChain> => {
       const [{ GrpcVerifyChain }, node] = await Promise.all([import('./liveNode.js'), client()]);
       return new GrpcVerifyChain(node, config.bureau, { retry: { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) } });
+    },
+    agentRegistry: async (opts?: VerifyChainOptions): Promise<AgentRegistryReader> => {
+      const [{ NodeAgentRegistry }, node] = await Promise.all([import('./verify/agentReads.js'), client()]);
+      return new NodeAgentRegistry(node, { retry: { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) } });
     },
     indexer: (): IndexerPort | null => indexerPort,
     onboardChain: async (): Promise<OnboardChain> => {

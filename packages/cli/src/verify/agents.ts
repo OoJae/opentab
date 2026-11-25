@@ -1,0 +1,148 @@
+/**
+ * `opentab verify agents`: re-checks OpenTab's own agents (docs/deployments/testnet.json `agents`,
+ * agentList.ts) from public data. For each agent:
+ *
+ * 1. `agentOf(token)` on the testnet CIS-8004 registry `<12802,0>` finds it (read from the node,
+ *    strictly parsed, with both registries' module refs checked against the pinned ones);
+ * 2. its status is Active;
+ * 3. its agentWallet is set and is another account than its owner (neither the owner nor an alias
+ *    of it): the wallet receives payments, the owner keeps the identity;
+ * 4. the card served at its on-chain agent_uri hashes (SHA-256) to its on-chain metadata_hash, so the
+ *    card anyone reads is the one the owner pinned;
+ * 5. the hosted check-badge of the Concordium Agent Registry answers `badge_valid: true`.
+ *
+ * Every agent is checked even when another fails, 3 at a time, within one time limit from the
+ * command's start (`--timeout`, as for `verify demo`).
+ */
+import { sha256, toHex } from '@opentab/codec';
+import { type AgentView, agentBadge, isAccountAlias } from '@opentab/registry';
+import { type Report, ReportBuilder } from '../report.js';
+import type { ListedAgent } from './agentList.js';
+import type { HostedBadgeVerdict } from './hostedBadge.js';
+import { runPool } from './pool.js';
+
+/** The registry reads `verify agents` makes (agentReads.ts from a node; tests use a fake). */
+export interface AgentRegistryReader {
+  /** Testnet genesis check. */
+  genesis(): Promise<string>;
+  /**
+   * CIS-8004 `agentOf(token_id)` on the testnet registry `<12802,0>` at the last finalized block,
+   * strictly parsed; null when no agent has that id.
+   */
+  agentOf(tokenId: bigint): Promise<AgentView | null>;
+  /** Reads asked again after a transient node error so far (a live node only). */
+  retries?(): number;
+}
+
+export type CardResult = { readonly ok: true; readonly body: Uint8Array } | { readonly ok: false; readonly error: string };
+
+export interface AgentCheckPorts {
+  readonly registry: AgentRegistryReader;
+  /** Fetches the card at an on-chain agent_uri (SSRF-safe in the live environment). */
+  readonly fetchCard: (url: string) => Promise<CardResult>;
+  /** The hosted check-badge verdict for a token (hostedBadge.ts); throws when there is none. */
+  readonly checkBadge: (tokenId: bigint) => Promise<HostedBadgeVerdict>;
+}
+
+export interface AgentsOptions {
+  /** Agents in flight at once. Default 3 (the hosted service rate-limits). */
+  readonly concurrency?: number;
+  /** Whole-command budget, ms. Default 60 000. */
+  readonly deadlineMs?: number;
+  /** When the budget started (the command's start). Default: now. */
+  readonly startedAt?: number;
+  readonly now?: () => number;
+}
+
+export const CHECK_REGISTERED = 'registered in the CIS-8004 registry <12802,0>';
+export const CHECK_ACTIVE = 'status is Active';
+export const CHECK_WALLET = 'agentWallet is set and is not the owner';
+export const CHECK_CARD = 'card at agent_uri hashes to the on-chain metadata_hash';
+export const CHECK_BADGE = 'hosted check-badge answers badge_valid true';
+
+const subjectOf = (a: ListedAgent): string => `agent ${a.tokenId} ${a.name} (${a.role})`;
+const short = (hex: string): string => `${hex.slice(0, 8)}…${hex.slice(-4)}`;
+
+function walletCheck(rb: ReportBuilder, view: AgentView): void {
+  const wallet = view.agentWallet;
+  if (wallet === null) {
+    rb.check(CHECK_WALLET, false, 'no agentWallet on chain');
+    return;
+  }
+  // Aliases share an account's first 29 bytes: an alias of the owner is the owner's account.
+  const same = wallet === view.ownerAccount ? 'it is the owner' : isAccountAlias(wallet, view.ownerAccount) ? 'it is an alias of the owner' : null;
+  rb.check(CHECK_WALLET, same === null, same ?? `wallet ${wallet}, owner ${view.ownerAccount}`);
+}
+
+async function cardCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentView): Promise<void> {
+  if (view.agentUri === null || view.agentUri === '') {
+    rb.check(CHECK_CARD, false, 'no agent_uri on chain');
+    return;
+  }
+  if (view.metadataHash === null) {
+    rb.check(CHECK_CARD, false, 'no metadata_hash on chain');
+    return;
+  }
+  const card = await ports.fetchCard(view.agentUri);
+  if (!card.ok) {
+    rb.check(CHECK_CARD, false, `${view.agentUri}: ${card.error}`);
+    return;
+  }
+  const got = toHex(sha256(card.body));
+  const pinned = view.metadataHash.toLowerCase();
+  rb.check(CHECK_CARD, got === pinned, got === pinned ? `sha256 ${short(got)}, ${card.body.length} bytes` : `the card hashes to ${got}, the chain pins ${pinned}`);
+}
+
+async function badgeCheck(rb: ReportBuilder, ports: AgentCheckPorts, tokenId: bigint): Promise<void> {
+  let verdict: HostedBadgeVerdict;
+  try {
+    verdict = await ports.checkBadge(tokenId);
+  } catch (err) {
+    rb.check(CHECK_BADGE, false, err instanceof Error ? err.message : String(err));
+    return;
+  }
+  const issues = verdict.issues.length === 0 ? '' : `; issues: ${verdict.issues.slice(0, 3).join('; ')}${verdict.issues.length > 3 ? '; …' : ''}`;
+  rb.check(CHECK_BADGE, verdict.badgeValid, `badge_valid ${verdict.badgeValid}${issues}`);
+  rb.fact('check-badge', verdict.url);
+  if (verdict.cardSha256 !== null) rb.fact('card sha256 (hosted)', verdict.cardSha256);
+}
+
+/** The checks of one agent (above). A node read that fails throws; the caller reports it. */
+export async function verifyAgent(ports: AgentCheckPorts, agent: ListedAgent): Promise<Report> {
+  const rb = new ReportBuilder(subjectOf(agent));
+  rb.fact('badge', agentBadge(agent.tokenId));
+  if (agent.staged) rb.fact('staged', 'a labelled demo agent, not a customer');
+  const view = await ports.registry.agentOf(agent.tokenId);
+  if (view === null) {
+    rb.check(CHECK_REGISTERED, false, `agentOf(${agent.tokenId}) answers None`);
+    return rb.build();
+  }
+  rb.check(CHECK_REGISTERED, true, `owner ${view.ownerAccount}`);
+  rb.check(CHECK_ACTIVE, view.status === 'Active', view.status === 'Active' ? 'Active' : `Revoked${view.revocationReason === null ? '' : `: ${view.revocationReason}`}`);
+  walletCheck(rb, view);
+  await cardCheck(rb, ports, view);
+  await badgeCheck(rb, ports, agent.tokenId);
+  rb.fact('owner', view.ownerAccount);
+  rb.fact('agent wallet', view.agentWallet);
+  rb.fact('agent_uri', view.agentUri);
+  rb.fact('metadata_hash', view.metadataHash);
+  return rb.build();
+}
+
+/** Every listed agent, one child report each. */
+export async function verifyAgents(ports: AgentCheckPorts, agents: readonly ListedAgent[], opts: AgentsOptions = {}): Promise<Report> {
+  const now = opts.now ?? Date.now;
+  const deadlineMs = opts.deadlineMs ?? 60_000;
+  const startedAt = opts.startedAt ?? now();
+  const rb = new ReportBuilder("OpenTab's agents on testnet (docs/deployments/testnet.json)");
+  const tasks = agents.map((a) => ({ subject: subjectOf(a), run: () => verifyAgent(ports, a) }));
+  const { results, timedOut } = await runPool(tasks, { concurrency: opts.concurrency ?? 3, deadlineMs, startedAt, now });
+  for (const r of results) rb.child(r);
+  const elapsed = now() - startedAt;
+  rb.check('agents to check', tasks.length > 0, `${tasks.length} agents`);
+  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed <= deadlineMs, `${(elapsed / 1000).toFixed(1)} s`);
+  rb.fact('passed', `${results.filter((r) => r.ok).length} of ${results.length}`);
+  const retries = ports.registry.retries?.() ?? 0;
+  if (retries > 0) rb.fact('node reads retried', retries);
+  return rb.build();
+}

@@ -1,6 +1,10 @@
 /**
- * CLI configuration from the environment. Every public URL comes from here (no domain is built
- * in); the chain defaults are the testnet deployment in docs/deployments/testnet.json.
+ * CLI configuration from the environment. Every public URL of OpenTab's services comes from here.
+ * A few addresses are built in so that the published CLI works with no checkout and no
+ * configuration: the public testnet node, the evidence bundle `verify demo` reads by default
+ * ({@link DEFAULT_EVIDENCE_URL}), and the hosted Agent Registry `verify agents` asks
+ * (@opentab/registry's constants). The chain defaults are the testnet deployment in
+ * docs/deployments/testnet.json.
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +16,13 @@ import { TESTNET_DRP_ANCHOR_ACCOUNTS } from './verify/expectRules.js';
 export const TESTNET_BUREAU = contractAddress(13064n, 0n);
 /** The verifier's anchor account that sends every CCDVRA and CCDVAA (docs/provenance.md, ANCHOR). */
 export const TESTNET_ANCHOR_ACCOUNT = '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo';
+/**
+ * The bundle `verify demo` reads when neither --bundle, OPENTAB_EVIDENCE_URL nor PUBLIC_BASE_URL
+ * names one: the evidence of OpenTab's latest recorded run, as its web app serves it
+ * (apps/web/public/evidence/latest.json). The bundle only names transactions; every claim in it is
+ * re-checked on chain, so this default is a convenience, not a trust anchor.
+ */
+export const DEFAULT_EVIDENCE_URL = 'https://app.useopentab.com/evidence/latest.json';
 
 export interface CliConfig {
   readonly grpcHost: string;
@@ -24,6 +35,11 @@ export interface CliConfig {
   readonly indexerUrl: string | null;
   /** The web app (consent page, demo evidence). */
   readonly publicBaseUrl: string | null;
+  /**
+   * The bundle `verify demo` reads without --bundle: OPENTAB_EVIDENCE_URL, else
+   * `<PUBLIC_BASE_URL>/evidence/latest.json`, else {@link DEFAULT_EVIDENCE_URL}.
+   */
+  readonly evidenceUrl: string;
   readonly notaryUrl: string | null;
   readonly facilitatorUrl: string | null;
   readonly keydSocket: string;
@@ -71,6 +87,7 @@ export function cliConfig(env: Readonly<Record<string, string | undefined>>): Cl
     }
   }
   const home = env.HOME ?? homedir();
+  const publicBaseUrl = optionalUrl(env, 'PUBLIC_BASE_URL');
   return {
     grpcHost: env.OPENTAB_GRPC_HOST ?? 'grpc.testnet.concordium.com',
     grpcPort: port,
@@ -78,7 +95,8 @@ export function cliConfig(env: Readonly<Record<string, string | undefined>>): Cl
     anchorAccount: env.OPENTAB_ANCHOR_ACCOUNT ?? TESTNET_ANCHOR_ACCOUNT,
     drpAnchorAccounts: accountList(env, 'OPENTAB_DRP_ANCHOR_ACCOUNTS') ?? TESTNET_DRP_ANCHOR_ACCOUNTS,
     indexerUrl: optionalUrl(env, 'INDEXER_URL'),
-    publicBaseUrl: optionalUrl(env, 'PUBLIC_BASE_URL'),
+    publicBaseUrl,
+    evidenceUrl: optionalUrl(env, 'OPENTAB_EVIDENCE_URL') ?? (publicBaseUrl === null ? DEFAULT_EVIDENCE_URL : `${publicBaseUrl}/evidence/latest.json`),
     notaryUrl: optionalUrl(env, 'NOTARY_URL'),
     facilitatorUrl: optionalUrl(env, 'FACILITATOR_URL'),
     keydSocket: env.KEYD_SOCKET ?? join(home, '.opentab', 'run', 'keyd.sock'),

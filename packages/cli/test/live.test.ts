@@ -1,14 +1,19 @@
 /**
  * LIVE=1 only (read-only testnet reads, no transactions):
  * - the live tab_bureau <13064,0> `config` view equals docs/deployments/testnet.json;
- * - `verify tx` passes the S1/S2 spike transactions recorded in docs/deployments/testnet-spikes.json.
+ * - `verify tx` passes the S1/S2 spike transactions recorded in docs/deployments/testnet-spikes.json;
+ * - `verify agents` passes OpenTab's agents (the testnet node, their hosted cards and the hosted
+ *   Agent Registry's check-badge), as `npx @useopentab/cli verify agents` runs it.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { contractAddress, fromHex, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
+import { runCli } from '../src/cli.js';
 import { TESTNET_ANCHOR_ACCOUNT } from '../src/config.js';
+import { processIo } from '../src/io.js';
+import { liveEnv } from '../src/live.js';
 import { bureauConfig, type VerifyContext } from '../src/verify/common.js';
 import { GrpcVerifyChain } from '../src/verify/grpc.js';
 import { verifyTx } from '../src/verify/tx.js';
@@ -47,4 +52,15 @@ describe.skipIf(!live)('live testnet (read-only)', () => {
       expect(r.checks.filter((c) => !c.ok)).toEqual([]);
     }
   }, 120_000);
+
+  it('verify agents passes every agent OpenTab lists', async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { ...processIo(), env: {}, stdout: (t: string) => void out.push(t), stderr: (t: string) => void err.push(t) };
+    const code = await runCli(['verify', 'agents', '--json', '--timeout', '120'], io, liveEnv);
+    expect(err.join('')).toBe('');
+    const report = JSON.parse(out.join('')) as { ok: boolean; children: { subject: string; ok: boolean; checks: { name: string; ok: boolean; detail: string }[] }[] };
+    expect(report.children.flatMap((c) => c.checks.filter((k) => !k.ok).map((k) => `${c.subject}: ${k.name}: ${k.detail}`))).toEqual([]);
+    expect(code).toBe(0);
+  }, 180_000);
 });

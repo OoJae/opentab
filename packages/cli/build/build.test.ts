@@ -31,7 +31,7 @@ const manifest = readManifest();
 describe('the published manifest', () => {
   it('is a public, versioned, licensed package with a repository', () => {
     expect(manifest.name).toBe('@useopentab/cli');
-    expect(manifest.version).toBe('0.1.0');
+    expect(manifest.version).toBe('0.1.1');
     expect(manifest.private).toBeUndefined();
     expect(manifest.publishConfig?.access).toBe('public');
     const m = manifest as unknown as Record<string, unknown>;
@@ -239,6 +239,20 @@ describe('the bundle', () => {
       // The node client: the verify kit's reader over @concordium/web-sdk.
       expect(sourcesOf(demo.own)).toContain('packages/cli/src/verify/grpc.ts');
       expect(demo.packages).toContain('@concordium/web-sdk');
+    }, 60_000);
+
+    it('verify agents carries the committed agent list and loads neither onboarding nor the MCP client', () => {
+      // The same unanswering node: the genesis read runs out of time.
+      const agents = loads('verify', 'agents', '--timeout', '1');
+      expect(agents.status, agents.stderr).toBe(1);
+      expect(agents.stderr).toMatch(/^opentab: node_unavailable: getConsensusStatus: /);
+      const sources = sourcesOf(agents.own);
+      for (const src of ['packages/cli/src/verify/agents.ts', 'packages/cli/src/verify/agentList.ts', 'packages/cli/src/verify/agentReads.ts', 'docs/deployments/testnet.json']) expect(sources).toContain(src);
+      expect(sources.filter(notForVerify)).toEqual([]);
+      expect(agents.packages).not.toContain('@modelcontextprotocol/sdk');
+      // The list is inlined: an install from npm has no docs/ directory.
+      const listed = built.files.find((f) => f.inputs.includes('docs/deployments/testnet.json'));
+      expect(readFileSync(listed!.path, 'utf8')).toMatch(/tokenId: "1498"/);
     }, 60_000);
 
     it('the other commands load their own code (the records above are real)', () => {

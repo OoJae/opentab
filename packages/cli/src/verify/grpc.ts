@@ -25,6 +25,20 @@ export { txRecordOf, type VerifyGrpc } from './nodeReads.js';
  */
 export const VERIFY_READ_RETRY = { attempts: 12, baseDelayMs: 500, maxDelayMs: 8_000, budgetMs: 60_000 } as const satisfies ReadRetryOptions;
 
+/**
+ * Runs the node read `read` (named `label`) with the verify kit's retries (`retry`, usually
+ * {@link VERIFY_READ_RETRY} plus a deadline). When they run out it fails with `node_unavailable`,
+ * naming the read, the attempts and the last error; any other error is thrown unchanged.
+ */
+export async function verifyRead<T>(label: string, read: () => Promise<T>, retry: Omit<ReadRetryOptions, 'label'>): Promise<T> {
+  try {
+    return await retryRead(read, { ...retry, label });
+  } catch (err) {
+    if (err instanceof ReadRetryExhaustedError) throw new CliError('node_unavailable', err.message, { cause: err });
+    throw err;
+  }
+}
+
 export interface GrpcVerifyChainOptions {
   /** Overrides of {@link VERIFY_READ_RETRY}: a shared `deadlineAt`, and the clock in tests. */
   readonly retry?: Omit<ReadRetryOptions, 'label'>;
@@ -45,21 +59,15 @@ export class GrpcVerifyChain implements VerifyChain {
     return this.#retries;
   }
 
-  async #read<T>(label: string, read: () => Promise<T>): Promise<T> {
+  #read<T>(label: string, read: () => Promise<T>): Promise<T> {
     const onRetry = this.#retry.onRetry;
-    try {
-      return await retryRead(read, {
-        ...this.#retry,
-        label,
-        onRetry: (info) => {
-          this.#retries++;
-          onRetry?.(info);
-        },
-      });
-    } catch (err) {
-      if (err instanceof ReadRetryExhaustedError) throw new CliError('node_unavailable', err.message, { cause: err });
-      throw err;
-    }
+    return verifyRead(label, read, {
+      ...this.#retry,
+      onRetry: (info) => {
+        this.#retries++;
+        onRetry?.(info);
+      },
+    });
   }
 
   genesis(): Promise<string> {

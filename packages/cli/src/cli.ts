@@ -27,6 +27,10 @@ export const USAGE = `usage: opentab <command> [options] [--json]
   verify tab <id> [--tx <openTab>] [--settlement <hash>]...
   verify receipts <file> [--offline]     every voucher and receipt signature, lane rules, hash chain
   verify demo [--bundle <path-or-url>] [--timeout <s>]
+                                         every item of an evidence bundle; without --bundle, the one at
+                                         OPENTAB_EVIDENCE_URL (default https://app.useopentab.com/evidence/latest.json)
+  verify agents [--timeout <s>]          OpenTab's own agents: registered and Active, agentWallet not the owner,
+                                         card at agent_uri = on-chain metadata_hash, hosted check-badge valid
 
   init --role buyer|seller --name <n> --owner <acct> --wallet <acct> [--base-url <https>]
        [--owner-key <export>] [--wallet-key <export>] [--step <s> --tx <hash>] [--wallet-signature <hex>]
@@ -43,8 +47,10 @@ export const USAGE = `usage: opentab <command> [options] [--json]
   --help                                 this text
   --version                              the version of this CLI
 
-Environment: OPENTAB_GRPC_HOST, OPENTAB_GRPC_PORT, OPENTAB_BUREAU, OPENTAB_ANCHOR_ACCOUNT, OPENTAB_DRP_ANCHOR_ACCOUNTS, INDEXER_URL,
-PUBLIC_BASE_URL, NOTARY_URL, FACILITATOR_URL, KEYD_SOCKET, KEYD_KEY_DIR (see packages/cli/README.md).
+Environment: OPENTAB_EVIDENCE_URL (the bundle of \`verify demo\` without --bundle; when unset,
+<PUBLIC_BASE_URL>/evidence/latest.json, else https://app.useopentab.com/evidence/latest.json),
+OPENTAB_GRPC_HOST, OPENTAB_GRPC_PORT, OPENTAB_BUREAU, OPENTAB_ANCHOR_ACCOUNT, OPENTAB_DRP_ANCHOR_ACCOUNTS, INDEXER_URL,
+PUBLIC_BASE_URL, NOTARY_URL, FACILITATOR_URL, KEYD_SOCKET, KEYD_KEY_DIR (see the README of @useopentab/cli).
 `;
 
 const OPTIONS = {
