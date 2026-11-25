@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { METER_PRICES, meterPricesJson } from '../../agents/meter/src/prices.js';
+import { METER_EXACT_PRICE_MICROCCD, METER_PRICES, meterPricesJson } from '../../agents/meter/src/prices.js';
 import { NOTARY_PRICES, notaryPricesJson } from '../../agents/notary/src/prices.js';
 import { DOCKERIGNORE, renderAll, servicesJson } from '../railway/render.js';
 import {
@@ -32,6 +32,12 @@ describe('topology', () => {
     expect(byName.get('tab-gate-notary')?.env.PRICES).toBe(notaryPricesJson());
     expect(JSON.parse(byName.get('tab-gate-meter')?.env.PRICES ?? '')).toEqual(METER_PRICES);
     expect(JSON.parse(byName.get('tab-gate-notary')?.env.PRICES ?? '')).toEqual(NOTARY_PRICES);
+  });
+
+  it("offers x402 exact on Meter's gate at Meter's exact price, and tabs only on Notary's", () => {
+    expect(byName.get('tab-gate-meter')?.env.EXACT_PRICE_MICROCCD).toBe(METER_EXACT_PRICE_MICROCCD.toString());
+    expect(byName.get('tab-gate-meter')?.env.EXACT_PRICE_MICROCCD).toBe('25000000');
+    expect(byName.get('tab-gate-notary')?.env).not.toHaveProperty('EXACT_PRICE_MICROCCD');
   });
 
   it('assigns every public role at most once, and names the unassigned ones', () => {
