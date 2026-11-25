@@ -10,17 +10,26 @@
  * seller's own records are read again; "warm" reuses one responder. These are not network numbers.
  *
  *   LIVE=1 BUREAU='<index,subindex>' LINE_ID=7 SELLER_TOKEN=202 pnpm --dir packages/handshake bench
+ *   (PAUSE_MS, default 1000: the wait between live samples; the public node answers bursts with 429)
  *
  * Live mode times the responder's read set against testnet (gRPC, read-only): the reads a seller
- * makes for one hello, issued with the same parallelism. A full live handshake needs a registered
- * seller, an open line and their session keys, so it is not part of this script.
+ * makes for one hello, issued with the same parallelism. Then the P1 reads, with the adapters of
+ * `registryAdapters` (cold: new adapters, empty caches; warm: cached): the buyer's badge
+ * (`agentOf` and its card fetched over HTTPS), the line owner's credentials (`getAccountInfo`) and
+ * the seller's own card, each alone and together as the responder issues them once the line is
+ * read. A full live handshake needs a registered seller, an open line and their session keys, so it
+ * is not part of this script; services/tab-gate/scripts/bench-handshake.ts runs whole handshakes.
  */
 import { parseContractAddress, sessionKeyHash, toHex } from '@opentab/codec';
 import { createTestnetGrpcClient } from '@opentab/registry';
-import { createHandshakeHandler, type HandshakeChain, inProcessTransport, linkedStandingKey, registryChain } from '../src/index.js';
+import type { LineView } from '@opentab/codec';
+import { createHandshakeHandler, type HandshakeChain, inProcessTransport, linkedStandingKey, type RegistryAdapters, registryAdapters, registryChain } from '../src/index.js';
 import { baseHello, helloBody, makeInitiator, makeResponder, makeWorld, REQUEST } from '../test/fakes.js';
 
 const iterations = Number(process.env.ITERATIONS ?? 200);
+/** Live mode: a pause between samples, so the public node's rate limit (HTTP 429) is not what is measured. */
+const pauseMs = Number(process.env.PAUSE_MS ?? 1000);
+const pause = (): Promise<void> => new Promise((r) => setTimeout(r, pauseMs));
 
 function percentile(sorted: number[], q: number): number {
   return sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)] ?? Number.NaN;
@@ -104,12 +113,43 @@ async function liveBench(): Promise<void> {
   const warm: number[] = [];
   for (let i = 0; i < iterations; i++) {
     cold.push(await time(() => responderReads(registryChain({ client, bureau }), lineId, sellerToken)));
+    await pause();
     warm.push(await time(() => responderReads(warmChain, lineId, sellerToken)));
+    await pause();
   }
   report('responder read set, cold (module check read)', cold);
   report('responder read set, warm (module check cached)', warm);
   const line = await warmChain.lineOf(lineId);
-  if (line !== null) console.log(`\nline session key hash ${toHex(sessionKeyHash(line.sessionKey))}`);
+  if (line === null) return;
+  console.log(`\nline session key hash ${toHex(sessionKeyHash(line.sessionKey))}\n`);
+
+  // P1: what each check costs alone, cold and warm, then the three together as the responder issues them.
+  const p1 = (a: RegistryAdapters, l: LineView) => ({
+    badge: () => a.badges.verifyBadge(l.buyerToken),
+    credentials: () => a.credentials.credentialExpiries(l.owner),
+    card: () => a.cards.verifiedCard(sellerToken),
+  });
+  const warmAdapters = registryAdapters({ client, bureau });
+  const warmP1 = p1(warmAdapters, line);
+  await Promise.all([warmP1.badge(), warmP1.credentials(), warmP1.card()]);
+  for (const name of ['badge', 'credentials', 'card'] as const) {
+    const coldSamples: number[] = [];
+    const warmSamples: number[] = [];
+    for (let i = 0; i < iterations; i++) {
+      coldSamples.push(await time(() => p1(registryAdapters({ client, bureau }), line)[name]()));
+      await pause();
+      warmSamples.push(await time(() => warmP1[name]()));
+    }
+    report(`P1 ${name}, cold (empty cache)`, coldSamples);
+    report(`P1 ${name}, warm (cached)`, warmSamples);
+  }
+  const together: number[] = [];
+  for (let i = 0; i < iterations; i++) {
+    const c = p1(registryAdapters({ client, bureau }), line);
+    together.push(await time(() => Promise.all([c.badge(), c.credentials(), c.card()])));
+    await pause();
+  }
+  report('P1 badge + credentials + card, cold, in parallel', together);
 }
 
 await (process.env.LIVE === '1' ? liveBench() : fakeBench());
