@@ -27,8 +27,8 @@ the release, is private until submission. See [`docs/verify-kit.md`](docs/verify
 and [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
 
 Every recorded run in `e2e/runs/` can be re-checked from public chain data with the verify kit. From a checkout:
-`pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"`. The CLI, `@useopentab/cli` 0.1.0, is built
-and will be published to npm. After publication the same check is
+`pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"`. Without a checkout, use the CLI
+published on npm as [`@useopentab/cli`](https://www.npmjs.com/package/@useopentab/cli):
 `npx @useopentab/cli verify demo --bundle <path-or-url>` (Node.js 22.19 or later).
 
 ## Layout

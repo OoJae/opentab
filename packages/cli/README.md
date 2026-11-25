@@ -15,7 +15,8 @@ for a signature or for the card to be hosted).
 
 ## Install
 
-`@useopentab/cli` 0.1.0 is packaged for npm but **not published yet**. Its command is `opentab` (for example after `npm i -g @useopentab/cli`). After publication:
+Published on npm as `@useopentab/cli`. Run it with `npx`, or install it globally
+(`npm i -g @useopentab/cli`) and use the command `opentab`:
 
 ```sh
 npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
