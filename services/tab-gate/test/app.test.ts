@@ -72,6 +72,21 @@ describe('paid routes in full mode', () => {
     expect(fx().gate.metrics.get('tabgate_refusals_total', { status: '402' })).toBe(1n);
   });
 
+  it('answers tabs-only without an exact price (spec §4): batch-settlement alone, and an exact payment refused with it', async () => {
+    f = await fixture();
+    const schemes = (res: Response): string[] => decodeB64<{ accepts: { scheme: string }[] }>(res.headers.get('PAYMENT-REQUIRED')).accepts.map((a) => a.scheme);
+    const unpaid = await req('/v1/quote');
+    expect(unpaid.status).toBe(402);
+    expect(await unpaid.json()).toEqual({ error: 'payment_required', message: 'this route is paid; open a tab' });
+    expect(schemes(unpaid)).toEqual(['batch-settlement']);
+    const exact = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': syntheticExact({ marker: 'tabs-only' }) } });
+    expect(exact.status).toBe(402);
+    expect(await exact.json()).toMatchObject({ error: 'unsupported_scheme' });
+    expect(schemes(exact)).toEqual(['batch-settlement']);
+    // Nothing was paid for, so nothing reached the upstream.
+    expect(fx().upstream.calls).toHaveLength(0);
+  });
+
   it('serves a voucher-paid call from the upstream and returns a seller-signed receipt over the exact body', async () => {
     f = await fixture();
     const { header, voucher } = voucherHeader('GET', '/v1/quote?i=3');

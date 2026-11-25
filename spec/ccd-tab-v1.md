@@ -756,11 +756,23 @@ order.
 
 ## 4. HTTP protocol (tab-gate)
 
-- `402 Payment Required` responses carry `PAYMENT-REQUIRED` with two `accepts` entries:
-  1. `exact` on `ccd:4221332d34e1694168c2a0c0b3fd0f27`, CCD, at least the €0.05 equivalent,
-     `payTo` = the seller's registry agentWallet;
-  2. `batch-settlement` (the identifier follows the upstream x402 spec) on the same network with
-     `extra: { binding: "ccd-tab/v1", bureau, sellerToken, termsUrl, maxPricePerCall }`.
+- `402 Payment Required` responses carry `PAYMENT-REQUIRED` (an x402 v2 `PaymentRequired`) whose
+  `accepts` list, in this order:
+  1. `exact`, which the seller SHOULD offer when it sets an exact price for the route: on
+     `ccd:4221332d34e1694168c2a0c0b3fd0f27`, CCD, at least the €0.05 equivalent, `payTo` = the
+     seller's registry agentWallet;
+  2. `batch-settlement`, which MUST be offered (the identifier follows the upstream x402 spec): on
+     the same network with `extra: { binding: "ccd-tab/v1", bureau, sellerToken, termsUrl,
+     maxPricePerCall }`.
+- A seller that sets no exact price answers **tabs-only** (tab-gate in `full` mode without
+  `EXACT_PRICE_MICROCCD`). Its 402 lists the `batch-settlement` entry alone, with the body
+  `{ "error": "payment_required", "message": "this route is paid; open a tab" }` ("open a tab or
+  pay exact" when an `exact` entry is listed). A payment in any other scheme, `exact` included, is
+  refused with `402 unsupported_scheme` and the same tabs-only offer; nothing is charged and the
+  request does not reach the upstream. A buyer without a tab reads a tabs-only 402 as "open a tab"
+  (handshake, §5); the seller may still sell for exact payment at routes outside tab-gate.
+  OpenTab's Notary is tabs-only on purpose: its gate sells the bulk lint on tabs, and Notary serves
+  its exact-paid repair itself, because tab-gate has one exact price for every route it prices.
 - A tab call sends `PAYMENT-SIGNATURE` = base64(JSON `{ x402Version: 2, scheme, network, payload:
   { tabId, lane, voucher: hex(VoucherV1), sig: hex } }`).
 - The reply carries `PAYMENT-RESPONSE` = base64(JSON `{ commitmentId, charged, receipt:
@@ -868,3 +880,10 @@ additions come from that work; the contract and every existing byte layout are u
   with its byte layout, domain tag, route checks and a TS-generated golden vector
   (`spec/vectors/offchain/`). It was already in use by `services/drp` and keyd; this draft writes it
   down. The contract and every existing byte layout are unchanged.
+
+### Since draft 0.4
+
+- **402 offers** (§4). `batch-settlement` is the one required `accepts` entry; `exact` is offered,
+  first, when the seller sets an exact price. A tabs-only 402 lists `batch-settlement` alone and
+  refuses other schemes with `402 unsupported_scheme`. Draft 0.4 said every 402 carries both, which
+  no gate without an exact price did. Wire formats and the contract are unchanged.
