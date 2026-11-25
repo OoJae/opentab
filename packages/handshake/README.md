@@ -118,11 +118,16 @@ rtk proxy pnpm --dir packages/handshake exec vitest run
 pnpm --dir packages/handshake typecheck
 pnpm --dir packages/handshake bench                      # fake reads, warm/cold p50/p95
 READ_LATENCY_MS=25 pnpm --dir packages/handshake bench   # with simulated read latency
-LIVE=1 BUREAU='<i,0>' LINE_ID=… SELLER_TOKEN=… pnpm --dir packages/handshake bench   # live read set
+LIVE=1 BUREAU='<i,0>' LINE_ID=… SELLER_TOKEN=… pnpm --dir packages/handshake bench   # live read set, P1 reads too
 ```
 
 The bench reports in-process numbers with fake reads. They measure this package's own work and
-the round structure of its reads (two sequential read rounds per side), not network latency.
+the round structure of its reads (two sequential read rounds per side), not network latency. Its
+live mode times the responder's read set and each P1 read against testnet, read-only, paced by
+`PAUSE_MS` (1 s) under the public node's rate limit. From a laptop on 26 Nov 2026 (line 3, Meter
+1494, 12 samples, p50 / p95 ms): read set 337 / 456; badge cold 812 / 954, warm 0.1 / 17; credentials
+cold 165 / 242; own card cold 794 / 891; the three P1 reads in parallel, cold, 815 / 1,013. Whole
+handshakes through tab-gate, with and without the P1 checks: `services/tab-gate/scripts/bench-handshake.ts`.
 
 ## Mocked and live
 
