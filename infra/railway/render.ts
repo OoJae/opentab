@@ -147,6 +147,8 @@ export function renderAll(): Map<string, string> {
     ['.dockerignore', DOCKERIGNORE],
   ]);
   for (const s of SERVICES) {
+    // Services that share an image (lapse and lapse-3) share its Dockerfile: the first one names it.
+    if (files.has(s.dockerfile)) continue;
     files.set(s.dockerfile, dockerfileFor(s));
     files.set(`${s.dockerfile}.dockerignore`, DOCKERIGNORE);
   }

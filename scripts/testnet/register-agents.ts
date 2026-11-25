@@ -82,6 +82,7 @@ export const ACCOUNTS = {
   O3p: '4AEsdu1FdQ266L8M7YDjiniSg6ExizA3tFDCvViMKtkzJEhn3A',
   W_lapse1: '3zMY9CET3YZ2hRPsLKBCCybG84JzRAhJCBTQYMDNXWBD4Gq84E',
   W_lapse2: '3rPE6ZCtJV4TUaUYjwgYG2e27qnNBSdUDM2yaMqJNEMebCqZbD',
+  W_lapse3: '4EZu1ALA9xScEXbtmbqgo6K3CBzgSED1jxpvv2pezqVxyXQrzi',
   O4: '397n9BYoUymavXEc3oVQVRAdUkcCt3MiLwfHkfBXap7XY8oo5x',
   W_bureau: '33UQzkVBXBuG59brmjv3uA2uJCMj4QnNn97t5FPSig7GjgALj5',
 } as const;
@@ -210,6 +211,21 @@ export const AGENTS: readonly AgentDef[] = [
       webBaseUrl: web,
       staged: true,
       sessionKey: { name: 'lapse2', role: 'buyer' },
+    }),
+  },
+  {
+    slug: 'lapse-3',
+    owner: 'O3',
+    wallet: 'W_lapse3',
+    spec: (url, web) => ({
+      name: 'Lapse-3 (STAGED)',
+      description: "STAGED demo agent: the defaulted Lapse-1's owner's second agent, to show that a default follows the owner account to its other agents. Not a customer.",
+      skills: lapseCardSkills(LAPSE_SKILLS),
+      role: 'buyer',
+      publicBaseUrl: url,
+      webBaseUrl: web,
+      staged: true,
+      sessionKey: { name: 'lapse3', role: 'buyer' },
     }),
   },
 ];

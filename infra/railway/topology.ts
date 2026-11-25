@@ -149,10 +149,10 @@ const ATTESTOR_KEY = ATTESTOR_KEY_NAME;
 const ATTESTOR_PUBLIC_KEY = '4caeea7eb2e36885794559ab50a91d28b5a3c7454ed680b40f6ba8a2a6fbca49';
 
 /** The agents scripts/testnet/register-agents.ts onboards, by its slugs. */
-export const AGENT_SLUGS = ['scout', 'meter', 'notary', 'bureau', 'lapse-1', 'lapse-2'] as const;
+export const AGENT_SLUGS = ['scout', 'meter', 'notary', 'bureau', 'lapse-1', 'lapse-2', 'lapse-3'] as const;
 export type AgentSlug = (typeof AGENT_SLUGS)[number];
-/** The public role (subdomain, `infra/cards/<role>/`) of an agent: both Lapse agents live on `lapse`. */
-export const agentRole = (slug: AgentSlug): PublicRole => (slug === 'lapse-1' || slug === 'lapse-2' ? 'lapse' : slug);
+/** The public role (subdomain, `infra/cards/<role>/`) of an agent: every Lapse agent's card lives on `lapse`. */
+export const agentRole = (slug: AgentSlug): PublicRole => (slug === 'lapse-1' || slug === 'lapse-2' || slug === 'lapse-3' ? 'lapse' : slug);
 
 /** What register-agents.ts produces for an agent that a deployment needs: its CIS-8004 token id and its pinned card's SHA-256. */
 export type RegistrationField = 'tokenId' | 'cardSha256';
@@ -547,7 +547,7 @@ export const SERVICES: readonly RailwayService[] = [
   },
   {
     name: 'lapse',
-    description: 'Lapse-1/Lapse-2 (STAGED demo defaulter): status, cards; the drill runs on demand',
+    description: 'Lapse-1/Lapse-2 (STAGED demo defaulter): status, cards (Lapse-3\'s too); the drill runs on demand',
     root: 'agents/lapse',
     dockerfile: 'agents/lapse/Dockerfile',
     command: ['tsx', 'src/main.ts', 'serve'],
@@ -580,6 +580,44 @@ export const SERVICES: readonly RailwayService[] = [
     secrets: [
       { name: 'KEYD_KEY__LAPSE1', source: { kind: 'keyd-key', name: 'lapse1' }, required: true, purpose: "Lapse-1's line session key (STAGED)" },
       { name: 'SECRET_FILE__WALLET_KEY_FILE', source: { kind: 'keys-file', path: 'W_lapse1.export' }, required: true, purpose: 'W_lapse1 sends openTab and the cure settleTab (STAGED)' },
+      ANTHROPIC,
+    ],
+  },
+  {
+    name: 'lapse-3',
+    description: "Lapse-3 (STAGED): the defaulted Lapse-1's owner's second agent, for the refusal check (probe on demand); its card is served by lapse",
+    root: 'agents/lapse',
+    dockerfile: 'agents/lapse/Dockerfile',
+    command: ['tsx', 'src/main.ts', 'serve'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: null,
+    port: AGENT_PORT,
+    keyd: true,
+    volume: '/data',
+    singleReplica: true,
+    env: {
+      PORT: String(AGENT_PORT),
+      PUBLIC_BASE_URL: publicUrl('lapse'),
+      LAPSE_AGENT: 'Lapse-3',
+      BUREAU: shared('BUREAU'),
+      KEYD_BUREAU: shared('BUREAU'),
+      KEYD_STATE_DIR: '/data/keyd-state',
+      STATE_FILE: '/data/lapse-state.json',
+      RUN_ON_START: 'off',
+      METER_URL: publicUrl('meter'),
+      METER_SELLER_TOKEN: afterRegistration('meter', 'tokenId'),
+      AGENT_TOKEN: afterRegistration('lapse-3', 'tokenId'),
+      LINE_ID: AFTER_LINE,
+      FACILITATOR_URL: privateUrl('facilitator', 8402),
+      KEYD_BUYER_KEY: 'lapse3',
+      CARDS_DIR: cardsDir('lapse'),
+      // Lapse-3's card (in infra/cards/lapse/); the public copy is served by lapse at its hash path.
+      CARD_SHA256: afterRegistration('lapse-3', 'cardSha256'),
+    },
+    secrets: [
+      { name: 'KEYD_KEY__LAPSE3', source: { kind: 'keyd-key', name: 'lapse3' }, required: true, purpose: "Lapse-3's line session key (STAGED)" },
+      { name: 'SECRET_FILE__WALLET_KEY_FILE', source: { kind: 'keys-file', path: 'W_lapse3.export' }, required: true, purpose: 'W_lapse3 sends openTab (STAGED)' },
       ANTHROPIC,
     ],
   },

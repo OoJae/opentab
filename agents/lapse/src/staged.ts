@@ -9,7 +9,7 @@ export const STAGED = 'STAGED';
 /** The sentence every Lapse output starts with. */
 export const STAGED_NOTICE = 'STAGED: a team-owned demo defaulter run by the OpenTab team, not a real customer.';
 
-export type LapseAgent = 'Lapse-1' | 'Lapse-2';
+export type LapseAgent = 'Lapse-1' | 'Lapse-2' | 'Lapse-3';
 
 /** Wraps `log` so every line carries `staged: true`, the label and the agent name. */
 export function stagedLogger(log: Logger, agent: LapseAgent): Logger {

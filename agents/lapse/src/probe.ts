@@ -1,8 +1,10 @@
 /**
- * `probeLapse`: the STAGED Lapse-2 check. Lapse-2 belongs to the same person as the defaulted
- * Lapse-1. Without the unique tier it sits under the same owner account, so its handshake with a
- * seller that reads the bureau is refused (403 `owner_defaulted`); the probe records that refusal.
- * (With the unique tier the owner's `openLine` is refused first, in the owner's own wallet flow.)
+ * `probeLapse`: the STAGED check that a default follows its owner. At T0, standing is keyed to the
+ * owner account: Lapse-3 is the defaulted Lapse-1's owner's (O3) second agent with a line of its
+ * own, so its handshake with any seller that reads the bureau is refused (403 `owner_defaulted`);
+ * the probe records that refusal. Lapse-2 sits under the same person's other account (O3p), a
+ * separate T0 standing key, so only the unique tier (T1, one standing per identity document) would
+ * refuse it; with T1 the owner's `openLine` is refused first, in the owner's own wallet flow.
  */
 import { type Logger, silentLogger } from '@opentab/agent-kit';
 import type { LapseTabs } from './ports.js';

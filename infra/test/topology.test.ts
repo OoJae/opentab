@@ -74,7 +74,7 @@ describe('topology', () => {
         expect(loaded, `${s.name}.${k}`).toContain(v);
       }
     }
-    expect(seen).toBe(5);
+    expect(seen).toBe(6);
   });
 
   it("loads the allow-listed attestor into the verifier's keyd by its keyd name, bureau-attestor", async () => {
@@ -214,10 +214,11 @@ describe('topology', () => {
     expect(Object.keys(indexer?.variablesAfterAgents ?? {})).toEqual(['TAB_GATE_URLS']);
   });
 
-  it('builds agent URLs on their subdomains (both Lapse agents on the lapse service)', () => {
+  it('builds agent URLs on their subdomains (every Lapse agent on the lapse service)', () => {
     expect(agentBaseUrl('meter', 'opentab.example')).toBe('https://meter.opentab.example');
     expect(agentBaseUrl('lapse-2', 'opentab.example')).toBe('https://lapse.opentab.example');
-    expect(AGENT_SLUGS.map(agentRole)).toEqual(['scout', 'meter', 'notary', 'bureau', 'lapse', 'lapse']);
+    expect(agentBaseUrl('lapse-3', 'opentab.example')).toBe('https://lapse.opentab.example');
+    expect(AGENT_SLUGS.map(agentRole)).toEqual(['scout', 'meter', 'notary', 'bureau', 'lapse', 'lapse', 'lapse']);
   });
 });
 
@@ -298,14 +299,14 @@ describe('values known after register-agents', () => {
         }
       }
     }
-    expect(seen).toBe(14);
+    expect(seen).toBe(18);
   });
 
   it('resolve from the agents’ registrations, leaving out only what a person sets', () => {
     const resolved = new Map(SERVICES.map((s) => [s.name, resolveRegistrations(s.env, registrations)]));
     for (const [name, r] of resolved) {
       for (const [k, v] of Object.entries(r.env)) expect(v, `${name}.${k}`).not.toMatch(/<set after/);
-      expect(r.pending, name).toEqual(name === 'scout' || name === 'lapse' ? ['LINE_ID'] : []);
+      expect(r.pending, name).toEqual(name === 'scout' || name === 'lapse' || name === 'lapse-3' ? ['LINE_ID'] : []);
     }
     expect(resolved.get('tab-gate-meter')?.env.SELLER_TOKEN).toBe('2001');
     expect(resolved.get('tab-gate-notary')?.env.SELLER_TOKEN).toBe('2002');

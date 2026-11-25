@@ -6,7 +6,7 @@
  *               command once at start: what a hosted service without a shell can run)
  * lapse run     open or attach the tab, buy until the switch trips, never settle
  * lapse cure    one settleTab on the Defaulted tab
- * lapse probe   try to open a tab (Lapse-2: expect 403 owner_defaulted)
+ * lapse probe   try to open a tab (Lapse-3, the defaulted owner's second agent: expect 403 owner_defaulted)
  * ```
  *
  * Every report printed is labelled STAGED. Signing keys stay in keyd (`KEYD_SOCKET`); the wallet

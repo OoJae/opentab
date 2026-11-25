@@ -54,7 +54,7 @@ export interface DrillConfig extends ServeConfig {
 }
 
 const serveShape = {
-  LAPSE_AGENT: z.enum(['Lapse-1', 'Lapse-2']).default('Lapse-1'),
+  LAPSE_AGENT: z.enum(['Lapse-1', 'Lapse-2', 'Lapse-3']).default('Lapse-1'),
   PORT: envFields.port(8080),
   PUBLIC_BASE_URL: envFields.publicBaseUrl(),
   BUREAU: z.string().max(64).default('<13064,0>'),

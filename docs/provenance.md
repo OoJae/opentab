@@ -3,7 +3,7 @@
 - We had **no agent before this hackathon**. All code and agents in this repository were written
   from **18 Nov 2026** onwards, during the Concordium Trusted Agents Hackathon.
 - Agents built here: Scout (buyer), Meter and Notary (sellers), Bureau (eligibility attestor), and
-  Lapse-1/Lapse-2 (a staged defaulter, always labelled STAGED).
+  Lapse-1/Lapse-2/Lapse-3 (a staged defaulter and its owner's other agents, always labelled STAGED).
 - The LLM steps use Anthropic's Claude (`claude-opus-5-5`).
 
 ## Team-controlled accounts
@@ -27,6 +27,7 @@ on 18 Nov 2026 unless the role says otherwise. Each account's first incoming tra
 | `O3p` | `4AEsdu1FdQ266L8M7YDjiniSg6ExizA3tFDCvViMKtkzJEhn3A` | lapse / 1 | the same person's fresh account (STAGED) |
 | `W_lapse1` | `3zMY9CET3YZ2hRPsLKBCCybG84JzRAhJCBTQYMDNXWBD4Gq84E` | lapse / 2 | Lapse-1's agentWallet (STAGED) |
 | `W_lapse2` | `3rPE6ZCtJV4TUaUYjwgYG2e27qnNBSdUDM2yaMqJNEMebCqZbD` | lapse / 3 | Lapse-2's agentWallet (STAGED) |
+| `W_lapse3` | `4EZu1ALA9xScEXbtmbqgo6K3CBzgSED1jxpvv2pezqVxyXQrzi` | lapse / 4 | Lapse-3's agentWallet (STAGED; created 25 Nov 2026, deploy `2c509646…`, faucet `a438d87c…`) |
 | `O4` | `397n9BYoUymavXEc3oVQVRAdUkcCt3MiLwfHkfBXap7XY8oo5x` | ops / 0 | owner of the Bureau agent |
 | `W_bureau` | `33UQzkVBXBuG59brmjv3uA2uJCMj4QnNn97t5FPSig7GjgALj5` | ops / 7 | Bureau's agentWallet (created 19 Nov 2026) |
 | `SPONSOR` | `3DG5CPMm8SX6yFymJBs8C37ijkenDa3irdVF47pcUZ87KEkXrE` | ops / 1 | transaction sponsor (facilitator, wallet flows, relay) |

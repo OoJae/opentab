@@ -83,8 +83,11 @@ const byName = new Map(SERVICES.map((s) => [s.name, s]));
 const FIRST = SERVICES.filter((s) => FIRST_TIER.includes(s.name));
 const SECOND = SERVICES.filter((s) => !FIRST_TIER.includes(s.name));
 const FIRST_PUBLIC = FIRST.filter((s) => s.publicRole !== null);
-const AGENT_SERVICES = SECOND.filter((s) => s.publicRole !== null);
-const GATES = SECOND.filter((s) => s.publicRole === null);
+const GATES = SECOND.filter((s) => s.name.startsWith('tab-gate-'));
+/** Deployed in the agents phase; lapse-3 has no domain of its own (its card is served by lapse). */
+const AGENT_SERVICES = SECOND.filter((s) => !GATES.includes(s));
+/** The agents with a public domain: the domain, DNS and liveness steps. */
+const PUBLIC_AGENT_SERVICES = AGENT_SERVICES.filter((s) => s.publicRole !== null);
 const INDEXER = byName.get('indexer') as RailwayService;
 
 /** Deployment phases, in order; a later phase's deployment of a service also counts for an earlier one. */
@@ -783,14 +786,14 @@ export const STEPS: readonly StepDef[] = [
     part: 'f',
     title: 'Attach meter, notary, scout, bureau and lapse',
     estimate: '1 min',
-    run: (ctx) => attachDomains(ctx, AGENT_SERVICES, true),
+    run: (ctx) => attachDomains(ctx, PUBLIC_AGENT_SERVICES, true),
   },
   {
     id: 'dns-2',
     part: 'f',
     title: "Put the agents' CNAME and TXT records at the DNS provider",
     estimate: '1–5 min with an API; minutes to hours by hand',
-    run: (ctx) => ensureRecords(ctx, AGENT_SERVICES),
+    run: (ctx) => ensureRecords(ctx, PUBLIC_AGENT_SERVICES),
   },
   {
     id: 'deploy-agents',
@@ -815,7 +818,7 @@ export const STEPS: readonly StepDef[] = [
     async run(ctx) {
       const regs = await ctx.registrations();
       if (!ctx.dry && regs.size < AGENT_SLUGS.length) throw new Error(`no token id or pinned card for ${AGENT_SLUGS.filter((s) => !regs.has(s)).join(', ')}`);
-      return waitLive(ctx, AGENT_SERVICES, regs.size === AGENT_SLUGS.length ? regs : null);
+      return waitLive(ctx, PUBLIC_AGENT_SERVICES, regs.size === AGENT_SLUGS.length ? regs : null);
     },
   },
   {

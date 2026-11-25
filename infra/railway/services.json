@@ -570,7 +570,7 @@
     },
     {
       "name": "lapse",
-      "description": "Lapse-1/Lapse-2 (STAGED demo defaulter): status, cards; the drill runs on demand",
+      "description": "Lapse-1/Lapse-2 (STAGED demo defaulter): status, cards (Lapse-3's too); the drill runs on demand",
       "root": "agents/lapse",
       "buildContext": ".",
       "dockerfile": "agents/lapse/Dockerfile",
@@ -627,6 +627,78 @@
           "source": {
             "kind": "keys-file",
             "path": "W_lapse1.export"
+          }
+        },
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "required": false,
+          "purpose": "Claude calls (claude-opus-5-5); without it the agent runs its deterministic paths only",
+          "source": {
+            "kind": "manual",
+            "how": "Anthropic Console > API keys; paste it as a sealed variable (infra/railway/README.md)"
+          }
+        }
+      ]
+    },
+    {
+      "name": "lapse-3",
+      "description": "Lapse-3 (STAGED): the defaulted Lapse-1's owner's second agent, for the refusal check (probe on demand); its card is served by lapse",
+      "root": "agents/lapse",
+      "buildContext": ".",
+      "dockerfile": "agents/lapse/Dockerfile",
+      "startCommand": [
+        "node",
+        "/repo/infra/entrypoint.mjs",
+        "tsx",
+        "src/main.ts",
+        "serve"
+      ],
+      "healthcheckPath": "/healthz",
+      "publicRole": null,
+      "publicDomain": null,
+      "port": 8080,
+      "privatePorts": [],
+      "keyd": true,
+      "volume": "/data",
+      "replicas": 1,
+      "deployTier": 2,
+      "variables": {
+        "RAILWAY_DOCKERFILE_PATH": "agents/lapse/Dockerfile",
+        "PORT": "8080",
+        "PUBLIC_BASE_URL": "https://lapse.${{shared.PUBLIC_DOMAIN}}",
+        "LAPSE_AGENT": "Lapse-3",
+        "BUREAU": "${{shared.BUREAU}}",
+        "KEYD_BUREAU": "${{shared.BUREAU}}",
+        "KEYD_STATE_DIR": "/data/keyd-state",
+        "STATE_FILE": "/data/lapse-state.json",
+        "RUN_ON_START": "off",
+        "METER_URL": "https://meter.${{shared.PUBLIC_DOMAIN}}",
+        "METER_SELLER_TOKEN": "<set after register-agents: meter tokenId>",
+        "AGENT_TOKEN": "<set after register-agents: lapse-3 tokenId>",
+        "LINE_ID": "<set after the owner opens the line>",
+        "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
+        "KEYD_BUYER_KEY": "lapse3",
+        "CARDS_DIR": "/repo/infra/cards/lapse",
+        "CARD_SHA256": "<set after register-agents: lapse-3 cardSha256>"
+      },
+      "variablesAfterAgents": {},
+      "secretVariables": [
+        {
+          "name": "KEYD_KEY__LAPSE3",
+          "required": true,
+          "purpose": "Lapse-3's line session key (STAGED)",
+          "source": {
+            "kind": "keyd-key",
+            "name": "lapse3"
+          }
+        },
+        {
+          "name": "SECRET_FILE__WALLET_KEY_FILE",
+          "required": true,
+          "purpose": "W_lapse3 sends openTab (STAGED)",
+          "source": {
+            "kind": "keys-file",
+            "path": "W_lapse3.export"
           }
         },
         {

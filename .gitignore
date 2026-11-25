@@ -33,3 +33,6 @@ concordium-out/
 e2e/runs/*.tmp.json
 .vitest/
 .playwright-mcp/
+
+# --- agent worktrees (Claude Code) ---
+.claude/worktrees/

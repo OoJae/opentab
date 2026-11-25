@@ -1,5 +1,6 @@
 /**
- * @opentab/agent-lapse: Lapse-1 / Lapse-2, the STAGED defaulter of the demo (labelled everywhere).
+ * @opentab/agent-lapse: Lapse-1 / Lapse-2 / Lapse-3, the STAGED defaulter of the demo and its owner's
+ * other agents (labelled everywhere).
  * A minimal claude-opus-5-5 loop at effort low buys Meter data about its own badge on a tab, and a
  * deterministic switch stops it paying after N calls; it never settles until the `cure` command.
  */

@@ -39,7 +39,7 @@ import { AGENT_SLUGS, type AgentSlug, agentRole, FIRST_TIER, type RailwayService
 const D = 'opentab.example';
 const sha = (b: string | Uint8Array): string => createHash('sha256').update(b).digest('hex');
 const base = (s: RailwayService): Record<string, string> => ({ RAILWAY_DOCKERFILE_PATH: s.dockerfile, ...s.env });
-const ROLE: Record<AgentSlug, AgentProgress['role']> = { scout: 'buyer', meter: 'seller', notary: 'seller', bureau: 'operator', 'lapse-1': 'buyer', 'lapse-2': 'buyer' };
+const ROLE: Record<AgentSlug, AgentProgress['role']> = { scout: 'buyer', meter: 'seller', notary: 'seller', bureau: 'operator', 'lapse-1': 'buyer', 'lapse-2': 'buyer', 'lapse-3': 'buyer' };
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -555,7 +555,8 @@ describe('domain day, executed', () => {
     expect(first).toMatchObject({ status: 'waiting', exitCode: 3, step: 'cards-committed' });
     expect(t.w.lines.join('\n')).toMatch(/git add infra\/cards && git commit/);
     // The cards register-agents.ts built are in the repository, one directory per role.
-    expect((await readdir(path.join(t.w.repoRoot, 'infra/cards/lapse'))).length).toBe(4);
+    // Lapse-1, Lapse-2 and Lapse-3: an initial and a badged card each.
+    expect((await readdir(path.join(t.w.repoRoot, 'infra/cards/lapse'))).length).toBe(6);
     expect((await readdir(path.join(t.w.repoRoot, 'infra/cards/meter'))).length).toBe(2);
     await t.w.commit();
     const second = await t.run();
@@ -583,7 +584,7 @@ describe('domain day, executed', () => {
     expect(c.filter((x) => /^deploy /.test(x)).sort()).toEqual(
       [
         ...FIRST_TIER.map((n) => `deploy ${n} first-tier`),
-        ...['meter', 'notary', 'scout', 'bureau', 'lapse'].map((n) => `deploy ${n} agents`),
+        ...['meter', 'notary', 'scout', 'bureau', 'lapse', 'lapse-3'].map((n) => `deploy ${n} agents`),
         'deploy tab-gate-meter tab-gates',
         'deploy tab-gate-notary tab-gates',
         'deploy indexer indexer-tab-gates',
