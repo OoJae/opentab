@@ -336,7 +336,8 @@ Found while updating this model to the deployed system (25 Nov 2026):
 
 10. **The handshake's P1 checks are off** on the deployed tab-gates and buyers: no rate limit at the
     handshake, no badge recomputation, no credential-expiry check, no card URL check on either
-    side (§5.4).
+    side (§5.4). *Fixed 26 Nov 2026:* the P1 checks are on by default in tab-gate, Scout and Lapse,
+    with both rate limits keyed on the forwarded client address (§5.4).
 11. **A registry upgrade stopped new credit with no way back documented**, and the indexer's
     follower could not resume after one without a code change: the block holding the upgrade
     halted it again on every restart. *Fixed 25 Nov 2026:* `docs/runbooks/registry-upgrade.md`,
@@ -385,8 +386,10 @@ Found while updating this model to the deployed system (25 Nov 2026):
 9. Required reviewers on the nightly's GitHub environment (limited to `main` since 20 Nov) and
    CI-only sponsor and relay accounts.
 10. Reproducible web builds with a published hash, deployed from signed tags.
-11. The handshake's P1 checks on, with measured latency, and rate limits keyed on the client
-    address the agent edge forwards.
+11. ~~The handshake's P1 checks on, with measured latency, and rate limits keyed on the client
+    address the agent edge forwards.~~ Done 26 Nov 2026 (finding 10); hosted latency is read from
+    each gate's `/metrics`.
 12. An alert on the registries' module refs, the registry-upgrade runbook rehearsed, and a notice
     period agreed with the registry operator.
-13. No charge for an answer Meter could only serve from its chain fallback.
+13. ~~No charge for an answer Meter could only serve from its chain fallback.~~ Done 25 Nov 2026
+    (`ccd-tab-charge: 0`).

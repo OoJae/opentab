@@ -153,8 +153,8 @@ The body of that 402 is a JSON error (a seller that offers no `exact` accept say
 { "error": "payment_required", "message": "this route is paid; open a tab or pay exact" }
 ```
 
-`resource.url` is the URL the buyer requested, on the seller's public origin: a tab-gate behind an
-agent's edge names its configured public URL, not the private address it was reached on.
+`resource.url` is the URL the buyer requested, on the seller's public origin, not the private
+address a proxy may have forwarded the request to.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -170,11 +170,10 @@ agent's edge names its configured public URL, not the private address it was rea
 | `extra.corrective` | object | corrective only | See [Corrective 402](#corrective-402). |
 
 `resource.url` and `termsUrl` use the seller's public origin, not a private proxy address, so that a
-client can match them to the origin it dialled. tab-gate builds `termsUrl` from its configured
-public URL, and `resource.url` from the URL of the request it receives. So tab-gate meets this rule
-for `resource.url` only when that request URL is the public one: behind a proxy that forwards to a
-private address and drops `Host` (as `packages/agent-kit`'s edge does), `resource.url` can name the
-private address until tab-gate builds it from its public URL too.
+client can match them to the origin it dialled. OpenTab's reference gateway (tab-gate) builds both
+from its configured public URL: `termsUrl` directly, and `resource.url` as that origin plus the
+request's path and query, so a gateway reached on a private address behind a proxy still names the
+public URL.
 
 A client with no open tab with this seller uses `extra` to open one (handshake at
 `<origin>/.well-known/ccd-tab/handshake`, then `openTab`), or pays `exact` instead.
