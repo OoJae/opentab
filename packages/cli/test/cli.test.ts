@@ -9,7 +9,7 @@ import { runCli } from '../src/cli.js';
 import type { CommandEnv, VerifyChainOptions } from '../src/commands/env.js';
 import { EXIT_RUN_AGAIN } from '../src/commands/init.js';
 import type { SettleRequest } from '../src/commands/tab.js';
-import { cliConfig, DEFAULT_EVIDENCE_URL } from '../src/config.js';
+import { allowedUrl, cliConfig, DEFAULT_EVIDENCE_URL } from '../src/config.js';
 import { CliError } from '../src/errors.js';
 import type { IndexedBureauEvent } from '../src/indexer.js';
 import type { CliIo } from '../src/io.js';
@@ -262,6 +262,69 @@ describe('verify commands', () => {
     const big = captureIo({}, (async () => new Response('x', { headers: { 'content-length': String(64 * 1024 * 1024) } })) as typeof fetch);
     expect(await runCli(['verify', 'demo', '--bundle', 'https://opentab.example/b.json'], big.io, envFactory({ world: w }))).toBe(1);
     expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '0'], file.io, envFactory({ world: w }))).toBe(2);
+  });
+
+  it('verify demo takes an http bundle URL on this machine wherever the configuration does (one rule)', async () => {
+    const w = makeWorld();
+    const json = utf8(JSON.stringify(w.bundle()));
+    const seen: string[] = [];
+    const fetchImpl = (async (u: string | URL) => {
+      seen.push(String(u));
+      return new Response(json);
+    }) as typeof fetch;
+    // OPENTAB_EVIDENCE_URL and PUBLIC_BASE_URL (a web app run locally) pass the configuration check,
+    // so the bundle they name is fetched, not refused as a usage error.
+    const local = captureIo({ OPENTAB_EVIDENCE_URL: 'http://localhost:3000/evidence/latest.json' }, fetchImpl);
+    expect(await runCli(['verify', 'demo'], local.io, envFactory({ world: w })), local.err.join('')).toBe(0);
+    const base = captureIo({ PUBLIC_BASE_URL: 'http://127.0.0.1:3000' }, fetchImpl);
+    expect(await runCli(['verify', 'demo'], base.io, envFactory({ world: w })), base.err.join('')).toBe(0);
+    expect(await runCli(['verify', 'demo', '--bundle', 'http://localhost:3000/b.json'], base.io, envFactory({ world: w }))).toBe(0);
+    expect(seen).toEqual(['http://localhost:3000/evidence/latest.json', 'http://127.0.0.1:3000/evidence/latest.json', 'http://localhost:3000/b.json']);
+    // Any other http URL is refused by both: as configuration (exit 1) and as an argument (exit 2).
+    const remote = captureIo({ OPENTAB_EVIDENCE_URL: 'http://evidence.opentab.example/latest.json' }, fetchImpl);
+    expect(await runCli(['verify', 'demo'], remote.io, envFactory({ world: w }))).toBe(1);
+    expect(remote.err.join('')).toBe('opentab: bad_config: OPENTAB_EVIDENCE_URL must be https (http only for localhost)\n');
+    const arg = captureIo({}, fetchImpl);
+    expect(await runCli(['verify', 'demo', '--bundle', 'http://evidence.opentab.example/b.json'], arg.io, envFactory({ world: w }))).toBe(2);
+    expect(arg.err.join('')).toMatch(/^opentab: usage: bundle URLs must be https \(http only for localhost\)\n/);
+    expect(seen).toHaveLength(3);
+    for (const [url, ok] of [
+      ['https://evidence.opentab.example/x.json', true],
+      ['http://localhost/x.json', true],
+      ['http://127.0.0.1:8080/x.json', true],
+      ['http://localhost.opentab.example/x.json', false],
+      ['http://10.0.0.1/x.json', false],
+      ['ftp://localhost/x.json', false],
+    ] as const) {
+      expect(allowedUrl(new URL(url)), url).toBe(ok);
+    }
+  });
+
+  it('verify demo says what to do when the bundle cannot be downloaded (offline, DNS failure, no answer in time)', async () => {
+    const w = makeWorld();
+    const offline = (async () => {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND app.useopentab.com'), { code: 'ENOTFOUND' }) });
+    }) as typeof fetch;
+    const c = captureIo({}, offline);
+    expect(await runCli(['verify', 'demo'], c.io, envFactory({ world: w }))).toBe(1);
+    expect(c.err.join('')).toBe(
+      `opentab: bundle_unavailable: cannot download ${DEFAULT_EVIDENCE_URL}: fetch failed (getaddrinfo ENOTFOUND app.useopentab.com); check the network connection, or pass --bundle <path-or-url>\n`,
+    );
+    expect(c.out).toEqual([]);
+    const json = captureIo({}, offline);
+    expect(await runCli(['verify', 'demo', '--json'], json.io, envFactory({ world: w }))).toBe(1);
+    expect(JSON.parse(json.err.join(''))).toEqual({ error: 'bundle_unavailable', message: expect.stringContaining('getaddrinfo ENOTFOUND app.useopentab.com') });
+    // A URL given with --bundle: the hint is about that URL. A download with no answer in time says
+    // so, and its limit is what is left of --timeout (here 5 s, less than the 20 s per download).
+    const signals: AbortSignal[] = [];
+    const silent = (async (_u: string | URL, init?: RequestInit) => {
+      if (init?.signal) signals.push(init.signal);
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }) as typeof fetch;
+    const slow = captureIo({}, silent);
+    expect(await runCli(['verify', 'demo', '--bundle', 'https://mirror.opentab.example/b.json', '--timeout', '5'], slow.io, envFactory({ world: w }))).toBe(1);
+    expect(slow.err.join('')).toBe('opentab: bundle_unavailable: cannot download https://mirror.opentab.example/b.json: no answer within 5.0 s; check the network connection and the URL\n');
+    expect(signals).toHaveLength(1);
   });
 
   it('verify demo gives the node reads one deadline: the command start plus --timeout', async () => {

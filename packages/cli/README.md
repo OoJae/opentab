@@ -85,9 +85,10 @@ published package exports no library entry points.
 | `KEYD_SOCKET` | `~/.opentab/run/keyd.sock` | `tab settle`, `gate up` |
 | `KEYD_KEY_DIR` | `~/.opentab/keyd` | `init` (session keys) |
 
-URLs must be https (http only for localhost; a bundle URL must be https). Built in: the public
-testnet node, the default evidence bundle above, and for `verify agents` the hosted Agent
-Registry's check-badge and the agent list. Every other address comes from the environment.
+Every URL, from the environment or `--bundle`, must be https; http only to this machine (`localhost`,
+`127.0.0.1`), for a service run locally. Built in: the public testnet node, the default evidence
+bundle above, and for `verify agents` the hosted Agent Registry's check-badge and the agent list.
+Every other address comes from the environment.
 
 ## When the node is busy (`verify …`)
 
@@ -106,6 +107,22 @@ LB pick"). Every chain read of the verify kit (`src/verify/grpc.ts`, with `retry
   retries;
 - when retries run out: `opentab: node_unavailable: <read>: gave up after 12 attempts in 50.1 s; last
   error: Received HTTP status code 429 (UNAVAILABLE)` (exit 1). The kit only reads; run it again.
+
+The same deadline bounds every HTTP request of these commands, and the time `verify agents` waits
+between them:
+
+- `verify demo` downloads its bundle once, within 20 s or the time left, whichever is shorter. When
+  the download fails in transit, it says why and what to do, for example `opentab: bundle_unavailable:
+  cannot download https://app.useopentab.com/evidence/latest.json: fetch failed (getaddrinfo ENOTFOUND
+  app.useopentab.com); check the network connection, or pass --bundle <path-or-url>` (exit 1);
+- `verify agents` asks again for a card after a timeout, a refused, dropped or unresolved connection,
+  or HTTP 429 or 5xx: up to 4 attempts of up to 15 s each, with waits of 0.5–1 s doubling to 2–4 s
+  (or the server's `Retry-After`, up to 10 s). A 404, a card over 64 KiB or a refused address is an
+  answer and is never retried. The hosted check-badge is asked again on the same failures, and when
+  its verdict only says that the service could not read the chain itself ("on-chain lookup failed"):
+  up to 4 requests of up to 15 s each. Each attempt gets at most the time left, and a wait that would
+  reach the deadline is not started, so the check fails with the last error, for example `TIMEOUT: no
+  complete response within 9500 ms; out of time after 2 attempts in 25.0 s`.
 
 LOCAL, 20 Nov 2026 (laptop, public node, read-only): 8 consecutive `verify demo --bundle
 e2e/runs/<id>.json` runs over the four recorded bundles all passed in 3.8–26.6 s (as the report
@@ -163,9 +180,11 @@ deadline exceeded, NOT_FOUND, a failed view) tests the retries, the final `node_
 and the `verify demo` deadline. `init` runs end to end against the onboarding
 fake node with real key files. `test/agents.test.ts` runs `verify agents` over a fake registry, card
 host and check-badge (a revoked agent, a wallet equal to or an alias of the owner, a swapped or
-missing card, an invalid or rate-limited badge, the time limit), its registry reads over recorded
-testnet answers, and the check-badge client over a fake fetch; `verify demo`'s default bundle is
-tested with a fake fetch. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
+missing card, an invalid or rate-limited badge, the time limit, a card host that never answers in
+time on a fake clock), its registry reads over recorded testnet answers, and the check-badge client
+over a fake fetch. `test/httpRetry.test.ts` proves the HTTP retries on a fake clock: what is retried,
+the waits, and that no attempt or wait passes the deadline. `verify demo`'s default bundle is tested
+with a fake fetch, offline included. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
 view equals `docs/deployments/testnet.json`, that `verify tx` passes the S1/S2 spike transactions,
 and that `verify agents` passes against the testnet node, the hosted cards and the hosted
 check-badge.

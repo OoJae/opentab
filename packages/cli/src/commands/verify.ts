@@ -6,10 +6,12 @@
  */
 import { fromHex, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { type EvidenceBundle, MAX_BUNDLE_BYTES, parseEvidenceBundle, parseReceiptLog } from '../bundle.js';
+import { allowedUrl } from '../config.js';
 import { CliError } from '../errors.js';
 import type { Report } from '../report.js';
 import { HASH_RE, type VerifyContext } from '../verify/common.js';
 import { verifyDemo } from '../verify/demo.js';
+import { fetchErrorText } from '../verify/httpRetry.js';
 import { verifyLine } from '../verify/line.js';
 import { verifyReceipts } from '../verify/receipts.js';
 import { verifySettlement } from '../verify/settlement.js';
@@ -37,16 +39,40 @@ async function context(env: CommandEnv, opts: VerifyChainOptions = {}): Promise<
   return { chain, bureau: env.config.bureau, anchorAccount: env.config.anchorAccount, drpAnchorAccounts: env.config.drpAnchorAccounts, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
 }
 
-/** Reads a local path or an https URL (bundles), at most MAX_BUNDLE_BYTES. */
-async function load(env: CommandEnv, source: string): Promise<Uint8Array> {
+/** Longest bundle download, ms (cut to the time left before the command's deadline). */
+const BUNDLE_TIMEOUT_MS = 20_000;
+
+interface LoadOptions {
+  /** When the download must have ended (`io.now()` clock). */
+  readonly deadlineAt?: number;
+  /** What to do when the download fails in transit (offline, a name that does not resolve). */
+  readonly hint?: string;
+}
+
+/**
+ * Reads a local path or a URL (bundles), at most MAX_BUNDLE_BYTES. A URL follows the rule of every
+ * URL the CLI is given ({@link allowedUrl}: https, or http to this machine), so a bundle URL from the
+ * environment that passed the configuration check is also fetched.
+ */
+async function load(env: CommandEnv, source: string, opts: LoadOptions = {}): Promise<Uint8Array> {
   if (/^https?:\/\//.test(source)) {
     const u = new URL(source);
-    if (u.protocol !== 'https:') throw new CliError('usage', 'bundle URLs must be https');
-    const res = await env.io.fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) throw new CliError('bad_bundle', `${source}: HTTP ${res.status}`);
-    const declared = Number(res.headers.get('content-length') ?? '0');
-    if (declared > MAX_BUNDLE_BYTES) throw new CliError('bad_bundle', `${source} is larger than ${MAX_BUNDLE_BYTES} bytes`);
-    const body = new Uint8Array(await res.arrayBuffer());
+    if (!allowedUrl(u)) throw new CliError('usage', 'bundle URLs must be https (http only for localhost)');
+    const timeoutMs = Math.max(1, Math.min(BUNDLE_TIMEOUT_MS, (opts.deadlineAt ?? Number.POSITIVE_INFINITY) - env.io.now()));
+    let res: Response;
+    let body: Uint8Array;
+    try {
+      // The signal also bounds reading the body.
+      res = await env.io.fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) throw new CliError('bad_bundle', `${source}: HTTP ${res.status}`);
+      const declared = Number(res.headers.get('content-length') ?? '0');
+      if (declared > MAX_BUNDLE_BYTES) throw new CliError('bad_bundle', `${source} is larger than ${MAX_BUNDLE_BYTES} bytes`);
+      body = new Uint8Array(await res.arrayBuffer());
+    } catch (err) {
+      if (err instanceof CliError) throw err;
+      // Node's fetch says only `fetch failed`; the cause (getaddrinfo ENOTFOUND …) is what helps.
+      throw new CliError('bundle_unavailable', `cannot download ${source}: ${fetchErrorText(err, timeoutMs)}; ${opts.hint ?? 'check the network connection and the URL'}`, { cause: err });
+    }
     if (body.length > MAX_BUNDLE_BYTES) throw new CliError('bad_bundle', `${source} is larger than ${MAX_BUNDLE_BYTES} bytes`);
     return body;
   }
@@ -106,8 +132,10 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
       // Node reads retry transient errors only until the deadline, so the command ends by then.
       const startedAt = env.io.now();
       const deadlineMs = a.timeoutS * 1000;
-      const bundle: EvidenceBundle = parseEvidenceBundle(await load(env, a.bundle ?? env.config.evidenceUrl));
-      return verifyDemo(await context(env, { deadlineAt: startedAt + deadlineMs }), bundle, { deadlineMs, startedAt, now: () => env.io.now() });
+      const deadlineAt = startedAt + deadlineMs;
+      const hint = a.bundle === undefined ? 'check the network connection, or pass --bundle <path-or-url>' : 'check the network connection and the URL';
+      const bundle: EvidenceBundle = parseEvidenceBundle(await load(env, a.bundle ?? env.config.evidenceUrl, { deadlineAt, hint }));
+      return verifyDemo(await context(env, { deadlineAt }), bundle, { deadlineMs, startedAt, now: () => env.io.now() });
     }
     case 'agents': {
       if (a.target !== undefined) throw new CliError('usage', 'verify agents takes no argument: it checks the agents listed in docs/deployments/testnet.json');

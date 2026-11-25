@@ -46,6 +46,15 @@ export interface CliConfig {
   readonly keysDir: string;
 }
 
+/**
+ * The one rule for every URL the CLI is given, from the environment or on the command line (a
+ * bundle URL included): https, or http to this machine (`localhost`, `127.0.0.1`) for a service run
+ * locally. A bundle URL that passes the configuration check is therefore also fetched.
+ */
+export function allowedUrl(u: URL): boolean {
+  return u.protocol === 'https:' || (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1'));
+}
+
 function optionalUrl(env: Readonly<Record<string, string | undefined>>, name: string): string | null {
   const v = env[name];
   if (v === undefined || v === '') return null;
@@ -55,9 +64,7 @@ function optionalUrl(env: Readonly<Record<string, string | undefined>>, name: st
   } catch {
     throw new CliError('bad_config', `${name} is not a URL`);
   }
-  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1'))) {
-    throw new CliError('bad_config', `${name} must be https (http only for localhost)`);
-  }
+  if (!allowedUrl(u)) throw new CliError('bad_config', `${name} must be https (http only for localhost)`);
   return v.replace(/\/+$/, '');
 }
 
