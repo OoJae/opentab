@@ -15,11 +15,15 @@
  *  8. the line: exists, pins the presented key, belongs to the presented badge; then the line-level
  *     `check_spend` (line Active and unexpired, owner not flagged, buyer agent Active with the line
  *     owner, the displacement check on the session key);
- *  9. per-badge rate limit (the badge is authenticated by now);
+ *  9. per-badge rate limit. Its token is taken as soon as `lineOf` shows the line pins the
+ *     presented key and belongs to the presented badge (the badge is authenticated then), so every
+ *     such hello counts, also one a later check refuses;
  * 10. P1 options: local badge recomputation, owner credential validity, aud.url in this seller's
  *     registered card. The first two read the buyer's card host and the owner's account, so they
- *     start only once `lineOf` shows the line pins the presented key and belongs to the presented
- *     badge: a hello from a key no line pins never makes this seller fetch anyone's card;
+ *     start only for a hello that took a token in step 9: a hello from a key no line pins never
+ *     makes this seller fetch anyone's card, and one over its badge's budget starts no read. A
+ *     badge that could not be checked (its card did not fetch) is refused `chain_unavailable`
+ *     where an invalid one would be refused, and admitted where the policy admits invalid badges;
  * 11. `SameOwner` and the proposed terms against the on-chain SellerPolicy and the line.
  */
 import {
@@ -97,11 +101,17 @@ export interface ResponderConfig {
   readonly localPolicy?: LocalPolicy;
   /** Nonce store. Default: an in-memory store of 100 000 entries. */
   readonly replay?: ReplayStore;
-  /** P1: accepted handshakes per buyer badge. */
+  /**
+   * P1: handshakes per buyer badge, counted once the line pins the presented key and names the
+   * presented badge (also those a later check refuses); one over budget starts no P1 read.
+   */
   readonly perBadgeLimit?: RateLimitOptions;
   /** How long this seller's own registry records are cached. Default 30 s. */
   readonly selfCacheTtlMs?: number;
-  /** P1: recompute the buyer's badge locally; an invalid badge is refused unless the policy admits it. */
+  /**
+   * P1: recompute the buyer's badge locally; an invalid badge is refused unless the policy admits
+   * it, and so is one the verifier could not check (it threw), as `chain_unavailable`.
+   */
   readonly badges?: BadgeVerifier;
   /** P1: require every credential of the line owner to stay valid through the line's `valid_until`. */
   readonly credentials?: CredentialSource;
@@ -165,9 +175,13 @@ const TIME_MESSAGES = {
 } as const;
 
 /** Maps a rejected read to a fail-closed handshake error. */
+function asHandshakeError(e: unknown, code: ResponderErrorCode, what: string): HandshakeError {
+  return e instanceof HandshakeError ? e : new HandshakeError(code, `${what} failed`, { cause: e });
+}
+
 function guard<T>(p: Promise<T>, code: ResponderErrorCode, what: string): Promise<T> {
   return p.catch((e: unknown) => {
-    throw e instanceof HandshakeError ? e : new HandshakeError(code, `${what} failed`, { cause: e });
+    throw asHandshakeError(e, code, what);
   });
 }
 
@@ -308,20 +322,25 @@ export class HandshakeResponder {
       ]);
       return { own, linked: link };
     });
-    // Runs `read` once the line pins the presented key and names the presented badge (step 10).
+    // Steps 9 and 10: the line pins the presented key and names the presented badge, so the badge
+    // is authenticated; it takes a token of its budget, and the P1 reads start only within budget.
+    const isBound = (l: LineView | null): l is LineView =>
+      l !== null && l.buyerToken === p.buyerToken && externalKeyIdEqual(l.sessionKey, p.presentedKey);
+    const perBadge = this.#perBadge;
+    const rateP = lineP.then((l) => (perBadge !== undefined && isBound(l) ? perBadge.take(hello.iss.badge) : undefined));
     const whenBound = <T>(read: (l: LineView) => Promise<T>): Promise<T | undefined> =>
-      lineP.then((l) =>
-        l !== null && l.buyerToken === p.buyerToken && externalKeyIdEqual(l.sessionKey, p.presentedKey) ? read(l) : undefined,
-      );
+      Promise.all([lineP, rateP]).then(([l, rate]) => (isBound(l) && rate?.ok !== false ? read(l) : undefined));
     const { badges, credentials } = this.#c;
-    const [line, standings, buyerKey, buyerAgent, registryOk, self, badge, credentialExpiries, ownCard] = await Promise.all([
+    const [line, standings, rate, buyerKey, buyerAgent, registryOk, self, badge, credentialExpiries, ownCard] = await Promise.all([
       lineP,
       standingsP,
+      rateP,
       guard(chain.ownerOfKey(p.presentedKey), 'chain_unavailable', 'ownerOfKey'),
       guard(chain.agentOf(p.buyerToken), 'chain_unavailable', 'agentOf(buyer)'),
       guard(chain.registryModulesOk(), 'chain_unavailable', 'registry module check'),
       this.#self(),
-      badges === undefined ? undefined : whenBound(() => guard(badges.verifyBadge(p.buyerToken), 'chain_unavailable', 'badge check')),
+      // A failed badge check is decided below against this seller's policy, not here.
+      badges === undefined ? undefined : whenBound(() => badges.verifyBadge(p.buyerToken).catch((e: unknown) => ({ failed: e }))),
       credentials === undefined
         ? undefined
         : whenBound((l) => guard(credentials.credentialExpiries(l.owner), 'chain_unavailable', 'account info')),
@@ -352,14 +371,16 @@ export class HandshakeResponder {
       throw new HandshakeError(code, message, explain === undefined ? {} : { explain });
     }
 
-    if (this.#perBadge !== undefined) {
-      const rate = this.#perBadge.take(hello.iss.badge);
-      if (!rate.ok) {
-        throw new HandshakeError('rate_limited', 'too many handshakes for this badge', { retryAfterSec: rate.retryAfterSec });
-      }
+    if (rate !== undefined && !rate.ok) {
+      throw new HandshakeError('rate_limited', 'too many handshakes for this badge', { retryAfterSec: rate.retryAfterSec });
     }
-    if (badge !== undefined && !badge.valid && !seller.policy.admitBadgeInvalid) {
-      throw new HandshakeError('badge_invalid', `the buyer badge does not verify: ${badge.issues.slice(0, 3).join('; ')}`);
+    // A seller that admits invalid badges admits one it could not check; any other refuses it as
+    // unavailable (503, retryable): the check failed, which says nothing about the badge.
+    if (badge !== undefined && !seller.policy.admitBadgeInvalid) {
+      if ('failed' in badge) throw asHandshakeError(badge.failed, 'chain_unavailable', 'badge check');
+      if (!badge.valid) {
+        throw new HandshakeError('badge_invalid', `the buyer badge does not verify: ${badge.issues.slice(0, 3).join('; ')}`);
+      }
     }
     if (credentialExpiries !== undefined && (credentialExpiries.length === 0 || credentialExpiries.some((e) => e <= line.validUntil))) {
       throw new HandshakeError('owner_credential_expired', 'a credential of the line owner expires before the line does');

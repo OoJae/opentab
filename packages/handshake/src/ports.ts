@@ -49,6 +49,11 @@ export interface CardSource {
 
 /** Local badge recomputation (P1): the hosted check-badge rules, evaluated locally. */
 export interface BadgeVerifier {
+  /**
+   * The verdict. Throws when the badge could not be checked (a read failed, or the card at
+   * `agent_uri` could not be fetched): the handshake reports that as unavailable, never as an
+   * invalid badge, and a caching implementation must not cache it.
+   */
   verifyBadge(tokenId: bigint): Promise<{ readonly valid: boolean; readonly issues: readonly string[] }>;
 }
 

@@ -33,6 +33,7 @@ import {
 } from '@opentab/codec';
 import {
   accountToBase58,
+  type CardFetch,
   checkRegistryModules,
   fetchAgentCard,
   PINNED_REGISTRIES,
@@ -152,15 +153,26 @@ export interface CardSourceOptions extends CacheOptions {
 }
 
 /**
+ * Fetches a card with the SSRF-safe fetch, and throws when it could not be fetched (an HTTP error, a
+ * timeout, a DNS failure: often transient). A thrown load is never cached (cache.ts), so the next
+ * call fetches again; an answer computed from a failed fetch would be cached for the whole TTL.
+ */
+async function fetchCardOrThrow(uri: string, fetch: SafeFetchOptions | undefined): Promise<CardFetch & { readonly body: Uint8Array }> {
+  const card = await fetchAgentCard(uri, fetch);
+  if (!card.ok || card.body === undefined) throw new Error(`card fetch failed: ${card.error ?? 'unknown error'}`);
+  return { ...card, body: card.body };
+}
+
+/**
  * Reads `agent_uri` and `metadata_hash` from the chain, fetches the card with the SSRF-safe fetch
- * and returns it only when SHA-256 of its bytes equals `metadata_hash`. Results are cached.
+ * and returns it only when SHA-256 of its bytes equals `metadata_hash`. Results are cached; a card
+ * that could not be fetched throws and is not.
  */
 export function registryCardSource(chain: Pick<HandshakeChain, 'agentOf'>, options: CardSourceOptions = {}): CardSource {
   const load = async (tokenId: bigint): Promise<VerifiedCard | null> => {
     const agent = await chain.agentOf(tokenId);
     if (agent === null || agent.agentUri === null || agent.metadataHash === null) return null;
-    const card = await fetchAgentCard(agent.agentUri, options.fetch);
-    if (!card.ok || card.body === undefined) throw new Error(`card fetch failed: ${card.error ?? 'unknown error'}`);
+    const card = await fetchCardOrThrow(agent.agentUri, options.fetch);
     if (!bytesEqual(sha256(card.body), agent.metadataHash)) return null;
     try {
       return { tokenId, json: JSON.parse(fromUtf8(card.body)) as unknown };
@@ -171,13 +183,20 @@ export function registryCardSource(chain: Pick<HandshakeChain, 'agentOf'>, optio
   return { verifiedCard: memoizeByKey(load, String, options.ttlMs ?? 300_000, options.maxEntries ?? 1_000, options.now) };
 }
 
-/** Local badge recomputation with @opentab/registry (`badgeValid` of its verdict). Results are cached. */
+/**
+ * Local badge recomputation with @opentab/registry (`badgeValid` of its verdict). Verdicts are
+ * cached. A card that could not be fetched throws instead of evaluating to an invalid badge
+ * (`recomputeBadge` alone would answer `card not fetched`), so one failed fetch is neither cached
+ * as an invalid badge nor reported as one: the caller answers it as unavailable, and the next
+ * call fetches again.
+ */
 export function registryBadgeVerifier(
   reader: Pick<RegistryReader, 'agentOf'>,
   options: CardSourceOptions = {},
 ): BadgeVerifier {
+  const fetchCard = (uri: string): Promise<CardFetch> => fetchCardOrThrow(uri, options.fetch);
   const load = async (tokenId: bigint) => {
-    const verdict = await recomputeBadge(reader, tokenId, options.fetch === undefined ? {} : { fetch: options.fetch });
+    const verdict = await recomputeBadge(reader, tokenId, { fetchCard });
     return { valid: verdict.badgeValid, issues: verdict.issues };
   };
   return { verifyBadge: memoizeByKey(load, String, options.ttlMs ?? 300_000, options.maxEntries ?? 1_000, options.now) };

@@ -263,6 +263,18 @@ describe('preflight: nothing is sent when the chain says the tab cannot open', (
     expect(asked).toEqual([SELLER_TOKEN, SELLER_TOKEN]);
   });
 
+  it('reports a seller card host that is down as card_unavailable, whichever of its two fetches fails first', async () => {
+    const world = makeWorld();
+    const transport = makeTransport(makeResponder(world));
+    const down = (ms: number) => new Promise<never>((_, reject) => setTimeout(() => reject(new Error('card fetch failed: HTTP 503')), ms));
+    const initiator = makeInitiator(world, transport, {
+      cards: { verifiedCard: () => down(20) },
+      badges: { verifyBadge: () => down(0) },
+    });
+    await expectCode(initiator.open(REQUEST), 'card_unavailable');
+    expect(transport.sent).toHaveLength(0);
+  });
+
   it('refuses a signer whose key is not a session key, or that signs with another key', async () => {
     const world = makeWorld();
     const transport = makeTransport(makeResponder(world));

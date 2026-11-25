@@ -141,9 +141,13 @@ function fail(code: HandshakeErrorCode, message: string, cause?: unknown): never
   throw new HandshakeError(code, message, cause === undefined ? {} : { cause });
 }
 
+function asHandshakeError(e: unknown, code: HandshakeErrorCode, what: string): HandshakeError {
+  return e instanceof HandshakeError ? e : new HandshakeError(code, `${what} failed`, { cause: e });
+}
+
 function guard<T>(p: Promise<T>, code: HandshakeErrorCode, what: string): Promise<T> {
   return p.catch((e: unknown) => {
-    throw e instanceof HandshakeError ? e : new HandshakeError(code, `${what} failed`, { cause: e });
+    throw asHandshakeError(e, code, what);
   });
 }
 
@@ -224,7 +228,9 @@ export class HandshakeInitiator {
         ? sellerP.then((s) => (s === null ? null : guard(chain.ownerOfKey(s.sessionKey), 'chain_unavailable', 'ownerOfKey(seller key)')))
         : undefined,
       cards === undefined ? undefined : guard(cards.verifiedCard(sellerToken), 'card_unavailable', 'seller card fetch'),
-      badges === undefined ? undefined : guard(badges.verifyBadge(sellerToken), 'chain_unavailable', 'seller badge check'),
+      // Settled, not thrown: the badge check fetches the seller's card too, so when that card's host
+      // is down both fail, and the card's `card_unavailable` must win whichever fetch failed first.
+      badges === undefined ? undefined : badges.verifyBadge(sellerToken).catch((e: unknown) => ({ failed: e })),
     ]);
 
     if (sessionPublicKey(keyId) === null || !bytesEqual(keyId.publicKey, publicKey)) {
@@ -247,8 +253,9 @@ export class HandshakeInitiator {
     if (card !== undefined && !isUrlDeclared(request.url, card.json)) {
       fail('url_not_in_card', 'the URL is not declared in the seller\'s registered card');
     }
-    if (badge !== undefined && !badge.valid) {
-      fail('seller_badge_invalid', `the seller badge does not verify: ${badge.issues.slice(0, 3).join('; ')}`);
+    if (badge !== undefined) {
+      if ('failed' in badge) throw asHandshakeError(badge.failed, 'chain_unavailable', 'seller badge check');
+      if (!badge.valid) fail('seller_badge_invalid', `the seller badge does not verify: ${badge.issues.slice(0, 3).join('; ')}`);
     }
     if (isSameOwner(line, seller, seller.owner)) fail('same_owner', 'the seller is paid by the buyer\'s own accounts');
     const problem = checkTerms({

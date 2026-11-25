@@ -338,6 +338,22 @@ describe('P1 checks', () => {
     expect((await run(world, {}, responder)).ok).toBe(true);
   });
 
+  it('per-badge rate limit: every hello its line binds counts, and one over budget starts no P1 read', async () => {
+    const world = makeWorld();
+    const reads: string[] = [];
+    const responder = makeResponder(world, {
+      perBadgeLimit: { capacity: 2, refillPerSecond: 0.5 },
+      badges: { verifyBadge: async () => (reads.push('badge'), { valid: true, issues: [] }) },
+      credentials: { credentialExpiries: async () => (reads.push('credentials'), [BigInt(NOW_MS + 400 * DAY)]) },
+    });
+    // Refused for its terms, after the line bound: it still used a token.
+    expectCode(await run(world, { terms: { limit: '0', cycleMs: 3_600_000, maxLanes: 4 } }, responder), 'limit_out_of_range');
+    expect((await run(world, {}, responder)).ok).toBe(true);
+    expect(reads.splice(0).sort()).toEqual(['badge', 'badge', 'credentials', 'credentials']);
+    expectCode(await run(world, {}, responder), 'rate_limited');
+    expect(reads).toEqual([]);
+  });
+
   it('local badge recomputation refuses an invalid badge unless the policy admits it', async () => {
     const world = makeWorld();
     const badges = { verifyBadge: async () => ({ valid: false, issues: ['card SHA-256 differs from on-chain metadata_hash'] }) };
@@ -350,14 +366,19 @@ describe('P1 checks', () => {
     expect((await run(valid, {}, makeResponder(valid, { badges: { verifyBadge: async () => ({ valid: true, issues: [] }) } }))).ok).toBe(true);
   });
 
-  it('a failing badge verifier fails closed', async () => {
+  it('a badge that could not be checked is refused as unavailable, unless the policy admits invalid badges', async () => {
     const world = makeWorld();
     const badges = {
       verifyBadge: async () => {
-        throw new Error('node down');
+        throw new Error('card fetch failed: HTTP 503');
       },
     };
-    expectCode(await run(world, {}, makeResponder(world, { badges })), 'chain_unavailable');
+    const out = await run(world, {}, makeResponder(world, { badges }));
+    expectCode(out, 'chain_unavailable');
+    if (!out.ok) expect(out.error.httpStatus).toBe(503);
+    // Not a refusal of the badge: a seller that admits invalid badges admits one it could not check.
+    world.chain.updateSeller({ policy: { ...world.chain.sellers.get(SELLER_TOKEN)!.policy, admitBadgeInvalid: true } });
+    expect((await run(world, {}, makeResponder(world, { badges }))).ok).toBe(true);
   });
 
   it('reads no buyer card or owner account for a hello whose line does not pin its key and badge', async () => {
