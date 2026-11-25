@@ -5,6 +5,7 @@
 import { type ContractAddress, isAccountAddress, parseContractAddress } from '@opentab/codec';
 import { z } from 'zod';
 import type { TabGateMode } from './app.js';
+import { DEFAULT_HANDSHAKE, type HandshakeSettings } from './handshake.js';
 import { parsePrices, type PriceRule } from './prices.js';
 
 export interface TabGateEnv {
@@ -36,11 +37,15 @@ export interface TabGateEnv {
   readonly upstreamTimeoutMs: number;
   /** Largest request body read and forwarded, in bytes. */
   readonly maxRequestBytes: number;
+  /** The handshake's P1 checks, rate limits, client source and cache TTL (`handshake.ts`). */
+  readonly handshake: HandshakeSettings;
 }
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 const u64 = z.string().regex(/^(0|[1-9][0-9]{0,19})$/).transform(BigInt).refine((v) => v < 1n << 64n, 'out of u64 range');
 const httpUrl = z.url({ protocol: /^https?$/ });
+const onOff = (fallback: boolean) => z.enum(['on', 'off']).default(fallback ? 'on' : 'off').transform((v) => v === 'on');
+const perMinute = (fallback: number) => int(1, 60_000).default(fallback);
 
 const schema = z.object({
   HOST: z.string().min(1).default('0.0.0.0'),
@@ -65,7 +70,23 @@ const schema = z.object({
   REPORT_INTERVAL_MS: int(1_000, 3_600_000).default(30_000),
   UPSTREAM_TIMEOUT_MS: int(100, 600_000).default(30_000),
   MAX_REQUEST_BYTES: int(1, 64 * 1024 * 1024).default(1024 * 1024),
+  // P1 handshake checks (docs/threat-model.md §5.4), each on unless set to `off`.
+  HANDSHAKE_BADGE_CHECK: onOff(DEFAULT_HANDSHAKE.badgeCheck),
+  HANDSHAKE_CREDENTIAL_CHECK: onOff(DEFAULT_HANDSHAKE.credentialCheck),
+  HANDSHAKE_CARD_CHECK: onOff(DEFAULT_HANDSHAKE.cardCheck),
+  // Token buckets: a burst, then a steady rate per minute. A burst of 0 turns the limit off.
+  HANDSHAKE_BADGE_BURST: int(0, 10_000).default(DEFAULT_HANDSHAKE.perBadgeLimit?.capacity ?? 0),
+  HANDSHAKE_BADGE_PER_MINUTE: perMinute(Math.round((DEFAULT_HANDSHAKE.perBadgeLimit?.refillPerSecond ?? 1) * 60)),
+  HANDSHAKE_SOURCE_BURST: int(0, 10_000).default(DEFAULT_HANDSHAKE.perSourceLimit?.capacity ?? 0),
+  HANDSHAKE_SOURCE_PER_MINUTE: perMinute(Math.round((DEFAULT_HANDSHAKE.perSourceLimit?.refillPerSecond ?? 1) * 60)),
+  HANDSHAKE_CACHE_TTL_MS: int(0, 3_600_000).default(DEFAULT_HANDSHAKE.cacheTtlMs),
+  TRUST_PROXY: z.enum(['0', '1']).default(DEFAULT_HANDSHAKE.trustProxy ? '1' : '0'),
 });
+
+/** A token bucket of `burst` requests refilled at `perMinute`; null when the burst is 0 (off). */
+function bucket(burst: number, perMinute: number): { readonly capacity: number; readonly refillPerSecond: number } | null {
+  return burst === 0 ? null : { capacity: burst, refillPerSecond: perMinute / 60 };
+}
 
 /** Reads the configuration; an empty variable counts as unset. */
 export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabGateEnv {
@@ -108,5 +129,14 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
     reportIntervalMs: e.REPORT_INTERVAL_MS,
     upstreamTimeoutMs: e.UPSTREAM_TIMEOUT_MS,
     maxRequestBytes: e.MAX_REQUEST_BYTES,
+    handshake: {
+      badgeCheck: e.HANDSHAKE_BADGE_CHECK,
+      credentialCheck: e.HANDSHAKE_CREDENTIAL_CHECK,
+      cardCheck: e.HANDSHAKE_CARD_CHECK,
+      perBadgeLimit: bucket(e.HANDSHAKE_BADGE_BURST, e.HANDSHAKE_BADGE_PER_MINUTE),
+      perSourceLimit: bucket(e.HANDSHAKE_SOURCE_BURST, e.HANDSHAKE_SOURCE_PER_MINUTE),
+      trustProxy: e.TRUST_PROXY === '1',
+      cacheTtlMs: e.HANDSHAKE_CACHE_TTL_MS,
+    },
   };
 }

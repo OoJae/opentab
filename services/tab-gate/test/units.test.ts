@@ -91,6 +91,52 @@ describe('environment', () => {
     expect(() => loadEnv({ ...BASE, GRPC_STREAM_TIMEOUT_MS: '1000' })).toThrow();
   });
 
+  it('turns every P1 handshake check and both rate limits on by default, and trusts no proxy', () => {
+    expect(loadEnv(BASE).handshake).toEqual({
+      badgeCheck: true,
+      credentialCheck: true,
+      cardCheck: true,
+      perBadgeLimit: { capacity: 5, refillPerSecond: 0.1 },
+      perSourceLimit: { capacity: 30, refillPerSecond: 1 },
+      trustProxy: false,
+      cacheTtlMs: 300_000,
+    });
+  });
+
+  it('configures each handshake check, limit, the client source and the cache TTL', () => {
+    const env = loadEnv({
+      ...BASE,
+      HANDSHAKE_BADGE_CHECK: 'off',
+      HANDSHAKE_CREDENTIAL_CHECK: 'off',
+      HANDSHAKE_CARD_CHECK: 'off',
+      HANDSHAKE_BADGE_BURST: '0',
+      HANDSHAKE_SOURCE_BURST: '100',
+      HANDSHAKE_SOURCE_PER_MINUTE: '120',
+      HANDSHAKE_CACHE_TTL_MS: '0',
+      TRUST_PROXY: '1',
+    });
+    expect(env.handshake).toEqual({
+      badgeCheck: false,
+      credentialCheck: false,
+      cardCheck: false,
+      perBadgeLimit: null,
+      perSourceLimit: { capacity: 100, refillPerSecond: 2 },
+      trustProxy: true,
+      cacheTtlMs: 0,
+    });
+  });
+
+  it.each([
+    [{ HANDSHAKE_BADGE_CHECK: 'no' }],
+    [{ HANDSHAKE_CARD_CHECK: 'true' }],
+    [{ HANDSHAKE_BADGE_BURST: '-1' }],
+    [{ HANDSHAKE_SOURCE_PER_MINUTE: '0' }],
+    [{ HANDSHAKE_CACHE_TTL_MS: '3600001' }],
+    [{ TRUST_PROXY: 'true' }],
+  ])('refuses the handshake setting %j', (over) => {
+    expect(() => loadEnv({ ...BASE, ...over })).toThrow();
+  });
+
   it('accepts passthrough mode with a secret file', () => {
     expect(loadEnv({ ...BASE, MODE: 'passthrough', PASSTHROUGH_SECRET_FILE: '/run/secret' })).toMatchObject({ mode: 'passthrough', passthroughSecretFile: '/run/secret' });
   });

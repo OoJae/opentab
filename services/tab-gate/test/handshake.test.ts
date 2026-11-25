@@ -1,0 +1,202 @@
+/**
+ * The handshake as tab-gate serves it, with the P1 checks wired as `main.ts` wires them: the real
+ * card source, badge verifier and credential source of @opentab/handshake over an in-memory chain
+ * and cards served over HTTP (handshakeWorld.ts), the rate limits, the client source, and the
+ * latency metrics. The buyer is the real initiator with its own card and badge checks.
+ */
+import { accountAddressToBase58 } from '@opentab/codec';
+import type { HandshakeOutcome } from '@opentab/handshake';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_HANDSHAKE, handshakeChecks, handshakeLimits, type HandshakeLimits, type HandshakeChecks } from '../src/index.js';
+import { type Fixture, fixture, PUBLIC, SELLER_TOKEN } from './helpers.js';
+import {
+  agentCard,
+  appTransport,
+  buyer,
+  BUYER_OWNER,
+  BUYER_TOKEN,
+  BUYER_WALLET,
+  type HandshakeWorld,
+  handshakeWorld,
+  REQUEST,
+  SELLER_OWNER,
+  SELLER_WALLET,
+  VALID_TO_SOON,
+} from './handshakeWorld.js';
+
+let w: HandshakeWorld;
+let f: Fixture | undefined;
+
+beforeEach(async () => {
+  w = await handshakeWorld();
+});
+
+afterEach(async () => {
+  await f?.close();
+  f = undefined;
+  await w.close();
+});
+
+/** A gate over the world with `checks` (default: all, fresh caches) and `limits` (default: none). */
+async function gate(opts: { readonly checks?: HandshakeChecks; readonly limits?: HandshakeLimits } = {}): Promise<Fixture> {
+  await f?.close();
+  f = await fixture({ handshake: opts.limits ?? {} }, { handshakeChain: w.chain, handshakeChecks: opts.checks ?? w.adapters() });
+  return f;
+}
+
+/** The buyer, dialling the gate in process; `checks`: its own P1 checks of the seller. */
+function open(g: Fixture, checks: Pick<HandshakeChecks, 'cards' | 'badges'> = {}, transport = appTransport(g.gate.app)): Promise<HandshakeOutcome> {
+  return buyer(g.signers.buyer, w.chain, transport, () => g.clock.ms, checks).open(REQUEST);
+}
+
+/** The seller's refusal code, as the buyer sees it. */
+async function refusal(p: Promise<unknown>): Promise<{ code: string; status: number | undefined; remote: string | null | undefined }> {
+  try {
+    await p;
+  } catch (e) {
+    const err = e as { code: string; remote?: { status: number; code: string | null } };
+    return { code: err.code, status: err.remote?.status, remote: err.remote?.code };
+  }
+  throw new Error('the handshake was accepted');
+}
+
+const metricsText = async (g: Fixture): Promise<string> => (await g.gate.app.request('/metrics')).text();
+
+describe('a handshake with every check on', () => {
+  it('is accepted, and its latency, its checks and its chain reads are on /metrics', async () => {
+    const g = await gate({ limits: handshakeLimits(DEFAULT_HANDSHAKE) });
+    const buyerChecks = w.adapters();
+    const outcome = await open(g, buyerChecks);
+    expect(outcome.agreement.sellerToken).toBe(SELLER_TOKEN);
+    expect(outcome.agreement.lineId).toBe(2n);
+    // The gate fetched the buyer's card (badge) and its own (card); the buyer fetched the seller's twice (card, badge).
+    expect(w.server.requests).toBe(4);
+
+    const text = await metricsText(g);
+    expect(text).toContain('tabgate_handshakes_total{code="accepted"} 1');
+    expect(text).toContain('# TYPE tabgate_handshake_duration_seconds histogram');
+    expect(text).toContain('tabgate_handshake_duration_seconds_bucket{outcome="accepted",le="+Inf"} 1');
+    expect(text).toContain('tabgate_handshake_duration_seconds_count{outcome="accepted"} 1');
+    for (const check of ['badge', 'credentials', 'card']) {
+      expect(text).toContain(`tabgate_handshake_check_duration_seconds_count{check="${check}",result="ok"} 1`);
+    }
+    expect(text).toContain('tabgate_handshake_chain_read_duration_seconds_count{read="lineOf",result="ok"} 1');
+    expect(g.gate.metrics.observations('tabgate_handshake_chain_read_duration_seconds', { read: 'agentOf', result: 'ok' })).toBe(2);
+
+    // Warm: every card, badge and credential answer comes from the caches.
+    await open(g, buyerChecks);
+    expect(w.server.requests).toBe(4);
+    expect(g.gate.metrics.observations('tabgate_handshake_duration_seconds', { outcome: 'accepted' })).toBe(2);
+  });
+
+  it('runs no P1 check when none is wired', async () => {
+    const g = await gate({ checks: {} });
+    await open(g);
+    expect(w.server.requests).toBe(0);
+    expect(await metricsText(g)).not.toContain('tabgate_handshake_check_duration_seconds');
+  });
+});
+
+describe('the buyer\'s badge', () => {
+  it('is refused when it does not verify: another owner in the badge block, or card bytes the chain did not pin', async () => {
+    w.setCard(BUYER_TOKEN, agentCard(BUYER_TOKEN, BUYER_OWNER, BUYER_WALLET, 'https://buyer.example/a2a/v1', { badgeOwner: SELLER_OWNER }));
+    expect(await refusal(open(await gate()))).toEqual({ code: 'seller_rejected', status: 403, remote: 'badge_invalid' });
+    w.setCard(BUYER_TOKEN, agentCard(BUYER_TOKEN, BUYER_OWNER, BUYER_WALLET, 'https://buyer.example/a2a/v1'), { pin: false });
+    expect(await refusal(open(await gate()))).toEqual({ code: 'seller_rejected', status: 403, remote: 'badge_invalid' });
+    w.setCard(BUYER_TOKEN, agentCard(BUYER_TOKEN, BUYER_OWNER, BUYER_WALLET, 'https://buyer.example/a2a/v1', { badge: false }));
+    expect(await refusal(open(await gate()))).toEqual({ code: 'seller_rejected', status: 403, remote: 'badge_invalid' });
+  });
+
+  it('is admitted invalid when the seller policy says so (admitBadgeInvalid)', async () => {
+    w.setCard(BUYER_TOKEN, agentCard(BUYER_TOKEN, BUYER_OWNER, BUYER_WALLET, 'https://buyer.example/a2a/v1', { badge: false }));
+    const seller = w.chain.sellers.get(SELLER_TOKEN)!;
+    w.chain.sellers.set(SELLER_TOKEN, { ...seller, policy: { ...seller.policy, admitBadgeInvalid: true } });
+    await expect(open(await gate())).resolves.toMatchObject({ url: REQUEST.url });
+  });
+
+  it('is refused when no agent has it', async () => {
+    w.chain.agents.delete(BUYER_TOKEN);
+    expect(await refusal(open(await gate()))).toEqual({ code: 'seller_rejected', status: 403, remote: 'agent_revoked' });
+  });
+});
+
+describe('the seller\'s card', () => {
+  it('at the gate: its bytes must hash to the pinned metadata_hash, and it must declare aud.url', async () => {
+    w.setCard(SELLER_TOKEN, agentCard(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, `${PUBLIC}/a2a/v1`, { badge: false }), { pin: false });
+    expect(await refusal(open(await gate()))).toEqual({ code: 'seller_rejected', status: 503, remote: 'card_unavailable' });
+    w.setCard(SELLER_TOKEN, agentCard(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, 'https://clone.example/a2a/v1'));
+    expect(await refusal(open(await gate()))).toEqual({ code: 'seller_rejected', status: 403, remote: 'url_not_in_card' });
+  });
+
+  it('at the buyer: refused before dialling when its hash, the dialled URL or its badge does not verify', async () => {
+    const g = await gate();
+    const transport = appTransport(g.gate.app);
+    w.setCard(SELLER_TOKEN, agentCard(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, `${PUBLIC}/a2a/v1`, { badge: false }), { pin: false });
+    expect((await refusal(open(g, w.adapters(), transport))).code).toBe('card_unavailable');
+    w.setCard(SELLER_TOKEN, agentCard(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, 'https://clone.example/a2a/v1'));
+    expect((await refusal(open(g, w.adapters(), transport))).code).toBe('url_not_in_card');
+    w.setCard(SELLER_TOKEN, agentCard(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, `${PUBLIC}/a2a/v1`, { badgeOwner: BUYER_OWNER }));
+    expect((await refusal(open(g, w.adapters(), transport))).code).toBe('seller_badge_invalid');
+    expect(transport.posts).toBe(0);
+  });
+});
+
+describe('the line owner\'s credentials', () => {
+  it('must all stay valid through the line\'s valid_until', async () => {
+    w.chain.credentials.set(accountAddressToBase58(BUYER_OWNER), ['203012', VALID_TO_SOON]);
+    expect(await refusal(open(await gate()))).toEqual({ code: 'seller_rejected', status: 403, remote: 'owner_credential_expired' });
+  });
+});
+
+describe('rate limits', () => {
+  it('per badge: once the line authenticated it, with Retry-After', async () => {
+    const g = await gate({ limits: { perBadgeLimit: { capacity: 2, refillPerSecond: 0.1 } } });
+    await open(g);
+    await open(g);
+    expect(await refusal(open(g))).toEqual({ code: 'seller_rejected', status: 429, remote: 'rate_limited' });
+    g.clock.ms += 10_000;
+    await expect(open(g)).resolves.toBeDefined();
+  });
+
+  it('per client, before the body is read: the last X-Forwarded-For entry behind the edge', async () => {
+    const g = await gate({ limits: { perSourceLimit: { capacity: 2, refillPerSecond: 0.01 }, trustProxy: true } });
+    const post = (xff: string, remoteAddress = '10.0.0.2') =>
+      g.gate.app.request(
+        '/.well-known/ccd-tab/handshake',
+        { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': xff }, body: '{' },
+        { incoming: { socket: { remoteAddress } } },
+      );
+    // A client cannot pick its bucket: the edge appends the address it saw after anything it sent.
+    expect((await post('1.1.1.1, 203.0.113.7')).status).toBe(400);
+    expect((await post('2.2.2.2, 203.0.113.7')).status).toBe(400);
+    const limited = await post('3.3.3.3, 203.0.113.7');
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('retry-after')).not.toBeNull();
+    expect(await limited.json()).toMatchObject({ error: 'rate_limited' });
+    expect((await post('203.0.113.8')).status).toBe(400);
+    // The handshake of another client still goes through.
+    await expect(open(g, {}, appTransport(g.gate.app, { headers: { 'x-forwarded-for': '198.51.100.9' } }))).resolves.toBeDefined();
+    expect(await metricsText(g)).toContain('tabgate_handshakes_total{code="rate_limited"} 1');
+  });
+
+  it('per client: the socket address when the gate does not sit behind a trusted proxy', async () => {
+    const g = await gate({ limits: { perSourceLimit: { capacity: 1, refillPerSecond: 0.01 } } });
+    const post = (xff: string) =>
+      g.gate.app.request(
+        '/.well-known/ccd-tab/handshake',
+        { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': xff }, body: '{' },
+        { incoming: { socket: { remoteAddress: '192.0.2.1' } } },
+      );
+    expect((await post('203.0.113.7')).status).toBe(400);
+    expect((await post('203.0.113.8')).status).toBe(429);
+  });
+});
+
+describe('handshake settings', () => {
+  it('turn each P1 check on or off', () => {
+    const adapters = w.adapters();
+    expect(Object.keys(handshakeChecks(DEFAULT_HANDSHAKE, adapters)).sort()).toEqual(['badges', 'cards', 'credentials']);
+    expect(handshakeChecks({ ...DEFAULT_HANDSHAKE, badgeCheck: false, cardCheck: false }, adapters)).toEqual({ credentials: adapters.credentials });
+    expect(handshakeLimits({ ...DEFAULT_HANDSHAKE, perBadgeLimit: null, perSourceLimit: null, trustProxy: true })).toEqual({ trustProxy: true });
+  });
+});

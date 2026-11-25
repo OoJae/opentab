@@ -29,7 +29,7 @@ import {
 import type { HandshakeChain } from '@opentab/handshake';
 import { createLocalSigners, type LocalSigners } from '@opentab/keyd';
 import { type BureauPort, type ChainEventHandler, type ChainEventSource, type RelayPort, SqliteSellerStore } from '@opentab/seller';
-import { createTabGate, type ExactOffer, type ExactPaymentLog, parsePrices, type TabGate, type TabGateConfig } from '../src/index.js';
+import { createTabGate, type ExactOffer, type ExactPaymentLog, type HandshakeChecks, parsePrices, type TabGate, type TabGateConfig } from '../src/index.js';
 
 export function testSeed(label: string): Uint8Array {
   return sha256(utf8(`opentab tab-gate TEST-ONLY seed: ${label}`));
@@ -154,7 +154,15 @@ export interface Fixture {
   close(): Promise<void>;
 }
 
-export async function fixture(over: Partial<TabGateConfig> = {}, extra: { exact?: ExactOffer; exactPayments?: ExactPaymentLog } = {}): Promise<Fixture> {
+export interface FixtureExtras {
+  exact?: ExactOffer;
+  exactPayments?: ExactPaymentLog;
+  /** The handshake's chain (default: none, the handshake fails closed) and its P1 checks. */
+  handshakeChain?: HandshakeChain;
+  handshakeChecks?: HandshakeChecks;
+}
+
+export async function fixture(over: Partial<TabGateConfig> = {}, extra: FixtureExtras = {}): Promise<Fixture> {
   const clock = { ms: T0 };
   const s = await createLocalSigners({ bureau: BUREAU, now: () => clock.ms, sellerSeed: SELLER_SEED, buyerSeed: BUYER_SEED });
   const store = new SqliteSellerStore(path.join(await mkdtemp(path.join(tmpdir(), 'tabgate-')), 'store.sqlite'));
@@ -186,7 +194,8 @@ export async function fixture(over: Partial<TabGateConfig> = {}, extra: { exact?
     bureau,
     store,
     relay,
-    handshakeChain: {} as HandshakeChain,
+    handshakeChain: extra.handshakeChain ?? ({} as HandshakeChain),
+    ...(extra.handshakeChecks === undefined ? {} : { handshakeChecks: extra.handshakeChecks }),
     events,
     fetch: upstream.fetch,
     clock: () => BigInt(clock.ms),
