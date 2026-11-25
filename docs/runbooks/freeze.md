@@ -70,6 +70,7 @@ has no commit.
 | `scout` | `scout` | | | |
 | `bureau` | `bureau` | | | |
 | `lapse` | `lapse` | | | |
+| `lapse-3` | private | | | |
 
 What each service runs now, from a checkout linked to the project (`railway link`). A deployment's
 message names its commit: domain day writes `domain-day <domain> <phase> <commit>`, and this
@@ -102,7 +103,7 @@ agent's paid route still answers 402 to an unpaid call, for Meter's
 `curl -s -o /dev/null -w '%{http_code}\n' 'https://meter.useopentab.com/v1/agents?limit=1'`.
 
 Order for a full deploy: `facilitator`, `cvs`, `verifier`, `indexer`, `web`, then `meter`, `notary`,
-`scout`, `bureau`, `lapse`, then `tab-gate-meter` and `tab-gate-notary`. A tab-gate refuses to start
+`scout`, `bureau`, `lapse`, `lapse-3`, then `tab-gate-meter` and `tab-gate-notary`. A tab-gate refuses to start
 for a seller the bureau does not know (`infra/railway/README.md`, "Domain day").
 
 ## Rolling back a Railway service
