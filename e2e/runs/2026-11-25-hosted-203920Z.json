@@ -1,0 +1,235 @@
+{
+  "format": "opentab-evidence/v1",
+  "network": "testnet",
+  "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+  "bureau": "<13064,0>",
+  "generatedAt": "2026-11-25T21:49:55.058Z",
+  "run": {
+    "id": "2026-11-25-hosted-203920Z",
+    "label": "HOSTED (not CI): 25 Nov 2026, Scout buying from Meter and the STAGED Lapse-1 default drill; lines 3, 4 (production attestor); tabs 31, 32, 33; 3,573 paid calls settled in 5 settlements (43.735 CCD); 1 default reported, 1 cured",
+    "ci": false
+  },
+  "transactions": [
+    {
+      "hash": "8c5c58767c5647055e914a053c150db67bd0902344febf8140be8d9559b77226",
+      "kind": "anchorVRA",
+      "label": "CCDVRA anchor of line 3's identity proof | 524 NRG, fee 4.389227 CCD paid by ANCHOR | https://ccdexplorer.io/testnet/transaction/8c5c58767c5647055e914a053c150db67bd0902344febf8140be8d9559b77226",
+      "expect": {
+        "sender": "4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo"
+      }
+    },
+    {
+      "hash": "4a4cd6c0ca344f2932db6f3afb8680b0988a0d01f8b4e9964fecd805d71d3e75",
+      "kind": "anchorVAA",
+      "label": "CCDVAA anchor of line 3's identity proof | 524 NRG, fee 4.389227 CCD paid by ANCHOR | https://ccdexplorer.io/testnet/transaction/4a4cd6c0ca344f2932db6f3afb8680b0988a0d01f8b4e9964fecd805d71d3e75",
+      "expect": {
+        "sender": "4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo"
+      }
+    },
+    {
+      "hash": "a4c151ded449590f5077c54a73614cf71750153bf702d50531b38c3053781b79",
+      "kind": "openLine",
+      "label": "owner consent in Browser Wallet: openLine 3: Scout, owner O2, T0, 100 CCD, 25 CCD a seller | 4677 NRG, fee 39.176357 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/a4c151ded449590f5077c54a73614cf71750153bf702d50531b38c3053781b79",
+      "expect": {
+        "sender": "4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X",
+        "lineId": "3"
+      }
+    },
+    {
+      "hash": "d9bc26509643a86b995ec687804f8a3ebbaed70b998853a661566a46d7e51907",
+      "kind": "anchorVRA",
+      "label": "CCDVRA anchor of line 4's identity proof | 524 NRG, fee 4.389227 CCD paid by ANCHOR | https://ccdexplorer.io/testnet/transaction/d9bc26509643a86b995ec687804f8a3ebbaed70b998853a661566a46d7e51907",
+      "expect": {
+        "sender": "4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo"
+      }
+    },
+    {
+      "hash": "6b3d4f3ea4cc33edfc76b7729d3b5a2d93668454a3849fa4ba9a0442fe45ce5f",
+      "kind": "anchorVAA",
+      "label": "CCDVAA anchor of line 4's identity proof | 524 NRG, fee 4.389227 CCD paid by ANCHOR | https://ccdexplorer.io/testnet/transaction/6b3d4f3ea4cc33edfc76b7729d3b5a2d93668454a3849fa4ba9a0442fe45ce5f",
+      "expect": {
+        "sender": "4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo"
+      }
+    },
+    {
+      "hash": "1cb743691c0406589b04a29011d6800b1c660a19cc84f08af3272fcd1bebd054",
+      "kind": "openLine",
+      "label": "owner consent in Browser Wallet: openLine 4: Lapse-1 STAGED, owner O3, T0, 100 CCD, 25 CCD a seller | 4704 NRG, fee 39.402520 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/1cb743691c0406589b04a29011d6800b1c660a19cc84f08af3272fcd1bebd054",
+      "expect": {
+        "sender": "3Fw584tp3KzMeNfpRwbzc9aMoURZfmCzghpXwgYb9fmptLMFbE",
+        "lineId": "4"
+      }
+    },
+    {
+      "hash": "28f10386fab696be9a9ba1cb3ee42245e0aa7f8242ab525f93cceb14de5b223c",
+      "kind": "openTab",
+      "label": "openTab 31, line 4: Lapse-1 STAGED with Meter, 10 CCD, 2 min cycle, 12 s grace | 6680 NRG, fee 55.954258 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/28f10386fab696be9a9ba1cb3ee42245e0aa7f8242ab525f93cceb14de5b223c",
+      "expect": {
+        "sender": "3zMY9CET3YZ2hRPsLKBCCybG84JzRAhJCBTQYMDNXWBD4Gq84E",
+        "tabId": "31"
+      }
+    },
+    {
+      "hash": "84d2aa5a66e023ae4ea2dd0b2223ce98dc45b1b52f9bf343dcfa795b021aac7f",
+      "kind": "openTab",
+      "label": "openTab 32, line 3: Scout with Meter, 20 CCD, 30 min cycle, 3 min grace | 6724 NRG, fee 56.322819 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/84d2aa5a66e023ae4ea2dd0b2223ce98dc45b1b52f9bf343dcfa795b021aac7f",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj",
+        "tabId": "32"
+      }
+    },
+    {
+      "hash": "b80aee659e42f69e6ff89ce2b56c2c497b69a4d07cc23f09253e32e30d97387b",
+      "kind": "other",
+      "label": "Scout run 20261125T133235Z-49e7d3: report anchor: \"OTRPT1\" ‖ report hash 754e2eca3b752d8f… | 501 NRG, fee 4.198266 CCD paid by W_scout | https://ccdexplorer.io/testnet/transaction/b80aee659e42f69e6ff89ce2b56c2c497b69a4d07cc23f09253e32e30d97387b",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj"
+      }
+    },
+    {
+      "hash": "b537f00742b32946924d9f4c5c5d9cf60c0273411d1431556f4f32d38b7c34ee",
+      "kind": "reportDefault",
+      "label": "STAGED drill: reportDefault tab 31 cycle 0: 5 CCD proven by 1 buyer voucher, sent by SPONSOR2 | 2832 NRG, fee 23.731513 CCD paid by SPONSOR2 | https://ccdexplorer.io/testnet/transaction/b537f00742b32946924d9f4c5c5d9cf60c0273411d1431556f4f32d38b7c34ee",
+      "expect": {
+        "sender": "3eATHFosYU76oJmETE3PKBmmzVSYJYfFG7QEEu9Rq5dfqwvRXn",
+        "tabId": "31"
+      }
+    },
+    {
+      "hash": "82aeefd07ccf20dab3d095748f6a288c0c7019dfa85dfa1eec6d4ed6a52bb33b",
+      "kind": "settleTab",
+      "label": "STAGED drill: settleTab 31 cycle 7: 6 CCD to W_meter, late, acked, DefaultCured, 6 calls | 3198 NRG, fee 26.798509 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/82aeefd07ccf20dab3d095748f6a288c0c7019dfa85dfa1eec6d4ed6a52bb33b",
+      "expect": {
+        "sender": "3zMY9CET3YZ2hRPsLKBCCybG84JzRAhJCBTQYMDNXWBD4Gq84E",
+        "tabId": "31",
+        "amountMicroCcd": "6000000"
+      }
+    },
+    {
+      "hash": "5d6e4aa9a3d351e93d0863ba0283375f03ba567191e6f10ef0a45de4e70920a1",
+      "kind": "settleTab",
+      "label": "settleTab 32 cycle 0: 20 CCD to W_meter, on time, acked, 20 calls | 4208 NRG, fee 35.262078 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/5d6e4aa9a3d351e93d0863ba0283375f03ba567191e6f10ef0a45de4e70920a1",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj",
+        "tabId": "32",
+        "amountMicroCcd": "20000000"
+      }
+    },
+    {
+      "hash": "58bfb6944bf8d25fb7003a5d9ef4a4d0345e5db47e77d32234252ae3510c4065",
+      "kind": "registerSeller",
+      "label": "Meter's new prices, 0.005 CCD a data call: registerSeller: Meter, policy 64be0a1398f2… | 3546 NRG, fee 29.825057 CCD paid by O1 | https://ccdexplorer.io/testnet/transaction/58bfb6944bf8d25fb7003a5d9ef4a4d0345e5db47e77d32234252ae3510c4065",
+      "expect": {
+        "sender": "3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG"
+      }
+    },
+    {
+      "hash": "8b031adb1f0fd4ee4b39fc096ddcce2b3f0f9512f54d8f379cdca305692090be",
+      "kind": "closeTab",
+      "label": "after the price change: closeTab 32 (Scout with Meter), sent by W_meter | 2644 NRG, fee 22.238424 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/8b031adb1f0fd4ee4b39fc096ddcce2b3f0f9512f54d8f379cdca305692090be",
+      "expect": {
+        "sender": "3Wpy6RiSnkqdFnQxwNQKGa4gxwP7Yy5QsYnnChYzYN3ggHirsE",
+        "tabId": "32"
+      }
+    },
+    {
+      "hash": "8731bba0fa9320581a13bafe88cca072ff366d24b949e017cd1b77092c1719c6",
+      "kind": "openTab",
+      "label": "openTab 33, line 3: Scout with Meter, 20 CCD, 30 min cycle, 3 min grace | 6721 NRG, fee 56.529669 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/8731bba0fa9320581a13bafe88cca072ff366d24b949e017cd1b77092c1719c6",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj",
+        "tabId": "33"
+      }
+    },
+    {
+      "hash": "7f07bf7ccad199576823e654f22ea1e013cc4ea71d0966eaeaf1e79d2817d372",
+      "kind": "other",
+      "label": "report anchor: \"OTRPT1\" ‖ report hash 118d6f0bda4558ec… | 501 NRG, fee 4.248309 CCD paid by W_scout | https://ccdexplorer.io/testnet/transaction/7f07bf7ccad199576823e654f22ea1e013cc4ea71d0966eaeaf1e79d2817d372",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj"
+      }
+    },
+    {
+      "hash": "263abb1034015afc727ad0389595e6ee6f457343c7d34e73d4d91da98bccf893",
+      "kind": "settleTab",
+      "label": "settleTab 33 cycle 0: 6.49 CCD to W_meter, late, acked, 1,298 calls | 4226 NRG, fee 35.835030 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/263abb1034015afc727ad0389595e6ee6f457343c7d34e73d4d91da98bccf893",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj",
+        "tabId": "33",
+        "amountMicroCcd": "6490000"
+      }
+    },
+    {
+      "hash": "3282eff6db6a5f30da02ce661e9cc9769f114550e72b11a829b2ea35c3203362",
+      "kind": "other",
+      "label": "Scout run 20261125T163104Z-e35d9e: report anchor: \"OTRPT1\" ‖ report hash 7cb15cfd18be9313… | 501 NRG, fee 4.003824 CCD paid by W_scout | https://ccdexplorer.io/testnet/transaction/3282eff6db6a5f30da02ce661e9cc9769f114550e72b11a829b2ea35c3203362",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj"
+      }
+    },
+    {
+      "hash": "56fa5ab343eafb5ff0e71b9d53c5c13d1d8a3032270d2ec04db56b673a38e4d1",
+      "kind": "settleTab",
+      "label": "settleTab 33 cycle 3: 6.495 CCD to W_meter, on time, acked, 1,299 calls | 4227 NRG, fee 33.780759 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/56fa5ab343eafb5ff0e71b9d53c5c13d1d8a3032270d2ec04db56b673a38e4d1",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj",
+        "tabId": "33",
+        "amountMicroCcd": "6495000"
+      }
+    },
+    {
+      "hash": "78a9c726ce861b92166cfff5b300b22201c47095e7a7522d77c57f19962e0ea0",
+      "kind": "settleTab",
+      "label": "settleTab 33 cycle 10: 4.75 CCD to W_meter, on time, acked, 950 calls | 4227 NRG, fee 35.828510 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/78a9c726ce861b92166cfff5b300b22201c47095e7a7522d77c57f19962e0ea0",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj",
+        "tabId": "33",
+        "amountMicroCcd": "4750000"
+      }
+    },
+    {
+      "hash": "a1c7069e8c5f86842aa5754337efd26a07af929bff6f3982a1fdfd4dfb773668",
+      "kind": "other",
+      "label": "Scout run 20261125T201509Z-413275: report anchor: \"OTRPT1\" ‖ report hash 1772b1204620d4dd… | 501 NRG, fee 4.172578 CCD paid by W_scout | https://ccdexplorer.io/testnet/transaction/a1c7069e8c5f86842aa5754337efd26a07af929bff6f3982a1fdfd4dfb773668",
+      "expect": {
+        "sender": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj"
+      }
+    }
+  ],
+  "lines": [
+    {
+      "lineId": "3",
+      "openTx": "a4c151ded449590f5077c54a73614cf71750153bf702d50531b38c3053781b79"
+    },
+    {
+      "lineId": "4",
+      "openTx": "1cb743691c0406589b04a29011d6800b1c660a19cc84f08af3272fcd1bebd054"
+    }
+  ],
+  "tabs": [
+    {
+      "tabId": "31",
+      "openTx": "28f10386fab696be9a9ba1cb3ee42245e0aa7f8242ab525f93cceb14de5b223c",
+      "settlements": [
+        "82aeefd07ccf20dab3d095748f6a288c0c7019dfa85dfa1eec6d4ed6a52bb33b"
+      ]
+    },
+    {
+      "tabId": "32",
+      "openTx": "84d2aa5a66e023ae4ea2dd0b2223ce98dc45b1b52f9bf343dcfa795b021aac7f",
+      "settlements": [
+        "5d6e4aa9a3d351e93d0863ba0283375f03ba567191e6f10ef0a45de4e70920a1"
+      ]
+    },
+    {
+      "tabId": "33",
+      "openTx": "8731bba0fa9320581a13bafe88cca072ff366d24b949e017cd1b77092c1719c6",
+      "settlements": [
+        "263abb1034015afc727ad0389595e6ee6f457343c7d34e73d4d91da98bccf893",
+        "56fa5ab343eafb5ff0e71b9d53c5c13d1d8a3032270d2ec04db56b673a38e4d1",
+        "78a9c726ce861b92166cfff5b300b22201c47095e7a7522d77c57f19962e0ea0"
+      ]
+    }
+  ],
+  "receipts": []
+}
