@@ -576,3 +576,66 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   both. Every non-admin entrypoint of `tab_bureau` has now run on testnet; the admin's clearFlag and
   resolveDefault wait for a real review request. `docs/deployments/testnet-ci.json` still
   names line 2, now closed; the golden path treats a closed line as unusable and opens a new one.
+- 26 Nov 2026: push CI on main is green in all three jobs for the first time since 20 Nov (run
+  45717444982 on `44bbb60`). The secret scan had flagged ci-seller-1's ed25519 public key in the
+  contract-ops test; `.gitleaks.toml` lets that one value through in that one file.
+- 26 Nov 2026: five more workstreams merged into main (`68d8c91`).
+  - **The handshake's P1 checks are on** (plan M6). Seller side, in tab-gate: the buyer's badge is
+    recomputed locally (`403 badge_invalid` unless the seller's policy admits invalid badges: Meter
+    refuses, Notary admits); every credential of the line owner must last through the line's
+    `valid_until`; the gate's own pinned card must declare the URL dialled; a per-badge bucket
+    (5, then 6 a minute) and a per-client bucket (30, then 60 a minute, keyed on the last
+    `X-Forwarded-For` entry behind the agent's edge, `TRUST_PROXY=1`). The badge and credential reads
+    start only once `lineOf` shows the line pins the presented key and badge, so an unauthenticated
+    hello never makes the gate fetch a card. Buyer side, in Scout and Lapse: before dialling, the
+    seller's badge must recompute valid and its card must hash to `metadata_hash` and declare the
+    URL dialled. A card host that fails is reported as unavailable (503) and never cached as an
+    invalid badge; verdicts are cached 5 minutes. A read-only preflight
+    (`services/tab-gate/scripts/preflight.ts`) found every hosted agent passing, so no card was
+    re-pinned. Latency, p50/p95 in ms: live reads from a laptop, cold: badge 812/954, the line
+    owner's credentials 165/242, the gate's own card 794/891, all three in parallel 815/1013;
+    cached, under 1 ms. Whole handshakes through tab-gate with fakes delayed to those live p50s
+    (150 ms a node read, 650 ms a card): the gate answers in 312/343 without P1 and 966/972 with P1
+    cold, 311/318 warm; the buyer's whole handshake takes 628/695, 1785/1810 cold and 623/634 warm.
+    On e2e/local (real HTTP and keyd, no network delay) the buyer's handshake takes 32/35 without
+    P1 and 36/43 with P1 cold. Hosted figures come from each gate's `/metrics`
+    (`tabgate_handshake_duration_seconds`). Limits: a cold P1 handshake adds up to three node reads,
+    and a 429 from the public node fails closed (503 `chain_unavailable`); the nightly golden path
+    does not exercise P1, because the CI buyer 1307's card is a placeholder.
+  - **CLI 0.1.1 hardened** (not yet published). `verify agents` checks seven agents (Lapse-3, token
+    1513, added after a read-only check). Card fetches and the hosted check-badge are retried on
+    timeouts, connection errors, 429 and 5xx (4 attempts of up to 15 s), and on a check-badge
+    verdict that only says the service could not read the chain (seen live on 25 Nov for Notary:
+    "chain RPC failed … 502"). One deadline bounds every request and wait of `verify demo` and
+    `verify agents`. Three consecutive runs of the built CLI outside the repo at load 24-26 passed
+    7 of 7 in 6.2, 10.6 and 7.1 s; `verify demo` with no arguments passed 26 of 26 in 7.7 s. An
+    offline bundle download is now `bundle_unavailable` with its cause. `packages/cli/CHANGELOG.md`
+    ships in the package.
+  - **Review fix-ups.** The threat model's two factual errors (the €0.50 budget refused two
+    attempts at one settlement; Meter's busy wait is about 7.75 s) and the service and agent counts
+    (thirteen and seven) are corrected. Spec §4 (draft 0.5): `batch-settlement` is the one required
+    `accepts` entry and `exact` is offered when the seller sets an exact price, so Notary's tabs-only
+    gate conforms. contract-ops keeps a partial record on disk from the first signed transaction, so
+    a failure can no longer lose a one-time leg's hash; `verify demo` and `/verify` fail a partial
+    record as a whole. The review tool refuses a decision record that still says `FILL IN`. `/verify`
+    expects `FlagCleared` and `DefaultCured` for the admin's review entrypoints.
+  - **Privacy Guardian disclosure, LOCAL SIMULATION** (`sim/pg-offline`, plan M8). Rust on
+    `concordium_base` 11.0.0, the crate Concordium's own `identity_disclosure` tool uses: three local
+    guardians (threshold 2), a local identity provider, one synthetic person with two accounts and a
+    control person. A DRP-1 pack is the Authority's request; two guardians decrypt their shares of
+    `encIdCredPubShare`, which reveals the same idCredPub for both accounts, and the decrypted PRF
+    key finds both credentials and not the control's. One guardian alone is refused, and a guardian
+    listed twice is refused (the crate's interpolation would count it twice). Every printed line and
+    file name says LOCAL SIMULATION. No real credential is decrypted: testnet shares are encrypted
+    to Concordium's own guardians. Its own cargo workspace, so the contract's verifiable build is
+    untouched; not in CI (a cold build takes over 2 minutes), while `services/drp`'s tests keep its
+    DRP-1 fixture in step.
+  - **x402 upstream contribution, prepared locally** (plan M6). The canonical repository is
+    x402-foundation/x402; its CONTRIBUTING asks for a binding's spec as its own pull request first,
+    and for commits that GitHub shows as Verified. PR 1 is a self-contained
+    `specs/schemes/batch-settlement/scheme_batch_settlement_concordium.md` plus a three-line
+    amendment adding a seller-underwritten credit model to the generic scheme's requirement 7. PR 2,
+    `@x402/concordium/batch-settlement/{client,server,facilitator}`, passes upstream's build, lint,
+    format and tests (50 new tests) and waits for the spec. Nothing is forked, pushed or posted yet.
+    Our binding spec is at draft 0.2 with the port's fixes, and our facilitator scheme now refuses a
+    redemption that names a sponsor other than its own signers, failing closed when none is set.
