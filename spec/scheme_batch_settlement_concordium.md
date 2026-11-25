@@ -167,7 +167,10 @@ The body of that 402 is a JSON error:
 
 `resource.url` and `termsUrl` use the seller's public origin, not a private proxy address, so that a
 client can match them to the origin it dialled. tab-gate builds `termsUrl` from its configured
-public URL, and `resource.url` from the URL of the request it receives.
+public URL, and `resource.url` from the URL of the request it receives. So tab-gate meets this rule
+for `resource.url` only when that request URL is the public one: behind a proxy that forwards to a
+private address and drops `Host` (as `packages/agent-kit`'s edge does), `resource.url` can name the
+private address until tab-gate builds it from its public URL too.
 
 A client with no open tab with this seller uses `extra` to open one (handshake at
 `<origin>/.well-known/ccd-tab/handshake`, then `openTab`), or pays `exact` instead.
@@ -514,7 +517,8 @@ totals, `settlementDue` and `pastDue`.
 
 The facilitator uses the standard x402 facilitator interface (`/supported`, `/verify`, `/settle`).
 It never receives voucher state, and no value moves per call. Its role in this binding is
-redemption. In the OpenTab deployment it also sponsors fees.
+redemption: its sponsor account pays the fee of the buyer's `settleTab`. What else a deployment
+sponsors is its own policy (see Security considerations, item 9).
 
 ### `GET /supported`
 
@@ -771,9 +775,14 @@ The codes are bare snake_case, as tab-gate sends them.
    provable default is capped at `settled_total + limit` per tab.
 8. **Clocks.** OnTime comes from block time. PastDue and default evidence are dated by the seller
    from its receipts and the buyer's `issued_at`.
-9. **Facilitator scope.** The facilitator co-signs only a `settleTab` of the bureau it serves, naming
-   one of its sponsor accounts, with an attached amount equal to what the contract will accept and
-   a payee that is the tab's snapshot seller wallet. It sponsors no other entrypoint.
+9. **Facilitator scope.** Through x402 `/settle`, the facilitator co-signs only a `settleTab` of the
+   bureau it serves, naming one of its sponsor accounts, with an attached amount equal to what the
+   contract will accept and a payee that is the tab's snapshot seller wallet. Sponsoring any other
+   bureau call, such as the out-of-band `openTab`, is a separate deployment policy outside this
+   binding. `services/facilitator` has such a policy: it also sponsors `openTab` and `closeTab`
+   (`/sponsor/submit`) and `openLine`, `registerSeller` and `closeLine` (`/sponsor/build`), and
+   relays `reportDefault` and `pruneExpired` from an account of its own (`/relay`), each with its
+   own allow-list, parameter checks and fee caps (`services/facilitator/API.md`).
 
 ---
 
