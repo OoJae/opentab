@@ -22,13 +22,27 @@ export interface TestnetClientOptions {
   readonly timeoutMs?: number;
 }
 
+/**
+ * grpc-js channel options for a long-lived client that may sit idle (the verifier between
+ * consents). The public node sits behind a load balancer that drops idle HTTP/2 connections without
+ * telling the client, and calls sent on such a connection hang until their deadline
+ * (DEADLINE_EXCEEDED after 15 s, seen 25 Nov 2026). Keepalive pings find a dead connection within
+ * about 10 s, and a channel idle for 4 minutes reconnects on its next call.
+ */
+export const TESTNET_CHANNEL_OPTIONS = Object.freeze({
+  'grpc.keepalive_time_ms': 60_000,
+  'grpc.keepalive_timeout_ms': 10_000,
+  'grpc.keepalive_permit_without_calls': 1,
+  'grpc.client_idle_timeout_ms': 240_000,
+});
+
 /** A TLS gRPC client for the public testnet node. It never sends transactions on its own. */
 export function createTestnetGrpcClient(opts: TestnetClientOptions = {}): ConcordiumGRPCNodeClient {
   return new ConcordiumGRPCNodeClient(
     opts.host ?? TESTNET_GRPC_HOST,
     opts.port ?? TESTNET_GRPC_PORT,
     credentials.createSsl(),
-    { timeout: opts.timeoutMs ?? 15_000 },
+    { timeout: opts.timeoutMs ?? 15_000, clientOptions: { ...TESTNET_CHANNEL_OPTIONS } },
   );
 }
 
