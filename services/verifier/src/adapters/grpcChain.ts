@@ -11,7 +11,7 @@ import {
   type VerificationRequestV1,
 } from '@concordium/web-sdk';
 import type { AccountEvidence, AgentView, RegistryReader } from '@opentab/registry';
-import { type AnchorOutcome, auditAnchorHash, checkAnchor, requestAnchorHash } from '../anchors.js';
+import { type AnchorOutcome, auditAnchorHash, checkAnchor, type FinalityWait, requestAnchorHash } from '../anchors.js';
 import { refuse, VerifierError } from '../errors.js';
 import type { ChainPort, CredentialStatusName, PresentationVerification } from '../ports.js';
 
@@ -26,24 +26,37 @@ function unavailable(): VerifierError {
   return new VerifierError('chain_unavailable', 503, 'the node or a registry could not be read');
 }
 
+/**
+ * Anchors are waited for up to 60 s, polled every 2 s: the web app allows `/consent/attest` 120 s,
+ * and both anchors may still be finalizing when it is called.
+ */
+export const ANCHOR_FINALITY_WAIT: FinalityWait = Object.freeze({ timeoutMs: 60_000, pollMs: 2_000 });
+
 export class GrpcChain implements ChainPort {
   readonly #grpc: ConcordiumGRPCClient;
   readonly #registry: Pick<RegistryReader, 'accountEvidence' | 'agentOf'>;
   readonly #anchorAccount: string;
+  readonly #finality: FinalityWait;
 
   /** `anchorAccount` is the base58 address of the verifier's anchor account. */
-  constructor(grpc: ConcordiumGRPCClient, registry: Pick<RegistryReader, 'accountEvidence' | 'agentOf'>, anchorAccount: string) {
+  constructor(
+    grpc: ConcordiumGRPCClient,
+    registry: Pick<RegistryReader, 'accountEvidence' | 'agentOf'>,
+    anchorAccount: string,
+    finality: FinalityWait = ANCHOR_FINALITY_WAIT,
+  ) {
     this.#grpc = grpc;
     this.#registry = registry;
     this.#anchorAccount = anchorAccount;
+    this.#finality = finality;
   }
 
   checkRequestAnchor(request: VerificationRequestV1.Type): Promise<AnchorOutcome> {
-    return checkAnchor(this.#grpc, request.transactionRef.toJSON(), 'CCDVRA', requestAnchorHash(request), this.#anchorAccount);
+    return checkAnchor(this.#grpc, request.transactionRef.toJSON(), 'CCDVRA', requestAnchorHash(request), this.#anchorAccount, this.#finality);
   }
 
   checkAuditAnchor(record: VerificationAuditRecordV1.Type, txHex: string): Promise<AnchorOutcome> {
-    return checkAnchor(this.#grpc, txHex, 'CCDVAA', auditAnchorHash(record), this.#anchorAccount);
+    return checkAnchor(this.#grpc, txHex, 'CCDVAA', auditAnchorHash(record), this.#anchorAccount, this.#finality);
   }
 
   async verifyPresentation(presentation: VerifiablePresentationV1.Type): Promise<PresentationVerification> {

@@ -64,7 +64,25 @@ async function fetchStatus(grpc: AnchorGrpc, txHex: string, kind: AnchorKind): P
 }
 
 /**
- * Checks one anchor and returns the block it finalized in.
+ * How long {@link checkAnchor} waits for a received or committed anchor to finalize. A consent
+ * attestation follows its CCDVRA anchor by seconds (the wallet prompt) and its CCDVAA anchor by
+ * less than one, and testnet finalization can take longer than that.
+ */
+export interface FinalityWait {
+  /** The longest wait in milliseconds; 0 checks once. */
+  readonly timeoutMs: number;
+  /** The delay between status polls in milliseconds. */
+  readonly pollMs: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
+}
+
+/** Check once, no waiting. */
+export const NO_FINALITY_WAIT: FinalityWait = Object.freeze({ timeoutMs: 0, pollMs: 0 });
+
+/**
+ * Checks one anchor and returns the block it finalized in, waiting up to `wait.timeoutMs` for an
+ * anchor the node already knows to finalize.
  * Refusals: `anchor_not_found`, `anchor_not_finalized` (409), `anchor_wrong_type`,
  * `anchor_wrong_sender`, `anchor_mismatch`.
  */
@@ -74,8 +92,16 @@ export async function checkAnchor(
   kind: AnchorKind,
   expectedHash: Uint8Array,
   anchorAccount: string,
+  wait: FinalityWait = NO_FINALITY_WAIT,
 ): Promise<AnchorOutcome> {
-  const status = await fetchStatus(grpc, txHex, kind);
+  const now = wait.now ?? Date.now;
+  const sleep = wait.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const deadline = now() + wait.timeoutMs;
+  let status = await fetchStatus(grpc, txHex, kind);
+  while (status.status !== TransactionStatusEnum.Finalized && wait.timeoutMs > 0 && wait.pollMs > 0 && now() + wait.pollMs <= deadline) {
+    await sleep(wait.pollMs);
+    status = await fetchStatus(grpc, txHex, kind);
+  }
   if (status.status !== TransactionStatusEnum.Finalized) {
     throw new VerifierError('anchor_not_finalized', 409, `the ${kind} anchor is not finalized yet; retry shortly`);
   }

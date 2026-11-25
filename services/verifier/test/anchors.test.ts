@@ -81,6 +81,40 @@ describe('CCDVRA anchors', () => {
     expect(await code(checkAnchor(grpc, '00'.repeat(32), 'CCDVRA', requestAnchorHash(sdk), ANCHOR))).toBe('anchor_not_found');
   });
 
+  it('waits for a committed anchor to finalize', async () => {
+    const grpc = new FakeGrpc();
+    const { tx, blockHash } = grpc.registerData(anchor);
+    const finalized = grpc.statuses.get(tx)!;
+    if (finalized.status !== TransactionStatusEnum.Finalized) throw new Error('fixture');
+    grpc.statuses.set(tx, { status: TransactionStatusEnum.Committed, outcomes: [finalized.outcome] });
+    let clock = 0;
+    const slept: number[] = [];
+    const wait = {
+      timeoutMs: 60_000,
+      pollMs: 2_000,
+      now: () => clock,
+      sleep: async (ms: number) => {
+        slept.push(ms);
+        clock += ms;
+        if (slept.length === 3) grpc.statuses.set(tx, finalized);
+      },
+    };
+    await expect(checkAnchor(grpc, tx, 'CCDVRA', requestAnchorHash(sdk), ANCHOR, wait)).resolves.toEqual({ blockHash });
+    expect(slept).toEqual([2_000, 2_000, 2_000]);
+  });
+
+  it('gives up with anchor_not_finalized when the wait runs out', async () => {
+    const grpc = new FakeGrpc();
+    const { tx } = grpc.registerData(anchor);
+    grpc.statuses.set(tx, { status: TransactionStatusEnum.Received });
+    let clock = 0;
+    let polls = 0;
+    const wait = { timeoutMs: 60_000, pollMs: 2_000, now: () => clock, sleep: async (ms: number) => void (polls++, (clock += ms)) };
+    expect(await code(checkAnchor(grpc, tx, 'CCDVRA', requestAnchorHash(sdk), ANCHOR, wait))).toBe('anchor_not_finalized');
+    expect(polls).toBe(30);
+    expect(clock).toBe(60_000);
+  });
+
   it('maps node failures to chain_unavailable (503)', async () => {
     const grpc = new FakeGrpc();
     grpc.failWith = new RpcError('unavailable', 'UNAVAILABLE');
