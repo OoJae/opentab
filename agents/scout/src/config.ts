@@ -204,6 +204,8 @@ export const serviceEnvShape = {
   SCOUT_WALLET: z.string().regex(ACCOUNT_RE, 'base58 account address'),
   /** Run a report this often (ms); unset: the service only serves the latest report. */
   RUN_EVERY_MS: envFields.int(60_000, 7 * 86_400_000).optional(),
+  /** `run`: one paid report run as soon as the service starts (every restart runs one). */
+  RUN_ON_START: z.enum(['off', 'run']).default('off'),
   /** How often held tabs are checked for a finished, unsettled cycle (ms). */
   SETTLE_EVERY_MS: envFields.int(5_000, 3_600_000, 60_000),
   /** Onboarding's card directory and the pinned card's hash; unset: the development card. */

@@ -2,7 +2,8 @@
  * Lapse's entry point (bin/lapse.mjs, `pnpm start`):
  *
  * ```
- * lapse serve   card, A2A status and GET /v1/status (and the run, with RUN_ON_START=run)
+ * lapse serve   card, A2A status and GET /v1/status (and, with RUN_ON_START=run|cure|probe, that
+ *               command once at start: what a hosted service without a shell can run)
  * lapse run     open or attach the tab, buy until the switch trips, never settle
  * lapse cure    one settleTab on the Defaulted tab
  * lapse probe   try to open a tab (Lapse-2: expect 403 owner_defaulted)
@@ -102,7 +103,7 @@ async function command_(name: string): Promise<void> {
     process.exit(2);
   }
   const store = new FileStateStore(serve.stateFile);
-  const drill = serve.runOnStart ? loadDrillConfig() : null;
+  const drill = serve.onStart === 'off' ? null : loadDrillConfig();
   const cards = await agentCards({ cardsDir: serve.cards?.dir, cardSha256: serve.cards?.sha256 }, () =>
     lapseCard({ agent: serve.agent, publicBaseUrl: serve.publicBaseUrl, bureau: serve.bureau, ...(serve.badge === null ? {} : { badge: serve.badge }) }),
   );
@@ -118,9 +119,16 @@ async function command_(name: string): Promise<void> {
   const server = await startServer(app, serve.port, { log });
   const stop = new AbortController();
   if (drill !== null) {
-    void run(drill, base, stop.signal).then(
-      (report) => log('info', 'run finished', { report }),
-      (e: unknown) => log('error', 'run failed', { error: errorCode(e) }),
+    const what = serve.onStart;
+    const job: Promise<unknown> =
+      what === 'cure'
+        ? drillDeps(drill, log).then(({ tabs, store: drillStore }) => cureLapse({ agent: drill.agent, tabs, store: drillStore, log: base }))
+        : what === 'probe'
+          ? drillDeps(drill, log).then(({ tabs }) => probeLapse({ agent: drill.agent, tabs, log: base }))
+          : run(drill, base, stop.signal);
+    void job.then(
+      (report) => log('info', `${what} finished`, { report }),
+      (e: unknown) => log('error', `${what} failed`, { error: errorCode(e) }),
     );
   }
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {

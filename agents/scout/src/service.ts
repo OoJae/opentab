@@ -67,6 +67,8 @@ export interface Schedules {
 export interface ScheduleOptions {
   /** Run a report this often (ms); null: never. */
   readonly runEveryMs: number | null;
+  /** Start one report run right away (it shares the no-overlap guard with the scheduled runs). */
+  readonly runOnStart?: boolean;
   readonly settleEveryMs: number;
   readonly run: () => Promise<unknown>;
   readonly settle: () => Promise<unknown>;
@@ -95,14 +97,16 @@ export function startSchedules(o: ScheduleOptions): Schedules {
     };
   };
   const handles = [every(guarded('settlement check', o.settle), o.settleEveryMs)];
-  if (o.runEveryMs !== null) handles.push(every(guarded('report run', o.run), o.runEveryMs));
+  const run = guarded('report run', o.run);
+  if (o.runEveryMs !== null) handles.push(every(run, o.runEveryMs));
+  if (o.runOnStart === true) run();
   return { stop: () => handles.forEach(clear) };
 }
 
 /**
  * Starts the service from the environment: the card, A2A and report routes, and, when
- * `RUN_EVERY_MS` is set, scheduled paid report runs plus a settlement check every
- * `SETTLE_EVERY_MS` (finished cycles only).
+ * `RUN_EVERY_MS` is set or `RUN_ON_START=run`, paid report runs (scheduled, and/or one at start)
+ * plus a settlement check every `SETTLE_EVERY_MS` (finished cycles only).
  */
 export async function startService(vars: Readonly<Record<string, string | undefined>> = process.env): Promise<{ readonly port: number; close(): Promise<void> }> {
   const env = loadServiceEnv(vars);
@@ -113,11 +117,12 @@ export async function startService(vars: Readonly<Record<string, string | undefi
   const app = createScoutApp({ card: cards.current, previousCards: cards.previous, store: new FileReportStore(env.OUTPUT_DIR), publicBaseUrl: env.PUBLIC_BASE_URL, log });
   let live: LiveScout | null = null;
   let schedules: Schedules | null = null;
-  if (env.RUN_EVERY_MS !== undefined) {
+  if (env.RUN_EVERY_MS !== undefined || env.RUN_ON_START === 'run') {
     const runner = await buildLiveScout(loadRunEnv(vars), { dryRun: false, log });
     live = runner;
     schedules = startSchedules({
-      runEveryMs: env.RUN_EVERY_MS,
+      runEveryMs: env.RUN_EVERY_MS ?? null,
+      runOnStart: env.RUN_ON_START === 'run',
       settleEveryMs: env.SETTLE_EVERY_MS,
       run: () => runReport(runner.deps, { dryRun: false }),
       settle: () => settleTabs(runner.deps, 'previous'),
@@ -125,7 +130,7 @@ export async function startService(vars: Readonly<Record<string, string | undefi
     });
   }
   const server = await startServer(app, env.PORT, { log });
-  log('info', 'scout listening', { port: server.port, scheduledRuns: env.RUN_EVERY_MS ?? null });
+  log('info', 'scout listening', { port: server.port, scheduledRuns: env.RUN_EVERY_MS ?? null, runOnStart: env.RUN_ON_START === 'run' });
   return {
     port: server.port,
     async close() {

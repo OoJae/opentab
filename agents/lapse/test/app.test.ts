@@ -101,7 +101,11 @@ describe('configuration', () => {
   };
 
   it('serve needs only the public URL', () => {
-    expect(loadServeConfig(serve)).toMatchObject({ agent: 'Lapse-1', port: 8080, stateFile: '/data/lapse-state.json', runOnStart: false, badge: null });
+    expect(loadServeConfig(serve)).toMatchObject({ agent: 'Lapse-1', port: 8080, stateFile: '/data/lapse-state.json', runOnStart: false, onStart: 'off', badge: null });
+    for (const v of ['run', 'cure', 'probe'] as const) {
+      expect(loadServeConfig({ ...serve, RUN_ON_START: v })).toMatchObject({ runOnStart: v === 'run', onStart: v });
+    }
+    expect(() => loadServeConfig({ ...serve, RUN_ON_START: 'settle' })).toThrow();
   });
 
   it('the drill defaults to the compressed cycle and a 120-call switch', () => {

@@ -131,6 +131,34 @@ describe('startSchedules', () => {
     s.stop();
   });
 
+  it('runs once at start when asked, sharing the guard with the scheduled runs', async () => {
+    const timers: { fn: () => void; ms: number }[] = [];
+    let release!: () => void;
+    let runs = 0;
+    startSchedules({
+      runEveryMs: 7 * 86_400_000,
+      runOnStart: true,
+      settleEveryMs: 100,
+      run: () => {
+        runs++;
+        return new Promise<void>((r) => {
+          release = r;
+        });
+      },
+      settle: async () => {},
+      log: silentLogger,
+      setInterval: (fn, ms) => timers.push({ fn, ms }),
+      clearInterval: vi.fn(),
+    });
+    expect(runs).toBe(1);
+    timers[1]?.fn();
+    expect(runs).toBe(1);
+    release();
+    await new Promise((r) => setTimeout(r, 0));
+    timers[1]?.fn();
+    expect(runs).toBe(2);
+  });
+
   it('only checks settlements when runs are not scheduled', () => {
     const timers: number[] = [];
     startSchedules({ runEveryMs: null, settleEveryMs: 50, run: async () => {}, settle: async () => {}, log: silentLogger, setInterval: (_f, ms) => timers.push(ms), clearInterval: () => {} });

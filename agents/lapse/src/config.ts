@@ -1,6 +1,6 @@
 /**
  * Environment configuration of Lapse. `serve` needs only the card and state settings; the drill
- * commands (`run`, `cure`, `probe`, or `serve` with `RUN_ON_START=run`) need the tab settings too.
+ * commands (`run`, `cure`, `probe`, or `serve` with `RUN_ON_START=run|cure|probe`) need the tab settings too.
  * Errors name the variable, never its value.
  */
 import { BadgeParamsSchema, type BadgeParams, EnvError, envFields, loadEnv, type LogLevel } from '@opentab/agent-kit';
@@ -26,7 +26,10 @@ export interface ServeConfig {
   readonly badge: BadgeParams | null;
   /** Onboarding's card directory and the pinned card's hash; null: the development card. */
   readonly cards: { readonly dir: string; readonly sha256: string } | null;
+  /** True when `onStart` is `run`. */
   readonly runOnStart: boolean;
+  /** The command `serve` runs once at start (`RUN_ON_START`): the drill, the cure or the probe. */
+  readonly onStart: 'off' | 'run' | 'cure' | 'probe';
   readonly logLevel: LogLevel;
 }
 
@@ -59,7 +62,7 @@ const serveShape = {
   BADGE_PARAMS: z.string().max(16_384).optional(),
   CARDS_DIR: envFields.cardsDir(),
   CARD_SHA256: envFields.cardSha256(),
-  RUN_ON_START: z.enum(['off', 'run']).default('off'),
+  RUN_ON_START: z.enum(['off', 'run', 'cure', 'probe']).default('off'),
   LOG_LEVEL: envFields.logLevel(),
 };
 
@@ -122,6 +125,7 @@ export function loadServeConfig(env: Readonly<Record<string, string | undefined>
     badge,
     cards: e.CARDS_DIR !== undefined && e.CARD_SHA256 !== undefined ? { dir: e.CARDS_DIR, sha256: e.CARD_SHA256 } : null,
     runOnStart: e.RUN_ON_START === 'run',
+    onStart: e.RUN_ON_START,
     logLevel: e.LOG_LEVEL,
   };
 }
