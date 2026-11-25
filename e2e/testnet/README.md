@@ -189,7 +189,8 @@ after each leg. When the run fails, the partial record is rewritten with the ste
 the error (`run.partial`, a label that starts `PARTIAL`, and a companion that says so first and
 lists the transactions sent whose outcome was not recorded). A run that finishes writes the complete
 record and removes the partial one. `opentab verify demo` checks every transaction of a partial
-record and then refuses it as a whole; `opentab verify tx <hash>` checks one.
+record and then refuses it as a whole; `opentab verify tx <hash>` checks one. pruneExpired's effect
+on each key is stated at the block's time, as the contract applies it, not the local clock's.
 
 The dry run checks the testnet genesis, picks the line and dry-runs its `closeLine` as the owner,
 projects every CI owner's record after the close and dry-runs `pruneExpired`, checks the raise

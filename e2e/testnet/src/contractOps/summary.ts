@@ -12,6 +12,7 @@ import { type PartialRun, recordFiles, type SentTx } from './record.js';
 
 export interface OpsLegsDone {
   close: { readonly lineId: bigint; readonly purpose: string | null; readonly owner: AccountName; readonly released: bigint; readonly txHash: string } | null;
+  /** Each key's effect is the rule's at the prune's block time (`pruneOutcomes`), not the local clock's. */
   prune: { readonly sender: AccountName; readonly results: readonly { readonly owner: AccountName; readonly effect: PruneEffect; readonly before: Standing }[]; readonly txHash: string } | null;
   raise: {
     readonly tabId: bigint;
@@ -27,6 +28,12 @@ export interface OpsLegsDone {
 }
 
 const iso = (ms: bigint): string => new Date(Number(ms)).toISOString();
+
+const PRUNE_EFFECT_TEXT: Record<PruneEffect, string> = {
+  delete: 'record deleted',
+  clear_default: 'flag_until and defaults_total zeroed',
+  skip: "skipped: not expired at the block's time",
+};
 
 export function opsMarkdown(o: {
   readonly runId: string;
@@ -66,7 +73,7 @@ export function opsMarkdown(o: {
   if (prune !== null) {
     out.push('## pruneExpired', '', `Sent by ${prune.sender} ([\`${prune.txHash.slice(0, 8)}…\`](${explorerTx(prune.txHash)})); it logs no event.`, '', '| Key | Before | Effect |', '|---|---|---|');
     for (const r of prune.results) {
-      out.push(`| ${r.owner} | open limits ${ccd(r.before.openLimits)}, open defaults ${r.before.openDefaults}, defaults ${r.before.defaultsTotal}, k ${r.before.k}, on-time cycles ${r.before.onTimeCycles}, flag until ${iso(r.before.flagUntil)} | ${r.effect === 'delete' ? 'record deleted' : 'flag_until and defaults_total zeroed'} |`);
+      out.push(`| ${r.owner} | open limits ${ccd(r.before.openLimits)}, open defaults ${r.before.openDefaults}, defaults ${r.before.defaultsTotal}, k ${r.before.k}, on-time cycles ${r.before.onTimeCycles}, flag until ${iso(r.before.flagUntil)} | ${PRUNE_EFFECT_TEXT[r.effect]} |`);
     }
     out.push('');
   }

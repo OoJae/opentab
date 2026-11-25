@@ -23,6 +23,7 @@ import {
   opsRunIdFor,
   parseContractOpsArgs,
   pickStaleLine,
+  pruneOutcomes,
   pruneTargets,
   RAISE_TAB,
   releasedByClose,
@@ -120,6 +121,16 @@ describe('the prune', () => {
     expect(t[1]!.atPrune.openLimits).toBe(0n);
     // Without the close, nothing is expired.
     expect(pruneTargets(standings, null, NOW).every((x) => x.effect === 'skip')).toBe(true);
+  });
+
+  it('states what pruneExpired did at the block time, not the local clock’s', () => {
+    // The local clock ran ahead: it took CI_OWNER2's flag for run out, but at the block it was not.
+    const flagUntil = NOW - 1_000n;
+    const t = pruneTargets(new Map([['CI_OWNER2', expired({ flagUntil })]] as const), null, NOW);
+    expect(t[0]?.effect).toBe('delete');
+    expect(pruneOutcomes(t, flagUntil - 1n)).toEqual([{ owner: 'CI_OWNER2', effect: 'skip', before: t[0]!.before }]);
+    expect(pruneOutcomes(t, flagUntil).map((r) => r.effect)).toEqual(['delete']);
+    expect(pruneOutcomes(pruneTargets(new Map([['CI_OWNER2', expired({ flagUntil, k: 1 })]] as const), null, NOW), NOW).map((r) => r.effect)).toEqual(['clear_default']);
   });
 
   it('keeps earned ladder steps and on-time cycles', () => {
@@ -268,6 +279,17 @@ describe('the record', () => {
     const complete = opsMarkdown({ runId: '2026-11-27-contract-ops-090807Z', startedAt: new Date('2026-11-27T09:08:07.000Z'), txs, legs: { close: null, prune: null, raise: null } });
     expect(complete).not.toMatch(/partial|PARTIAL|verify tx/);
     expect(complete).toContain('e2e/runs/2026-11-27-contract-ops-090807Z.json');
+  });
+
+  it('says when pruneExpired skipped a key', () => {
+    const md = opsMarkdown({
+      runId: '2026-11-27-contract-ops-090807Z',
+      startedAt: new Date('2026-11-27T09:08:07.000Z'),
+      txs,
+      legs: { close: null, prune: { sender: 'CI_OWNER2', results: [{ owner: 'CI_OWNER2', effect: 'skip', before: { ...ZERO, defaultsTotal: 1, flagUntil: NOW } }], txHash: 'a2'.repeat(32) }, raise: null },
+    });
+    expect(md).toContain("skipped: not expired at the block's time");
+    expect(md).not.toContain('record deleted');
   });
 
   it('has a Markdown companion that explains each leg and links every transaction', () => {

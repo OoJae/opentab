@@ -64,6 +64,7 @@ import {
   type OpsLeg,
   opsRunIdFor,
   pickStaleLine,
+  pruneOutcomes,
   type PruneTarget,
   pruneTargets,
   RAISE_TAB,
@@ -401,14 +402,17 @@ export async function runContractOps(env: NodeJS.ProcessEnv, legs: readonly OpsL
       const sender = targets[0]!.owner;
       const facts = await send(ctx, sender, `pruneExpired: ${targets.map((t) => t.owner).join(', ')}`, { contract: BUREAU, receiveName: 'tab_bureau.pruneExpired', parameter: encodePruneExpiredParams(targets.map((t) => t.key)), amount: 0n });
       expectEqual(facts.bureauEvents.length, 0, 'bureau events of pruneExpired');
-      const results = [];
       for (const t of targets) {
         const after = await ctx.chain.standingOf(t.key);
         const want = standingAfterPrune(t.before, facts.blockTime);
         expectThat(sameStanding(after, want), `${t.owner}'s record after pruneExpired is not what the rule makes of it`);
-        results.push({ owner: t.owner, effect: t.effect, before: t.before });
       }
-      measure(ctx, facts, 'pruneExpired', `pruneExpired: ${targets.map((t) => `${t.owner} ${t.effect}`).join(', ')}`, { sender: ACCOUNTS[sender] });
+      // The contract applies the rule at the block's time, so the record states the effects at that
+      // time: a key the local clock took for expired may have been skipped.
+      const results = pruneOutcomes(targets, facts.blockTime);
+      const skipped = results.filter((r) => r.effect === 'skip').map((r) => r.owner);
+      if (skipped.length > 0) log('pruneExpired skipped keys that were not expired at the block time', { skipped, blockTime: new Date(Number(facts.blockTime)).toISOString() });
+      measure(ctx, facts, 'pruneExpired', `pruneExpired: ${results.map((r) => `${r.owner} ${r.effect}`).join(', ')}`, { sender: ACCOUNTS[sender] });
       done.prune = { sender, results, txHash: facts.hash };
       await ctx.persist();
     }
