@@ -1,6 +1,6 @@
 import { type ConcordiumGRPCClient, CredentialStatus, RpcError, VerifiablePresentationV1, VerificationRequestV1 } from '@concordium/web-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { GrpcChain } from '../src/adapters/grpcChain.js';
+import { chainFailureFields, GrpcChain } from '../src/adapters/grpcChain.js';
 import { VerifierError } from '../src/errors.js';
 import type { VerificationRequestJson } from '../src/v1.js';
 import { agent, ANCHOR, evidence, FakeGrpc, makePresentation, OWNER } from './helpers.js';
@@ -76,5 +76,20 @@ describe('GrpcChain', () => {
     expect((await err(chain.accountEvidence(OWNER))).code).toBe('chain_unavailable');
     registry.agentOf.mockRejectedValueOnce(new Error('registry module changed'));
     expect((await err(chain.agentOf(42n))).code).toBe('chain_unavailable');
+  });
+
+  it('reports each read that ends in chain_unavailable, with primitive fields', async () => {
+    const seen: Record<string, string>[] = [];
+    const chain = new GrpcChain({} as ConcordiumGRPCClient, registry, ANCHOR, undefined, (read, e) => seen.push(chainFailureFields(read, e)));
+    registry.agentOf.mockRejectedValueOnce(new RpcError('Received HTTP status code 429', 'UNAVAILABLE'));
+    expect((await err(chain.agentOf(42n))).code).toBe('chain_unavailable');
+    registry.accountEvidence.mockRejectedValueOnce(new RpcError('no account', 'NOT_FOUND'));
+    expect((await err(chain.accountEvidence(OWNER))).code).toBe('owner_not_found');
+    registry.accountEvidence.mockRejectedValueOnce(new Error('deadline exceeded'));
+    expect((await err(chain.accountEvidence(OWNER))).code).toBe('chain_unavailable');
+    expect(seen).toEqual([
+      { read: 'agentOf', error: 'RpcError', code: 'UNAVAILABLE', message: 'Received HTTP status code 429' },
+      { read: 'accountEvidence', error: 'Error', code: '', message: 'deadline exceeded' },
+    ]);
   });
 });

@@ -5,7 +5,7 @@
 import { serve } from '@hono/node-server';
 import { bytesEqual, testnetGenesis, toHex } from '@opentab/codec';
 import { assertTestnet, createTestnetGrpcClient, RegistryReader, retryLogFields, startupRead } from '@opentab/registry';
-import { GrpcChain } from './adapters/grpcChain.js';
+import { ANCHOR_FINALITY_WAIT, chainFailureFields, GrpcChain } from './adapters/grpcChain.js';
 import { HttpVerificationService } from './adapters/verificationService.js';
 import { createApp } from './app.js';
 import { AuditCipher, AuditLog } from './audit.js';
@@ -56,7 +56,9 @@ async function main(): Promise<void> {
       maxVerifyAttempts: config.maxVerifyAttempts,
       ci: { tokenSha256: config.ciTokenSha256, owners: new Set(config.ciOwners) },
     },
-    chain: new GrpcChain(grpc, new RegistryReader(grpc), config.anchorAccount),
+    chain: new GrpcChain(grpc, new RegistryReader(grpc), config.anchorAccount, ANCHOR_FINALITY_WAIT, (read, e) =>
+      logger.warn('chain_read_failed', chainFailureFields(read, e)),
+    ),
     cvs: new HttpVerificationService({ baseUrl: config.cvsUrl, timeoutMs: config.cvsTimeoutMs }),
     store,
     audit,
