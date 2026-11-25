@@ -304,7 +304,7 @@ describe('values known after register-agents', () => {
         }
       }
     }
-    expect(seen).toBe(14);
+    expect(seen).toBe(15);
   });
 
   it('resolve from the agents’ registrations, leaving out only what a person sets', () => {
@@ -322,6 +322,7 @@ describe('values known after register-agents', () => {
     expect(resolved.get('scout')?.env).toMatchObject({ SCOUT_TOKEN: '2000', CARD_SHA256: '0'.repeat(64) });
     expect(JSON.parse(resolved.get('scout')?.env.SELLERS ?? '')).toEqual([
       { id: 'meter', origin: 'https://meter.${{shared.PUBLIC_DOMAIN}}', token: '2001', probePath: '/v1/agents?limit=1' },
+      { id: 'notary', origin: 'https://notary.${{shared.PUBLIC_DOMAIN}}', token: '2002', api: 'notary', maxPricePerCallMicroCcd: '2000000' },
     ]);
     expect(resolved.get('verifier')?.env).toEqual(byName.get('verifier')?.env);
   });

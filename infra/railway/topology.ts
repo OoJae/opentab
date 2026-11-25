@@ -212,6 +212,13 @@ export function resolveRegistrations(
 /** Where onboarding's pinned cards live in the image (`infra/cards/<slug>/<sha256>.json`, committed). */
 const cardsDir = (slug: string): string => `/repo/infra/cards/${slug}`;
 
+/** Notary's tab price of its detailed lint (microCCD), from the table its tab-gate serves. */
+function notaryLintPrice(): string {
+  const price = NOTARY_PRICES['POST /v1/lint/bulk'];
+  if (price === undefined) throw new Error('NOTARY_PRICES has no POST /v1/lint/bulk');
+  return price;
+}
+
 const TAB_GATE_PORT = 8403;
 const AGENT_PORT = 8080;
 const AGENT_API_PORT = 8081;
@@ -501,7 +508,12 @@ export const SERVICES: readonly RailwayService[] = [
       INDEXER_URL: privateUrl('indexer', 8080),
       NOTARY_URL: publicUrl('notary'),
       FACILITATOR_URL: privateUrl('facilitator', 8402),
-      SELLERS: JSON.stringify([{ id: 'meter', origin: publicUrl('meter'), token: afterRegistration('meter', 'tokenId'), probePath: '/v1/agents?limit=1' }]),
+      // Meter's registry data, and Notary's detailed lint on a tab of its own (2 CCD a call, over the
+      // 1 CCD default cap, so its entry carries its own cap: Notary's tab price, from its table).
+      SELLERS: JSON.stringify([
+        { id: 'meter', origin: publicUrl('meter'), token: afterRegistration('meter', 'tokenId'), probePath: '/v1/agents?limit=1' },
+        { id: 'notary', origin: publicUrl('notary'), token: afterRegistration('notary', 'tokenId'), api: 'notary', maxPricePerCallMicroCcd: notaryLintPrice() },
+      ]),
       SETTLE_EVERY_MS: '60000',
       CARDS_DIR: cardsDir('scout'),
       CARD_SHA256: afterRegistration('scout', 'cardSha256'),
