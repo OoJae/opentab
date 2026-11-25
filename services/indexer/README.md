@@ -6,7 +6,10 @@ The OpenTab indexer and standing API for Concordium **testnet**:
   CIS-8004 (incl. CIS-2) events with `@opentab/codec`, strictly: an unknown block item, an upgraded
   registry or an undecodable event that may come from a pinned module halts following instead of
   letting the index miss a change. An undecodable event from history before the pinned module is
-  recorded raw and skipped ([Undecodable events](#undecodable-events)).
+  recorded raw and skipped ([Undecodable events](#undecodable-events)). A registry upgrade to the
+  module the indexer pins for that registry (the `@opentab/codec` constants) does not halt: once a
+  person has reviewed a new registry module and moved the pins to it, a redeployed indexer follows
+  on from the block it stopped at (`docs/runbooks/registry-upgrade.md`).
 - **Watches the tab_bureau module.** An upgrade of the bureau is admin-only and takes effect at
   once, so the indexer records the module the instance was created from and every `Upgraded` trace
   element of the instance, reads the module the instance runs at the last finalized block every

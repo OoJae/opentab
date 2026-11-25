@@ -25,12 +25,20 @@ import { type BlockEnrichment, lineKeys } from './enrich.js';
 import { account, bureauData, cis8004Data, cis8004Token, cis8Data, cis8Key, type EventData } from './eventData.js';
 import type { FetchedBlock } from './fetch.js';
 import { insertEvent, type NewEvent, refreshProjections } from './insert.js';
-import { recordUndecodable } from './undecodable.js';
+import { type PinnedModules, recordUndecodable } from './undecodable.js';
 import { recordBureauModules } from '../bureau/module.js';
 
 /** A registry the indexer decodes was upgraded: its event layouts may have changed, so following stops. */
 export class RegistryUpgradedError extends Error {
   override readonly name = 'RegistryUpgradedError';
+}
+
+/** A registry upgrade in `fb` that following must stop at, or undefined. */
+export function haltingRegistryUpgrade(fb: FetchedBlock, pinned: PinnedModules | undefined): DecodedTx['upgrades'][number] | undefined {
+  // An upgrade to the module the indexer pins for that registry is one a person reviewed: the pins
+  // move only with tab_bureau's repinRegistry (docs/runbooks/registry-upgrade.md), so the index
+  // goes on through it. Any other registry upgrade stops following.
+  return fb.txs.flatMap((d) => d.upgrades).find((u) => u.source !== 'bureau' && u.to !== pinned?.[u.source]);
 }
 
 export interface ApplyOptions {
@@ -326,11 +334,13 @@ async function upsertViews(q: Queryable, fb: FetchedBlock, enr: BlockEnrichment,
 export interface ApplyDeps {
   readonly sql: Sql;
   readonly watched: WatchedContracts;
+  /** The modules the registries must run; without them every registry upgrade halts following. */
+  readonly pinned?: PinnedModules;
 }
 
 /** Applies a block atomically; returns the SSE messages of its newly inserted events. */
 export async function applyBlock(deps: ApplyDeps, fb: FetchedBlock, enr: BlockEnrichment, opts: ApplyOptions): Promise<StreamItem[]> {
-  const upgraded = fb.txs.flatMap((d) => d.upgrades).find((u) => u.source !== 'bureau');
+  const upgraded = haltingRegistryUpgrade(fb, deps.pinned);
   if (upgraded !== undefined) {
     throw new RegistryUpgradedError(`${upgraded.source} was upgraded from ${upgraded.from} to ${upgraded.to} at height ${fb.height}`);
   }

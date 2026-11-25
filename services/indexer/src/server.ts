@@ -114,7 +114,8 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
 
   const watched: WatchedContracts = { bureau: cfg.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 };
   // Undecodable events: fail closed on the pinned modules, record history before them (README).
-  const undecodable = new UndecodablePolicy({ chain, watched, pinned: pinnedModules(cfg.expectedBureauModule), log });
+  const pinned = pinnedModules(cfg.expectedBureauModule);
+  const undecodable = new UndecodablePolicy({ chain, watched, pinned, log });
   const heights = await resolveStartHeights(sql, chain, {
     bureauInitTx: cfg.bureauInitTx,
     cis8: watched.cis8,
@@ -153,7 +154,7 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
     include: (source: EventSource, height: bigint) => source !== 'cis8004' || (cutover !== null && height > cutover),
   };
   const follower = new Follower(
-    { sql, chain, reader: new BureauReader(chain, watched.bureau), relevance, log, publish: (items) => hub.publish(items), undecodable },
+    { sql, chain, reader: new BureauReader(chain, watched.bureau), relevance, log, publish: (items) => hub.publish(items), undecodable, pinned },
     cfg.follow,
   );
   const scraper = new PaidCallScraper({ facilitatorUrl: cfg.facilitatorUrl, tabGateUrls: cfg.tabGateUrls, log });

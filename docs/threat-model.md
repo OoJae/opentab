@@ -1,11 +1,14 @@
 # Threat model
 
-A STRIDE threat model of OpenTab as built on 20 Nov 2026, on Concordium **testnet** only. For each
-component it lists the threat, its impact, the mitigation in the code (with the file that implements
-it), what remains with that mitigation in place, and what we would change before mainnet. It covers
-the code in this repository and the services we operate. Concordium's node software, wallets,
-identity providers and the CIS-8004 / CIS-8 registries are out of scope except where we depend on
-them.
+A STRIDE threat model of OpenTab as built on 20 Nov 2026, on Concordium **testnet** only, updated on
+25 Nov 2026 to the deployed system: twelve Railway services and Postgres in one project, nine of
+them on `<role>.useopentab.com`, six agents registered wallet-first with their cards pinned on chain,
+and the first credit lines opened by owners in Browser Wallet (`docs/decisions.md`, 24 and 25 Nov).
+For each component it lists the threat, its impact, the mitigation in the code (with the file that
+implements it), what remains with that mitigation in place, and what we would change before mainnet.
+It covers the code in this repository and the services we operate. Concordium's node software,
+wallets, identity providers and the CIS-8004 / CIS-8 registries are out of scope except where we
+depend on them.
 
 Labels used in this repository and here: **CI** (lines opened by the flagged CI attestor and runs of
 the nightly pipeline, excluded from metrics), **STAGED** (Lapse-1/Lapse-2, our own defaulter), and
@@ -32,10 +35,11 @@ service, **E**levation of privilege.
 - A seller's exposure: what it serves on a tab before settlement, bounded by the tab limit.
 - Payment standing records (flags, defaults, ladder steps) in `tab_bureau`.
 - Keys: buyer and seller session keys, the attestor and CI attestor keys (keyd); SPONSOR, SPONSOR2
-  (relay), ANCHOR, DEPLOYER (bureau admin) and the agent wallets (Browser Wallet exports); the
-  verifier's `k_bureau` HMAC key and audit key; the Claude API key.
+  (relay), ANCHOR, ANCHOR_INDEX, ANCHOR_DRP, DEPLOYER (bureau admin) and the agent wallets (Browser
+  Wallet exports); the verifier's `k_bureau` HMAC key and audit key; the Claude API key.
 - Personal data: attributes revealed during a T1/T2 attestation (in memory only), review-request
-  reasons and contacts, credential evidence assembled into a DRP-1 pack.
+  reasons and contacts, credential evidence assembled into a DRP-1 pack, Scout's per-owner report
+  files. [`docs/dpia.md`](dpia.md) is the data-protection draft for all of it.
 - Integrity of the evidence: `e2e/runs/*.json`, receipts, anchored roots.
 
 ## 3. Trust limits we state
@@ -65,18 +69,20 @@ every residual risk below sits inside them:
 |---|---|---|---|---|
 | Project recovery phrase (`~/opentab-keys/project-wallet.json`, `docs/runbooks/testnet-accounts.md`) | Every team account in `docs/provenance.md` derives from it: DEPLOYER (bureau admin), SPONSOR, SPONSOR2, ANCHOR, every owner and agent wallet. Its compromise is a full takeover of our testnet operations | Other parties' lines, tabs and standing records; their funds were never ours to move | One file, 0600 in a 0700 directory on one machine; never printed | Separate seeds and devices per role; admin keys on hardware; no operational key derivable from an owner's seed |
 | DEPLOYER, the `tab_bureau` admin (`docs/deployments/testnet.json` `admin`) | Upgrade, allow-lists, parameters, flags (§5.6) | Nothing protects against a malicious admin except events and the verifiable build | Key-file export; two-step admin transfer (`acceptAdmin`) | 2-of-3 multisig with a timelock (trust notes) |
-| SPONSOR (facilitator sponsor) | Sponsored `openLine`, `registerSeller`, `openTab`, `closeTab` and `settleTab` (`/redeem`) fail when it runs dry or its daily budget is used | Parties can send unsponsored transactions and pay their own fees | Daily microEUR caps, low-float alarm (`services/facilitator/src/config.ts`) | Funded per tenant; signing through `@ccd-agent-kit/ccd-signer` instead of a key file |
-| SPONSOR2 (relay) | Relayed `reportDefault` / `pruneExpired` fail | A seller owner or wallet can send `reportDefault` itself | Daily relay cap | As SPONSOR |
-| ANCHOR | No CCDVRA/CCDVAA anchors, so no new lines; no daily standing root | Existing lines and tabs | `ANCHORS_PER_DAY` cap at the verifier | A dedicated account per anchoring service |
+| SPONSOR (facilitator sponsor) | Sponsored `openLine`, `registerSeller`, `openTab`, `closeTab` and `settleTab` (`/redeem`) fail when it runs dry or its daily budget is used | Parties can send unsponsored transactions and pay their own fees | Daily microEUR caps per facilitator: €5 per owner (`OWNER_DAILY_BUDGET_EUR`, raised on 25 Nov from the €0.50 default after it refused two of Scout's settlements, which then landed late), €20 for the sponsor, €5 for the relay. Low-float alarm at `LOW_FLOAT_CCD`: 1,600 CCD in the topology, about three days of SPONSOR's spend (about 530 CCD a day since 18 Nov); below it the facilitator's `/healthz` is `degraded` and the uptime check fails (`services/facilitator/src/config.ts`, `infra/railway/topology.ts`, `.github/workflows/uptime.yml`) | Funded per tenant; signing through `@ccd-agent-kit/ccd-signer` or a KMS instead of a key file |
+| SPONSOR2 (relay) | Relayed `reportDefault` / `pruneExpired` fail | A seller owner or wallet can send `reportDefault` itself | Daily relay cap; the same low-float alarm | As SPONSOR |
+| One sponsor and one relay for everything | SPONSOR and SPONSOR2 are the fee payers of the hosted facilitator, of the nightly's local facilitator (GitHub environment secrets, §5.12) and of local golden-path runs. Each facilitator keeps its own ledger, so the daily caps hold per facilitator, not per account: the hosted one allows €20 a day from SPONSOR and the nightly's €60 (`e2e/testnet/src/services.ts`), from one balance. The relay sends `reportDefault` as the sender, so two facilitators relaying at once race for its nonce (`infra/railway/README.md`). A leak through either path spends both balances. No spare funded sponsor is configured | The chain; parties paying their own fees | The nightly runs once a day at 03:17 UTC, for about 15 minutes, and only when its eight secrets are set; both balances are public on `https://pay.useopentab.com/healthz` (16,312 and 19,599 CCD on 25 Nov) | CI-only sponsor and relay accounts with small balances; a spare funded sponsor the facilitator can switch to |
+| ANCHOR, ANCHOR_INDEX, ANCHOR_DRP | ANCHOR (sent by `cvs`): no CCDVRA/CCDVAA anchors, so no new lines. ANCHOR_INDEX (the indexer, opt-in): no anchored daily standing root. ANCHOR_DRP (the Bureau): DRP-1 packs issued unanchored | Existing lines and tabs | One sending account per service, so no two senders race for a nonce (`infra/railway/README.md`); `ANCHORS_PER_DAY` cap at the verifier | Hardware-held keys |
 | The production attestor (verifier + its keyd on Railway) | Down: no new lines. Compromised: see §5.5 | Existing lines and tabs | Key in keyd under its own uid | Several independent, allow-listed attestors; key on hardware |
-| Facilitator, indexer, tab-gates, Notary (one replica each; `infra/railway/README.md`) | The service is unavailable until Railway restarts it | The chain and the other services | Railway health checks and restarts | Replicas with shared state where needed |
+| Facilitator, indexer, tab-gates, Notary (one replica each; `infra/railway/README.md`) | The service is unavailable until Railway restarts it | The chain and the other services | Railway health checks and restarts; every 15 minutes a GitHub workflow checks the nine public endpoints, each agent's pinned card and, through the sellers' edges, the two private tab-gates, and fails loudly (`.github/workflows/uptime.yml`, `scripts/ops/uptime.ts`); `cvs` is private and covered by Railway's checks only | Replicas with shared state where needed; paging on the uptime check |
+| A CIS-8004 or CIS-8 upgrade by its operator | `tab_bureau` refuses `registerSeller`, `openLine` and `openTab` with -7305 `RegistryChanged`, and `check_spend` answers NoGo 11 `RegistryChanged` for every tab, so sellers refuse paid calls. Every off-chain registry read fails closed with `RegistryChangedError` (`packages/registry/src/chain.ts`): the verifier attests nothing, handshakes fail, Scout, Meter and Notary cannot read agents. The indexer's follower halts at the upgrade block (§5.7) | `settleTab`, `reportDefault`, `closeTab` and `closeLine` read no registry, so tabs still settle, defaults are still reported and lines close; the indexer API serves what it stored | `docs/runbooks/registry-upgrade.md`: review, move the repository pins, `scripts/testnet/repin-registry.ts` (dry run, then the admin's `repinRegistry`), redeploy every service; the indexer follows an upgrade to its pinned module, so it resumes once the pins move. New credit stays halted until a person has done all of it | An alert on the registries' module refs (`watchRegistryModules` in `@opentab/registry` exists, unused); an agreed notice period with the registry operator |
 | One Postgres database for the facilitator and the indexer | Both services lose their store; one leaked `DATABASE_URL` reads both schemas | The chain | Separate schemas (`facilitator`, `indexer`), same user | A database user per service |
 | The public testnet node | Rate limits (HTTP 429) and slow spells stall keyd, tab-gate, the indexer and the handshake; they fail closed | Signed state already held | Shared backoff in the indexer; bounded retries of transient reads in keyd and the verify kit; keyd and tab-gate refuse rather than guess | Our own node(s), with the public node as fallback |
 | Railway project | Every runtime secret is a Railway variable (§5.9) | The chain and anything not hosted there | Secrets as tmpfs files, privilege separation in the container | KMS/HSM-backed signing; reviewed project access |
 | GitHub secrets of the nightly (environment `testnet-nightly`) | The nightly's CI exports, which include SPONSOR and SPONSOR2 (§5.12) | Everything else | Environment secrets, deployable from `main` only; only the two jobs that declare the environment get them: the gate job checks that they are set, and one step of `golden-path` uses them | Required reviewers on the environment; separate CI-only accounts |
 | Claude API and its key | LLM steps fail; every step falls back (templates, fixed prose, menu order) | All payment and signing paths (no model in them) | Workspace spend limit (manual, `infra/railway/README.md`) | Per-route quotas; alerting on spend |
 | Hosted registry services (MCP builders, check-badge, hosted indexer for the CIS-8004 bootstrap) | Notary uses its local builders; Scout reports disagreement; the bootstrap waits | Local badge recomputation (`@opentab/registry`) | Local fallbacks, cross-checks | Same; not ours to operate |
-| The public domain (pending) and DNS | Agent card URLs are pinned on chain by `setAgentURI`; losing the domain breaks every badge | The chain | Not registered yet; `useopentab.com` is the planned name, set as `PUBLIC_DOMAIN` on Railway (decisions log) | Registrar lock, DNSSEC where offered, monitored renewal |
+| The public domain and DNS | Agent card URLs are pinned on chain by `setAgentURI`; losing the domain breaks every badge, and a new holder of the name could serve other cards at the pinned URLs (they would not hash to the pinned `metadata_hash`, so badges fail) | The chain | `useopentab.com`, registered 24 Nov 2026 (Namecheap, BasicDNS); nine Railway custom domains with their CNAME and TXT records and certificates; the six agents' cards pinned under it (decisions log, 24 and 25 Nov) | Registrar lock, DNSSEC where offered, monitored renewal |
 
 ## 5. Threats by component
 
@@ -103,8 +109,8 @@ typed ccd-tab/v1 messages only.
 | T | An x402 exact payment pays someone else | A buyer pays an attacker | `payTo` must be the paid agent's CIS-8004 agentWallet; no facilitator account as sender or recipient; CCD only unless a PLT is allow-listed (`src/exact/policy.ts`) | None known | None |
 | R | Sponsored spend cannot be attributed | No accounting | Postgres ledger of every transaction's fee in NRG, microCCD and microEUR, with the paid calls it settled (`src/ledger/ledger.ts`) | Shares a database user with the indexer (§4) | A database user per service |
 | I | Sponsor or relay keys leak | Their testnet balances can be spent | Key files must be absolute, mode 600, single-key, testnet; the node's genesis is checked at start (`src/config.ts`, `src/keyFileSigner.ts`) | Keys are files on a tmpfs in the container (§5.9) | ccd-signer or KMS-backed signing |
-| D | Many owner accounts drain the sponsor's daily budget | Sponsored flows fail for everyone until the next day | Daily caps: €0.50 per owner, €20 sponsor, €5 relay; one request in flight per payer, queue depth 8 (`src/config.ts`, `src/queue.ts`); low-float alarm | A party with many accounts can use up the shared daily cap | Quotas tied to standing; separate sponsors per tenant |
-| E | The facilitator host is compromised | Sponsor and relay balances can be spent | It never holds a buyer's sender key, so it cannot move a buyer's funds | Sponsor and relay keys are also GitHub secrets (§5.12) | Separate CI accounts |
+| D | Many owner accounts drain the sponsor's daily budget | Sponsored flows fail for everyone until the next day | Daily caps: €5 per owner on Railway (`OWNER_DAILY_BUDGET_EUR`; the code default is €0.50), €20 sponsor, €5 relay; one request in flight per payer, queue depth 8 (`src/config.ts`, `src/queue.ts`); low-float alarm at 1,600 CCD (§4) | Four owners at their €5 use up the sponsor's €20, and a party with many accounts can do it alone. A settlement refused by a budget lands late or not at all (two of Scout's did on 25 Nov), which the bureau records as late. The caps hold per facilitator, and the nightly's has its own (§4) | Quotas tied to standing; separate sponsors per tenant; settlements exempt from the per-owner budget, or budgeted apart |
+| E | The facilitator host is compromised | Sponsor and relay balances can be spent | It never holds a buyer's sender key, so it cannot move a buyer's funds | Sponsor and relay keys are also GitHub secrets (§5.12), and the same accounts pay for the nightly (§4) | Separate CI accounts |
 
 ### 5.3 tab-gate and the seller runtime (`services/tab-gate`, `packages/seller`)
 
@@ -122,12 +128,25 @@ The seller carries the credit risk of each tab up to its limit (§3).
 
 ### 5.4 Handshake (`packages/handshake`)
 
+What is deployed. The package has two sets of checks. The P0 checks run on every handshake. The P1
+checks are options, and none of them is turned on in the deployed system:
+
+- on the seller side, the tab-gates build their responder (`services/tab-gate/src/app.ts`) without
+  `perBadgeLimit`, `badges`, `credentials` or `cards`, and their handler without `perSourceLimit`;
+- on the buyer side, Scout and Lapse build their `OpenTabClient` (`agents/scout/src/wiring.ts`,
+  `agents/lapse/src/main.ts`) without `cards`.
+
+So there is no per-source or per-badge rate limit at the handshake and no local recomputation of
+the buyer's badge. The owner's credentials are not checked to stay valid through the line's
+`valid_until`. Neither the URL a buyer dials nor the seller's `aud.url` is checked against the
+seller's registered card.
+
 | | Threat | Impact | Mitigation now | Residual | Before mainnet |
 |---|---|---|---|---|---|
-| S | A party impersonates a buyer or seller agent | A tab opened with the wrong party, or paying the wrong wallet | Both envelopes are signed by CIS-8-bound session keys; the seller checks the line, standing, key binding, registry module pins and that `aud.url` is one of its own URLs (`src/responder.ts`, `src/checks.ts`); the buyer checks the seller key binding, `payTo` = the registered snapshot wallet and every term (`src/initiator.ts`) | None known | None |
+| S | A party impersonates a buyer or seller agent | A tab opened with the wrong party, or paying the wrong wallet | Both envelopes are signed by CIS-8-bound session keys; the seller checks the line, standing, key binding, registry module pins and that `aud.url` is one of its own URLs (`src/responder.ts`, `src/checks.ts`); the buyer checks the seller key binding, `payTo` = the registered snapshot wallet and every term (`src/initiator.ts`). A clone at another URL that relays to the real seller fails: the hello names the clone's URL in `aud.url`, which the real seller refuses | With the P1 checks off (above), a buyer accepts a seller at a URL its registered card does not declare, provided the seller's own key answers there; a seller accepts a buyer whose badge no longer verifies (733 of the 1,223 Active agents Scout checked on 25 Nov failed the badge check) and a line whose owner credential expires before the line does | Turn the P1 checks on, with their latency measured; a seller policy that decides on invalid badges (`admitBadgeInvalid`) |
 | T | A term is changed in transit | Wrong limit, wallet or price schedule in the agreement | Bodies must be the exact RFC 8785 serialization; strict schemas (`src/wire.ts`); the agreement carries a transcript hash; both parties sign it | None known | None |
 | R | A party denies the agreement | Disputes | Both sign the `TabAgreementV1`; `openTab` records it | None | None |
-| D | Handshake floods turn into chain reads | Seller unavailable; load on the public node | Per-source and per-badge token buckets (`src/rateLimit.ts`); bodies 16 KiB; 30 s cache of the seller's own records (`src/cache.ts`) | Each accepted handshake costs several chain reads | Own node |
+| D | Handshake floods turn into chain reads | Seller unavailable; load on the public node | Bodies 16 KiB; 30 s cache of the seller's own records (`src/cache.ts`); the per-source and per-badge token buckets exist (`src/rateLimit.ts`) but are off in the deployed tab-gates | Every hello that passes parsing costs several chain reads, with no rate limit at the handshake. Behind the agent's public edge every source looks the same, so a per-source limit would need the forwarded client address | Turn the buckets on, keyed on the client address the edge forwards; own node |
 | T | A hello is replayed | A second agreement from one hello | Nonce store (in memory, 100,000 entries, `src/replay.ts`); `iat`/`exp` within 10 s; hello TTL at most 60 s | The default store is lost on restart; the buyer must still sign any agreement | A durable store shared across instances |
 | I | The buyer's transport is pointed at a private address | SSRF from the buyer's network | `fetchTransport` refuses http, redirects and private IP literals (`src/transport.ts`) | It does not pin DNS answers (README) | Use the DNS-pinning fetch of `@opentab/registry` (`src/safeFetch.ts`) |
 
@@ -135,7 +154,7 @@ The seller carries the credit risk of each tab up to its limit (§3).
 
 | | Threat | Impact | Mitigation now | Residual | Before mainnet |
 |---|---|---|---|---|---|
-| S | A line is attested without a valid V1 proof | Lines without eligibility | Ten ordered checks (`src/flows/attest.ts`): the request is ours, live and verified through us; `ContextString = hex(terms_hash)` and `ResourceID` = the buyer token; CCDVRA and CCDVAA are finalized `RegisterData` from ANCHOR with matching hashes; `verifyWithNode` passes and the credential is Active; the credential is on the owner account from an allowed IdP | The live V1 path is not proven yet (spikes S4 and S4b pending, `docs/decisions.md`) | Run S4/S4b; an external review of the attest flow |
+| S | A line is attested without a valid V1 proof | Lines without eligibility | Ten ordered checks (`src/flows/attest.ts`): the request is ours, live and verified through us; `ContextString = hex(terms_hash)` and `ResourceID` = the buyer token; CCDVRA and CCDVAA are finalized `RegisterData` from ANCHOR with matching hashes; `verifyWithNode` passes and the credential is Active; the credential is on the owner account from an allowed IdP | The live V1 path is proven for T0 (spike S4, 25 Nov: lines 3 and 4 from Browser Wallet 2.12.2, both passing `opentab verify line`). `RevealAttribute` (S4b) is not proven, so the T1 and T2 attest paths have run in tests only; no T1/T2 line exists | An external review of the attest flow; prove S4b before offering T1/T2 |
 | S | A production request is attested with the CI key, or the reverse | CI lines that look real | The CI mode needs a bearer token whose SHA-256 matches `CI_TOKEN_SHA256`, is limited to `CI_OWNERS`, and is never downgraded; a request made in one mode cannot be attested in the other (`src/mode.ts`); keyd's CI attestor signs only for `KEYD_CI_OWNERS` | On chain, `openLine` accepts a CI attestor key for any owner and only flags the line `ci` (`contracts/tab_bureau/src/contract.rs`, `open_line`); the owner restriction is off-chain only | Do not allow-list a CI attestor on a mainnet instance |
 | E | The attestor key is compromised | Lines without proofs, any tier and any `subject_key`. A forged T1 line keyed to someone else's subject key that then defaults would flag that person's standing (cross-tier rules, `contracts/tab_bureau/README.md`) | Key in keyd under its own uid; the admin can remove it (`setAllowLists`); `clearFlag` and `resolveDefault` after human review | Detection depends on someone noticing | Several attestors; hardware keys; monitoring of `LineOpened` per attestor |
 | I | Revealed attributes leak | Document numbers of T1/T2 owners | Raw values live only inside the attest call and are never stored or logged; `subject_key = HMAC-SHA256(k_bureau, normalized values)` (`src/subjectKey.ts`); audit records hold no revealed values and are sealed with AES-256-GCM, kept 90 days (`src/audit.ts`); secret files must not be group- or other-readable (`src/secrets.ts`) | Document numbers have little entropy: anyone holding `k_bureau` can test candidates against on-chain subject keys. Rotating the key changes every subject key | `k_bureau` on hardware; a rotation plan |
@@ -153,9 +172,9 @@ the instance to another module, optionally calling a migration entrypoint).
 | | Threat | Impact | Mitigation now | Residual | Before mainnet |
 |---|---|---|---|---|---|
 | S | Someone calls an admin entrypoint | Any admin power | `require_admin` checks the sender account; a new admin must accept (`acceptAdmin`), so a mistyped address cannot lock the admin out | One key holds every power (§4) | 2-of-3 multisig |
-| T | A malicious or compromised admin upgrades the module | New logic for everything, including where `settleTab` forwards the CCD a buyer attaches in that transaction, and every standing record | `upgrade` logs `ParamsChanged` (UPGRADE); the current module `0e9c4127…1229` is a verifiable build (`docs/deployments/verifiable-build.json`), and its source archive is attached to the release `tab_bureau-v1`; the instance holds 0 CCD between transactions. The indexer records every bureau `Upgraded` and compares the module the instance runs with `EXPECTED_BUREAU_MODULE`: a difference is logged at `error` and turns `/healthz` `degraded` (`services/indexer/src/bureau/module.ts`); the web app's `/verify` page shows the live module against the verifiable build | No timelock; the upgrade takes effect in the same transaction. The indexer's check shows an upgrade after the fact and stops nothing: it keeps following through a bureau upgrade (it halts only for registry upgrades), keyd, the client and tab-gate do not pin the module ref, and the seller watcher only resyncs its cache (`packages/seller/src/adapters/finalizedWatcher.ts`). The staged indexer runs `703bb86`, which predates the check. The release is private until submission, with the repository | Timelock (trust notes); pin the module ref in keyd, the client and tab-gate and stop on a change |
+| T | A malicious or compromised admin upgrades the module | New logic for everything, including where `settleTab` forwards the CCD a buyer attaches in that transaction, and every standing record | `upgrade` logs `ParamsChanged` (UPGRADE); the current module `0e9c4127…1229` is a verifiable build (`docs/deployments/verifiable-build.json`), and its source archive is attached to the release `tab_bureau-v1`; the instance holds 0 CCD between transactions. The indexer records every bureau `Upgraded` and compares the module the instance runs with `EXPECTED_BUREAU_MODULE`: a difference is logged at `error` and turns `/healthz` `degraded` (`services/indexer/src/bureau/module.ts`); the web app's `/verify` page shows the live module against the verifiable build | No timelock; the upgrade takes effect in the same transaction. The indexer's check shows an upgrade after the fact and stops nothing: it keeps following through a bureau upgrade (it halts only for registry upgrades), keyd, the client and tab-gate do not pin the module ref, and the seller watcher only resyncs its cache (`packages/seller/src/adapters/finalizedWatcher.ts`). The deployed indexer (`dba1149`, 25 Nov) runs the check, and a mismatch makes the uptime check fail (§4). The release is private until submission, with the repository | Timelock (trust notes); pin the module ref in keyd, the client and tab-gate and stop on a change |
 | T | The admin changes allow-lists or parameters | A new attestor or IdP is accepted; ladder and windows change | Events; `setParams` changes the settle window for new tabs only (tabs snapshot it) | Takes effect at once | Timelock |
-| T | A registry (CIS-8004 / CIS-8) is upgraded under us | Wrong owners or keys read | Module refs are checked before every cross-contract read; a mismatch halts new credit (`RegistryChanged`, -7305) until the admin re-pins after review; strict parsers (`src/registry.rs`) | New credit stops until a person acts | Same |
+| T | A registry (CIS-8004 / CIS-8) is upgraded under us | Wrong owners or keys read | Module refs are checked before every cross-contract read; a mismatch halts new credit (`RegistryChanged`, -7305, and `check_spend` NoGo 11) until the admin re-pins after review; strict parsers (`src/registry.rs`); the re-pin is dry-run and sent by `scripts/testnet/repin-registry.ts`, which refuses unless the repository pins name the live modules (`docs/runbooks/registry-upgrade.md`) | New credit and paid calls stop until a person acts (§4) | Same |
 | R | State changes cannot be traced | Disputes | Every entrypoint logs events; the chain is the record | None | None |
 | I | Views show more than intended | Linkability | Views and events carry ids, amounts and keyed commitments, never document data; owner accounts appear as senders (trust notes) | Chain history is permanent | Same |
 | E | Error paths move or keep CCD | Lost or stuck funds | Every entrypoint except `settleTab` rejects attached CCD (`ensure_no_amount`, -7330); `settleTab` takes exactly the amount due (-7325) and forwards it in the same transaction, or the transaction reverts (-7331); parsers reject trailing bytes (-7300, -7306); a provable default is capped at `settled_total + limit`. Two adversarial reviews found 12 contract and 4 off-chain defects, all fixed with regression tests (`docs/decisions.md`, `tests/review_fixes.rs`) | No external audit | An external audit before real funds |
@@ -168,11 +187,12 @@ decided by a person.
 
 | | Threat | Impact | Mitigation now | Residual | Before mainnet |
 |---|---|---|---|---|---|
-| T | The index misses or misreads a change | Wrong standing shown | Finalized blocks only; strict decoding; an undecodable event, an unknown block item or a registry upgrade halts following (`src/ingest/apply.ts`, `src/ingest/follower.ts`); a `tab_bureau` upgrade is recorded and checked against `EXPECTED_BUREAU_MODULE` (§5.6); the CIS-8004 bootstrap is checked event by event against the hosted indexer (`src/ingest/bootstrap.ts`) | Halting is an availability cost: the indexer staged on Railway (`703bb86`) fails its CIS-8 backfill on every attempt at the `<12801,0>` upgrade (event tag 234, `infra/railway/README.md`) | Same |
+| T | The index misses or misreads a change | Wrong standing shown | Finalized blocks only; strict decoding; an undecodable event, an unknown block item or a registry upgrade to a module other than the pinned one halts following (`src/ingest/apply.ts`, `src/ingest/follower.ts`); a `tab_bureau` upgrade is recorded and checked against `EXPECTED_BUREAU_MODULE` (§5.6); the CIS-8004 bootstrap is checked event by event against the hosted indexer (`src/ingest/bootstrap.ts`) | Halting is an availability cost. A registry upgrade halts the follower until the repository pins name the reviewed module and the indexer is redeployed; it then follows on from the block it stopped at (`docs/runbooks/registry-upgrade.md`). The staged indexer's CIS-8 backfill defect (event tag 234) is fixed in the deployed `dba1149` | Same |
 | S/T | A compromised indexer lies | The web app and the Bureau show wrong standing; Scout's vetting reads standing from it (`agents/scout/src/money/vetting.ts`) | tab-gate and keyd read the chain directly; Meter re-reads the agentWallet on chain before answering `ok` (`agents/meter/README.md`); Scout's spend stays within its caps; `opentab verify demo` re-checks a bundle against a node | The web app's `/verify` page takes chain data from the indexer | Signed or anchored answers; clients that verify decisions against the chain |
 | R | Standing history is rewritten | Disputes | Daily Merkle roots, anchored with `RegisterData` when the ANCHOR key is set (`src/standing/`) | Without the key, roots are computed but not anchored | Always anchor |
 | I | Review reasons and contacts leak | Personal data | Stored only in Postgres; no read route in the API; the Bureau never logs them (`agents/bureau/README.md`) | Plain text in a database shared with the facilitator (§4) | Encrypt at rest with a separate key; separate users |
 | D | Floods | API unavailable | 300 requests per minute per IP; reviews 5 per hour per IP and 20 per day per key; 4 KiB review bodies (`src/http/app.ts`, `src/http/rateLimit.ts`); `X-Forwarded-For` only with `TRUST_PROXY` | One replica; the SSE hub is in-process | Replicas behind a shared limiter |
+| D | A buyer's burst of paid calls at Meter reaches the indexer as one client (Meter calls it on the private network), and the per-client limit answers 429 | Meter's single lookups fell back to the registry at once and answered 200, so the buyer paid for a record without history that Scout cannot use (50 of 950 paid calls on 25 Nov) | Meter waits out a busy indexer: 429 and 503 are retried six times, 0.25 s doubling to 8 s, about 16 s in all, inside tab-gate's 60 s upstream timeout (`agents/meter/src/data/indexer.ts`); a fallback answer says `source: "registry"`, and Scout reports it as `registry_fallback` instead of using it | A busy spell longer than about 16 s still falls back, and the fallback answer is still charged | A limit of its own for Meter at the indexer; no charge, or a lower price, for a fallback answer |
 
 ### 5.8 Web app (`apps/web`)
 
@@ -180,7 +200,7 @@ decided by a person.
 |---|---|---|---|---|---|
 | T | A compromised attestor or facilitator answers the consent page | The owner signs something else | Each answer is checked before the wallet sees it (`src/lib/consent.ts`, `src/lib/sponsored.ts`): the verification request has exactly the terms hash, the buyer token and this connection; the attestation decodes, names this network, bureau, owner, terms and tier, and verifies under the published attestor key; the sponsored transaction is an `UpdateContract` from the owner to the configured `openLine` with exactly the encoded parameter, no CCD, a sponsor that is not the sender and an expiry at most 15 minutes ahead | The wallet's own display is the last check | Same |
 | E | Script injection | Wallet prompts driven by an attacker | CSP: scripts and styles from this origin only, no inline script, no `unsafe-eval` (`wasm-unsafe-eval` for the wallet SDK), `connect-src` limited to the configured services, `frame-ancestors 'none'`; HSTS, `nosniff`, `no-referrer`, COOP/CORP (`server/app.ts`) | A malicious build of our own origin is not stopped by CSP | Reproducible builds with a published hash; deploys from signed tags |
-| S | A look-alike consent page | Owners sign on a phishing site | The page never asks for a key or a recovery phrase; every signature happens in the wallet | Clones cannot be prevented | The domain, once bought, in every agent card |
+| S | A look-alike consent page | Owners sign on a phishing site | The page never asks for a key or a recovery phrase; every signature happens in the wallet; the consent link is on `app.useopentab.com`, the domain every agent card is pinned under | Clones cannot be prevented | Same |
 | I | Proposals or paths leak | Terms or keys in server logs | Proposals travel in the URL fragment (`#p=`), never sent to the server; the server logs only the first path segment (`server/log.ts`) | None known | None |
 | T | The `/verify` page shows a forged bundle as valid | False evidence | Every voucher and receipt signature is re-verified in the browser; transactions must show their bureau events | Chain data comes from the indexer (§5.7); `opentab verify demo` against a node is the stronger check | Same |
 
@@ -208,6 +228,7 @@ Routes: `scout.plan` (SDK tool runner), `scout.extract`, `scout.synthesize`, `me
 | I | Model output publishes attacker text | Attacker URLs or claims in a public report | Links and account addresses are removed from Scout's prose and published decision reasons (URLs of any scheme, e-mail addresses, dotted host names, IPv4 addresses, CAIP-10 ids, hex identifiers of 32 digits or more, long Base58 runs, addresses written in groups), which then pass a wording check (ratings, guarantees, endorsements, markup) or are replaced (`agents/scout/src/llm/wording.ts`, `src/llm/synthesize.ts`, `src/run.ts`) | Removal is by shape and errs toward removing (`Node.js` goes too); other attacker wording that passes the check can still appear in a published decision reason (at most 300 characters) | Same |
 | I | The API key leaks | Spend on our account | Read by the SDK from the environment, never in the repo; the logger redacts secret-named fields and anything shaped like a key (`packages/agent-kit/src/http/log.ts`) | Railway variable (§5.9) | Same |
 | D | Cost exhaustion through Meter's paid `ask` | API spend | Each call is paid on a tab or by an exact payment; a per-buyer limit at Meter's public edge: each tab and each exact payer (every alias of an account as one) gets 10 model calls at once, then 6 a minute, beyond which the edge answers `429 rate_limited` before tab-gate and nothing is charged (`agents/meter/src/askLimit.ts`); pre-checks and a 10-minute cache of recent questions avoid repeat model calls; one model call of at most 25 s with one retry; the workspace spend limit in the Claude Console (`infra/railway/README.md`) | Testnet CCD has no market value, so the price does not bound real spend; answers of 400 and above (including `ask_refused`, `ask_unanswerable`, `unsupported_question`) are not charged but still call the model; a buyer with many tabs or payer accounts gets a budget for each, so the limit bounds one buyer's rate, not the total | Charge model calls that end in a refusal or an unsupported question; quotas across one owner's tabs |
+| D | A Scout run costs more API credit than planned | API spend | The planner's history is cached (each turn reads the previous turn's prefix from cache) and capped at `PLANNER_MAX_TURNS` (40); evidence reads retry with backoff so a rate-limited node does not leave agents to re-extract; the hosted Scout runs every 7 days (`RUN_EVERY_MS`). Measured on 25 Nov: about $40 for the first full run (1,222 agents, $37 of it the uncached planner over 51 turns) and about $13 for the re-run after the fix | No dollar cap per run in code; the workspace spend limit is the backstop. One API key is shared by Scout, Meter, Notary, Lapse and the Bureau (a sealed shared Railway variable) | A spend cap per run and per route |
 | R | A model's decision cannot be explained | Opaque payments | Every Scout payment decision is logged with the deterministic rule that decided it and the model's stated reason; usage per route through `onUsage` | None known | None |
 
 Evals: `agents/scout/evals` and `agents/notary/evals` (READMEs of each agent) measure extraction
@@ -221,9 +242,9 @@ recorded yet.
 | | Threat | Impact | Mitigation now | Residual | Before mainnet |
 |---|---|---|---|---|---|
 | S | Someone other than the claimant seller builds a pack | Linkage data assembled for a third party | `CCD-TAB-DRP` header: a `DrpRequestV1` over the exact body, signed by the `ccdtab:session-v1` key `sellerOf(seller_token)` pins, within 60 s; each nonce once, kept in SQLite on the Bureau's volume (`services/drp/src/request.ts`, `src/nonces.ts`, `agents/bureau/src/drp.ts`); the case may name only the claimant's own tabs. keyd signs `DrpRequestV1` for seller keys only (`signDrpRequest`), and `requestDrpPack` (`services/drp/src/claimant.ts`) is the claimant's side; the golden path's `drp` leg ran it live (CI) | A seller with a proven default can obtain a pack about that defaulter | Per-claimant quotas and an audit trail of requests |
-| T | A pack is altered after delivery | False evidence | Every scalar is a keyed leaf of one Merkle root (`src/merkle.ts`); the Bureau anchors the root with `RegisterData` `"OTDRP1" ‖ root` from the anchor account when `DRP_ANCHOR_KEY_FILE` is set (`agents/bureau/src/drp.ts`); `drp verify` recomputes it; the verify kit checks the anchor (`anchorDRP`) | The Railway topology does not pass the anchor key to the Bureau yet, so a deployed Bureau issues unanchored packs; the anchor account is the same key-file account the verifier and the indexer anchor from | Pass the anchor key in the topology; a hardware-held anchor key |
+| T | A pack is altered after delivery | False evidence | Every scalar is a keyed leaf of one Merkle root (`src/merkle.ts`); the Bureau anchors the root with `RegisterData` `"OTDRP1" ‖ root` from the anchor account when `DRP_ANCHOR_KEY_FILE` is set (`agents/bureau/src/drp.ts`); the topology gives the Bureau an anchor account of its own, ANCHOR_DRP (`SECRET_FILE__DRP_ANCHOR_KEY_FILE`, required; `DRP_ANCHOR_ACCOUNT`), and the Bureau refuses to start with a key file for another account; `drp verify` recomputes the root; the verify kit checks the anchor (`anchorDRP`) | A key-file account on Railway (§5.9). No hosted DRP-1 pack has been built yet | A hardware-held anchor key |
 | I | The pack exposes more than needed | Privacy harm | Only public testnet data; values salted with a per-pack key; delivered only to the claimant; logs carry only codes, counts and keyed roots (`src/log.ts`); a pattern across at least 2 owner accounts is required and can only be raised (`src/legal.ts`) | Public data is still assembled into one document | Legal review of contents and retention |
-| E | DRP-1 is used to identify a person | Disclosure outside the lawful route | Not possible here: disclosure needs an Authority, a court order, two of three Privacy Guardians and the identity provider. The demo shows a LOCAL SIMULATION of that step | None | Same |
+| E | DRP-1 is used to identify a person | Disclosure outside the lawful route | Not possible here: disclosure needs an Authority, a court order, two of three Privacy Guardians and the identity provider. At most a LOCAL SIMULATION of that step is shown, and it is not built yet | None | Same |
 | D | Floods | Bureau unavailable | Bodies at most 16 KiB and 32 reports; 429 on limits | One replica | Same |
 
 ### 5.12 CI and the nightly pipeline (`.github/workflows`)
@@ -234,6 +255,7 @@ recorded yet.
 | I | A key is committed | Key theft | gitleaks (checksum-verified release) over the whole history with rules for keyd seeds and wallet export signing keys (`.gitleaks.toml`); `SECURITY.md` | Scans detect, they do not prevent | Pre-commit scanning |
 | E | The nightly's secrets are read by code that is not on `main` | Theft of CI exports, SPONSOR and SPONSOR2 | The eight secrets are environment secrets of `testnet-nightly`, which allows deployments from `main` only; the repository has no repository-level secrets. Only the two jobs that declare the environment (`gate`, `golden-path`) get them, and GitHub does not start those jobs for another branch, so a `workflow_dispatch` from a branch is refused at the gate job. The gate job only checks that they are set; in `golden-path` they reach only the golden-path step, as `SECRET_FILE__*` / `KEYD_KEY__*` turned into tmpfs files by `infra/entrypoint.mjs` (`nightly-testnet.yml`) | Whatever is merged to `main` runs with the secrets: the environment has no required reviewers, and repository admins can bypass its rules (GitHub's default). SPONSOR and SPONSOR2 are the same accounts the Railway facilitator uses (`infra/railway/topology.ts`). keyd shares the runner's uid (`OPENTAB_KEYD_SHARED_UID=1`) | Required reviewers on the environment; separate CI-only sponsor and relay accounts with small balances |
 | T | Run records are forged | False evidence | Records are CI-labelled; `opentab verify demo` re-checks the newest record against a node; CCDExplorer links are checked online; records carry public keys and transaction hashes only | Records are uploaded as artifacts, not committed by CI | Signed run records |
+| I | The uptime workflow leaks something | Exposure of internal state | `uptime.yml` holds no secret, checks out only `scripts/ops` and `infra/cards`, installs nothing and sends HTTPS GETs to public endpoints only; `contents: read` | Its job summary repeats what the public `/healthz` answers already show (alarms, follower state) | Same |
 
 ## 6. Findings of this review
 
@@ -260,7 +282,8 @@ document.
    branch with them (§5.12). *Update 20 Nov 2026:* they are environment secrets of
    `testnet-nightly`, deployable from `main` only, and a dispatch from another branch is refused at
    the gate job. Open: they are still the accounts the Railway facilitator uses, and the
-   environment has no required reviewers.
+   environment has no required reviewers. *Update 25 Nov 2026:* still open. Each facilitator keeps
+   its own ledger, so the daily caps hold per facilitator, not per account (§4).
 5. **The facilitator and the indexer share one database user** (§4, §5.7).
 6. **Meter's `ask` can spend API credit without charge**: answers of 400 and above still call the
    model, and there is no per-buyer limit (§5.10). *Update 20 Nov 2026:* Meter's public edge limits
@@ -280,14 +303,40 @@ document.
    (`services/drp/README.md`), and seller keys sign typed messages only. *Update 20 Nov 2026:* keyd
    has signed `DrpRequestV1` for seller keys since 703bb86, `services/drp` has the claimant's side
    (`requestDrpPack`), and the golden path's `drp` leg ran the route live with an anchored pack (CI).
-   Open: the Railway topology does not give the Bureau its anchor key (§5.11).
+   Open: the Railway topology does not give the Bureau its anchor key (§5.11). *Update 25 Nov
+   2026:* it does: the Bureau anchors from ANCHOR_DRP, an account of its own (§5.11).
+
+Found while updating this model to the deployed system (25 Nov 2026):
+
+10. **The handshake's P1 checks are off** on the deployed tab-gates and buyers: no rate limit at the
+    handshake, no badge recomputation, no credential-expiry check, no card URL check on either
+    side (§5.4).
+11. **A registry upgrade stopped new credit with no way back documented**, and the indexer's
+    follower could not resume after one without a code change: the block holding the upgrade
+    halted it again on every restart. *Fixed 25 Nov 2026:* `docs/runbooks/registry-upgrade.md`,
+    `scripts/testnet/repin-registry.ts` (dry run by default), and the indexer follows an upgrade
+    to its pinned module (§4, §5.7).
+12. **One sponsor and one relay pay for the hosted services and the nightly**, each through its own
+    facilitator ledger and caps, with no spare funded sponsor (§4).
+13. **Four owners at the €5 per-owner budget use up the sponsor's €20 daily cap**, and a
+    settlement refused by a budget lands late (§5.2).
+14. **Meter charges a registry-fallback answer** when the indexer stays busy for more than about
+    16 s (§5.7).
 
 ## 7. Not assessed
 
 - No external audit of the contract or the services has been done.
-- The live V1 proof path (spikes S4, S4b) and Browser Wallet sponsored transactions (S6) are not
-  proven on testnet yet (`docs/decisions.md`); their threats are modelled from the code and the
-  specifications only.
+- `RevealAttribute` (spike S4b) is not proven, so T1 and T2 standing are modelled from the code and
+  the specifications only; no T1/T2 line exists. The refusal scene uses T0 standing instead
+  (decision of 25 Nov): a second STAGED agent under O3, the defaulting owner account, is to be
+  refused. A fresh account of the same person (O3p) would not be refused under T0, because T0
+  standing is per account (§3). The V1 proof path is proven for T0
+  (S4), and Browser Wallet's sponsored `UpdateContract` for a zero-amount call (S6); a sponsored
+  call with a non-zero amount from Browser Wallet is not exercised, and nothing needs it: owners
+  sign zero-amount calls, and agents and cures settle through server signers
+  (`docs/decisions.md`).
+- The uptime check reads the nine public endpoints, and the two tab-gates through their sellers'
+  edges. `cvs` and Postgres are private and watched by Railway's health checks alone.
 - Concordium's credential-verification-service, node, wallets and identity providers, the Railway
   platform, GitHub and the Claude API are trusted as platforms.
 
@@ -300,7 +349,8 @@ document.
 2. Separate seeds, devices and hardware keys per operational role; no operator key on a laptop.
 3. Several independent attestors with hardware keys; no CI attestor on the mainnet instance;
    `k_bureau` on hardware with a rotation plan.
-4. Sponsorship quotas per owner and per tenant; caller quotas on the facilitator.
+4. Sponsorship quotas per owner and per tenant; caller quotas on the facilitator; a spare funded
+   sponsor; settlements budgeted apart from other sponsored calls.
 5. Our own node(s).
 6. Durable, shared replay and receipt stores; replicas for the single-replica services.
 7. A database user per service; review data encrypted at rest.
@@ -309,3 +359,8 @@ document.
 9. Required reviewers on the nightly's GitHub environment (limited to `main` since 20 Nov) and
    CI-only sponsor and relay accounts.
 10. Reproducible web builds with a published hash, deployed from signed tags.
+11. The handshake's P1 checks on, with measured latency, and rate limits keyed on the client
+    address the agent edge forwards.
+12. An alert on the registries' module refs, the registry-upgrade runbook rehearsed, and a notice
+    period agreed with the registry operator.
+13. No charge for an answer Meter could only serve from its chain fallback.

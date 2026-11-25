@@ -290,6 +290,13 @@ export const SERVICES: readonly RailwayService[] = [
       BUREAU_INDEX,
       BUREAU_SUBINDEX: '0',
       CORS_ORIGINS: publicUrl('app'),
+      // The per-owner daily sponsorship budget: the €0.50 code default refused Scout's settlements
+      // of 25 Nov 2026, which then landed late (docs/decisions.md).
+      OWNER_DAILY_BUDGET_EUR: '5',
+      // About three days of SPONSOR's spend (about 530 CCD a day since 18 Nov): below it /healthz
+      // is degraded with `sponsor_low_float` or `relay_low_float`, and the uptime check fails
+      // (docs/runbooks/freeze.md).
+      LOW_FLOAT_CCD: '1600',
     },
     secrets: [
       { name: 'SECRET_FILE__SPONSOR_KEY_FILE', source: { kind: 'keys-file', path: 'SPONSOR.export' }, required: true, purpose: `SPONSOR (${ACCOUNTS.SPONSOR}) co-signs sponsored transactions` },

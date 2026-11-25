@@ -6,8 +6,10 @@
  * below the last finalized block are read, so there is nothing to reorganise.
  *
  * Errors that a retry cannot fix (an undecodable event that may come from a pinned module, an SDK
- * that cannot read a block, an upgraded registry) halt the follower; the API keeps serving what is
- * stored and /healthz reports the reason. With an {@link UndecodablePolicy}, an undecodable event
+ * that cannot read a block, a registry upgraded to a module other than its pinned one) halt the
+ * follower; the API keeps serving what is stored and /healthz reports the reason. A halt on a
+ * registry upgrade ends once the pins name the new module and the process restarts
+ * (docs/runbooks/registry-upgrade.md). With an {@link UndecodablePolicy}, an undecodable event
  * from history before the pinned module is recorded with its block instead (src/ingest/undecodable.ts).
  * An upgrade of tab_bureau itself does not halt it: the block records it in `bureau_modules`, and a
  * warning names it (src/bureau/module.ts compares the live module with the expected one).
@@ -28,7 +30,7 @@ import { applyBlock, RegistryUpgradedError } from './apply.js';
 import { EventDecodeError } from './decode.js';
 import { enrichBlock } from './enrich.js';
 import { type FetchedBlock, fetchBlock, type Relevance } from './fetch.js';
-import type { UndecodablePolicy } from './undecodable.js';
+import type { PinnedModules, UndecodablePolicy } from './undecodable.js';
 
 export interface FollowerDeps {
   readonly sql: Sql;
@@ -40,6 +42,8 @@ export interface FollowerDeps {
   readonly publish: (items: readonly StreamItem[]) => void;
   /** Classifies undecodable events; without it the first one halts the follower. */
   readonly undecodable?: UndecodablePolicy;
+  /** The modules the registries must run; without them every registry upgrade halts the follower. */
+  readonly pinned?: PinnedModules;
 }
 
 export interface FollowerOptions {
@@ -96,7 +100,7 @@ export class Follower {
    * stops between blocks once the signal fires: reads in flight are dropped, a write is finished.
    */
   async runOnce(signal?: AbortSignal): Promise<number> {
-    const { sql, chain, reader, relevance, publish, undecodable } = this.#deps;
+    const { sql, chain, reader, relevance, publish, undecodable, pinned } = this.#deps;
     const cursor = await getKvBigint(sql, KV.followHeight);
     if (cursor === null) throw new Error('the follower cursor is not initialised');
     this.#height = cursor;
@@ -127,11 +131,13 @@ export class Follower {
       launch();
       const enr = await unlessAborted(enrichBlock(fb, reader, tierOf), signal);
       // From here the block is written in full, even if a stop arrives meanwhile.
-      const items = await applyBlock({ sql, watched: relevance.watched }, fb, enr, { cursorKey: KV.followHeight });
+      const items = await applyBlock({ sql, watched: relevance.watched, ...(pinned === undefined ? {} : { pinned }) }, fb, enr, { cursorKey: KV.followHeight });
       this.#height = fb.height;
       for (const d of fb.txs) {
         for (const u of d.upgrades) {
-          if (u.source === 'bureau') this.#deps.log('warn', 'tab_bureau upgrade recorded', { from: u.from, to: u.to, height: fb.height.toString(), tx: d.tx.hash });
+          const at = { from: u.from, to: u.to, height: fb.height.toString(), tx: d.tx.hash };
+          if (u.source === 'bureau') this.#deps.log('warn', 'tab_bureau upgrade recorded', at);
+          else this.#deps.log('warn', 'registry upgrade to its pinned module followed', { registry: u.source, ...at });
         }
       }
       applied += 1;

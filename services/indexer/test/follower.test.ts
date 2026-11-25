@@ -244,6 +244,26 @@ describe('Follower', () => {
     await other.close();
   });
 
+  it('follows a registry upgrade to its pinned module and halts on an upgrade to any other', async () => {
+    // After a reviewed re-pin (docs/runbooks/registry-upgrade.md) the pins name the new module.
+    const pinned = { bureau: null, cis8: 'bb'.repeat(32), cis8004: 'cc'.repeat(32) };
+    const up = bureauTx({ label: 'upgrade', sender: O2, entrypoint: 'noop' });
+    w.chain.addBlock(w.chain.tip + 1n, [{ ...up, traces: [{ tag: 'upgraded', contract: w.relevance.watched.cis8, from: 'aa'.repeat(32), to: pinned.cis8 }] }]);
+    const logged: string[] = [];
+    const f = await worldFollower(sql, w, [], { pinned, log: (_l, msg) => void logged.push(msg) });
+    await followAll(f);
+    expect(await getKvBigint(sql, KV.followHeight)).toBe(w.chain.tip);
+    expect(f.status().halted).toBeNull();
+    expect(logged).toContain('registry upgrade to its pinned module followed');
+
+    const w2 = buildWorld();
+    w2.chain.addBlock(w2.chain.tip + 1n, [{ ...up, traces: [{ tag: 'upgraded', contract: w2.relevance.watched.cis8004, from: pinned.cis8004, to: 'dd'.repeat(32) }] }]);
+    const other = await newDb();
+    await expect(followAll(await worldFollower(other.sql, w2, [], { pinned }))).rejects.toThrow(/cis8004 was upgraded/);
+    expect(await getKvBigint(other.sql, KV.followHeight)).toBe(w2.chain.tip - 1n);
+    await other.close();
+  });
+
   it('runs as a background loop, sets halted on a fatal error and stops cleanly', async () => {
     w.chain.addBlock(w.chain.tip + 1n, [
       { ...bureauTx({ label: 'bad2', sender: W_SCOUT, sponsor: SPONSOR, entrypoint: 'openTab' }), traces: [{ tag: 'updated', contract: w.relevance.watched.bureau, receiveName: 'tab_bureau.openTab', amount: 0n, parameter: '', instigator: W_SCOUT, events: [toHex(encodeBureauEvent({ type: 'TabClosed', tabId: 1n })).slice(0, 4)] }] },
