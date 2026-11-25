@@ -290,8 +290,9 @@ export const SERVICES: readonly RailwayService[] = [
       BUREAU_INDEX,
       BUREAU_SUBINDEX: '0',
       CORS_ORIGINS: publicUrl('app'),
-      // The per-owner daily sponsorship budget: the €0.50 code default refused Scout's settlements
-      // of 25 Nov 2026, which then landed late (docs/decisions.md).
+      // The per-owner daily sponsorship budget: on 25 Nov 2026 the €0.50 code default refused
+      // Scout's first two attempts at one settlement (tab 33's first, 263abb10…), which then
+      // landed 11 s late (docs/decisions.md).
       OWNER_DAILY_BUDGET_EUR: '5',
       // About three days of SPONSOR's spend (about 530 CCD a day since 18 Nov): below it /healthz
       // is degraded with `sponsor_low_float` or `relay_low_float`, and the uptime check fails

@@ -27,6 +27,7 @@ only on Railway's private network (`http://<service>.railway.internal:<port>`).
 | `scout` | Scout (buyer) | `agents/scout/Dockerfile` | 8080 | `scout` | `scout` | `/data` |
 | `bureau` | Bureau (operator agent, DRP-1; its request nonces are on the volume, `DRP_NONCE_DB`) | `agents/bureau/Dockerfile` | 8080 | `bureau` | | `/data` |
 | `lapse` | Lapse-1/Lapse-2 (STAGED) | `agents/lapse/Dockerfile` | 8080 | `lapse` | `lapse1` | `/data` |
+| `lapse-3` | Lapse-3 (STAGED): the defaulted owner's second agent, for the refusal check; its card is served by `lapse` | `agents/lapse/Dockerfile` | 8080 | private | `lapse3` | `/data` |
 | `web` | the web app | `apps/web/Dockerfile` | 8080 | `app` | | |
 
 `api.<domain>` is reserved for a stand-alone tab-gate put directly in front of an HTTP API; OpenTab's
