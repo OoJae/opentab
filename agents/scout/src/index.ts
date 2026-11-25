@@ -67,4 +67,4 @@ export { FileReportStore, type LatestReport, type OwnerFiles, type SavedReport }
 export { buildBrief, loadPopulation, makeRunId, runReport, selectScope, settleTabs, type RunOptions, type RunResult, type ScoutDeps } from './run.js';
 export { createScoutApp, startSchedules, startService, type ScheduleOptions, type Schedules, type ScoutAppOptions } from './service.js';
 export { parseArgs, runCli, UsageError, USAGE, type CliArgs, type CliIo } from './cli.js';
-export { buildLiveScout, type LiveScout } from './wiring.js';
+export { buildLiveScout, type LiveScout, sellerChecks } from './wiring.js';

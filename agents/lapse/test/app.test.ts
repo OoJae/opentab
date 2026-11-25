@@ -116,7 +116,10 @@ describe('configuration', () => {
       maxLanes: 4,
       agentToken: 41n,
       anthropicApiKey: 'sk-ant-test',
+      sellerChecks: true,
     });
+    expect(loadDrillConfig({ ...drill, HANDSHAKE_SELLER_CHECKS: 'off' }).sellerChecks).toBe(false);
+    expect(() => loadDrillConfig({ ...drill, HANDSHAKE_SELLER_CHECKS: 'yes' })).toThrow(EnvError);
   });
 
   it('refuses drill timings the bureau would refuse, without echoing values', () => {

@@ -10,7 +10,7 @@ import { parseArgs, runCli, UsageError } from '../src/cli.js';
 import { loadRunEnv, loadServiceEnv, runConfigFrom } from '../src/config.js';
 import { FileReportStore } from '../src/report/store.js';
 import { createScoutApp, startSchedules } from '../src/service.js';
-import type { LiveScout } from '../src/wiring.js';
+import { type LiveScout, sellerChecks } from '../src/wiring.js';
 import { addr, NETWORK, T0 } from './support/fixtures.js';
 
 const BASE = 'https://scout.opentab.example';
@@ -203,6 +203,15 @@ describe('configuration', () => {
       }
     }
     expect(() => loadRunEnv({})).toThrow(/INDEXER_URL/);
+  });
+
+  it('checks the seller\'s badge and card before a handshake unless told not to', () => {
+    expect(loadRunEnv(RUN_ENV).HANDSHAKE_SELLER_CHECKS).toBe('on');
+    expect(loadRunEnv({ ...RUN_ENV, HANDSHAKE_SELLER_CHECKS: 'off' }).HANDSHAKE_SELLER_CHECKS).toBe('off');
+    expect(() => loadRunEnv({ ...RUN_ENV, HANDSHAKE_SELLER_CHECKS: 'no' })).toThrow(expect.objectContaining({ variables: ['HANDSHAKE_SELLER_CHECKS'] }));
+    const adapters = { cards: { verifiedCard: async () => null }, badges: { verifyBadge: async () => ({ valid: true, issues: [] }) } };
+    expect(sellerChecks('on', adapters)).toEqual(adapters);
+    expect(sellerChecks('off', adapters)).toEqual({});
   });
 
   it('parses service variables', () => {

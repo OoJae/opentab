@@ -51,6 +51,11 @@ export interface DrillConfig extends ServeConfig {
   readonly drill: DrillTiming;
   /** Set when the model planner is on; otherwise Lapse follows the menu order. */
   readonly anthropicApiKey: string | null;
+  /**
+   * P1, before a tab is opened: Meter's badge recomputes valid, and its card at agent_uri hashes to
+   * the on-chain metadata_hash and declares the handshake URL dialled (`HANDSHAKE_SELLER_CHECKS`).
+   */
+  readonly sellerChecks: boolean;
 }
 
 const serveShape = {
@@ -87,6 +92,7 @@ const drillShape = {
   DRILL_SETTLE_WINDOW_MS: u64.default(60_000n),
   LLM_PLANNER: z.enum(['on', 'off']).default('on'),
   ANTHROPIC_API_KEY: envFields.anthropicApiKey().optional(),
+  HANDSHAKE_SELLER_CHECKS: z.enum(['on', 'off']).default('on'),
 };
 
 function badgeFrom(text: string | undefined, problems: { variable: string; message: string }[]): BadgeParams | null {
@@ -165,5 +171,6 @@ export function loadDrillConfig(env: Readonly<Record<string, string | undefined>
     maxLanes: e.MAX_LANES,
     drill,
     anthropicApiKey: e.LLM_PLANNER === 'on' ? (e.ANTHROPIC_API_KEY ?? null) : null,
+    sellerChecks: e.HANDSHAKE_SELLER_CHECKS === 'on',
   };
 }

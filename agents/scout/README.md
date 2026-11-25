@@ -136,6 +136,7 @@ settlements every `SETTLE_EVERY_MS`.
 | `SCOUT_TOKEN`, `LINE_ID`, `SCOUT_WALLET` | required for paid runs | |
 | `WALLET_SIGNER`, `WALLET_KEY_FILE` | `keyfile` | `keyfile` loads W_scout's exported key from a path outside the repo; `ccd-signer` uses ccd-signer for `SCOUT_WALLET` |
 | `ANCHOR_REPORTS` | `0` | `1`: anchor each report hash from the wallet |
+| `HANDSHAKE_SELLER_CHECKS` | `on` | before a tab is opened, the seller's badge recomputes valid and its card at agent_uri hashes to the on-chain metadata_hash and declares the handshake URL dialled (cached 5 min per seller); `off` skips both |
 | `PORT`, `PUBLIC_BASE_URL`, `LOG_LEVEL` | 8080, required for the service, `info` | every public URL derives from `PUBLIC_BASE_URL` |
 | `SCOUT_OWNER` | required for the service | the card's badge owner |
 | `RUN_EVERY_MS`, `SETTLE_EVERY_MS` | unset, 60 000 | service schedules |

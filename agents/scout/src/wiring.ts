@@ -6,9 +6,9 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { createClaude, createLogger, type Logger } from '@opentab/agent-kit';
-import { GrpcClientChain, HttpFacilitator, OpenTabClient } from '@opentab/client';
+import { GrpcClientChain, HttpFacilitator, OpenTabClient, type OpenTabClientOptions } from '@opentab/client';
 import { caip2FromGenesis, testnetGenesis } from '@opentab/codec';
-import { registryChain } from '@opentab/handshake';
+import { type RegistryAdapters, registryAdapters } from '@opentab/handshake';
 import { IndexerClient } from '@opentab/indexer-client';
 import { type AccountTxSigner, CcdSignerAccountSigner, defaultSocketPath, KeydClient, KeyFileAccountSigner } from '@opentab/keyd';
 import { createTestnetGrpcClient, fetchAgentCard, HostedRegistry, RegistryReader, retryLogFields } from '@opentab/registry';
@@ -24,6 +24,15 @@ export interface LiveScout {
   readonly deps: ScoutDeps;
   /** Releases sockets and child processes. */
   close(): Promise<void>;
+}
+
+/**
+ * The checks of a seller before a tab is opened with it (`HANDSHAKE_SELLER_CHECKS`, default on): its
+ * badge recomputes valid, and its card at agent_uri hashes to the on-chain metadata_hash and
+ * declares the handshake URL dialled. Both are cached per seller for 5 minutes.
+ */
+export function sellerChecks(on: 'on' | 'off', adapters: Pick<RegistryAdapters, 'cards' | 'badges'>): Pick<OpenTabClientOptions, 'cards' | 'badges'> {
+  return on === 'on' ? { cards: adapters.cards, badges: adapters.badges } : {};
 }
 
 function required<T>(value: T | undefined, name: string): T {
@@ -60,6 +69,7 @@ export async function buildLiveScout(env: RunEnv, opts: { readonly dryRun: boole
       wallet = await KeyFileAccountSigner.fromFile(required(env.WALLET_KEY_FILE, 'WALLET_KEY_FILE'));
     }
     if (env.SCOUT_WALLET !== undefined && wallet.address !== env.SCOUT_WALLET) throw new Error('the wallet signer is not SCOUT_WALLET');
+    const handshake = registryAdapters({ client: grpc, bureau: env.BUREAU });
     const client = new OpenTabClient({
       genesis,
       bureau: env.BUREAU,
@@ -69,7 +79,8 @@ export async function buildLiveScout(env: RunEnv, opts: { readonly dryRun: boole
       wallet,
       chain: new GrpcClientChain(grpc, { bureau: env.BUREAU }),
       facilitator: new HttpFacilitator({ baseUrl: required(env.FACILITATOR_URL, 'FACILITATOR_URL') }),
-      handshakeChain: registryChain({ client: grpc, bureau: env.BUREAU }),
+      handshakeChain: handshake.chain,
+      ...sellerChecks(env.HANDSHAKE_SELLER_CHECKS, handshake),
       cycleBudget: config.policy.sellerBudget,
       maxExactAmount: config.policy.maxExactPerCall,
       fetch: guard.fetch,
