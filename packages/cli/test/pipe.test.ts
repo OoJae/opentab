@@ -41,24 +41,26 @@ describe('the opentab process entry', () => {
       [key]: 1,
     };
     await writeFile(file, JSON.stringify(log));
+    // What is under test is that the output arrives whole, not how fast tsx starts (a loaded
+    // machine can take a minute to compile the imports), so the kill only guards against a hang,
+    // just inside the test's own timeout.
     const child = spawn(TSX, ['src/bin.ts', 'verify', 'receipts', file, '--offline', '--json'], {
       cwd: CLI,
       env: { PATH: process.env['PATH'] ?? '', HOME: process.env['HOME'] ?? '' },
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 170_000,
+      killSignal: 'SIGKILL',
     });
     let stdout = '';
     const err: Buffer[] = [];
     child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
     child.stderr.on('data', (d: Buffer) => void err.push(d));
-    const code = await new Promise<number | null>((resolve, reject) => {
-      const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+    const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve, reject) => {
       child.on('error', reject);
-      child.on('close', (c) => {
-        clearTimeout(timer);
-        resolve(c);
-      });
+      child.on('close', (c, s) => resolve([c, s]));
     });
     const stderr = Buffer.concat(err).toString('utf8');
+    expect(signal).toBeNull();
     expect(stdout).toBe('');
     expect(code).toBe(1);
     expect(stderr.length).toBeGreaterThan(4 * 64 * 1024);
@@ -66,5 +68,5 @@ describe('the opentab process entry', () => {
     const parsed = JSON.parse(stderr) as { error: string; message: string };
     expect(parsed.error).toBe('bad_bundle');
     expect(parsed.message).toContain(key);
-  }, 90_000);
+  }, 180_000);
 });
