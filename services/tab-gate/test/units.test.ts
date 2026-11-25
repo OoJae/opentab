@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadEnv, maxPrice, parsePrices, priceOf, upstreamUrl } from '../src/index.js';
+import { DEFAULT_HANDSHAKE, loadEnv, maxPrice, parsePrices, priceOf, upstreamUrl } from '../src/index.js';
 import { PRICES } from './helpers.js';
 
 describe('price table', () => {
@@ -101,6 +101,7 @@ describe('environment', () => {
       trustProxy: false,
       cacheTtlMs: 300_000,
     });
+    expect(loadEnv(BASE).handshake).toEqual(DEFAULT_HANDSHAKE);
   });
 
   it('configures each handshake check, limit, the client source and the cache TTL', () => {

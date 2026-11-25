@@ -5,7 +5,7 @@
 import { type ContractAddress, isAccountAddress, parseContractAddress } from '@opentab/codec';
 import { z } from 'zod';
 import type { TabGateMode } from './app.js';
-import { DEFAULT_HANDSHAKE, type HandshakeSettings } from './handshake.js';
+import type { HandshakeSettings } from './handshake.js';
 import { parsePrices, type PriceRule } from './prices.js';
 
 export interface TabGateEnv {
@@ -44,8 +44,7 @@ export interface TabGateEnv {
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 const u64 = z.string().regex(/^(0|[1-9][0-9]{0,19})$/).transform(BigInt).refine((v) => v < 1n << 64n, 'out of u64 range');
 const httpUrl = z.url({ protocol: /^https?$/ });
-const onOff = (fallback: boolean) => z.enum(['on', 'off']).default(fallback ? 'on' : 'off').transform((v) => v === 'on');
-const perMinute = (fallback: number) => int(1, 60_000).default(fallback);
+const on = z.enum(['on', 'off']).default('on').transform((v) => v === 'on');
 
 const schema = z.object({
   HOST: z.string().min(1).default('0.0.0.0'),
@@ -70,17 +69,18 @@ const schema = z.object({
   REPORT_INTERVAL_MS: int(1_000, 3_600_000).default(30_000),
   UPSTREAM_TIMEOUT_MS: int(100, 600_000).default(30_000),
   MAX_REQUEST_BYTES: int(1, 64 * 1024 * 1024).default(1024 * 1024),
-  // P1 handshake checks (docs/threat-model.md §5.4), each on unless set to `off`.
-  HANDSHAKE_BADGE_CHECK: onOff(DEFAULT_HANDSHAKE.badgeCheck),
-  HANDSHAKE_CREDENTIAL_CHECK: onOff(DEFAULT_HANDSHAKE.credentialCheck),
-  HANDSHAKE_CARD_CHECK: onOff(DEFAULT_HANDSHAKE.cardCheck),
+  // P1 handshake checks (docs/threat-model.md §5.4), each on unless set to `off`. The defaults here
+  // are DEFAULT_HANDSHAKE's (handshake.ts); a test keeps them equal.
+  HANDSHAKE_BADGE_CHECK: on,
+  HANDSHAKE_CREDENTIAL_CHECK: on,
+  HANDSHAKE_CARD_CHECK: on,
   // Token buckets: a burst, then a steady rate per minute. A burst of 0 turns the limit off.
-  HANDSHAKE_BADGE_BURST: int(0, 10_000).default(DEFAULT_HANDSHAKE.perBadgeLimit?.capacity ?? 0),
-  HANDSHAKE_BADGE_PER_MINUTE: perMinute(Math.round((DEFAULT_HANDSHAKE.perBadgeLimit?.refillPerSecond ?? 1) * 60)),
-  HANDSHAKE_SOURCE_BURST: int(0, 10_000).default(DEFAULT_HANDSHAKE.perSourceLimit?.capacity ?? 0),
-  HANDSHAKE_SOURCE_PER_MINUTE: perMinute(Math.round((DEFAULT_HANDSHAKE.perSourceLimit?.refillPerSecond ?? 1) * 60)),
-  HANDSHAKE_CACHE_TTL_MS: int(0, 3_600_000).default(DEFAULT_HANDSHAKE.cacheTtlMs),
-  TRUST_PROXY: z.enum(['0', '1']).default(DEFAULT_HANDSHAKE.trustProxy ? '1' : '0'),
+  HANDSHAKE_BADGE_BURST: int(0, 10_000).default(5),
+  HANDSHAKE_BADGE_PER_MINUTE: int(1, 60_000).default(6),
+  HANDSHAKE_SOURCE_BURST: int(0, 10_000).default(30),
+  HANDSHAKE_SOURCE_PER_MINUTE: int(1, 60_000).default(60),
+  HANDSHAKE_CACHE_TTL_MS: int(0, 3_600_000).default(300_000),
+  TRUST_PROXY: z.enum(['0', '1']).default('0'),
 });
 
 /** A token bucket of `burst` requests refilled at `perMinute`; null when the burst is 0 (off). */
