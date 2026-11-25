@@ -21,9 +21,11 @@ const metrics = {
   tabs: '2',
   settledCycles: '4',
   settledMicroCcd: '1200000',
+  settledCalls: '1200',
   defaults: '1',
   cures: '0',
   vouchersReported: '3',
+  notaryPaidRepairs: '0',
   notaryRepairs: '0',
   sponsoredTx: '9',
   sponsorSpendMicroCcd: '45000',
@@ -88,6 +90,10 @@ describe('httpIndexerClient', () => {
 
   it('keeps registryChecksPerCall optional', () => {
     expect(metricsSchema.parse(metrics).registryChecksPerCall).toBeUndefined();
+    // An indexer deployed before settledCalls and notaryPaidRepairs still parses; a malformed one does not.
+    const { settledCalls: _calls, notaryPaidRepairs: _paid, ...older } = metrics;
+    expect(metricsSchema.parse(older).settledCalls).toBeUndefined();
+    expect(metricsSchema.safeParse({ ...metrics, settledCalls: '-1' }).success).toBe(false);
     expect(metricsSchema.parse({ ...metrics, registryChecksPerCall: '2.50' }).registryChecksPerCall).toBe('2.50');
   });
 });

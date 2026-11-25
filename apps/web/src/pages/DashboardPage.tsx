@@ -17,10 +17,12 @@ const ROWS: readonly (readonly [MetricKey, string, 'count' | 'ccd' | 'ratio'])[]
   ['tabs', 'Tabs opened', 'count'],
   ['settledCycles', 'Cycles settled', 'count'],
   ['settledMicroCcd', 'CCD settled to sellers', 'ccd'],
+  ['settledCalls', 'Paid calls settled (proven by close vouchers)', 'count'],
   ['defaults', 'Defaults reported', 'count'],
   ['cures', 'Defaults cured', 'count'],
   ['vouchersReported', 'Vouchers in default reports', 'count'],
-  ['notaryRepairs', 'Badge repairs by Notary', 'count'],
+  ['notaryPaidRepairs', 'Badge repairs paid to Notary', 'count'],
+  ['notaryRepairs', 'Badge repairs completed (re-pinned, badge valid)', 'count'],
   ['sponsoredTx', 'Sponsored transactions', 'count'],
   ['sponsorSpendMicroCcd', 'Fees paid by the sponsor', 'ccd'],
   ['paidCallsPerSponsoredTx', 'Paid calls per sponsored transaction', 'ratio'],
@@ -178,6 +180,11 @@ export function DashboardPage() {
                       </tbody>
                     </table>
                   </div>
+                  <p className="muted small" data-testid="repairs-note">
+                    A badge repair counts as completed once, after the payment, an agent of the paying account was re-pinned with setAgentURI
+                    and its badge then checked valid. The payment names no agent on chain, so a repair paid for another account’s agent is
+                    counted as paid only.
+                  </p>
                   <p className="muted small">Generated {formatUtc(summary.generatedAt)}.</p>
                 </section>
               </>
