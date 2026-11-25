@@ -118,6 +118,25 @@ describe('the buyer\'s badge', () => {
     w.chain.agents.delete(BUYER_TOKEN);
     expect(await refusal(open(await gate()))).toEqual({ code: 'seller_rejected', status: 403, remote: 'agent_revoked' });
   });
+
+  it('whose card host fails is answered 503 and fetched again on the next handshake, not refused as invalid for the cache TTL', async () => {
+    const g = await gate();
+    w.server.down.add(BUYER_TOKEN);
+    expect(await refusal(open(g))).toEqual({ code: 'seller_rejected', status: 503, remote: 'chain_unavailable' });
+    expect(await refusal(open(g))).toEqual({ code: 'seller_rejected', status: 503, remote: 'chain_unavailable' });
+    w.server.down.delete(BUYER_TOKEN);
+    await expect(open(g)).resolves.toMatchObject({ url: REQUEST.url });
+    // The buyer's card three times (no failure cached), the gate's own once.
+    expect(w.server.requests).toBe(4);
+    expect(g.gate.metrics.observations('tabgate_handshake_check_duration_seconds', { check: 'badge', result: 'error' })).toBe(2);
+  });
+
+  it('whose card host fails is admitted when the seller policy admits invalid badges', async () => {
+    const seller = w.chain.sellers.get(SELLER_TOKEN)!;
+    w.chain.sellers.set(SELLER_TOKEN, { ...seller, policy: { ...seller.policy, admitBadgeInvalid: true } });
+    w.server.down.add(BUYER_TOKEN);
+    await expect(open(await gate())).resolves.toMatchObject({ url: REQUEST.url });
+  });
 });
 
 describe('the seller\'s card', () => {
@@ -139,6 +158,20 @@ describe('the seller\'s card', () => {
     expect((await refusal(open(g, w.adapters(), transport))).code).toBe('seller_badge_invalid');
     expect(transport.posts).toBe(0);
   });
+
+  it('at the buyer: a card host that fails is card_unavailable before dialling, and fetched again on the next try', async () => {
+    const g = await gate({ checks: {} });
+    const transport = appTransport(g.gate.app);
+    const buyerChecks = w.adapters();
+    w.server.down.add(SELLER_TOKEN);
+    expect((await refusal(open(g, buyerChecks, transport))).code).toBe('card_unavailable');
+    expect((await refusal(open(g, buyerChecks, transport))).code).toBe('card_unavailable');
+    expect(transport.posts).toBe(0);
+    // Same buyer, same caches: nothing of the failure was kept.
+    w.server.down.delete(SELLER_TOKEN);
+    await expect(open(g, buyerChecks, transport)).resolves.toMatchObject({ url: REQUEST.url });
+    expect(transport.posts).toBe(1);
+  });
 });
 
 describe('the line owner\'s credentials', () => {
@@ -156,6 +189,16 @@ describe('rate limits', () => {
     expect(await refusal(open(g))).toEqual({ code: 'seller_rejected', status: 429, remote: 'rate_limited' });
     g.clock.ms += 10_000;
     await expect(open(g)).resolves.toBeDefined();
+  });
+
+  it('per badge: bounds the fetches of a buyer card host that keeps failing, since failures are not cached', async () => {
+    const g = await gate({ limits: { perBadgeLimit: { capacity: 2, refillPerSecond: 0.1 } } });
+    w.server.down.add(BUYER_TOKEN);
+    expect((await refusal(open(g))).remote).toBe('chain_unavailable');
+    expect((await refusal(open(g))).remote).toBe('chain_unavailable');
+    const fetched = w.server.requests;
+    expect(await refusal(open(g))).toEqual({ code: 'seller_rejected', status: 429, remote: 'rate_limited' });
+    expect(w.server.requests).toBe(fetched);
   });
 
   it('per client, before the body is read: the last X-Forwarded-For entry behind the edge', async () => {

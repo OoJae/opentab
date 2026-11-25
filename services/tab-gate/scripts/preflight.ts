@@ -62,6 +62,21 @@ async function timed<T>(fn: () => Promise<T>): Promise<{ value: T; ms: number }>
   const value = await fn();
   return { value, ms: performance.now() - start };
 }
+
+/**
+ * Runs a read twice (cold, then warm), or records why it could not run: a card that could not be
+ * fetched throws (the gates answer it as unavailable), and the other agents are still checked.
+ */
+async function coldWarm<T>(subject: string, what: string, fn: () => Promise<T>): Promise<{ value: T; cold: number; warm: number } | null> {
+  try {
+    const cold = await timed(fn);
+    const warm = await timed(fn);
+    return { value: cold.value, cold: cold.ms, warm: warm.ms };
+  } catch (e) {
+    check(subject, what, false, `could not be checked: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
+}
 const ms = (n: number): string => `${n.toFixed(0)} ms`;
 
 /** Every line of the bureau, by buyer token (line ids are dense from 0). */
@@ -101,16 +116,18 @@ async function main(): Promise<void> {
       check(subject, 'registered', false, 'agentOf answers None');
       continue;
     }
-    const badge = await timed(() => cold.badges.verifyBadge(agent.tokenId));
-    const badgeWarm = await timed(() => cold.badges.verifyBadge(agent.tokenId));
-    check(subject, 'badge recomputes valid', badge.value.valid, `${badge.value.valid ? 'valid' : badge.value.issues.join('; ')} (cold ${ms(badge.ms)}, warm ${ms(badgeWarm.ms)})`);
+    const badge = await coldWarm(subject, 'badge recomputes valid', () => cold.badges.verifyBadge(agent.tokenId));
+    if (badge !== null) {
+      check(subject, 'badge recomputes valid', badge.value.valid, `${badge.value.valid ? 'valid' : badge.value.issues.join('; ')} (cold ${ms(badge.cold)}, warm ${ms(badge.warm)})`);
+    }
 
     if (agent.role === 'seller') {
       const url = `https://${roleOf(agent.slug)}.${domain}${HANDSHAKE_PATH}`;
-      const card = await timed(() => cold.cards.verifiedCard(agent.tokenId));
-      const cardWarm = await timed(() => cold.cards.verifiedCard(agent.tokenId));
-      check(subject, 'card at agent_uri = on-chain metadata_hash', card.value !== null, `${view.agentUri ?? 'no agent_uri'} (cold ${ms(card.ms)}, warm ${ms(cardWarm.ms)})`);
-      if (card.value !== null) {
+      const card = await coldWarm(subject, 'card at agent_uri = on-chain metadata_hash', () => cold.cards.verifiedCard(agent.tokenId));
+      if (card !== null) {
+        check(subject, 'card at agent_uri = on-chain metadata_hash', card.value !== null, `${view.agentUri ?? 'no agent_uri'} (cold ${ms(card.cold)}, warm ${ms(card.warm)})`);
+      }
+      if (card !== null && card.value !== null) {
         check(subject, 'card declares the handshake URL', isUrlDeclared(url, card.value.json), url);
         const params = tabParams(card.value.json);
         check(subject, 'card ccd-tab handshakeUrl', params?.handshakeUrl === url, String(params?.handshakeUrl ?? 'absent'));

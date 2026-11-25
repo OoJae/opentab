@@ -184,6 +184,8 @@ export function agentCard(token: bigint, owner: Uint8Array, wallet: Uint8Array, 
 export interface CardServer {
   readonly url: string;
   readonly cards: Map<bigint, Uint8Array>;
+  /** Tokens whose card host is down: their requests are answered 503. */
+  readonly down: Set<bigint>;
   delayMs: number;
   requests: number;
   close(): Promise<void>;
@@ -191,6 +193,7 @@ export interface CardServer {
 
 export async function cardServer(): Promise<CardServer> {
   const cards = new Map<bigint, Uint8Array>();
+  const down = new Set<bigint>();
   let server: ReturnType<typeof serve> | undefined;
   const state = { delayMs: 0, requests: 0 };
   const port = await new Promise<number>((resolve) => {
@@ -202,7 +205,9 @@ export async function cardServer(): Promise<CardServer> {
           state.requests++;
           await sleep(state.delayMs);
           const m = /^\/cards\/([0-9]+)\.json$/.exec(new URL(req.url).pathname);
-          const body = m === null ? undefined : cards.get(BigInt(m[1] as string));
+          const token = m === null ? undefined : BigInt(m[1] as string);
+          if (token !== undefined && down.has(token)) return new Response('unavailable', { status: 503 });
+          const body = token === undefined ? undefined : cards.get(token);
           return body === undefined ? new Response('not found', { status: 404 }) : new Response(body, { headers: { 'content-type': 'application/json' } });
         },
       },
@@ -212,6 +217,7 @@ export async function cardServer(): Promise<CardServer> {
   return {
     url: `http://127.0.0.1:${port}`,
     cards,
+    down,
     get delayMs() {
       return state.delayMs;
     },

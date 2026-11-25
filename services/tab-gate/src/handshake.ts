@@ -5,16 +5,18 @@
  *
  * - `badges`: the buyer's badge, recomputed locally (`agentOf`, then its card fetched SSRF-safe and
  *   hashed against `metadata_hash`, then the badge block). An invalid badge is refused `403
- *   badge_invalid` unless the seller policy has `admitBadgeInvalid`.
+ *   badge_invalid` unless the seller policy has `admitBadgeInvalid`; one whose card could not be
+ *   fetched is answered `503 chain_unavailable` under the same policy and fetched again next time.
  * - `credentials`: every identity credential of the line owner stays valid through the line's
  *   `valid_until` (`getAccountInfo`), else `403 owner_credential_expired`.
  * - `cards`: this seller's own card hashes to its `metadata_hash` and declares the `aud.url` the
  *   buyer signed, else `503 card_unavailable` or `403 url_not_in_card`.
- * - `perBadgeLimit`: handshakes per buyer badge once the line authenticated it; `perSourceLimit`:
- *   requests per client before the body is read. Both answer `429 rate_limited` with `Retry-After`.
+ * - `perBadgeLimit`: handshakes per buyer badge, counted as soon as the line authenticates it, so a
+ *   hello over budget starts no badge or credential read; `perSourceLimit`: requests per client
+ *   before the body is read. Both answer `429 rate_limited` with `Retry-After`.
  *
- * The three ports are cached per token or account for `cacheTtlMs`. Their timings, and those of the
- * responder's chain reads, go to /metrics.
+ * The three ports are cached per token or account for `cacheTtlMs`; a failure is never cached. Their
+ * timings, and those of the responder's chain reads, go to /metrics.
  */
 import type { BadgeVerifier, CardSource, CredentialSource, HandshakeChain, RateLimitOptions } from '@opentab/handshake';
 import { nodeSocketSource } from '@opentab/handshake';
