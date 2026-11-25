@@ -111,7 +111,7 @@ async function get(f: typeof fetch, url: string): Promise<{ status: number; byte
 
 const errorText = (e: unknown): string => (e instanceof Error ? (e.name === 'TimeoutError' ? `no answer within ${TIMEOUT_MS / 1000} s` : e.message) : String(e));
 
-/** One attempt at one endpoint: its health and, for an agent, its current card. */
+/** One attempt at one endpoint: its health, an agent's current card, a seller's tab-gate. */
 async function attempt(e: Endpoint, base: string, o: CheckOptions): Promise<string[]> {
   const f = o.fetch ?? fetch;
   let health: { status: number; bytes: Uint8Array };
@@ -121,25 +121,30 @@ async function attempt(e: Endpoint, base: string, o: CheckOptions): Promise<stri
     return [`/healthz unreachable: ${errorText(err)}`];
   }
   const text = new TextDecoder().decode(health.bytes);
-  const problems: string[] = [];
   const verdict = judgeHealth(health.status, text);
-  if (verdict !== null) problems.push(verdict);
-  if (!e.agent || health.status !== 200) return problems;
-
-  const body = parseJson(text);
-  const sha = isObject(body) && typeof body.card === 'string' ? body.card : null;
-  if (sha === null || !HASH.test(sha)) return [...problems, '/healthz names no card hash'];
-  const cardUrl = `${base}/cards/${sha}.json`;
-  try {
-    const card = await get(f, cardUrl);
-    if (card.status !== 200) problems.push(`card ${sha.slice(0, 8)}… answered HTTP ${card.status}`);
-    else if (createHash('sha256').update(card.bytes).digest('hex') !== sha) problems.push(`card ${sha.slice(0, 8)}… does not hash to its name`);
-    else if (!isObject(parseJson(new TextDecoder().decode(card.bytes)))) problems.push(`card ${sha.slice(0, 8)}… is not a JSON object`);
-  } catch (err) {
-    problems.push(`card ${sha.slice(0, 8)}… unreachable: ${errorText(err)}`);
-  }
-  if (!o.committedCards(e.role).has(sha)) problems.push(`card ${sha.slice(0, 8)}… is not committed in infra/cards/${e.role}/`);
+  const problems = verdict === null ? [] : [verdict];
+  // A service that does not answer its health check is down; its other routes add nothing.
+  if (health.status !== 200) return problems;
+  if (e.agent) problems.push(...(await cardProblems(e, f, base, parseJson(text), o)));
   if (e.gate) problems.push(...(await gateProblems(f, base)));
+  return problems;
+}
+
+/** The card an agent's `/healthz` names: served, hashing to its name, a JSON object, committed. */
+async function cardProblems(e: Endpoint, f: typeof fetch, base: string, health: unknown, o: CheckOptions): Promise<string[]> {
+  const sha = isObject(health) && typeof health.card === 'string' ? health.card : null;
+  if (sha === null || !HASH.test(sha)) return ['/healthz names no card hash'];
+  const name = `card ${sha.slice(0, 8)}…`;
+  const problems: string[] = [];
+  try {
+    const card = await get(f, `${base}/cards/${sha}.json`);
+    if (card.status !== 200) problems.push(`${name} answered HTTP ${card.status}`);
+    else if (createHash('sha256').update(card.bytes).digest('hex') !== sha) problems.push(`${name} does not hash to its name`);
+    else if (!isObject(parseJson(new TextDecoder().decode(card.bytes)))) problems.push(`${name} is not a JSON object`);
+  } catch (err) {
+    problems.push(`${name} unreachable: ${errorText(err)}`);
+  }
+  if (!o.committedCards(e.role).has(sha)) problems.push(`${name} is not committed in infra/cards/${e.role}/`);
   return problems;
 }
 

@@ -85,7 +85,9 @@ describe('checkEndpoint', () => {
   });
 
   it('fails an agent whose /healthz names no card, and an unreachable endpoint', async () => {
-    expect((await checkEndpoint(METER, opts(fakeFetch({ [health]: json({ status: 'ok' }) })))).problems).toEqual(['/healthz names no card hash']);
+    // The tab-gate is checked whatever the card check finds.
+    expect((await checkEndpoint(METER, opts(fakeFetch({ [health]: json({ status: 'ok' }) })))).problems).toEqual(['/healthz names no card hash', 'tab-gate terms unreachable: fetch failed']);
+    expect((await checkEndpoint(METER, opts(fakeFetch({ [health]: json({ status: 'ok' }), [terms]: TERMS })))).problems).toEqual(['/healthz names no card hash']);
     const down = await checkEndpoint(PAY, opts(fakeFetch({})));
     expect(down.problems).toEqual(['/healthz unreachable: fetch failed']);
     expect(down.retried).toBe(true);
