@@ -245,7 +245,9 @@ export class RailwayCli implements Railway {
 
   async addVolume(service: string, mountPath: string): Promise<void> {
     this.#change(`add a volume to ${service}`);
-    await this.#cli(['volume', '--service', service, '--environment', this.#environment, 'add', '--mount-path', mountPath, '--json']);
+    // `railway volume` wants the service and environment IDs; with names, CLI 5.54.1 panics.
+    const ids = await this.#idsFor(service);
+    await this.#cli(['volume', '--service', ids.service, '--environment', ids.environment, 'add', '--mount-path', mountPath, '--json']);
   }
 
   async addDomain(service: string, fqdn: string, port: number): Promise<void> {

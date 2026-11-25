@@ -898,7 +898,8 @@ describe('RailwayCli', () => {
     expect(changes).toEqual([
       ['variable', 'set', 'HOST=::', 'CORS_ORIGINS=https://app.${{shared.PUBLIC_DOMAIN}}', '--service', 'web', '--environment', 'production', '--skip-deploys'],
       ['domain', `app.${D}`, '--service', 'web', '--port', '8080', '--environment', 'production', '--json'],
-      ['volume', '--service', 'verifier', '--environment', 'production', 'add', '--mount-path', '/data', '--json'],
+      // `railway volume` takes IDs: with a service name, CLI 5.54.1 panics (volume.rs:836, unwrap on None).
+      ['volume', '--service', 'svc-ver', '--environment', 'env-1', 'add', '--mount-path', '/data', '--json'],
       ['add', '--service', 'meter', '--json'],
       ['up', '/tmp/archive', '--path-as-root', '--detach', '--service', 'web', '--environment', 'production', '--project', 'prj-1', '--message', 'domain-day opentab.example first-tier aaaaaaaaaaaa'],
     ]);
