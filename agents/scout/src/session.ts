@@ -2,14 +2,15 @@
  * One report run's state and the actions behind the planner's tools. Every action validates its
  * (model-written) input, decides deterministically, and returns a JSON text for the model; anything
  * that came from outside parties is wrapped by `quoteUntrusted`. Money moves only in
- * {@link RunSession.meterQuery}, after an accepted {@link RunSession.choosePayment}, one reserved
- * call at a time.
+ * {@link RunSession.meterQuery} (registry data from a Meter seller) and
+ * {@link RunSession.notaryBulkLint} (detailed card lints from a Notary seller), after an accepted
+ * {@link RunSession.choosePayment}, one reserved call at a time.
  */
 import { createHash } from 'node:crypto';
 import { type Logger, parseAgentCard, quoteUntrusted, sanitizeUntrusted } from '@opentab/agent-kit';
 import type { AgentDetail, Cis8Key, WalletHistory } from '@opentab/indexer-client';
 import type { AgentView, CardFetch } from '@opentab/registry';
-import type { RunConfig, SellerConfig } from './config.js';
+import { NOTARY_BULK_LINT_PATH, type RunConfig, type SellerConfig, sellerApi, tabPriceCap } from './config.js';
 import { describeOffer, type SellerOffer } from './money/offers.js';
 import { MAX_PAID_RESPONSE_BYTES, type PaymentsPort } from './money/payments.js';
 import { type Decision, decidePayment, type PaymentAction, type PaymentMethod, type RequestedMethod, SpendLedger, type VetResult } from './money/policy.js';
@@ -17,6 +18,10 @@ import { runPool } from './money/pool.js';
 import { vetSeller } from './money/vetting.js';
 import type { CardFetcher, ChainReader, IndexerPort, NotaryLint, NotaryPort } from './ports.js';
 import { METER_QUERY_KINDS, type MeterQueryKind, meterPath, parseMeterBody, summarizeMeterData } from './sellers/meter.js';
+import { lintRequestBody, NOTARY_QUERY_KINDS, type NotaryQueryKind, parseLintReport } from './sellers/notary.js';
+
+/** A paid query: registry data from a Meter seller, or a detailed card lint from a Notary seller. */
+export type QueryKind = MeterQueryKind | NotaryQueryKind;
 
 const DAY_MS = 86_400_000;
 const CARD_EXCERPT_BYTES = 4096;
@@ -58,7 +63,7 @@ export interface DecisionRecord {
 /** One paid (or attempted) call. */
 export interface PurchaseRecord {
   readonly sellerId: string;
-  readonly kind: MeterQueryKind;
+  readonly kind: QueryKind;
   readonly token: string;
   readonly method: PaymentMethod;
   readonly status: number | null;
@@ -92,6 +97,11 @@ export interface ChoosePaymentInput {
 export interface MeterQueryInput {
   readonly seller: string;
   readonly queries: readonly { readonly kind: MeterQueryKind; readonly token: string }[];
+}
+
+export interface NotaryBulkLintInput {
+  readonly seller: string;
+  readonly tokens: readonly string[];
 }
 
 const ERROR_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -201,7 +211,7 @@ export class RunSession {
   // ---------------------------------------------------------------------------------------------
   // Tool actions
 
-  /** `meter_catalog`: sellers, both accepts of each 402, vetting, held tabs and the budget left. */
+  /** `meter_catalog`: sellers, what they sell, both accepts of each 402, vetting, held tabs and the budget left. */
   async catalog(): Promise<string> {
     const sellers = [];
     for (const s of this.#d.config.sellers) {
@@ -209,9 +219,12 @@ export class RunSession {
       const vet = offer.tab === null && offer.exact === null ? null : await this.#vet(s, offer);
       const held = this.#d.payments.held(s);
       const choice = this.#choices.get(s.id);
+      const lints = sellerApi(s) === 'notary';
       sellers.push({
         seller: s.id,
+        sells: lints ? 'detailed card lints (buy with notary_bulk_lint)' : 'registry data (buy with meter_query)',
         offer: describeOffer(offer),
+        tabPriceCapMicroCcd: tabPriceCap(s, this.#d.config.policy).toString(),
         vetting: vet === null ? 'not vetted (no usable offer)' : vet.ok ? 'passed' : `failed: ${vet.reasons.join(', ')}`,
         tabHeld:
           held === null
@@ -225,7 +238,7 @@ export class RunSession {
               },
         chosen: choice === undefined || choice.outcome !== 'accepted' ? null : choice.method,
         remainingMicroCcd: this.ledger.remaining(s.id).toString(),
-        queryKinds: METER_QUERY_KINDS,
+        queryKinds: lints ? NOTARY_QUERY_KINDS : METER_QUERY_KINDS,
       });
     }
     const body = {
@@ -302,18 +315,32 @@ export class RunSession {
     });
   }
 
-  /** `meter_query`: buys registry data with the accepted method, through the worker pool. */
+  /** `meter_query`: buys registry data from a Meter seller with the accepted method, through the worker pool. */
   async meterQuery(input: MeterQueryInput): Promise<string> {
     const seller = this.#seller(input.seller);
     if (seller === undefined) return JSON.stringify({ error: 'unknown_seller', message: 'use a seller id from meter_catalog' });
+    if (sellerApi(seller) !== 'meter') return JSON.stringify({ error: 'wrong_tool', message: 'this seller sells card lints; use notary_bulk_lint' });
+    return this.#purchase(seller, input.queries, 'meter-response');
+  }
+
+  /** `notary_bulk_lint`: buys the detailed lint of in-scope agents' cards from a Notary seller, one call per token. */
+  async notaryBulkLint(input: NotaryBulkLintInput): Promise<string> {
+    const seller = this.#seller(input.seller);
+    if (seller === undefined) return JSON.stringify({ error: 'unknown_seller', message: 'use a seller id from meter_catalog' });
+    if (sellerApi(seller) !== 'notary') return JSON.stringify({ error: 'wrong_tool', message: 'this seller sells registry data; use meter_query' });
+    return this.#purchase(seller, input.tokens.map((token) => ({ kind: 'lint_report' as const, token })), 'notary-response');
+  }
+
+  /** Reserves and buys `queries` from `seller` with the method accepted for it; answers counts. */
+  async #purchase(seller: SellerConfig, queries: readonly { readonly kind: QueryKind; readonly token: string }[], label: string): Promise<string> {
     const choice = this.#choices.get(seller.id);
     if (choice === undefined || choice.outcome !== 'accepted' || choice.method === 'refuse') {
       return JSON.stringify({ error: 'no_payment_method', message: 'call choose_payment for this seller first' });
     }
     const method = choice.method;
     const results: Record<string, unknown>[] = [];
-    const jobs: { kind: MeterQueryKind; token: string; owner: string }[] = [];
-    for (const q of input.queries) {
+    const jobs: { kind: QueryKind; token: string; owner: string }[] = [];
+    for (const q of queries) {
       const key = `${q.kind}:${q.token}`;
       const agent = this.agents.get(q.token);
       if (agent === undefined) results.push({ kind: q.kind, token: q.token, ok: false, error: 'not_in_scope' });
@@ -335,19 +362,24 @@ export class RunSession {
     const body = {
       seller: seller.id,
       method,
-      recentWindowDays: this.#d.config.scope.recentDays,
+      ...(sellerApi(seller) === 'meter' ? { recentWindowDays: this.#d.config.scope.recentDays } : {}),
       results,
       remainingMicroCcd: this.ledger.remaining(seller.id).toString(),
       paidCallsLeft: Math.max(0, this.#d.config.policy.maxCalls - this.ledger.calls),
     };
-    return quoteUntrusted('meter-response', JSON.stringify(body), { maxBytes: 64 * 1024 });
+    return quoteUntrusted(label, JSON.stringify(body), { maxBytes: 64 * 1024 });
   }
 
-  async #buy(seller: SellerConfig, method: PaymentMethod, job: { kind: MeterQueryKind; token: string; owner: string }): Promise<{ record: PurchaseRecord; summary: Record<string, number> | null }> {
+  async #buy(seller: SellerConfig, method: PaymentMethod, job: { kind: QueryKind; token: string; owner: string }): Promise<{ record: PurchaseRecord; summary: Record<string, number> | null }> {
     const base = { sellerId: seller.id, kind: job.kind, token: job.token, method };
+    const kind = job.kind;
     let paid;
     try {
-      paid = await this.#d.payments.pay(seller, method, meterPath(job.kind, BigInt(job.token), job.owner));
+      // Paths and bodies are built here from in-scope tokens, never by the model.
+      paid =
+        kind === 'lint_report'
+          ? await this.#d.payments.pay(seller, method, NOTARY_BULK_LINT_PATH, lintRequestBody(BigInt(job.token)))
+          : await this.#d.payments.pay(seller, method, meterPath(kind, BigInt(job.token), job.owner));
     } catch (e) {
       return { record: { ...base, status: null, charged: 0n, ok: false, error: errorCode(e) }, summary: null };
     }
@@ -356,7 +388,13 @@ export class RunSession {
       const error = paid.body === null ? `response_over_${MAX_PAID_RESPONSE_BYTES}_bytes` : `http_${paid.status}`;
       return { record: { ...base, status: paid.status, charged: paid.charged, ok: false, error }, summary: null };
     }
-    const parsed = parseMeterBody(job.kind, BigInt(job.token), job.owner, paid.body);
+    if (kind === 'lint_report') {
+      const lint = parseLintReport(BigInt(job.token), paid.body);
+      if (!lint.ok) return { record: { ...base, status: paid.status, charged: paid.charged, ok: false, error: lint.error }, summary: null };
+      this.#ev(job.token).notary = lint.lint;
+      return { record: { ...base, status: paid.status, charged: paid.charged, ok: true, error: null }, summary: lint.summary };
+    }
+    const parsed = parseMeterBody(kind, BigInt(job.token), job.owner, paid.body);
     if (!parsed.ok) return { record: { ...base, status: paid.status, charged: paid.charged, ok: false, error: parsed.error }, summary: null };
     const ev = this.#ev(job.token);
     if (parsed.data.kind === 'agent_detail') ev.detail = parsed.data.value;
@@ -399,7 +437,9 @@ export class RunSession {
     } catch {
       return JSON.stringify({ token: input.token, error: 'notary_failed' });
     }
-    this.#ev(input.token).notary = lint;
+    // A detailed lint bought for this agent says more than the free one; it is kept.
+    const ev = this.#ev(input.token);
+    if (ev.notary?.detailed !== true) ev.notary = lint;
     return `${JSON.stringify({ token: input.token, pass: lint.pass, issues: lint.issues.length })}\n${quoteUntrusted('notary-lint', lint.issues.join('\n'), { maxBytes: 8192 })}`;
   }
 

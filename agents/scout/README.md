@@ -1,8 +1,9 @@
 # Scout
 
 Scout is OpenTab's buyer agent. It produces the **Counterparty Readiness Report** about agents in
-the Concordium testnet Agent Registry, and it pays for the registry data it uses with ccd-tab/v1
-tabs: one agent-sent `openTab`, then every call paid by an off-chain voucher, then one sponsored
+the Concordium testnet Agent Registry, and it pays for what it buys with ccd-tab/v1 tabs: registry
+data from Meter and detailed card lints from Notary, each seller on a tab of its own. Per seller:
+one agent-sent `openTab`, then every call paid by an off-chain voucher, then one sponsored
 `settleTab` per cycle.
 
 The model chooses what to buy and which accept to use. It never signs and holds no keys:
@@ -21,11 +22,12 @@ wallet signer signs the transactions.
 
    | Tool | What it does |
    |---|---|
-   | `meter_catalog` | Probes each allow-listed seller unpaid and lists both accepts of its 402 (tab and exact), the vetting result, any held tab and the budget left. |
+   | `meter_catalog` | Probes each allow-listed seller unpaid (a POST for Notary's lint) and lists what it sells, both accepts of its 402 (tab and exact), its tab price cap, the vetting result, any held tab and the budget left. |
    | `choose_payment` | `tab`, `exact` or `refuse` for one seller, with a reason. `decidePayment` accepts or refuses it; `tab` opens a tab when none is held. Every decision is logged with its rule and reason. The public report publishes the reason with links and account addresses removed, and withholds it when it fails the wording check (below). |
    | `meter_query` | Buys `agent_detail`, `wallet_history` or `owner_keys` for in-scope agents, through the worker pool (one worker per lane). Paths are built by Scout, never by the model; answers are Meter's answer envelopes (`{source, agent}`, `{source, token, items}`, `{source, items, next}`) validated with @opentab/indexer-client's schemas, and a registry-fallback answer (`source: "registry"`, no history) is reported as `registry_fallback`. |
    | `fetch_card_safe` | Fetches an agent's card with the SSRF-safe fetch and returns facts plus a quoted excerpt. |
    | `notary_lint` | Notary's free lint, when `NOTARY_URL` is set. |
+   | `notary_bulk_lint` | Buys Notary's detailed lint (`POST /v1/lint/bulk {token}`, one card per paid call) for in-scope agents from a seller whose `SELLERS` entry has `api: "notary"`, with the method accepted for it, through the worker pool like `meter_query`. Scout builds the path and body. A report counts only when it is about the agent asked for, is in token mode, and agrees with itself (its `failed` and `warnings` are exactly its failed `error` and `warn` rules, and it passes exactly when none failed); otherwise the call is recorded as `wrong_agent`, `schema_mismatch` or `inconsistent_report`. The planner sees counts; the failed rules with their messages (cleaned, at most 200 characters) go to the owner's private detail file, in place of the free lint. |
    | `write_report` | Records up to five highlights and a scope note, then ends the research. |
 
 3. **Checks** (deterministic, for every in-scope agent):
@@ -75,7 +77,8 @@ Settlement is separate: paid calls make no chain transactions. The CLI settles a
   not the owner, every accept's `payTo` equal to that wallet, the tab accept naming this seller's
   token, the bureau seller record on the same wallet, and the owner's standing not flagged
   (unreadable standing fails closed);
-- tab calls at most `MAX_PRICE_PER_CALL_MICROCCD` each; exact payments at most
+- tab calls at most `MAX_PRICE_PER_CALL_MICROCCD` each, or the seller's own
+  `maxPricePerCallMicroCcd` (Notary's lint costs 2 CCD a call); exact payments at most
   `MAX_EXACT_MICROCCD`; no exact payment while a tab is held with the seller;
 - every call reserves its worst case against `SELLER_BUDGET_MICROCCD`, `RUN_BUDGET_MICROCCD` and
   `MAX_PAID_CALLS` before it is made;
@@ -118,7 +121,7 @@ settlements every `SETTLE_EVERY_MS`.
 |---|---|---|
 | `ANTHROPIC_API_KEY` | | read by the SDK at runtime; set it in the Railway service variables |
 | `INDEXER_URL` | required | the indexer / standing API |
-| `SELLERS` | `[]` | JSON: `[{ "id": "meter", "origin": "https://…", "token": "1253", "probePath": "/v1/agents?limit=1" }]` (https, or http on localhost) |
+| `SELLERS` | `[]` | JSON: `[{ "id": "meter", "origin": "https://…", "token": "1253", "probePath": "/v1/agents?limit=1" }, { "id": "notary", "origin": "https://…", "token": "1495", "api": "notary", "maxPricePerCallMicroCcd": "2000000" }]` (https, or http on localhost). `api` is `meter` (default: registry data, `meter_query`) or `notary` (detailed lints, `notary_bulk_lint`); `probePath` defaults to a priced path of that API and `probeMethod` to `GET` for Meter and `POST` for Notary; `maxPricePerCallMicroCcd` replaces `MAX_PRICE_PER_CALL_MICROCCD` for that seller. Each seller gets its own tab of `TAB_LIMIT_MICROCCD` and its own `settleTab` each cycle |
 | `NOTARY_URL` | unset | Notary's public origin; the free lint is `POST /v1/lint {token}` → `{ pass, mode, failed, warnings }` |
 | `SCOPE_OWNERS` | every Active agent | comma-separated owner accounts checked in detail |
 | `MAX_AGENTS`, `RECENT_DAYS` | 200, 30 | `MAX_AGENTS` up to 5000: set it above the Active population to cover every agent; the report states its scope |

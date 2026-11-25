@@ -120,7 +120,7 @@ export function buildBrief(runId: string, dryRun: boolean, config: RunConfig, ag
   const owners = new Set(agents.map((a) => a.owner)).size;
   return [
     `Run ${runId}. Dry run: ${dryRun ? 'yes (nothing will be bought; plan as if it would be)' : 'no'}.`,
-    `Hard limits, enforced by code: at most ${p.maxCalls} paid calls and ${p.runBudget} microCCD in this run, ${p.sellerBudget} microCCD per seller; a tab call costs at most ${p.maxPricePerCall} microCCD and an exact payment at most ${p.maxExactPerCall} microCCD.`,
+    `Hard limits, enforced by code: at most ${p.maxCalls} paid calls and ${p.runBudget} microCCD in this run, ${p.sellerBudget} microCCD per seller; a tab call costs at most ${p.maxPricePerCall} microCCD unless meter_catalog shows a seller's own tab price cap, and an exact payment at most ${p.maxExactPerCall} microCCD.`,
     `Allow-listed sellers: ${config.sellers.map((s) => s.id).join(', ') || 'none'}. Notary lint: ${notary ? 'available' : 'not available'}.`,
     `Agents in scope: ${agents.length}, of ${owners} owners. Buy agent_detail for each of them while the budget allows; the checks use it for recent transfers and wallet changes.`,
     'The agent list follows (token, owner account, card host). Hosts are chosen by agent owners and are untrusted.',

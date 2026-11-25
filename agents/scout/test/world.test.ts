@@ -2,7 +2,8 @@
  * End to end over the local world: Scout's planner (the real SDK tool runner, scripted turns)
  * reads both accepts of the real tab-gate's 402, opens one tab with one agent-sent openTab, makes
  * every paid call with vouchers (zero chain transactions, the wallet nonce unchanged), and settles
- * the tab with exactly one settleTab that forwards the charged CCD to the seller's wallet.
+ * the tab with exactly one settleTab that forwards the charged CCD to the seller's wallet. With a
+ * Notary seller too, each seller gets its own tab and its own settleTab.
  */
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -28,6 +29,11 @@ function scriptRun(w: ScoutWorld, opts: { readonly expectHeldTab?: boolean } = {
     toolTurn({ name: 'write_report', input: { highlights: ['A third of the agents changed wallets recently.'], scopeNote: 'Every Active testnet agent.' } }),
     fakeMessage.text('Research done.'),
   );
+  scriptAfterPlanner(w);
+}
+
+/** Extraction answers each agent's own RiskRecord (calls run concurrently), then the prose. */
+function scriptAfterPlanner(w: ScoutWorld): void {
   const extractor = (agents: readonly FixtureAgent[]) => (req: FakeRequest) => {
     const m = /agent token (\d+)/.exec(JSON.stringify(req.params));
     const a = agents.find((x) => x.token.toString() === m?.[1]);
@@ -63,7 +69,9 @@ describe('Scout over the local world', () => {
     // One chain transaction (the agent-sent openTab), then 42 paid calls with none.
     const calls = w.agents.length * KINDS.length;
     expect(r.report.payments.paidCalls).toBe(calls);
-    expect(r.report.payments.sellers).toEqual([{ seller: 'meter', calls, failedCalls: 0, reservedMicroCcd: String(calls * 1_000_000), chargedMicroCcd: String(calls * 1_000_000), byMethod: { tab: calls, exact: 0 } }]);
+    expect(r.report.payments.sellers).toEqual([
+      { seller: 'meter', calls, failedCalls: 0, failedBy: {}, reservedMicroCcd: String(calls * 1_000_000), chargedMicroCcd: String(calls * 1_000_000), byMethod: { tab: calls, exact: 0 } },
+    ]);
     expect(w.upstreamServed()).toBe(calls);
     expect(w.node.sent).toHaveLength(1);
     expect(w.node.sent[0]).toMatchObject({ sender: wallet, receiveName: 'tab_bureau.openTab', ok: true });
@@ -89,6 +97,66 @@ describe('Scout over the local world', () => {
     expect(w.node.nonceOf(wallet)).toBe(nonceAfterOpen + 1n);
     expect(w.node.balanceOf(w.meter.wallet.address) - sellerBefore).toBe(BigInt(calls) * 1_000_000n);
     expect(w.bureau.tabOf(settled[0]?.tabId ?? 0n)?.settledTotal).toBe(BigInt(calls) * 1_000_000n);
+  }, 60_000);
+
+  it('buys from Meter and Notary on a tab each, and settles each with its own settleTab', async () => {
+    w = await startScoutWorld({ notary: true });
+    const notary = w.notary;
+    if (notary === null) throw new Error('the world has no Notary');
+    const deps = await w.scoutDeps();
+    const tokens = w.agents.map((a) => a.token.toString());
+    const linted = tokens.slice(0, 3);
+    w.fake.script(
+      'scout.plan',
+      toolTurn({ name: 'meter_catalog', input: {} }),
+      toolTurn({ name: 'choose_payment', input: { seller: 'meter', method: 'tab', reason: 'Meter offers a tab.' } }),
+      toolTurn({ name: 'choose_payment', input: { seller: 'notary', method: 'tab', reason: 'Notary sells detailed lints on a tab.' } }),
+      toolTurn({ name: 'meter_query', input: { seller: 'meter', queries: tokens.map((token) => ({ kind: 'agent_detail', token })) } }),
+      toolTurn({ name: 'notary_bulk_lint', input: { seller: 'notary', tokens: linted } }),
+      toolTurn({ name: 'write_report', input: { highlights: ['Half of the cards lack the badge.'], scopeNote: 'Every Active testnet agent.' } }),
+      fakeMessage.text('Research done.'),
+    );
+    scriptAfterPlanner(w);
+    const wallet = w.scout.wallet.address;
+    const meterBefore = w.node.balanceOf(w.meter.wallet.address);
+    const notaryBefore = w.node.balanceOf(notary.party.wallet.address);
+
+    const r = await runReport(deps, { dryRun: false });
+
+    // The planner saw what each seller sells; two agent-sent openTabs, then only vouchers.
+    const catalog = JSON.stringify(w.fake.requestsFor('scout.plan')[1]?.params);
+    expect(catalog).toContain('detailed card lints (buy with notary_bulk_lint)');
+    expect(r.report.payments.decisions.map((d) => [d.sellerId, d.outcome, d.action])).toEqual([
+      ['meter', 'accepted', 'open_tab'],
+      ['notary', 'accepted', 'open_tab'],
+    ]);
+    expect(w.node.sent.map((t) => [t.sender, t.receiveName, t.ok])).toEqual([
+      [wallet, 'tab_bureau.openTab', true],
+      [wallet, 'tab_bureau.openTab', true],
+    ]);
+    expect(r.report.payments.sellers).toEqual([
+      { seller: 'meter', calls: tokens.length, failedCalls: 0, failedBy: {}, reservedMicroCcd: String(tokens.length * 1_000_000), chargedMicroCcd: String(tokens.length * 1_000_000), byMethod: { tab: tokens.length, exact: 0 } },
+      { seller: 'notary', calls: 3, failedCalls: 0, failedBy: {}, reservedMicroCcd: '6000000', chargedMicroCcd: '6000000', byMethod: { tab: 3, exact: 0 } },
+    ]);
+    expect(notary.served()).toBe(3);
+
+    // The bought lints reached the owners' private files.
+    const owner = w.agents[1]?.owner ?? '';
+    const ownerFile = JSON.parse(await readFile(path.join(r.saved.privateDir, `${owner}.json`), 'utf8')) as { agents: { token: string; notary: { pass: boolean; issues: string[] } | null }[] };
+    expect(ownerFile.agents.find((a) => a.token === '1001')?.notary).toEqual({ pass: false, issues: ['failed: badge.present: the card carries no badge'] });
+
+    // One settleTab per seller, each forwarding exactly what that seller charged to its wallet.
+    const settled = await settleTabs(deps, 'current');
+    expect(settled.map((s) => [s.sellerId, s.amount, s.acked])).toEqual([
+      ['meter', BigInt(tokens.length) * 1_000_000n, true],
+      ['notary', 6_000_000n, true],
+    ]);
+    expect(w.node.sent.slice(2).map((t) => [t.receiveName, t.amount, t.ok])).toEqual([
+      ['tab_bureau.settleTab', BigInt(tokens.length) * 1_000_000n, true],
+      ['tab_bureau.settleTab', 6_000_000n, true],
+    ]);
+    expect(w.node.balanceOf(w.meter.wallet.address) - meterBefore).toBe(BigInt(tokens.length) * 1_000_000n);
+    expect(w.node.balanceOf(notary.party.wallet.address) - notaryBefore).toBe(6_000_000n);
   }, 60_000);
 
   it('re-attaches the saved tab after a restart instead of opening another', async () => {

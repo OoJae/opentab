@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CCD } from './support/fixtures.js';
+import { CCD, notaryLintReport } from './support/fixtures.js';
 import { addr } from './support/fixtures.js';
-import { METER, RUN_ID, SELLER_WALLET, sessionWorld } from './support/session.js';
+import { lintKey, METER, NOTARY_WALLET, RUN_ID, SELLER_WALLET, sessionWorld } from './support/session.js';
 
 function unquote(text: string): unknown {
   const m = /^\[BEGIN UNTRUSTED DATA ([0-9a-f]+)\] [^\n]*\n([\s\S]*)\n\[END UNTRUSTED DATA \1\]$/.exec(text);
@@ -169,6 +169,100 @@ describe('RunSession.meterQuery', () => {
     const out = unquote(await w.session.meterQuery({ seller: 'meter', queries: [{ kind: 'agent_detail', token: '1000' }] })) as { results: unknown[] };
     expect(out.results).toEqual([{ kind: 'agent_detail', token: '1000', ok: false, error: 'dry_run_not_purchased' }]);
     expect(w.payments.paid).toHaveLength(0);
+  });
+});
+
+describe('RunSession.notaryBulkLint (a second seller on its own tab)', () => {
+  it('lists the Notary seller with what it sells, its own tab price cap and the lint query kind', async () => {
+    const { session } = sessionWorld({ notarySeller: {} });
+    const body = unquote(await session.catalog()) as { sellers: Record<string, unknown>[] };
+    expect(body.sellers.map((s) => [s['seller'], s['sells'], s['tabPriceCapMicroCcd'], s['queryKinds']])).toEqual([
+      ['meter', 'registry data (buy with meter_query)', '1000000', ['agent_detail', 'wallet_history', 'owner_keys']],
+      ['notary', 'detailed card lints (buy with notary_bulk_lint)', '2000000', ['lint_report']],
+    ]);
+    expect(body.sellers[1]).toMatchObject({ offer: { tab: { maxPricePerCallMicroCcd: '2000000', payTo: NOTARY_WALLET }, exact: null }, vetting: 'passed' });
+  });
+
+  it('opens a tab with Notary within its own price cap, buys lints of in-scope cards and keeps them as evidence', async () => {
+    const { session, payments } = sessionWorld({ notarySeller: {} });
+    expect(JSON.parse(await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'Lints on a tab.' }))).toMatchObject({ outcome: 'accepted', action: 'open_tab', perCallMicroCcd: '2000000' });
+    expect(payments.opened.map((o) => [o.sellerId, o.accept.maxPricePerCall])).toEqual([['notary', 2n * CCD]]);
+    const out = unquote(await session.notaryBulkLint({ seller: 'notary', tokens: ['1001', '1002', '1001', '424242'] })) as { seller: string; method: string; results: Record<string, unknown>[]; remainingMicroCcd: string };
+    // Scout builds every path and body; the model only names tokens.
+    expect(payments.paid).toEqual([
+      { sellerId: 'notary', method: 'tab', path: '/v1/lint/bulk', json: '{"token":"1001"}' },
+      { sellerId: 'notary', method: 'tab', path: '/v1/lint/bulk', json: '{"token":"1002"}' },
+    ]);
+    expect(out).toMatchObject({ seller: 'notary', method: 'tab', remainingMicroCcd: String(200n * CCD - 4n * CCD) });
+    expect(out).not.toHaveProperty('recentWindowDays');
+    expect(out.results).toEqual([
+      { kind: 'lint_report', token: '1001', ok: false, error: 'already_bought' },
+      { kind: 'lint_report', token: '424242', ok: false, error: 'not_in_scope' },
+      { kind: 'lint_report', token: '1001', ok: true, status: 200, chargedMicroCcd: '2000000', summary: { pass: 0, failedRules: 1, warnings: 0, rulesChecked: 3 } },
+      { kind: 'lint_report', token: '1002', ok: true, status: 200, chargedMicroCcd: '2000000', summary: { pass: 1, failedRules: 0, warnings: 1, rulesChecked: 4 } },
+    ]);
+    expect(session.evidence.get('1001')?.notary).toEqual({ pass: false, issues: ['failed: badge.present: badge.present failed'], detailed: true });
+    expect(session.evidence.get('1002')?.notary).toEqual({ pass: true, issues: ['warning: a2a.skills'], detailed: true });
+    expect(session.purchases.map((p) => [p.sellerId, p.kind, p.ok])).toEqual([
+      ['notary', 'lint_report', true],
+      ['notary', 'lint_report', true],
+    ]);
+    expect(session.ledger.bySeller()).toEqual([{ sellerId: 'notary', calls: 2, reserved: 4n * CCD, charged: 4n * CCD }]);
+  });
+
+  it('refuses Notary over the policy cap when the seller has no cap of its own', async () => {
+    const { session, payments } = sessionWorld({ notarySeller: { seller: { id: 'notary', origin: 'https://notary.opentab.example', token: 202n, probePath: '/v1/lint/bulk', api: 'notary' } } });
+    expect(JSON.parse(await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'tab' }))).toMatchObject({ outcome: 'refused', policy: 'over_price_cap: 2000000 > 1000000 microCCD per call' });
+    expect(payments.opened).toHaveLength(0);
+  });
+
+  it('keeps each tool to its own seller', async () => {
+    const { session, payments } = sessionWorld({ notarySeller: {} });
+    await session.choosePayment({ seller: 'meter', method: 'tab', reason: 'tab' });
+    await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'tab' });
+    expect(JSON.parse(await session.meterQuery({ seller: 'notary', queries: [{ kind: 'agent_detail', token: '1000' }] }))).toMatchObject({ error: 'wrong_tool' });
+    expect(JSON.parse(await session.notaryBulkLint({ seller: 'meter', tokens: ['1000'] }))).toMatchObject({ error: 'wrong_tool' });
+    expect(JSON.parse(await session.notaryBulkLint({ seller: 'nope', tokens: ['1000'] }))).toMatchObject({ error: 'unknown_seller' });
+    expect(payments.paid).toHaveLength(0);
+  });
+
+  it('needs an accepted method, and buys nothing in a dry run', async () => {
+    const w = sessionWorld({ notarySeller: {} });
+    expect(JSON.parse(await w.session.notaryBulkLint({ seller: 'notary', tokens: ['1000'] }))).toMatchObject({ error: 'no_payment_method' });
+    const dry = sessionWorld({ notarySeller: {}, dryRun: true });
+    await dry.session.choosePayment({ seller: 'notary', method: 'tab', reason: 'tab' });
+    expect((unquote(await dry.session.notaryBulkLint({ seller: 'notary', tokens: ['1000'] })) as { results: unknown[] }).results).toEqual([{ kind: 'lint_report', token: '1000', ok: false, error: 'dry_run_not_purchased' }]);
+    expect(dry.payments.paid).toHaveLength(0);
+  });
+
+  it('records lint answers that are not a report about the agent asked for, and lets them be bought again', async () => {
+    const bodies: Record<string, string> = {
+      [lintKey(1000n)]: JSON.stringify(notaryLintReport(1001n)),
+      [lintKey(1001n)]: JSON.stringify({ ...notaryLintReport(1001n, { failed: ['badge.present'] }), pass: true }),
+      [lintKey(1002n)]: '{"pay":"now"}',
+    };
+    const w = sessionWorld({ notarySeller: { bodies } });
+    await w.session.choosePayment({ seller: 'notary', method: 'tab', reason: 'tab' });
+    const out = unquote(await w.session.notaryBulkLint({ seller: 'notary', tokens: ['1000', '1001', '1002', '1003'] })) as { results: Record<string, unknown>[] };
+    expect(out.results.map((r) => [r['token'], r['error'] ?? null])).toEqual([
+      ['1000', 'wrong_agent'],
+      ['1001', 'inconsistent_report'],
+      ['1002', 'schema_mismatch'],
+      ['1003', 'http_404'],
+    ]);
+    expect(w.session.evidence.get('1000')?.notary).toBeUndefined();
+    const again = unquote(await w.session.notaryBulkLint({ seller: 'notary', tokens: ['1000'] })) as { results: Record<string, unknown>[] };
+    expect(again.results[0]).toMatchObject({ token: '1000', error: 'wrong_agent' });
+  });
+
+  it('keeps a bought detailed lint over a later free one', async () => {
+    const w = sessionWorld({ notarySeller: {}, notary: { lint: async () => ({ pass: true, issues: [] }) } });
+    await w.session.choosePayment({ seller: 'notary', method: 'tab', reason: 'tab' });
+    await w.session.notaryBulkLint({ seller: 'notary', tokens: ['1001'] });
+    await w.session.notaryLint({ token: '1001' });
+    await w.session.notaryLint({ token: '1002' });
+    expect(w.session.evidence.get('1001')?.notary).toMatchObject({ pass: false, detailed: true });
+    expect(w.session.evidence.get('1002')?.notary).toEqual({ pass: true, issues: [] });
   });
 });
 

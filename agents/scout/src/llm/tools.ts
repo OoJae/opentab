@@ -31,6 +31,10 @@ export const MeterQueryInput = z.strictObject({
     .max(25)
     .describe('Up to 25 queries; each is one paid call'),
 });
+export const NotaryBulkLintInput = z.strictObject({
+  seller: sellerId,
+  tokens: z.array(token).min(1).max(25).describe('Up to 25 agent tokens; each is one paid call'),
+});
 export const TokenInput = z.strictObject({ token });
 export const WriteReportInput = z.strictObject({
   highlights: z.array(z.string().min(1).max(300)).max(5).describe('Up to five patterns a reader should notice, in your own words'),
@@ -45,14 +49,14 @@ function strictTool<S extends z.ZodObject>(name: string, description: string, sc
   return Object.assign(tool, { input_schema: json as BetaTool.InputSchema });
 }
 
-export const TOOL_NAMES = ['meter_catalog', 'choose_payment', 'meter_query', 'fetch_card_safe', 'notary_lint', 'write_report'] as const;
+export const TOOL_NAMES = ['meter_catalog', 'choose_payment', 'meter_query', 'fetch_card_safe', 'notary_lint', 'notary_bulk_lint', 'write_report'] as const;
 
-/** The six planner tools bound to one run. */
+/** The seven planner tools bound to one run. */
 export function plannerTools(session: RunSession): BetaRunnableTool[] {
   return [
     strictTool(
       'meter_catalog',
-      'Lists the allow-listed sellers with both accepts of their 402 offer (tab and exact), vetting result, any tab Scout holds, the query kinds they sell and the budget left. Free; call it first.',
+      'Lists the allow-listed sellers with what each sells, both accepts of their 402 offer (tab and exact), the tab price cap, vetting result, any tab Scout holds, the query kinds they sell and the budget left. Free; call it first.',
       MeterCatalogInput,
       () => session.catalog(),
     ),
@@ -64,7 +68,7 @@ export function plannerTools(session: RunSession): BetaRunnableTool[] {
     ),
     strictTool(
       'meter_query',
-      'Buys registry data from a seller with the payment method accepted for it. Kinds: agent_detail (registry history and CIS-8 keys of an agent), wallet_history (agentWallet changes), owner_keys (CIS-8 keys of the agent owner). Each query is one paid call; results are counts.',
+      'Buys registry data from a seller that sells it, with the payment method accepted for it. Kinds: agent_detail (registry history and CIS-8 keys of an agent), wallet_history (agentWallet changes), owner_keys (CIS-8 keys of the agent owner). Each query is one paid call; results are counts.',
       MeterQueryInput,
       (input) => session.meterQuery(input),
     ),
@@ -75,6 +79,12 @@ export function plannerTools(session: RunSession): BetaRunnableTool[] {
       (input) => session.fetchCard(input),
     ),
     strictTool('notary_lint', "Runs Notary's free pass/fail lint on an in-scope agent's card, when Notary is available.", TokenInput, (input) => session.notaryLint(input)),
+    strictTool(
+      'notary_bulk_lint',
+      "Buys the detailed lint of in-scope agents' registered cards (every rule with its status and message) from a seller that sells card lints, with the payment method accepted for it. Each token is one paid call; results are counts.",
+      NotaryBulkLintInput,
+      (input) => session.notaryBulkLint(input),
+    ),
     strictTool(
       'write_report',
       'Records up to five highlights and a scope note for the report, then ends the research. Call it once, last.',

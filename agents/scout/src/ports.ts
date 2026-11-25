@@ -17,11 +17,13 @@ export type CardFetcher = (uri: string) => Promise<CardFetch>;
 /** The hosted check-badge (cross-check only): `HostedRegistry` from @opentab/registry. */
 export type HostedBadges = Pick<HostedRegistry, 'checkBadge'>;
 
-/** Notary's free pass/fail lint of an agent's card. */
+/** Notary's lint of an agent's card: the free pass/fail lint, or the detailed one Scout bought. */
 export interface NotaryLint {
   readonly pass: boolean;
   /** Issue texts from Notary (untrusted: quote before showing a model). */
   readonly issues: readonly string[];
+  /** Bought from Notary's detailed lint: failed rules carry their messages. */
+  readonly detailed?: true;
 }
 
 export interface NotaryPort {

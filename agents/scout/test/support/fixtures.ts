@@ -127,6 +127,23 @@ export function meterKeysAnswer(items: readonly unknown[] = []): Record<string, 
   return { source: 'indexer', items, next: null };
 }
 
+/**
+ * Notary's `LintReport` (token mode) for `token`, as `POST /v1/lint/bulk` answers it: `failed` error
+ * rules and `warnings` warn rules, every other listed rule passing.
+ */
+export function notaryLintReport(token: bigint, opts: { readonly failed?: readonly string[]; readonly warnings?: readonly string[]; readonly message?: string } = {}): Record<string, unknown> {
+  const failed = opts.failed ?? [];
+  const warnings = opts.warnings ?? [];
+  const results = [
+    ...['card.fetched', 'card.json', 'badge.present', ...failed.filter((id) => !['card.fetched', 'card.json', 'badge.present'].includes(id))].map((id) =>
+      failed.includes(id) ? { id, status: 'fail', severity: 'error', message: opts.message ?? `${id} failed`, paths: [] } : { id, status: 'pass', severity: 'error', message: 'ok' },
+    ),
+    ...warnings.map((id) => ({ id, status: 'fail', severity: 'warn', message: `${id} warns` })),
+    { id: 'ccdtab.params', status: 'skip', severity: 'error', message: 'no ccd-tab/v1 extension' },
+  ];
+  return { pass: failed.length === 0, mode: 'token', token: token.toString(), card: { sha256: 'ab'.repeat(32), size: 512 }, failed, warnings, results };
+}
+
 /** The standard population: 5 owners holding 14 Active agents (owner E is team-controlled). */
 export function population(): { owners: Record<'A' | 'B' | 'C' | 'D' | 'E', string>; agents: FixtureAgent[] } {
   const owners = { A: addr('owner A'), B: addr('owner B'), C: addr('owner C'), D: addr('owner D'), E: addr('owner E') };
