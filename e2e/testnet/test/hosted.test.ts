@@ -28,6 +28,7 @@ import {
   hostedEvidence,
   HostedEvidenceError,
   type HostedInput,
+  hostedLabel,
   hostedMarkdown,
   hostedRunId,
   type HostedSpec,
@@ -468,11 +469,27 @@ describe('the hosted evidence bundle', () => {
     const spec = { ...SPEC, transactions: SPEC.transactions.filter((t) => t.hash !== SETTLE_0.hash) };
     const { bundle, summary } = hostedEvidence(input({ spec }));
     expect(summary.settledCalls).toBeNull();
-    expect(bundle.run.label).toContain("2 settlements (6 CCD); paid calls not counted: a tab's earlier settlement is not in the record");
+    expect(bundle.run.label).toContain('2 settlements (6 CCD); paid calls not counted; 1 default reported, 1 cured');
     expect(bundle.run.label).not.toContain('calls not counted settled');
     const md = hostedMarkdown(hostedEvidence(input({ spec })), { bureau: BUREAU, accountNames: NAMES, agents: SPEC.agents });
     expect(md).toContain("- Settled: 2 settlements, 6 CCD to sellers; paid calls not counted: a tab's earlier settlement is not in the record");
     expect(bundle.transactions.find((t) => t.hash === SETTLE_1.hash)?.label).not.toMatch(/ calls \|/);
+  });
+
+  it('keeps an uncounted label within the limit at the size of a real hosted record', () => {
+    // The 25 Nov 2026 hosted record (e2e/runs/2026-11-25-hosted-203920Z.json), had its calls not been countable.
+    const { summary } = hostedEvidence(input());
+    const label = hostedLabel({
+      ...summary,
+      title: '25 Nov 2026, Scout buying from Meter and the STAGED Lapse-1 default drill',
+      lines: [3n, 4n].map((lineId) => ({ ...summary.lines[0]!, lineId })),
+      tabs: [31n, 32n, 33n].map((tabId) => ({ ...summary.tabs[0]!, tabId })),
+      settledCalls: null,
+      settlementCount: 5,
+      settledMicroCcd: 43_735_000n,
+    });
+    expect(label).toBe('HOSTED (not CI): 25 Nov 2026, Scout buying from Meter and the STAGED Lapse-1 default drill; lines 3, 4 (production attestor); tabs 31, 32, 33; 5 settlements (43.735 CCD); paid calls not counted; 1 default reported, 1 cured');
+    expect(label.length).toBeLessThanOrEqual(256);
   });
 
   it('refuses CI lines, failed or unread transactions, and unread views', () => {

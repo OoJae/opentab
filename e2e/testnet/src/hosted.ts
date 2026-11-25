@@ -424,10 +424,14 @@ const list = (ids: readonly bigint[]): string => ids.map(String).join(', ');
 /** Why a hosted record may not count its calls: a tab's settlements chain only from its first. */
 const UNCOUNTED = "paid calls not counted: a tab's earlier settlement is not in the record";
 
-/** The settlements in the label: their calls when they chain, else why the calls are not counted. */
+/**
+ * The settlements in the label: their calls when they chain, else that the calls are not counted.
+ * The label says so in a few words, no longer than the counted wording, so that clipping at the
+ * label limit never drops it or what follows; the Markdown companion gives the reason ({@link UNCOUNTED}).
+ */
 function settledText(s: Pick<HostedSummary, 'settledCalls' | 'settlementCount' | 'settledMicroCcd'>): string {
   const settlements = `${s.settlementCount} settlement${s.settlementCount === 1 ? '' : 's'} (${ccdText(s.settledMicroCcd)})`;
-  return s.settledCalls === null ? `${settlements}; ${UNCOUNTED}` : `${countText(s.settledCalls)} paid calls settled in ${settlements}`;
+  return s.settledCalls === null ? `${settlements}; paid calls not counted` : `${countText(s.settledCalls)} paid calls settled in ${settlements}`;
 }
 
 /** `run.label`: hosted, not CI, and the headline figures, within the bundle's label limit. */
