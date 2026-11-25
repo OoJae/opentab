@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   type BuildResult,
   buildCli,
+  changelogRefusal,
   dependencyProblems,
   type ExternalImport,
   nodeTarget,
@@ -71,6 +72,23 @@ describe('the published manifest', () => {
     expect(publishRefusal('pnpm/11.1.2 npm/? node/v26.0.0 darwin arm64')).toBeNull();
     expect(publishRefusal('npm/11.12.1 node/v26.0.0 darwin arm64 workspaces/false')).toMatch(/publish with pnpm/);
     expect(publishRefusal(undefined)).toMatch(/publish with pnpm/);
+  });
+
+  it('refuses to publish a changelog whose entry for the version has no release date', () => {
+    const log = '# Changelog\n\n## 0.1.1 (unreleased)\n\n- more\n\n## 0.1.0 (25 Nov 2026)\n\n- first\n';
+    expect(changelogRefusal(log, '0.1.1')).toMatch(/heading for 0\.1\.1 says "\(unreleased\)"; give it the release date/);
+    expect(changelogRefusal(log, '0.1.0')).toBeNull();
+    expect(changelogRefusal(log, '0.2.0')).toMatch(/no "## 0\.2\.0 \(<date>\)" heading/);
+    // The whole version, its dots literal.
+    expect(changelogRefusal('## 0.1.10 (26 Nov 2026)\n', '0.1.1')).toMatch(/no "## 0\.1\.1/);
+    expect(changelogRefusal('## 0x1x1 (26 Nov 2026)\n', '0.1.1')).toMatch(/no "## 0\.1\.1/);
+    for (const when of ['26 Nov 2026', '1 Dec 2026', '31 Jan 2027']) expect(changelogRefusal(`## 0.1.1 (${when})\n`, '0.1.1'), when).toBeNull();
+    for (const when of ['', 'TBD', '2026-11-26', 'Nov 26 2026', '0 Nov 2026', '26 November 2026']) {
+      expect(changelogRefusal(`## 0.1.1 (${when})\n`, '0.1.1'), when).toMatch(/give it the release date/);
+    }
+    // The released entries of the real changelog are dated in that form.
+    const real = readFileSync(path.join(PACKAGE_DIR, 'CHANGELOG.md'), 'utf8');
+    expect(changelogRefusal(real, '0.1.0')).toBeNull();
   });
 });
 
