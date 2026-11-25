@@ -16,6 +16,8 @@ const RULES: readonly { readonly re: RegExp; readonly why: string }[] = [
   { re: /\bendorsed\b|\bapproved by\b|\bofficial(ly)?\b|\bpartnered with\b|\bcertified\b/i, why: 'endorsement claims' },
   { re: /\bzero fees?\b|\bfee-?free\b/i, why: 'fee claims' },
   { re: /\bsafe to (use|pay|trust)\b/i, why: 'safety claims' },
+  // The report is written before its tab settles: "settled" (but not "not yet settled" or "will be settled") claims too much.
+  { re: /(?<!\bnot (?:yet )?)(?<!\bbe )\bsettled\b/i, why: 'settlement claims (the report is written before its tab settles)' },
   { re: /<[a-z!/][^>]*>/i, why: 'markup' },
 ];
 

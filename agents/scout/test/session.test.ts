@@ -50,6 +50,23 @@ describe('RunSession.choosePayment', () => {
     expect(log.lines.filter((l) => l.msg === 'payment decision')).toHaveLength(2);
   });
 
+  it('re-prices a tab held at an older price to the seller\'s offer, and tells the planner first', async () => {
+    const { session, payments } = sessionWorld();
+    payments.hold('meter', { tabId: 32n, maxPricePerCall: 200n * CCD });
+    const body = unquote(await session.catalog()) as { sellers: { tabHeld: Record<string, string> }[] };
+    expect(body.sellers[0]?.tabHeld).toEqual({
+      tabId: '32',
+      maxPricePerCallMicroCcd: '200000000',
+      note: 'the seller now offers at most 1000000 microCCD per call; choosing tab re-prices this tab to that offer',
+    });
+    const out = JSON.parse(await session.choosePayment({ seller: 'meter', method: 'tab', reason: 'Use the held tab.' }));
+    expect(out).toMatchObject({ outcome: 'accepted', action: 'use_tab', perCallMicroCcd: '1000000', openTabTx: null });
+    expect(out.policy).toMatch(/^use held tab 32, re-priced from 200000000 to 1000000 microCCD per call/);
+    expect(payments.repriced).toEqual([{ sellerId: 'meter', maxPricePerCall: CCD }]);
+    expect(payments.opened).toHaveLength(0);
+    expect(payments.held({ id: 'meter' } as never)).toEqual({ tabId: 32n, maxPricePerCall: CCD });
+  });
+
   it('refuses exact while a tab is held, and pins exact payments to the vetted wallet otherwise', async () => {
     const w = sessionWorld();
     await w.session.choosePayment({ seller: 'meter', method: 'tab', reason: 'tab' });

@@ -78,6 +78,25 @@ describe('decidePayment', () => {
   it('opens a tab when none is held and uses a held one', () => {
     expect(decidePayment({ ...base, requested: 'tab', ledger: ledger() })).toMatchObject({ outcome: 'accepted', method: 'tab', action: 'open_tab', perCall: CCD });
     expect(decidePayment({ ...base, held: { tabId: 7n, maxPricePerCall: CCD }, requested: 'tab', ledger: ledger() })).toMatchObject({ action: 'use_tab', policy: 'use held tab 7' });
+    expect(decidePayment({ ...base, held: { tabId: 7n, maxPricePerCall: CCD }, requested: 'tab', ledger: ledger() })).not.toHaveProperty('repriceTo');
+  });
+
+  it('re-prices a held tab to the seller\'s current offer instead of refusing it', () => {
+    // The seller lowered its price: the held tab was attached at 200 times the offer.
+    expect(decidePayment({ ...base, held: { tabId: 32n, maxPricePerCall: 200n * CCD }, requested: 'tab', ledger: ledger() })).toEqual({
+      outcome: 'accepted',
+      method: 'tab',
+      action: 'use_tab',
+      perCall: CCD,
+      repriceTo: CCD,
+      policy: `use held tab 32, re-priced from ${200n * CCD} to ${CCD} microCCD per call (the seller's current offer)`,
+    });
+    // A raised price is re-priced too, but only within the per-call cap.
+    expect(decidePayment({ ...base, held: { tabId: 32n, maxPricePerCall: CCD / 2n }, requested: 'tab', ledger: ledger() })).toMatchObject({ action: 'use_tab', repriceTo: CCD });
+    expect(decidePayment({ ...base, held: { tabId: 32n, maxPricePerCall: CCD / 2n }, policy: { ...policy, maxPricePerCall: CCD / 2n }, requested: 'tab', ledger: ledger() })).toMatchObject({
+      outcome: 'refused',
+      policy: expect.stringMatching(/^over_price_cap/),
+    });
   });
 
   it('refuses a seller that failed vetting or was not vetted', () => {

@@ -213,7 +213,16 @@ export class RunSession {
         seller: s.id,
         offer: describeOffer(offer),
         vetting: vet === null ? 'not vetted (no usable offer)' : vet.ok ? 'passed' : `failed: ${vet.reasons.join(', ')}`,
-        tabHeld: held === null ? null : { tabId: held.tabId.toString(), maxPricePerCallMicroCcd: held.maxPricePerCall.toString() },
+        tabHeld:
+          held === null
+            ? null
+            : {
+                tabId: held.tabId.toString(),
+                maxPricePerCallMicroCcd: held.maxPricePerCall.toString(),
+                ...(offer.tab !== null && offer.tab.maxPricePerCall !== held.maxPricePerCall
+                  ? { note: `the seller now offers at most ${offer.tab.maxPricePerCall} microCCD per call; choosing tab re-prices this tab to that offer` }
+                  : {}),
+              },
         chosen: choice === undefined || choice.outcome !== 'accepted' ? null : choice.method,
         remainingMicroCcd: this.ledger.remaining(s.id).toString(),
         queryKinds: METER_QUERY_KINDS,
@@ -254,6 +263,12 @@ export class RunSession {
           this.openTxs.push(opened.txHash);
         } catch (e) {
           decision = { outcome: 'refused', policy: `open_tab_failed: ${errorCode(e)}` };
+        }
+      } else if (decision.action === 'use_tab' && decision.repriceTo !== undefined && !this.dryRun) {
+        try {
+          await this.#d.payments.reprice(seller, decision.repriceTo);
+        } catch (e) {
+          decision = { outcome: 'refused', policy: `reprice_failed: ${errorCode(e)}` };
         }
       } else if (decision.action === 'pay_exact' && vet !== null && vet.wallet !== null) {
         this.#d.payments.pinExact(seller, { payTo: vet.wallet, maxAmount: policy.maxExactPerCall });

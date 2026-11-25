@@ -70,6 +70,11 @@ export interface PaymentsPort {
   pay(seller: SellerConfig, method: PaymentMethod, pathAndQuery: string): Promise<PaidResult>;
   /** Settles a cycle of the held tab; null when nothing is due or no tab is held. */
   settle(seller: SellerConfig, through: 'previous' | 'current'): Promise<SettlementSummary | null>;
+  /**
+   * Re-attaches the held tab at another per-call maximum (each voucher's `max_price`), after the
+   * seller changed its prices; lanes resync from the seller's signed snapshot, as after a restart.
+   */
+  reprice(seller: SellerConfig, maxPricePerCall: bigint): Promise<HeldTab>;
 }
 
 /** Thrown for a payment Scout itself refuses to attempt. */
@@ -169,6 +174,10 @@ export class ProbeOnlyPayments implements PaymentsPort {
 
   settle(): Promise<null> {
     return Promise.resolve(null);
+  }
+
+  reprice(): Promise<never> {
+    return Promise.reject(new PaymentError('dry_run', 'a dry run holds no tab'));
   }
 }
 
@@ -316,6 +325,23 @@ export class ClientPayments implements PaymentsPort {
     const { response, payment } = await this.#o.client.payExact(url, init);
     const charged = payment !== null && payment.settlement?.success === true ? BigInt(payment.requirements.amount) : 0n;
     return { method, status: response.status, body: await readBody(response, MAX_PAID_RESPONSE_BYTES), charged };
+  }
+
+  async reprice(seller: SellerConfig, maxPricePerCall: bigint): Promise<HeldTab> {
+    const held = this.#held.get(seller.id);
+    if (held === undefined) throw new PaymentError('no_tab', `no tab is held with ${seller.id}`);
+    const tab = await this.#o.client.attach(held.tabId, { url: seller.origin, maxPricePerCall });
+    if (tab.view.status !== 'Active') {
+      this.#held.delete(seller.id);
+      throw new PaymentError('tab_not_active', `tab ${held.tabId} is ${tab.view.status}`);
+    }
+    const next: HeldTab = { tabId: held.tabId, maxPricePerCall };
+    this.#held.set(seller.id, next);
+    const records = await this.#o.state.load();
+    await this.#o.state.save(
+      records.map((r) => (r.sellerId === seller.id && r.tabId === held.tabId.toString() ? { ...r, maxPricePerCall: maxPricePerCall.toString() } : r)),
+    );
+    return next;
   }
 
   async settle(seller: SellerConfig, through: 'previous' | 'current'): Promise<SettlementSummary | null> {

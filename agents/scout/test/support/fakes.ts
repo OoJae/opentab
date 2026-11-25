@@ -198,6 +198,17 @@ export class FakePayments implements PaymentsPort {
     const held = this.#held.get(seller.id);
     return held === undefined ? null : { sellerId: seller.id, tabId: held.tabId, cycle: 0, amount: 0n, acked: true, txHash: 'cd'.repeat(32) };
   }
+
+  readonly repriced: { sellerId: string; maxPricePerCall: bigint }[] = [];
+
+  async reprice(seller: SellerConfig, maxPricePerCall: bigint): Promise<HeldTab> {
+    const held = this.#held.get(seller.id);
+    if (held === undefined) throw new PaymentError('no_tab', 'none');
+    this.repriced.push({ sellerId: seller.id, maxPricePerCall });
+    const next = { tabId: held.tabId, maxPricePerCall };
+    this.#held.set(seller.id, next);
+    return next;
+  }
 }
 
 /** A tab + exact offer from `payTo` for seller `token`. */

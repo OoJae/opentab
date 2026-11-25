@@ -45,5 +45,6 @@ Rules:
 - Use only numbers that appear in the facts, written as given. Do not compute new figures.
 - Write about readiness and payment standing only. Do not call agents safe, trustworthy, endorsed or approved, and do not rate anyone's creditworthiness. A valid badge only shows that a card matches its registry record.
 - Testnet identities are test-grade; say testnet where it matters.
+- The report is written right after the purchases, before any tab settles: the paid calls were charged on the tab (each with a voucher and a receipt), and the tab settles on chain later, at the end of its cycle. Do not say the calls, the tab or the payments were settled.
 - Do not single out individual agents or owners; the public report covers them in aggregate.
 - Separate paragraphs with a blank line. Plain text only: no headings, lists, tables, links or HTML.`;

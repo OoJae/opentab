@@ -118,6 +118,8 @@ describe('wordingProblem', () => {
     ['zero fees', 'fee claims'],
     ['safe to pay', 'safety claims'],
     ['<script>x</script>', 'markup'],
+    ['every call settled with nothing failed or overcharged', 'settlement claims (the report is written before its tab settles)'],
+    ['The tab was Settled on chain.', 'settlement claims (the report is written before its tab settles)'],
   ])('flags %s', (text, why) => {
     expect(wordingProblem(text)).toBe(why);
   });
@@ -125,6 +127,18 @@ describe('wordingProblem', () => {
   it('passes plain readiness prose, including the fallback', () => {
     for (const t of Object.values(FALLBACK_PROSE)) expect(wordingProblem(t)).toBeNull();
     expect(wordingProblem('Most cards match their registry records; payment standing is unaffected.')).toBeNull();
+  });
+
+  it('lets the report say the tab has not settled yet, or will settle at the end of its cycle', () => {
+    for (const t of [
+      'The calls were charged on the tab and are not yet settled.',
+      'The calls are not settled until the cycle ends.',
+      'The tab will be settled on chain at the end of its cycle.',
+      'The tab settles on chain at the end of its cycle.',
+      'Unsettled receipts stay on the tab until then.',
+    ]) {
+      expect(wordingProblem(t), t).toBeNull();
+    }
   });
 });
 
