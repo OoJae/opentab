@@ -90,6 +90,12 @@ app.use('/api/*', tabPayment({
 
 - No `PAYMENT-SIGNATURE`: `402` with `PAYMENT-REQUIRED` (x402 v2) listing the optional `exact` accept and the
   `batch-settlement` accept with `extra: { binding: "ccd-tab/v1", bureau, sellerToken, termsUrl, maxPricePerCall }`.
+  Its `resource.url` is `offer.resourceUrl(c)` when given (behind a proxy or an edge, the public URL), else the
+  request URL as received.
+- A route that answers but should cost less than its price (a partial or degraded answer) sets
+  `ccd-tab-charge: <microCCD>` (`CHARGE_HEADER`; `0` for nothing) on its response. The default `charge` uses it
+  for status < 400, clamped to the price; a custom `charge` gets it as `stated`. The header is removed before
+  the answer leaves.
 - A tab call: `PAYMENT-SIGNATURE` = base64 JSON `{ x402Version: 2, scheme: "batch-settlement", network, payload: { tabId, lane, voucher, sig } }`
   (the x402 v2 form with `accepted.scheme` / `accepted.network` is also accepted). The answer carries
   `PAYMENT-RESPONSE` = base64 JSON `{ commitmentId, charged, receipt, sig }`.

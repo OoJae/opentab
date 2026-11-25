@@ -6,7 +6,8 @@
  *
  * Flow: verify the payment, serve the call, read the upstream body in full (bounded), then settle;
  * a call is only answered with the upstream body when the settlement succeeded (otherwise 402).
- * Nothing is settled when the upstream answers an error, its body fails or it is too large. Once
+ * Nothing is settled when the upstream answers an error, states the answer is free
+ * (`ccd-tab-charge: 0`, which the buyer then gets unpaid), or its body fails or is too large. Once
  * the payment has settled, every answer carries the settlement in `PAYMENT-RESPONSE` (a delivery
  * failure after settlement is a 502 with it, and is logged), so a caller is never charged by a
  * bare 5xx. A payment the facilitator submitted but could not confirm (`success: false` with a
@@ -52,6 +53,7 @@
  * answered `409 payment_in_flight`.
  */
 import { accountAddressFromBase58, jcs, sha256, toHex } from '@opentab/codec';
+import { statedCharge } from '@opentab/seller';
 import type { PaymentRequirements } from '@x402/core/types';
 import type { Context, MiddlewareHandler, Next } from 'hono';
 import { z } from 'zod';
@@ -601,8 +603,10 @@ export function exactPayment(
         return;
       }
       await next();
-      // An upstream error is passed on and nothing is settled (the nonce is freed below).
-      if (c.res.status >= 400) {
+      // An upstream error is passed on and nothing is settled (the nonce is freed below); so is an
+      // answer the upstream states is free (`ccd-tab-charge: 0`). An exact payment moves its whole
+      // amount or nothing, so any other stated charge settles in full.
+      if (c.res.status >= 400 || statedCharge(c.res.headers) === 0n) {
         setPaymentResponse(c, null);
         return;
       }

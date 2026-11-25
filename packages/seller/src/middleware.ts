@@ -6,6 +6,8 @@
  * engine to admit the voucher, runs the route, buffers its response (bounded) to hash it, signs the
  * receipt and returns the response with PAYMENT-RESPONSE. Every admitted call gets a receipt, also
  * when the route fails (then it is charged by `charge`, 0 by default), so the buyer's lane moves on.
+ * A route that answers but should not cost its full price (a partial or degraded answer) states
+ * its charge in {@link CHARGE_HEADER}; the header never reaches the buyer.
  */
 import { caip2FromGenesis, toHex } from '@opentab/codec';
 import { TAB_AUTH_HEADER } from '@opentab/keyd';
@@ -21,6 +23,7 @@ import {
   BATCH_SETTLEMENT_SCHEME,
   batchSettlementRequirement,
   CCD_TAB_BINDING,
+  CHARGE_HEADER,
   decodePaymentHeader,
   encodePaymentRequired,
   encodePaymentResponse,
@@ -32,6 +35,7 @@ import {
   parseTabPayment,
   parseU64Param,
   paymentRequired,
+  statedCharge,
 } from './wire.js';
 
 /** What the middleware records about a paid call in `c.var.opentab`. */
@@ -53,13 +57,18 @@ export interface ChargeInput {
   readonly body: Uint8Array;
   /** The route price: the most this call may charge. */
   readonly price: bigint;
+  /** The charge the route stated in {@link CHARGE_HEADER}, or null when it stated none. */
+  readonly stated: bigint | null;
 }
 
 export interface TabPaymentOptions {
   readonly engine: SellerEngine;
   /** The most one call to this route costs, in microCCD (fixed, or computed per request). */
   readonly price: bigint | ((c: Context) => bigint | Promise<bigint>);
-  /** The amount actually charged once the route answered; clamped to `[0, price]`. Default: the price for status < 400, else 0. */
+  /**
+   * The amount actually charged once the route answered; clamped to `[0, price]`. Default: for
+   * status < 400 the charge the route stated ({@link CHARGE_HEADER}) or else the price; 0 otherwise.
+   */
   readonly charge?: (input: ChargeInput) => bigint;
   /** What the 402 offers. */
   readonly offer: {
@@ -69,6 +78,11 @@ export interface TabPaymentOptions {
     readonly maxTimeoutSeconds?: number;
     /** An `exact` accept to list first (built by the caller, e.g. with the facilitator's /supported). */
     readonly exact?: (c: Context, price: bigint) => PaymentRequirements | undefined;
+    /**
+     * The URL the 402 names as its resource (`resource.url`): the one buyers dial. Default: the
+     * request URL as this process received it, which behind a proxy or an edge is a private one.
+     */
+    readonly resourceUrl?: (c: Context) => string;
   };
   /**
    * Requests without a batch-settlement payment: `reject` answers 402 (default); `next` passes them
@@ -85,7 +99,7 @@ export interface TabPaymentOptions {
   readonly maxRetainedResponseBytes?: number;
 }
 
-const defaultCharge = ({ status, price }: ChargeInput): bigint => (status < 400 ? price : 0n);
+const defaultCharge = ({ status, price, stated }: ChargeInput): bigint => (status < 400 ? (stated ?? price) : 0n);
 
 const TOO_LARGE_BODY = new TextEncoder().encode(
   JSON.stringify({ error: 'response_too_large', message: 'the response exceeded the seller limit' }),
@@ -104,6 +118,7 @@ function replaceResponse(c: Context, res: Response): void {
 function responseFrom(stored: StoredResponse, receipt: SignedReceipt, base?: Headers): Response {
   const headers = new Headers(base);
   headers.delete('content-length');
+  headers.delete(CHARGE_HEADER);
   if (stored.contentType === null) headers.delete('content-type');
   else headers.set('content-type', stored.contentType);
   headers.set(PAYMENT_RESPONSE_HEADER, encodePaymentResponse(receipt));
@@ -148,7 +163,7 @@ export function tabPayment(opts: TabPaymentOptions): MiddlewareHandler<TabPaymen
 
   function refuse(c: Context, price: bigint, err: SellerError): Response {
     if (err.status !== 402) return json(err.status, err.toJSON());
-    const resource: ResourceInfo = { url: c.req.url };
+    const resource: ResourceInfo = { url: opts.offer.resourceUrl?.(c) ?? c.req.url };
     const corrective = err.code === 'lane_out_of_sync' ? correctiveExtension(err) : undefined;
     const pr = paymentRequired(resource, accepts(c, price), err.code, corrective);
     return json(402, err.toJSON(), { [PAYMENT_REQUIRED_HEADER]: encodePaymentRequired(pr) });
@@ -197,7 +212,7 @@ export function tabPayment(opts: TabPaymentOptions): MiddlewareHandler<TabPaymen
       read === null
         ? { status: 502, contentType: 'application/json', body: TOO_LARGE_BODY }
         : { status: routed.status, contentType: routed.headers.get('content-type'), body: read.body };
-    const charged = read === null ? 0n : charge({ status: stored.status, body: stored.body, price });
+    const charged = read === null ? 0n : charge({ status: stored.status, body: stored.body, price, stated: statedCharge(routed.headers) });
     let done: CompletedCall;
     try {
       done = await engine.complete(ticket, {

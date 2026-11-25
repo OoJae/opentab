@@ -3,7 +3,7 @@ import { encodeTabAuthHeader, encodeTabStatusRequestV1, TAB_AUTH_HEADER } from '
 import type { PaymentRequirements } from '@x402/core/types';
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
-import { tabCloseHandler, tabPayment, type TabPaymentEnv, type TabPaymentOptions, tabStatusHandler } from '../src/index.js';
+import { CHARGE_HEADER, tabCloseHandler, tabPayment, type TabPaymentEnv, type TabPaymentOptions, tabStatusHandler } from '../src/index.js';
 import { BUREAU, BUYER_SEED, CCD, type Fixture, GENESIS, HOUR, OTHER_SEED, SELLER_PUB, setup, T0 } from './helpers.js';
 
 const PAY_TO = '3TQPM3BmXjumRmj27ZFAApWJzfqJojrL2jUzX86EtjBcbggRta';
@@ -138,6 +138,55 @@ describe('tabPayment middleware', () => {
     const low = await call(f, a, '/data/x');
     expect(low.res.status).toBe(402);
     expect(await low.res.json()).toMatchObject({ error: 'max_price_too_low', price: '2000000' });
+  });
+
+  it('charges what the route states in ccd-tab-charge, clamped to the price, and never shows the header', async () => {
+    const f = setup();
+    const a = app(f);
+    a.get('/data/partial', (c) => c.json({ partial: true }, 200, { [CHARGE_HEADER]: '0' }));
+    a.get('/data/half', (c) => c.json({ half: true }, 200, { [CHARGE_HEADER]: (CCD / 2n).toString() }));
+    a.get('/data/greedy', (c) => c.json({ greedy: true }, 200, { [CHARGE_HEADER]: (5n * CCD).toString() }));
+    a.get('/data/garbled', (c) => c.json({ garbled: true }, 200, { [CHARGE_HEADER]: '-1' }));
+    a.get('/data/refused', (c) => c.json({ error: 'refused' }, 400, { [CHARGE_HEADER]: CCD.toString() }));
+
+    const partial = await call(f, a, '/data/partial');
+    expect(partial.res.status).toBe(200);
+    expect(partial.res.headers.has(CHARGE_HEADER)).toBe(false);
+    expect(await partial.res.json()).toEqual({ partial: true });
+    expect(acceptReceipt(f, partial.res).receipt).toMatchObject({ charged: 0n, chargedCumulative: 0n });
+    const half = await call(f, a, '/data/half');
+    expect(acceptReceipt(f, half.res).receipt.charged).toBe(CCD / 2n);
+    // More than the price is the price; an unreadable value is no statement; an error stays free.
+    const greedy = await call(f, a, '/data/greedy');
+    expect(acceptReceipt(f, greedy.res).receipt.charged).toBe(CCD);
+    const garbled = await call(f, a, '/data/garbled');
+    expect(garbled.res.headers.has(CHARGE_HEADER)).toBe(false);
+    expect(acceptReceipt(f, garbled.res).receipt.charged).toBe(CCD);
+    const refused = await call(f, a, '/data/refused');
+    expect(acceptReceipt(f, refused.res).receipt).toMatchObject({ charged: 0n, chargedCumulative: CCD / 2n + 2n * CCD });
+    // A replay of the zero-charge voucher gets the stored answer and receipt, still without the header.
+    const again = await a.request('/data/partial', partial.init);
+    expect(again.status).toBe(200);
+    expect(again.headers.has(CHARGE_HEADER)).toBe(false);
+    expect(again.headers.get('PAYMENT-RESPONSE')).toBe(partial.res.headers.get('PAYMENT-RESPONSE'));
+  });
+
+  it('a custom charge sees the stated charge', async () => {
+    const f = setup();
+    const seen: (bigint | null)[] = [];
+    const a = app(f, { charge: ({ stated, price }) => (seen.push(stated), price) });
+    a.get('/data/stated', (c) => c.json({}, 200, { [CHARGE_HEADER]: '7' }));
+    acceptReceipt(f, (await call(f, a, '/data/stated')).res);
+    acceptReceipt(f, (await call(f, a, '/data/x')).res);
+    expect(seen).toEqual([7n, null]);
+  });
+
+  it('names the resource URL the caller gives in the 402 (the public one behind a proxy)', async () => {
+    const f = setup();
+    const a = app(f, { offer: { payTo: PAY_TO, termsUrl: 'https://seller/terms', resourceUrl: (c) => `https://api.seller.example${new URL(c.req.url).pathname}${new URL(c.req.url).search}` } });
+    const res = await a.request('http://gate.internal:8403/data/x?limit=1');
+    expect(res.status).toBe(402);
+    expect(decodeHeader(res.headers.get('PAYMENT-REQUIRED'))['resource']).toEqual({ url: 'https://api.seller.example/data/x?limit=1' });
   });
 
   it('replaces an over-limit response with a 502 charged 0', async () => {

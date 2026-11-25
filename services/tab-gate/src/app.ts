@@ -26,6 +26,7 @@ import {
 } from '@opentab/handshake';
 import {
   type BureauPort,
+  CHARGE_HEADER,
   type ChainEventSource,
   type Clock,
   DefaultReporter,
@@ -125,6 +126,26 @@ function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
 
+/** The URL a buyer dials for a request this gate received: the public origin plus its path and query. */
+export function publicResourceUrl(publicOrigin: string, requestUrl: string): string {
+  const u = new URL(requestUrl);
+  return `${new URL(publicOrigin).origin}${u.pathname}${u.search}`;
+}
+
+/** Removes a header from the answer; an answer with immutable headers is copied (its body still streamed). */
+function dropHeader(c: Context, name: string): void {
+  if (!c.res.headers.has(name)) return;
+  try {
+    c.res.headers.delete(name);
+  } catch {
+    const res = c.res;
+    const headers = new Headers(res.headers);
+    headers.delete(name);
+    (c as unknown as { res: Response | undefined }).res = undefined;
+    c.res = new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  }
+}
+
 export function createTabGate(deps: TabGateDeps): TabGate {
   const cfg = deps.config;
   if (cfg.mode === 'passthrough' && (cfg.passthroughSecret === undefined || cfg.passthroughSecret.length < 32)) {
@@ -203,6 +224,8 @@ export function createTabGate(deps: TabGateDeps): TabGate {
 
   app.use('*', async (c, next) => {
     await next();
+    // The upstream's stated charge is for this gate only (the tab and exact paths read it first).
+    dropHeader(c, CHARGE_HEADER);
     if (c.get('opentab') !== undefined) metrics.inc('tabgate_paid_calls_total');
     else if (c.res.status === 402 || c.res.status === 403) metrics.inc('tabgate_refusals_total', { status: String(c.res.status) });
   });
@@ -217,6 +240,8 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     offer: {
       payTo: cfg.payTo,
       termsUrl: `${publicUrl}${TERMS_PATH}`,
+      // Behind the agent's edge `c.req.url` names this gate's private address; the 402 names the URL buyers dial.
+      resourceUrl: (c) => publicResourceUrl(publicUrl, c.req.url),
       ...(exact === undefined ? {} : { exact: () => exactAccept() }),
     },
     unpaid: cfg.mode === 'passthrough' ? 'next' : 'reject',

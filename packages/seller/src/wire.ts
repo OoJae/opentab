@@ -38,10 +38,27 @@ export const CCD_ASSET = 'CCD';
 export const MAX_PAYMENT_HEADER_CHARS = 4096;
 /** Largest close request body accepted, in bytes. */
 export const MAX_CLOSE_BODY_BYTES = 8192;
+/**
+ * A response header a paid route (or tab-gate's upstream) sets to charge less than its price for
+ * this answer: microCCD as a u64 decimal, `0` for nothing. The seller side reads it, clamps it to
+ * the price, and removes it before the answer leaves; buyers never see it.
+ */
+export const CHARGE_HEADER = 'ccd-tab-charge';
 
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const U64_DECIMAL_RE = /^(0|[1-9][0-9]{0,19})$/;
 const U64_MAX = (1n << 64n) - 1n;
+
+/**
+ * The charge a route stated in {@link CHARGE_HEADER}, or null when it stated none. A value that is
+ * not a u64 decimal counts as none (the route's price applies): the header is the seller's own.
+ */
+export function statedCharge(headers: Headers): bigint | null {
+  const value = headers.get(CHARGE_HEADER)?.trim();
+  if (value === undefined || !U64_DECIMAL_RE.test(value)) return null;
+  const charge = BigInt(value);
+  return charge <= U64_MAX ? charge : null;
+}
 
 /** Lowercase hex of exactly `bytes` bytes (or at most, with `max`). */
 function hex(bytes: number, max = false) {

@@ -17,7 +17,22 @@ stays in keyd; tab-gate reaches it over keyd's socket.
 | every priced route | paid by a voucher (batch-settlement) or by x402 `exact`, then proxied |
 
 Unpriced routes answer `404 no_such_route`. A priced route without payment answers `402` with
-`PAYMENT-REQUIRED` listing `exact` (when configured) and `batch-settlement` (spec §4).
+`PAYMENT-REQUIRED` listing `exact` (when configured) and `batch-settlement` (spec §4). Its
+`resource.url` is `PUBLIC_URL`'s origin with the request's path and query: behind an agent's edge
+the gate is reached on its private address, which a buyer cannot dial.
+
+### Upstream-stated charges
+
+The upstream may answer a priced call with `ccd-tab-charge: <microCCD>` (a u64 decimal, `0` for
+nothing) when an answer should not cost the route price, for example a partial or degraded one.
+
+- A tab call is charged that amount, clamped to the route price; the receipt says so (`charged`).
+  Without the header, or with an unreadable value, a call below 400 is charged the route price.
+  Answers of 400 and above are charged 0 whatever they state.
+- An exact payment moves its whole amount or nothing: `0` settles nothing (the buyer gets the
+  answer unpaid, without `PAYMENT-RESPONSE`, and can use the same payment again); any other value
+  settles in full.
+- The gate removes the header from every answer, so buyers never see it.
 
 ## Tab status authentication (an addition to spec §4)
 
@@ -101,6 +116,7 @@ this gate's offer (network, asset, amount, payTo) and reads the transfer's sende
 | the same payment is being served by another request | `409 exact_payment_refused` / `payment_in_flight` | (by the other request) |
 | verified, served, settled | the upstream status and body, `PAYMENT-RESPONSE` | yes |
 | the upstream answers `>= 400` | the upstream answer as it is, minus any `PAYMENT-RESPONSE` the upstream set | no (the payment can be retried) |
+| the upstream states the answer is free (`ccd-tab-charge: 0`) | the upstream answer, without `PAYMENT-RESPONSE` | no (the payment can be used again) |
 | the upstream body fails before it is complete | `502 upstream_failed` | no (can be retried) |
 | the upstream body is over the bound (`maxResponseBytes`, default 8 MiB) | `502 response_too_large`, upstream stream cancelled | no (can be retried) |
 | `/settle` refuses, no transaction | `402 exact_payment_refused` with the facilitator's reason, body withheld | no (can be retried) |
