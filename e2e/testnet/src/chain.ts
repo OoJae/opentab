@@ -34,6 +34,8 @@ import { sleep } from './expect.js';
 
 /** A finalized transaction as the runner reports it. */
 export interface TxFacts extends TxRecord {
+  /** Its index in its block: with the block height, the chain's order of transactions. */
+  readonly txIndex: bigint;
   /** Energy the transaction used (NRG). */
   readonly energy: bigint;
   /** tab_bureau events, decoded. */
@@ -53,25 +55,37 @@ export class Chain {
     this.verify = new GrpcVerifyChain(grpc, BUREAU);
   }
 
-  /** The finalized transaction `hash`; waits up to `timeoutMs` for it to finalize. */
-  async tx(hash: string, timeoutMs = 120_000): Promise<TxFacts> {
+  /**
+   * The finalized transaction `hash`; waits up to `timeoutMs` for it to finalize, asking every
+   * `pollMs`.
+   */
+  async tx(hash: string, timeoutMs = 120_000, pollMs = 2_000): Promise<TxFacts> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const found = await this.verify.transaction(hash);
+      let state: string = found.status;
       if (found.status === 'finalized') {
         const status = await this.grpc.getBlockItemStatus(TransactionHash.fromHexString(hash));
-        let energy = 0n;
         if (status.status === TransactionStatusEnum.Finalized && isKnown(status.outcome.summary)) {
           const s = status.outcome.summary;
-          if (s.type === TransactionSummaryType.AccountTransaction) energy = s.energyCost.value;
+          const energy = s.type === TransactionSummaryType.AccountTransaction ? s.energyCost.value : 0n;
+          const tx = found.tx;
+          const logs = [...tx.calls, ...tx.interruptedEvents].filter((c) => contractAddressEqual(c.contract, BUREAU));
+          const bureauEvents = logs.flatMap((c) => c.events.map((e) => decodeBureauEvent(e)));
+          // A PLT creation summary has no index; the runner never reads one (it is a chain update).
+          const txIndex = 'index' in s ? s.index : 0n;
+          return { ...tx, txIndex, energy, bureauEvents };
         }
-        const tx = found.tx;
-        const logs = [...tx.calls, ...tx.interruptedEvents].filter((c) => contractAddressEqual(c.contract, BUREAU));
-        const bureauEvents = logs.flatMap((c) => c.events.map((e) => decodeBureauEvent(e)));
-        return { ...tx, energy, bureauEvents };
+        // The verify kit read it finalized but this read did not, as when a reconnect lands on a
+        // backend that lags behind: ask again until the deadline, rather than stop the run (the
+        // transaction did go out) or record its energy as 0.
+        state =
+          status.status === TransactionStatusEnum.Finalized
+            ? 'finalized, but the node reports a summary this SDK does not know'
+            : `finalized for the verify kit, but ${status.status} in the node's block item status`;
       }
-      if (Date.now() > deadline) throw new Error(`transaction ${hash} is ${found.status} after ${Math.round(timeoutMs / 1000)} s`);
-      await sleep(2_000);
+      if (Date.now() > deadline) throw new Error(`transaction ${hash} is ${state} after ${Math.round(timeoutMs / 1000)} s`);
+      await sleep(pollMs);
     }
   }
 

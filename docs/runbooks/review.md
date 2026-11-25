@@ -74,10 +74,13 @@ pnpm exec tsx scripts/ops/review.ts template --review <review id> --action clear
 ```
 
 Fill in `reviewer` (a role or initials, never a name) and `reasons`, and list the transactions the
-decision rests on (`transactions`: the report, the settlements). The record format is
-`opentab-review-decision/v1` (`scripts/ops/review/decision.ts`); unknown fields are refused. Keep the
-file outside the repository, `chmod 600`, and do not edit it after the call: its SHA-256 over the
-exact bytes is the on-chain `evidence_hash`, so it can be shown later to anyone checking the decision.
+decision rests on (`transactions`: the report, the settlements). Set `decidedAt` to the time of
+the decision, in UTC: the template writes the time it was made, which is not the decision's. The
+tool refuses a record whose `reasons` or `reviewer` still holds the template's `FILL IN` text. The
+record format is `opentab-review-decision/v1` (`scripts/ops/review/decision.ts`); unknown fields
+are refused. Keep the file outside the repository, `chmod 600`, and do not edit it after the call:
+its SHA-256 over the exact bytes is the on-chain `evidence_hash`, so it can be shown later to
+anyone checking the decision.
 
 ## 6. Send the admin call
 

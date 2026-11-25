@@ -32,6 +32,12 @@ export async function verifyDemo(ctx: VerifyContext, bundle: EvidenceBundle, opt
   rb.check('bundle names this bureau', contractAddressEqual(parseContractAddress(bundle.bureau), ctx.bureau), bundle.bureau);
   rb.fact('generated', bundle.generatedAt);
   if (bundle.run.ci === true) rb.fact('run', 'CI run (flagged CI attestor; excluded from metrics)');
+  // A partial record lists what went out before its run stopped. Every item is still checked below,
+  // but a record of a run that did not finish never passes as one.
+  const partial = bundle.run.partial;
+  if (partial !== undefined) {
+    rb.check('run finished (not a partial record)', false, `partial record: the run stopped in ${partial.stoppedIn}: ${partial.reason}`);
+  }
 
   const tasks: PoolTask[] = [
     ...bundle.transactions.map((t) => ({ subject: `tx ${t.hash}`, run: () => verifyTx(ctx, t.hash, t) })),

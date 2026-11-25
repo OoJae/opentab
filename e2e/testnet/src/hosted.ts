@@ -144,8 +144,14 @@ export interface SettlementFacts {
   readonly calls: bigint | null;
 }
 
+/** The chain's order of two transactions: by block height, then by index in the block. */
+export function chainOrder(a: Pick<TxFacts, 'blockHeight' | 'txIndex'>, b: Pick<TxFacts, 'blockHeight' | 'txIndex'>): number {
+  if (a.blockHeight !== b.blockHeight) return a.blockHeight < b.blockHeight ? -1 : 1;
+  return a.txIndex < b.txIndex ? -1 : a.txIndex > b.txIndex ? 1 : 0;
+}
+
 /**
- * Every settlement of the transactions, per tab, in block order, with the calls each proved. The
+ * Every settlement of the transactions, per tab, in chain order, with the calls each proved. The
  * settlements of a tab chain when each attached amount is its close total minus the previous
  * close's total (zero for the first): the bureau only accepts `total − settled_total`, so a gap
  * would show. Calls are counted while they chain and are unknown from the first gap on.
@@ -153,7 +159,8 @@ export interface SettlementFacts {
 export function settlementsByTab(txs: readonly TxFacts[], bureau: ContractAddress): Map<bigint, SettlementFacts[]> {
   const out = new Map<bigint, SettlementFacts[]>();
   const state = new Map<bigint, { lanes: Map<number, bigint>; total: bigint; chained: boolean }>();
-  for (const tx of [...txs].sort((a, b) => (a.blockHeight < b.blockHeight ? -1 : a.blockHeight > b.blockHeight ? 1 : 0))) {
+  // Two settlements of one tab can share a block: their order there is the order they chain in.
+  for (const tx of [...txs].sort(chainOrder)) {
     const call = bureauCall(tx, bureau, 'settleTab');
     if (call === undefined || !tx.ok) continue;
     const { close } = decodeSettleTabParams(call.parameter);
@@ -269,7 +276,7 @@ export function hostedEvidence(input: HostedInput): HostedEvidence {
     if (tx === undefined) throw new HostedEvidenceError(`anchor ${hash} was not read`);
     all.push(tx);
   }
-  all.sort((a, b) => (a.blockHeight < b.blockHeight ? -1 : a.blockHeight > b.blockHeight ? 1 : 0));
+  all.sort(chainOrder);
 
   // Never a CI record: every line the bundle touches must carry the production attestor's ci = false.
   for (const [lineId, view] of input.lines) {
@@ -414,13 +421,26 @@ export function hostedEvidence(input: HostedInput): HostedEvidence {
 
 const list = (ids: readonly bigint[]): string => ids.map(String).join(', ');
 
+/** Why a hosted record may not count its calls: a tab's settlements chain only from its first. */
+const UNCOUNTED = "paid calls not counted: a tab's earlier settlement is not in the record";
+
+/**
+ * The settlements in the label: their calls when they chain, else that the calls are not counted.
+ * The label says so in a few words, no longer than the counted wording, so that clipping at the
+ * label limit never drops it or what follows; the Markdown companion gives the reason ({@link UNCOUNTED}).
+ */
+function settledText(s: Pick<HostedSummary, 'settledCalls' | 'settlementCount' | 'settledMicroCcd'>): string {
+  const settlements = `${s.settlementCount} settlement${s.settlementCount === 1 ? '' : 's'} (${ccdText(s.settledMicroCcd)})`;
+  return s.settledCalls === null ? `${settlements}; paid calls not counted` : `${countText(s.settledCalls)} paid calls settled in ${settlements}`;
+}
+
 /** `run.label`: hosted, not CI, and the headline figures, within the bundle's label limit. */
 export function hostedLabel(s: HostedSummary): string {
   const parts = [
     `HOSTED (not CI): ${s.title}`,
     ...(s.lines.length === 0 ? [] : [`line${s.lines.length === 1 ? '' : 's'} ${list(s.lines.map((l) => l.lineId))} (production attestor)`]),
     ...(s.tabs.length === 0 ? [] : [`tab${s.tabs.length === 1 ? '' : 's'} ${list(s.tabs.map((t) => t.tabId))}`]),
-    `${s.settledCalls === null ? 'calls not counted' : `${countText(s.settledCalls)} paid calls`} settled in ${s.settlementCount} settlement${s.settlementCount === 1 ? '' : 's'} (${ccdText(s.settledMicroCcd)})`,
+    settledText(s),
     ...(s.defaults === 0 && s.cures === 0 ? [] : [`${s.defaults} default${s.defaults === 1 ? '' : 's'} reported, ${s.cures} cured`]),
   ];
   return clip(parts.join('; '));
@@ -451,7 +471,9 @@ export function hostedMarkdown(e: HostedEvidence, o: { readonly bureau: Contract
     'stay with the agents.',
     '',
     `- Transactions: ${measures.length}, finalized ${s.first.toISOString()} to ${s.last.toISOString()}`,
-    `- Settled: ${s.settledCalls === null ? 'calls not counted (a settlement of a tab is missing)' : `${countText(s.settledCalls)} paid calls`} in ${s.settlementCount} settlements, ${ccdText(s.settledMicroCcd)} to sellers`,
+    s.settledCalls === null
+      ? `- Settled: ${s.settlementCount} settlements, ${ccdText(s.settledMicroCcd)} to sellers; ${UNCOUNTED}`
+      : `- Settled: ${countText(s.settledCalls)} paid calls in ${s.settlementCount} settlements, ${ccdText(s.settledMicroCcd)} to sellers`,
     `- Defaults reported: ${s.defaults}; cured: ${s.cures}`,
     `- Generated: ${bundle.generatedAt}`,
   ];

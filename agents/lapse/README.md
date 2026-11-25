@@ -1,6 +1,6 @@
 # @opentab/agent-lapse (STAGED)
 
-Lapse-1 and Lapse-2 are **STAGED**: team-owned demo agents for the "skip a tab" beat, labelled
+Lapse-1, Lapse-2 and Lapse-3 are **STAGED**: team-owned demo agents for the "skip a tab" beat, labelled
 STAGED in their card name and description, in every log line (`staged: true`, `label: "STAGED"`,
 message prefix `[STAGED]`) and in every report they print. They do nothing beyond the demo.
 
@@ -12,10 +12,15 @@ message prefix `[STAGED]`) and in every report they print. They do nothing beyon
   tab-gate then answers `403 past_due` after the grace period and proves the default on chain
   (`reportDefault` → `DefaultReported`) once the report window opens. Later `lapse cure` pays the
   Defaulted tab with one sponsored `settleTab` (`DefaultCured`).
-- **Lapse-2** (owner `O3p`, the same person's fresh account, wallet `W_lapse2`) runs `lapse probe`:
-  it tries to open a tab, and a seller that reads the bureau refuses it (`403 owner_defaulted`)
-  when it sits under the flagged owner. With the unique tier the owner's own `openLine` is refused
-  first, in the owner's wallet flow (outside this agent).
+- **Lapse-3** (owner `O3`, Lapse-1's owner, wallet `W_lapse3`) runs `lapse probe`: it tries to open
+  a tab on a line of its own, and a seller that reads the bureau refuses it (`403 owner_defaulted`)
+  while `O3` is flagged. At T0 standing is keyed to the owner account, so a default follows the
+  owner to its other agents. It runs as its own Railway service, `lapse-3`, with no domain; `lapse`
+  serves its card.
+- **Lapse-2** (owner `O3p`, the same person's fresh account, wallet `W_lapse2`) sits under a
+  separate T0 standing key, so Lapse-1's default does not refuse it. Only the unique tier (T1, one
+  standing per identity document) would, and then the owner's own `openLine` is refused first, in
+  the owner's wallet flow (outside this agent).
 
 The model holds no key and has no tool: deterministic code builds each URL from the menu, signs
 through keyd, pays with the tab and enforces the switch. Seller answers reach the model only as
@@ -27,7 +32,7 @@ quoted untrusted data. Without `ANTHROPIC_API_KEY` (`LLM_PLANNER=off`) Lapse fol
 lapse serve   # card, A2A `lapse-status`, GET /v1/status; with RUN_ON_START=run it also runs
 lapse run     # open (or re-attach to) the tab, buy until the switch trips, never settle
 lapse cure    # one settleTab on the Defaulted tab (through: 'current'); records the transaction
-lapse probe   # Lapse-2: try to open a tab and record the refusal
+lapse probe   # Lapse-3: try to open a tab and record the refusal
 # from the repo: pnpm --dir agents/lapse start run   (bin: bin/lapse.mjs)
 ```
 

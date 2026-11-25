@@ -21,12 +21,14 @@ import { BUREAU } from '../src/config.js';
 import { explorerTx } from '../src/evidence.js';
 import {
   ccdText,
+  chainOrder,
   countText,
   durationText,
   HOSTED_SPEC_FORMAT,
   hostedEvidence,
   HostedEvidenceError,
   type HostedInput,
+  hostedLabel,
   hostedMarkdown,
   hostedRunId,
   type HostedSpec,
@@ -62,6 +64,8 @@ const T0 = 1_795_000_000_000n;
 function fact(o: {
   label: string;
   height: number;
+  /** Index in the block (default 0). */
+  index?: number;
   sender: string;
   sponsor?: string;
   entrypoint?: string;
@@ -76,6 +80,7 @@ function fact(o: {
     hash: h,
     blockHash: hash(`block ${o.height}`),
     blockHeight: BigInt(o.height),
+    txIndex: BigInt(o.index ?? 0),
     parentBlock: hash(`block ${o.height - 1}`),
     blockTime: T0 + BigInt(o.height) * 1_000n,
     type: o.ok === false ? 'failed' : o.data === undefined ? 'update' : 'registerData',
@@ -367,6 +372,20 @@ describe('hosted evidence helpers', () => {
     expect(settlementsByTab([SETTLE_1], BUREAU).get(7n)?.[0]?.calls).toBeNull();
   });
 
+  it('orders settlements by block height, then by index in the block', () => {
+    expect(chainOrder({ blockHeight: 5n, txIndex: 9n }, { blockHeight: 6n, txIndex: 0n })).toBeLessThan(0);
+    expect(chainOrder({ blockHeight: 6n, txIndex: 1n }, { blockHeight: 6n, txIndex: 0n })).toBeGreaterThan(0);
+    expect(chainOrder({ blockHeight: 6n, txIndex: 2n }, { blockHeight: 6n, txIndex: 2n })).toBe(0);
+    // Both settlements of tab 7 in one block, the later one listed first: the index puts them back in
+    // the order they chain in, so both are counted.
+    const first = { ...SETTLE_0, blockHeight: 20n, txIndex: 3n };
+    const second = { ...SETTLE_1, blockHeight: 20n, txIndex: 4n };
+    expect(settlementsByTab([second, first], BUREAU).get(7n)?.map((x) => [x.hash, x.calls])).toEqual([
+      [SETTLE_0.hash, 5n],
+      [SETTLE_1.hash, 2n],
+    ]);
+  });
+
   it('refuses a malformed spec', () => {
     expect(hostedSpecSchema.safeParse(SPEC).success).toBe(true);
     expect(hostedSpecSchema.safeParse({ ...SPEC, transactions: [...SPEC.transactions, { hash: OPEN_TAB.hash }] }).success).toBe(false);
@@ -450,8 +469,27 @@ describe('the hosted evidence bundle', () => {
     const spec = { ...SPEC, transactions: SPEC.transactions.filter((t) => t.hash !== SETTLE_0.hash) };
     const { bundle, summary } = hostedEvidence(input({ spec }));
     expect(summary.settledCalls).toBeNull();
-    expect(bundle.run.label).toContain('calls not counted settled in 2 settlements');
+    expect(bundle.run.label).toContain('2 settlements (6 CCD); paid calls not counted; 1 default reported, 1 cured');
+    expect(bundle.run.label).not.toContain('calls not counted settled');
+    const md = hostedMarkdown(hostedEvidence(input({ spec })), { bureau: BUREAU, accountNames: NAMES, agents: SPEC.agents });
+    expect(md).toContain("- Settled: 2 settlements, 6 CCD to sellers; paid calls not counted: a tab's earlier settlement is not in the record");
     expect(bundle.transactions.find((t) => t.hash === SETTLE_1.hash)?.label).not.toMatch(/ calls \|/);
+  });
+
+  it('keeps an uncounted label within the limit at the size of a real hosted record', () => {
+    // The 25 Nov 2026 hosted record (e2e/runs/2026-11-25-hosted-203920Z.json), had its calls not been countable.
+    const { summary } = hostedEvidence(input());
+    const label = hostedLabel({
+      ...summary,
+      title: '25 Nov 2026, Scout buying from Meter and the STAGED Lapse-1 default drill',
+      lines: [3n, 4n].map((lineId) => ({ ...summary.lines[0]!, lineId })),
+      tabs: [31n, 32n, 33n].map((tabId) => ({ ...summary.tabs[0]!, tabId })),
+      settledCalls: null,
+      settlementCount: 5,
+      settledMicroCcd: 43_735_000n,
+    });
+    expect(label).toBe('HOSTED (not CI): 25 Nov 2026, Scout buying from Meter and the STAGED Lapse-1 default drill; lines 3, 4 (production attestor); tabs 31, 32, 33; 5 settlements (43.735 CCD); paid calls not counted; 1 default reported, 1 cured');
+    expect(label.length).toBeLessThanOrEqual(256);
   });
 
   it('refuses CI lines, failed or unread transactions, and unread views', () => {

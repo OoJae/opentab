@@ -10,7 +10,7 @@ funds are at risk is in [`docs/threat-model.md`](threat-model.md) (§8) and
 
 - `tab_bureau` `<13064,0>` runs a verifiable build, with its source archive attached to the release
   `tab_bureau-v1` (private with the repository until 9 Dec).
-- Twelve services run on Railway, nine of them on `useopentab.com`, and seven agents are registered
+- Thirteen services run on Railway, nine of them on `useopentab.com`, and seven agents are registered
   wallet-first with valid badges. The first two credit lines were opened from owner consent in
   Browser Wallet with a V1 proof (T0).
 - On those lines: hosted paid runs, on-time and late settlements, a STAGED default, its refusal and
@@ -30,7 +30,7 @@ funds are at risk is in [`docs/threat-model.md`](threat-model.md) (§8) and
 | 31 Jan 2027 | Independent security review of the contract and the services. The `tab_bureau` admin becomes a 2-of-3 multisig with a timelock | A reviewer engaged |
 | 28 Feb 2027 | Capped mainnet beta against the mainnet registries `<10082,0>` and `<10081,0>`: business tier only, at most €5 per tab and €500 of total exposure | The review findings closed; the items of the threat model's §8 that the beta needs |
 | Mar 2027 | PLL Enhanced: `tab_bureau` authenticates the lock's "send", which allows EURQ settlement without a witness | PLL Enhanced shipping |
-| 31 Mar 2027 | Targets: at least 3 paying sellers (at least 1 from outside the hackathon), at least 30 buyer agents under at least 10 business owners, and at least €2k settled | Adoption |
+| 31 Mar 2027 | Targets: at least 3 paying sellers (at least 1 from outside the team), at least 30 buyer agents under at least 10 business owners, and at least €2k settled | Adoption |
 | Q2 2027 | A full audit, as a grant milestone. A second facilitator adopts the binding. Consumer lines only if counsel confirms they can be offered | The grant; counsel |
 
 ## What the beta does not do

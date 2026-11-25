@@ -53,8 +53,9 @@ export interface BundleTransaction {
   readonly label: string;
   readonly kind: TxKind;
   /**
-   * Bureau events the transaction must have logged, matched against the indexer's decoding. None for
-   * a transaction the bundle expects rejected: a rejected transaction logs no event.
+   * Bureau events the transaction must have logged, in this order, matched against the indexer's
+   * decoding. None for a transaction the bundle expects rejected: a rejected transaction logs no
+   * event.
    */
   readonly expectEvents: readonly { readonly contract: string; readonly kind: string }[];
   /** The bundle's expected values, or null when it states none. */
@@ -92,6 +93,11 @@ export interface EvidenceBundle {
   readonly runId: string;
   /** The run's label, and a CI marker for runs that used the flagged CI attestor. */
   readonly labels: readonly string[];
+  /**
+   * Set when the record is of a run that stopped part way (`run.partial`): every item is still
+   * checked, but the record never passes as a finished run, as with `opentab verify demo`.
+   */
+  readonly partial: { readonly stoppedIn: string; readonly reason: string } | null;
   readonly transactions: readonly BundleTransaction[];
   readonly receiptLogs: readonly ReceiptLogView[];
   readonly signatures: readonly BundleSignature[];
@@ -103,15 +109,22 @@ export class BundleError extends Error {
   override readonly name = 'BundleError';
 }
 
-/** The bureau event each transaction kind logs; other kinds are checked by `opentab verify demo`. */
-const BUREAU_EVENT_OF: Partial<Record<TxKind, string>> = {
-  registerSeller: 'SellerRegistered',
-  openLine: 'LineOpened',
-  openTab: 'TabOpened',
-  settleTab: 'TabSettled',
-  reportDefault: 'DefaultReported',
-  closeTab: 'TabClosed',
-  closeLine: 'LineClosed',
+/**
+ * The bureau events each transaction kind logs, in log order (contracts/tab_bureau/src/contract.rs),
+ * as the CLI verify kit expects them: `clearFlag` logs `FlagCleared`; `resolveDefault` logs
+ * `DefaultCured` for the tab, then `FlagCleared` (packages/cli/src/verify/ops.ts). raiseLimit and
+ * pruneExpired log none; other kinds are checked by `opentab verify demo`.
+ */
+export const BUREAU_EVENTS_OF: Readonly<Partial<Record<TxKind, readonly string[]>>> = {
+  registerSeller: ['SellerRegistered'],
+  openLine: ['LineOpened'],
+  openTab: ['TabOpened'],
+  settleTab: ['TabSettled'],
+  reportDefault: ['DefaultReported'],
+  closeTab: ['TabClosed'],
+  closeLine: ['LineClosed'],
+  clearFlag: ['FlagCleared'],
+  resolveDefault: ['DefaultCured', 'FlagCleared'],
 };
 
 /** Parses bundle JSON text (opentab-evidence/v1, testnet only). Throws BundleError with a plain reason. */
@@ -134,16 +147,20 @@ export function parseBundle(textValue: string): EvidenceBundle {
   const bureauText = formatContractAddress(bureau);
 
   const labels: string[] = [];
+  // A partial record (a run that stopped part way) says so before anything else, as verify demo does.
+  if (b.run.partial !== undefined) {
+    labels.push(`PARTIAL record: the run stopped in ${b.run.partial.stoppedIn} (${b.run.partial.reason}); it lists only what went out until then`);
+  }
   if (b.run.label !== undefined) labels.push(b.run.label);
   if (b.run.ci === true) labels.push('CI run: lines opened with the flagged CI attestor (excluded from metrics)');
 
   const transactions = b.transactions.map((t): BundleTransaction => {
-    const event = t.expect?.rejectCode === undefined ? BUREAU_EVENT_OF[t.kind] : undefined;
+    const events = t.expect?.rejectCode === undefined ? (BUREAU_EVENTS_OF[t.kind] ?? []) : [];
     return {
       hash: t.hash,
       label: t.label ?? t.kind,
       kind: t.kind,
-      expectEvents: event === undefined ? [] : [{ contract: bureauText, kind: event }],
+      expectEvents: events.map((kind) => ({ contract: bureauText, kind })),
       expect: t.expect === undefined ? null : t.expect,
     };
   });
@@ -184,6 +201,7 @@ export function parseBundle(textValue: string): EvidenceBundle {
     generatedAt: b.generatedAt,
     runId: b.run.id,
     labels,
+    partial: b.run.partial ?? null,
     transactions,
     receiptLogs,
     signatures,
@@ -232,13 +250,24 @@ export function verifySignature(item: BundleSignature, bundle: Pick<EvidenceBund
 
 export interface EventCheck {
   readonly matched: boolean;
-  /** Expected events the indexer did not report, as `contract kind`. */
+  /** Expected events the indexer did not report, as `contract kind` (`… (out of order)` when reported before an earlier one). */
   readonly missing: readonly string[];
 }
 
-/** Compares a transaction's expected events with the indexer's decoding. */
+/**
+ * Compares a transaction's expected events with the indexer's decoding, which lists them in log
+ * order: each must appear after the one expected before it (resolveDefault: DefaultCured, then
+ * FlagCleared).
+ */
 export function checkExpectedEvents(expected: BundleTransaction['expectEvents'], tx: TxDetail): EventCheck {
-  const missing = expected.filter((e) => !tx.events.some((got) => got.contract === e.contract && got.kind === e.kind)).map((e) => `${e.contract} ${e.kind}`);
+  const missing: string[] = [];
+  let from = 0;
+  for (const e of expected) {
+    const same = (got: TxDetail['events'][number]): boolean => got.contract === e.contract && got.kind === e.kind;
+    const at = tx.events.findIndex((got, i) => i >= from && same(got));
+    if (at >= 0) from = at + 1;
+    else missing.push(tx.events.some(same) ? `${e.contract} ${e.kind} (out of order)` : `${e.contract} ${e.kind}`);
+  }
   return { matched: missing.length === 0, missing };
 }
 

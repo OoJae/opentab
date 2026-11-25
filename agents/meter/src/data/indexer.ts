@@ -20,7 +20,10 @@ export interface BusyRetry {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-/** Six attempts, 0.25 s doubling to 8 s: about 16 s at most, inside tab-gate's 60 s upstream timeout. */
+/**
+ * Six attempts with five waits between them, 0.25 s doubling: 0.25 + 0.5 + 1 + 2 + 4 s, about 7.75 s
+ * at most (the 8 s cap on one wait is never reached), inside tab-gate's 60 s upstream timeout.
+ */
 export const INDEXER_BUSY_RETRY: BusyRetry = Object.freeze({ attempts: 6, baseDelayMs: 250, maxDelayMs: 8_000 });
 
 const BUSY_STATUSES: ReadonlySet<number> = new Set([429, 503]);

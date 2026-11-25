@@ -182,6 +182,17 @@ The legs, in order:
   tab and says so in the record. If the run stops after `openTab`, it closes the tab by the seller
   wallet, and the golden path's cleanup closes any tab still left.
 
+closeLine and pruneExpired cannot be repeated, so no hash is lost with a run that stops. Each
+transaction is noted after it is signed and before it is sent, and the partial record
+`e2e/runs/<UTC date>-contract-ops-<HHMMSS>Z-partial.json` (with its `.md`) is rewritten then and
+after each leg (`src/contractOps/journal.ts`). A transaction whose note cannot be written is not
+sent. When the run fails, the partial record is rewritten with the step it stopped in and
+the error (`run.partial`, a label that starts `PARTIAL`, and a companion that says so first and
+lists the transactions sent whose outcome was not recorded). A run that finishes writes the complete
+record and removes the partial one; a run never leaves both. `opentab verify demo` checks every transaction of a partial
+record and then refuses it as a whole; `opentab verify tx <hash>` checks one. pruneExpired's effect
+on each key is stated at the block's time, as the contract applies it, not the local clock's.
+
 The dry run checks the testnet genesis, picks the line and dry-runs its `closeLine` as the owner,
 projects every CI owner's record after the close and dry-runs `pruneExpired`, checks the raise
 against the tab `openTab` would create (`planLimitRaise`: seller policy, line headroom, per-seller

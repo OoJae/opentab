@@ -132,7 +132,7 @@ step 6.
 The services carry the pins in their code, so each one needs the new commit. Deploy it with the
 pinned-commit procedure of [`freeze.md`](freeze.md#deploy-one-service-from-a-pinned-commit), the
 indexer first, then `verifier`, `facilitator`, the two tab-gates, `meter`, `notary`, `scout`,
-`bureau`, `lapse` and `web`. `cvs` does not use the pins. Use the deployment message
+`bureau`, `lapse`, `lapse-3` and `web`. `cvs` does not use the pins. Use the deployment message
 `registry-repin <service> <commit>`.
 
 ### 7. Un-halt the indexer follower
@@ -173,3 +173,9 @@ commit, the `repinRegistry` transaction, the redeploy times, and how long new cr
   before the next bureau upgrade.
 - Nothing alerts on a registry upgrade before the indexer halts. `watchRegistryModules` in
   `@opentab/registry` can poll the module refs, but no service runs it yet.
+- The indexer goes on through a registry upgrade only when its target is the module pinned now
+  (`haltingRegistryUpgrade` in `services/indexer/src/ingest/apply.ts`). An indexer that replays
+  history across an earlier upgrade to a module that is no longer pinned halts at that block: after
+  A→B and later B→C, with the pins on C, a replay from before the A→B block (a new database, or a
+  backfill) stops at A→B, because B is not the pinned module. An indexer that followed both upgrades
+  as they happened is not affected.

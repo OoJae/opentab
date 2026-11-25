@@ -18,9 +18,11 @@ import {
   TESTNET_CIS8,
   TESTNET_CIS8004,
   type ContractAddress,
+  utf8,
 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import type { Report } from '../src/report.js';
+import { parseEvidenceBundle } from '../src/bundle.js';
+import { renderReport, type Report } from '../src/report.js';
 import { verifyDemo } from '../src/verify/demo.js';
 import { verifyLine } from '../src/verify/line.js';
 import { verifyReceipts } from '../src/verify/receipts.js';
@@ -400,5 +402,19 @@ describe('verify demo', () => {
     const w = makeWorld();
     const r = await verifyDemo(w.ctx, { ...w.bundle(), bureau: '<1,0>', transactions: [], lines: [], tabs: [], receipts: [] });
     expect(failed(r)).toEqual(['bundle names this bureau', 'bundle has something to check']);
+  });
+
+  it('checks every item of a partial record, then refuses it as a whole, saying where its run stopped', async () => {
+    const w = makeWorld();
+    const bundle = w.bundle();
+    const partial = { ...bundle, run: { ...bundle.run, partial: { stoppedIn: 'raise-limit', reason: 'raiseLimit dry run rejected' } } };
+    // The schema takes it, so the transactions that went out stay checkable.
+    expect(parseEvidenceBundle(utf8(JSON.stringify(partial))).run.partial).toEqual({ stoppedIn: 'raise-limit', reason: 'raiseLimit dry run rejected' });
+    const r = await verifyDemo(w.ctx, partial);
+    expect(r.ok).toBe(false);
+    expect(failed(r)).toEqual(['run finished (not a partial record)']);
+    expect(r.checks.find((c) => c.name === 'run finished (not a partial record)')?.detail).toBe('partial record: the run stopped in raise-limit: raiseLimit dry run rejected');
+    expect(r.children.every((c) => c.ok)).toBe(true);
+    expect(renderReport(r)).toContain('partial record: the run stopped in raise-limit');
   });
 });

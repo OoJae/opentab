@@ -140,6 +140,15 @@ export function pruneTargets(standings: ReadonlyMap<AccountName, Standing>, clos
 }
 
 /**
+ * What pruneExpired did to each target, by the rule at the block's time: the contract decides with
+ * the block's slot time, so a key the local clock thought expired may have been skipped. `targets`
+ * are the records read right before the prune (their `before`).
+ */
+export function pruneOutcomes(targets: readonly PruneTarget[], blockTimeMs: bigint): { readonly owner: AccountName; readonly effect: PruneEffect; readonly before: Standing }[] {
+  return targets.map((t) => ({ owner: t.owner, effect: pruneEffect(t.before, blockTimeMs), before: t.before }));
+}
+
+/**
  * The raise leg's tab with CI seller 1 on the default CI line: 1 CCD, raised to 2 CCD (seller 1's
  * policy allows tabs up to 5 CCD; the line allows 10 CCD a seller). One lane, a one-hour cycle: no
  * call is made on it, and seller 1's wallet closes it right after the raise.

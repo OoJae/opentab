@@ -51,6 +51,14 @@ const REVIEW_ID = /^[A-Za-z0-9-]{1,64}$/;
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const FIELDS = new Set(['format', 'network', 'bureau', 'reviewId', 'action', 'standingKey', 'tabId', 'decidedAt', 'reviewer', 'reasons', 'transactions']);
 
+/**
+ * What {@link decisionTemplate} writes where only the operator can write. A record that still
+ * carries it was never filled in, and its hash must not go on chain as a decision. Matched in
+ * capitals only, so ordinary prose ("asked us to fill in a form") is not refused.
+ */
+export const PLACEHOLDER = 'FILL IN';
+const unfilled = (s: string): boolean => s.includes(PLACEHOLDER);
+
 function text(o: Record<string, unknown>, field: string, ok: (s: string) => boolean, what: string): string {
   const v = o[field];
   if (typeof v !== 'string' || !ok(v)) throw new DecisionError(`${field}: ${what}`);
@@ -81,6 +89,10 @@ export function parseDecision(bytes: Uint8Array): Decision {
     throw new DecisionError('transactions: at most 64 transaction hashes of 64 lowercase hex digits');
   }
   const decidedAt = text(o, 'decidedAt', (s) => ISO_UTC.test(s) && !Number.isNaN(Date.parse(s)), 'an ISO 8601 UTC time');
+  for (const field of ['reviewer', 'reasons'] as const) {
+    const v = o[field];
+    if (typeof v === 'string' && unfilled(v)) throw new DecisionError(`${field}: still the template's "${PLACEHOLDER}" text; write the decision's own`);
+  }
   return {
     format: DECISION_FORMAT,
     network: 'testnet',
@@ -101,7 +113,11 @@ export function evidenceHash(bytes: Uint8Array): Uint8Array {
   return new Uint8Array(createHash('sha256').update(bytes).digest());
 }
 
-/** A record to fill in (the reasons and reviewer are the operator's to write). */
+/**
+ * A record to fill in: the reasons and reviewer are the operator's to write ({@link parseDecision}
+ * refuses the placeholder reasons), and `decidedAt` is the time the template was made, which the
+ * operator sets to the time of the decision.
+ */
 export function decisionTemplate(o: {
   readonly bureau: string;
   readonly reviewId: string;
@@ -120,7 +136,7 @@ export function decisionTemplate(o: {
     ...(o.tabId === undefined ? {} : { tabId: o.tabId }),
     decidedAt: o.now.toISOString(),
     reviewer: 'OPERATOR',
-    reasons: 'FILL IN: what the request said, what the chain shows, and why this action.',
+    reasons: `${PLACEHOLDER}: what the request said, what the chain shows, and why this action.`,
     transactions: [],
   };
   return `${JSON.stringify(record, null, 2)}\n`;
