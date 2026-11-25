@@ -38,7 +38,9 @@
         "DATABASE_URL": "${{Postgres.DATABASE_URL}}",
         "BUREAU_INDEX": "13064",
         "BUREAU_SUBINDEX": "0",
-        "CORS_ORIGINS": "https://app.${{shared.PUBLIC_DOMAIN}}"
+        "CORS_ORIGINS": "https://app.${{shared.PUBLIC_DOMAIN}}",
+        "OWNER_DAILY_BUDGET_EUR": "5",
+        "LOW_FLOAT_CCD": "1600"
       },
       "variablesAfterAgents": {},
       "secretVariables": [
