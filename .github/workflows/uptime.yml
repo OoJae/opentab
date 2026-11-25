@@ -1,4 +1,5 @@
-# Every 15 minutes: the public endpoints of the hosted services answer. For app, index, pay, verify,
+# Every 30 minutes while the repository is private (each run bills a job-minute; set */15 once it is
+# public, when Actions minutes are free): the public endpoints of the hosted services answer. For app, index, pay, verify,
 # meter, notary, scout, bureau and lapse on useopentab.com, /healthz must answer 200 with no
 # degraded or down status (a low sponsor or relay float, a halted indexer), and each agent must
 # serve the card its /healthz names, hashing to its name and committed in infra/cards/<role>/, and
@@ -10,7 +11,7 @@ name: uptime
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions:

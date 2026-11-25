@@ -151,9 +151,9 @@ describe('the endpoint list and the workflow', () => {
     }
   });
 
-  it('runs the check every 15 minutes from a sparse checkout, with no secret', async () => {
+  it('runs the check every 30 minutes while the repository is private from a sparse checkout, with no secret', async () => {
     const wf = await readFile(path.join(ROOT, '.github', 'workflows', 'uptime.yml'), 'utf8');
-    expect(wf).toContain("- cron: '*/15 * * * *'");
+    expect(wf).toContain("- cron: '*/30 * * * *'");
     expect(wf).toMatch(/permissions:\n {2}contents: read\n/);
     expect(wf).toContain('run: node scripts/ops/uptime.ts --domain useopentab.com');
     expect(wf).toMatch(/sparse-checkout: \|\n\s+scripts\/ops\n\s+infra\/cards\n/);
