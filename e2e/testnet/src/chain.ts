@@ -34,6 +34,8 @@ import { sleep } from './expect.js';
 
 /** A finalized transaction as the runner reports it. */
 export interface TxFacts extends TxRecord {
+  /** Its index in its block: with the block height, the chain's order of transactions. */
+  readonly txIndex: bigint;
   /** Energy the transaction used (NRG). */
   readonly energy: bigint;
   /** tab_bureau events, decoded. */
@@ -60,15 +62,16 @@ export class Chain {
       const found = await this.verify.transaction(hash);
       if (found.status === 'finalized') {
         const status = await this.grpc.getBlockItemStatus(TransactionHash.fromHexString(hash));
-        let energy = 0n;
-        if (status.status === TransactionStatusEnum.Finalized && isKnown(status.outcome.summary)) {
-          const s = status.outcome.summary;
-          if (s.type === TransactionSummaryType.AccountTransaction) energy = s.energyCost.value;
-        }
+        // The verify kit read it finalized with a known summary; a node answering otherwise now is not one to trust.
+        if (status.status !== TransactionStatusEnum.Finalized || !isKnown(status.outcome.summary)) throw new Error(`transaction ${hash}: the node no longer reports it finalized`);
+        const s = status.outcome.summary;
+        const energy = s.type === TransactionSummaryType.AccountTransaction ? s.energyCost.value : 0n;
         const tx = found.tx;
         const logs = [...tx.calls, ...tx.interruptedEvents].filter((c) => contractAddressEqual(c.contract, BUREAU));
         const bureauEvents = logs.flatMap((c) => c.events.map((e) => decodeBureauEvent(e)));
-        return { ...tx, energy, bureauEvents };
+        // A PLT creation summary has no index; the runner never reads one (it is a chain update).
+        const txIndex = 'index' in s ? s.index : 0n;
+        return { ...tx, txIndex, energy, bureauEvents };
       }
       if (Date.now() > deadline) throw new Error(`transaction ${hash} is ${found.status} after ${Math.round(timeoutMs / 1000)} s`);
       await sleep(2_000);
