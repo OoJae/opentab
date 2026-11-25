@@ -11,7 +11,8 @@ import { caip2FromGenesis, testnetGenesis } from '@opentab/codec';
 import { registryChain } from '@opentab/handshake';
 import { IndexerClient } from '@opentab/indexer-client';
 import { type AccountTxSigner, CcdSignerAccountSigner, defaultSocketPath, KeydClient, KeyFileAccountSigner } from '@opentab/keyd';
-import { createTestnetGrpcClient, fetchAgentCard, HostedRegistry, RegistryReader } from '@opentab/registry';
+import { createTestnetGrpcClient, fetchAgentCard, HostedRegistry, RegistryReader, retryLogFields } from '@opentab/registry';
+import { retryingChainReader } from './chainRetry.js';
 import { type RunEnv, runConfigFrom } from './config.js';
 import { ClientPayments, ExactGuard, type PaymentsPort, ProbeOnlyPayments, TabStateFile } from './money/payments.js';
 import { RegisterDataAnchor } from './report/anchor.js';
@@ -37,7 +38,8 @@ export async function buildLiveScout(env: RunEnv, opts: { readonly dryRun: boole
   const network = caip2FromGenesis(genesis);
   const config = runConfigFrom(env, network);
   const grpc = createTestnetGrpcClient({ host: env.GRPC_HOST, port: env.GRPC_PORT });
-  const chain = new RegistryReader(grpc);
+  // Evidence reads wait out the public node's rate limiting instead of ending `unknown`.
+  const chain = retryingChainReader(new RegistryReader(grpc), { onRetry: (info) => log('debug', 'chain read retry', retryLogFields(info)) });
   const hosted = new HostedRegistry({});
   const indexer = new IndexerClient({ baseUrl: env.INDEXER_URL });
   const closers: (() => Promise<void> | void)[] = [() => hosted.close()];

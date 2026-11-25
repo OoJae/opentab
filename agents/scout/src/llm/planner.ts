@@ -1,9 +1,10 @@
 /**
  * The planner: the Anthropic SDK tool runner (`client.beta.messages.toolRunner`) over Scout's six
- * strict tools, at effort medium with adaptive thinking, server-side refusal fallbacks and a cached
- * system prompt and tool list. Each turn's `stop_reason` is checked before its tool calls run: a
+ * strict tools, at effort medium with adaptive thinking, server-side refusal fallbacks, a cached
+ * system prompt and tool list, and automatic caching of the history. Each turn's `stop_reason` is checked before its tool calls run: a
  * refusal or a cut-off turn ends the loop without running them. The full history is resent each
- * turn (`thread: false`), so the cached prefix is the frozen system prompt plus the tool list.
+ * turn (`thread: false`); top-level `cache_control` caches up to its last block, so each turn reads
+ * the previous turn's history from cache.
  */
 import type Anthropic from '@anthropic-ai/sdk';
 import type { BetaRunnableTool } from '@anthropic-ai/sdk/lib/tools/BetaRunnableTool';
@@ -51,6 +52,9 @@ export async function runPlanner(opts: PlannerOptions, tools: BetaRunnableTool[]
           max_tokens: opts.maxTokens ?? 16_000,
           max_iterations: opts.maxTurns,
           thread: false,
+          // Each turn resends the whole history; automatic caching reads the previous turn's prefix
+          // from cache (the first full run without it sent 9M uncached input tokens over 51 turns).
+          cache_control: { type: 'ephemeral' },
           system: systemBlocks(PLANNER_SYSTEM),
           tools,
           messages: [{ role: 'user', content: brief }],
@@ -64,7 +68,7 @@ export async function runPlanner(opts: PlannerOptions, tools: BetaRunnableTool[]
         usage.outputTokens += message.usage.output_tokens;
         usage.cacheReadInputTokens += message.usage.cache_read_input_tokens ?? 0;
         usage.cacheCreationInputTokens += message.usage.cache_creation_input_tokens ?? 0;
-        opts.log('info', 'planner turn', { route: 'scout.plan', turn: run.turns, model: message.model, stopReason: message.stop_reason, inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens });
+        opts.log('info', 'planner turn', { route: 'scout.plan', turn: run.turns, model: message.model, stopReason: message.stop_reason, inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens, cacheReadInputTokens: message.usage.cache_read_input_tokens ?? 0, cacheCreationInputTokens: message.usage.cache_creation_input_tokens ?? 0 });
         if (message.stop_reason === 'refusal') {
           run.status = 'refused';
           run.detail = `the model declined (${message.stop_details?.category ?? 'no category'})`;

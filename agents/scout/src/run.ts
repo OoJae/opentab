@@ -70,7 +70,8 @@ export interface RunResult {
 
 /** Most indexer pages read for the population (500 agents each). */
 const MAX_POPULATION_PAGES = 40;
-const FACT_CONCURRENCY = 8;
+/** Parallel evidence reads: 4 keeps a full run under the public node's burst limit (with retries). */
+const FACT_CONCURRENCY = 4;
 const EXTRACT_CONCURRENCY = 4;
 const MAX_UNTRUSTED_NOTES = 40;
 
