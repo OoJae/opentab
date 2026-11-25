@@ -573,6 +573,6 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   openTab 34 on CI line 0 with ci-seller-1 at 1 CCD (`bb8fcc92…16edf9f`), raiseLimit to 2 CCD with a
   LimitV1 signed by ci-seller-1's key in keyd and sent by its wallet, unsponsored
   (`ccdc0316…aba766740f`), and closeTab by the seller (`67d3457f…6e09abc`). `verify demo` passes on
-  both. Every entrypoint of `tab_bureau` except the admin's clearFlag and resolveDefault has now run
-  on testnet; those two wait for a real review request. `docs/deployments/testnet-ci.json` still
+  both. Every non-admin entrypoint of `tab_bureau` has now run on testnet; the admin's clearFlag and
+  resolveDefault wait for a real review request. `docs/deployments/testnet-ci.json` still
   names line 2, now closed; the golden path treats a closed line as unusable and opens a new one.
