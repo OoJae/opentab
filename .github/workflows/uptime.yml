@@ -1,7 +1,8 @@
 # Every 15 minutes: the public endpoints of the hosted services answer. For app, index, pay, verify,
 # meter, notary, scout, bureau and lapse on useopentab.com, /healthz must answer 200 with no
 # degraded or down status (a low sponsor or relay float, a halted indexer), and each agent must
-# serve the card its /healthz names, hashing to its name and committed in infra/cards/<role>/
+# serve the card its /healthz names, hashing to its name and committed in infra/cards/<role>/, and
+# Meter's and Notary's private tab-gates must serve their terms through the agents' edges
 # (scripts/ops/uptime.ts). A failure fails the run, with an annotation per problem and a table in
 # the job summary; GitHub notifies about failed scheduled runs. No secrets, no install, no chain.
 # GitHub may start a scheduled run some minutes late, and runs schedules from main only.

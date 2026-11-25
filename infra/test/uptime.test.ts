@@ -14,8 +14,9 @@ import { SERVICES } from '../railway/topology.js';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const CARD = new TextEncoder().encode('{"name":"Meter"}');
 const SHA = createHash('sha256').update(CARD).digest('hex');
-const METER: Endpoint = { role: 'meter', service: 'meter', health: '/healthz', agent: true };
-const PAY: Endpoint = { role: 'pay', service: 'facilitator', health: '/healthz', agent: false };
+const METER: Endpoint = { role: 'meter', service: 'meter', health: '/healthz', agent: true, gate: true };
+const PAY: Endpoint = { role: 'pay', service: 'facilitator', health: '/healthz', agent: false, gate: false };
+const TERMS = new Response('{"version":"ccd-tab/v1"}', { headers: { 'content-type': 'application/json' } });
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -61,20 +62,26 @@ describe('judgeHealth', () => {
 describe('checkEndpoint', () => {
   const health = 'https://meter.example.test/healthz';
   const card = `https://meter.example.test/cards/${SHA}.json`;
+  const terms = 'https://meter.example.test/.well-known/ccd-tab/terms';
 
-  it('passes an agent whose current card is served, hashes to its name and is committed', async () => {
+  it("passes a seller whose current card is served, hashes to its name and is committed, and whose tab-gate serves its terms", async () => {
     const calls: string[] = [];
-    const x = await checkEndpoint(METER, opts(fakeFetch({ [health]: json({ status: 'ok', card: SHA }), [card]: new Response(CARD) }, calls)));
+    const x = await checkEndpoint(METER, opts(fakeFetch({ [health]: json({ status: 'ok', card: SHA }), [card]: new Response(CARD), [terms]: TERMS }, calls)));
     expect(x.problems).toEqual([]);
     expect(x.retried).toBe(false);
-    expect(calls).toEqual([health, card]);
+    expect(calls).toEqual([health, card, terms]);
   });
 
   it('fails a card that does not hash to its name, and one that is not committed', async () => {
-    const f = fakeFetch({ [health]: json({ status: 'ok', card: SHA }), [card]: new Response('{"name":"Other"}') });
+    const f = fakeFetch({ [health]: json({ status: 'ok', card: SHA }), [card]: new Response('{"name":"Other"}'), [terms]: TERMS });
     expect((await checkEndpoint(METER, opts(f))).problems).toEqual([`card ${SHA.slice(0, 8)}… does not hash to its name`]);
-    const g = fakeFetch({ [health]: json({ status: 'ok', card: SHA }), [card]: new Response(CARD) });
+    const g = fakeFetch({ [health]: json({ status: 'ok', card: SHA }), [card]: new Response(CARD), [terms]: TERMS });
     expect((await checkEndpoint(METER, opts(g, []))).problems).toEqual([`card ${SHA.slice(0, 8)}… is not committed in infra/cards/meter/`]);
+  });
+
+  it('fails a seller whose tab-gate does not answer behind the edge', async () => {
+    const f = fakeFetch({ [health]: json({ status: 'ok', card: SHA }), [card]: new Response(CARD), [terms]: json({ error: 'bad_gateway' }, 502) });
+    expect((await checkEndpoint(METER, opts(f))).problems).toEqual(['tab-gate terms answered HTTP 502']);
   });
 
   it('fails an agent whose /healthz names no card, and an unreachable endpoint', async () => {
@@ -137,7 +144,8 @@ describe('the endpoint list and the workflow', () => {
     expect(ENDPOINTS.map((e) => e.role).sort()).toEqual(publicServices.map((s) => s.publicRole).sort());
     for (const s of publicServices) {
       const e = ENDPOINTS.find((x) => x.role === s.publicRole);
-      expect(e, s.name).toEqual({ role: s.publicRole, service: s.name, health: s.healthcheckPath, agent: s.env.CARDS_DIR !== undefined });
+      const gate = SERVICES.some((g) => g.name === `tab-gate-${s.name}`);
+      expect(e, s.name).toEqual({ role: s.publicRole, service: s.name, health: s.healthcheckPath, agent: s.env.CARDS_DIR !== undefined, gate });
     }
   });
 

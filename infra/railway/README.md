@@ -587,5 +587,5 @@ Nothing went to Railway or to the chain; the services only read the public testn
 | `scripts/deploy/railway-secrets.ts` | sets the secret variables from the local key files |
 | `scripts/deploy/domain-day.ts`, `scripts/deploy/domain-day/` | the domain-day orchestrator: steps (`orchestrator.ts`), ports, the Railway CLI, DNS and Vercel adapters, state file |
 | `infra/test/` | tests of the topology, the generated files, the entrypoint, the secrets script, register-agents.ts, domain day (with fakes), the uptime check and the re-pin decision |
-| `scripts/ops/uptime.ts`, `.github/workflows/uptime.yml` | every 15 minutes: each public role's `/healthz` and each agent's pinned card (no secrets) |
+| `scripts/ops/uptime.ts`, `.github/workflows/uptime.yml` | every 15 minutes: each public role's `/healthz`, each agent's pinned card and the sellers' tab-gates through their edges (no secrets) |
 | `docs/runbooks/freeze.md`, `docs/runbooks/registry-upgrade.md` | the deploy freeze (pinned commits, rollback, the sponsor float) and the way back from a registry upgrade (`scripts/testnet/repin-registry.ts`) |

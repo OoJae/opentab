@@ -9,7 +9,9 @@
  * balance below `LOW_FLOAT_CCD` there, the indexer a halted or lagging follower or a bureau module
  * other than the expected one. For each agent, the card its `/healthz` names must be served at
  * `/cards/<sha256>.json`, hash to that name and be one of the cards committed in
- * `infra/cards/<role>/` (the cards whose hashes are pinned on chain).
+ * `infra/cards/<role>/` (the cards whose hashes are pinned on chain). For each seller, its private
+ * tab-gate must serve the terms document through the agent's edge
+ * (`/.well-known/ccd-tab/terms`, a JSON object).
  *
  * A failing endpoint is checked once more after 5 s before it counts, so one dropped connection
  * does not fail the run. Every failure is printed, written as a GitHub `::error` annotation and a
@@ -28,21 +30,25 @@ export interface Endpoint {
   readonly health: string;
   /** Serves an A2A Agent Card at `/cards/<sha256>.json` and names the current one in `/healthz`. */
   readonly agent: boolean;
+  /** A seller whose edge forwards the terms document from its private tab-gate. */
+  readonly gate: boolean;
 }
 
 export const ENDPOINTS: readonly Endpoint[] = [
-  { role: 'app', service: 'web', health: '/healthz', agent: false },
-  { role: 'index', service: 'indexer', health: '/healthz', agent: false },
-  { role: 'pay', service: 'facilitator', health: '/healthz', agent: false },
-  { role: 'verify', service: 'verifier', health: '/healthz', agent: false },
-  { role: 'meter', service: 'meter', health: '/healthz', agent: true },
-  { role: 'notary', service: 'notary', health: '/healthz', agent: true },
-  { role: 'scout', service: 'scout', health: '/healthz', agent: true },
-  { role: 'bureau', service: 'bureau', health: '/healthz', agent: true },
-  { role: 'lapse', service: 'lapse', health: '/healthz', agent: true },
+  { role: 'app', service: 'web', health: '/healthz', agent: false, gate: false },
+  { role: 'index', service: 'indexer', health: '/healthz', agent: false, gate: false },
+  { role: 'pay', service: 'facilitator', health: '/healthz', agent: false, gate: false },
+  { role: 'verify', service: 'verifier', health: '/healthz', agent: false, gate: false },
+  { role: 'meter', service: 'meter', health: '/healthz', agent: true, gate: true },
+  { role: 'notary', service: 'notary', health: '/healthz', agent: true, gate: true },
+  { role: 'scout', service: 'scout', health: '/healthz', agent: true, gate: false },
+  { role: 'bureau', service: 'bureau', health: '/healthz', agent: true, gate: false },
+  { role: 'lapse', service: 'lapse', health: '/healthz', agent: true, gate: false },
 ];
 
 export const DEFAULT_DOMAIN = 'useopentab.com';
+/** tab-gate's terms document (`services/tab-gate/src/terms.ts`), forwarded by the seller's edge. */
+export const TERMS_PATH = '/.well-known/ccd-tab/terms';
 const TIMEOUT_MS = 15_000;
 const CARD_FILE = /^([0-9a-f]{64})\.json$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -133,7 +139,19 @@ async function attempt(e: Endpoint, base: string, o: CheckOptions): Promise<stri
     problems.push(`card ${sha.slice(0, 8)}… unreachable: ${errorText(err)}`);
   }
   if (!o.committedCards(e.role).has(sha)) problems.push(`card ${sha.slice(0, 8)}… is not committed in infra/cards/${e.role}/`);
+  if (e.gate) problems.push(...(await gateProblems(f, base)));
   return problems;
+}
+
+/** The seller's private tab-gate, through the edge: the terms document is a JSON object. */
+async function gateProblems(f: typeof fetch, base: string): Promise<string[]> {
+  try {
+    const terms = await get(f, `${base}${TERMS_PATH}`);
+    if (terms.status !== 200) return [`tab-gate terms answered HTTP ${terms.status}`];
+    return isObject(parseJson(new TextDecoder().decode(terms.bytes))) ? [] : ['tab-gate terms are not a JSON object'];
+  } catch (err) {
+    return [`tab-gate terms unreachable: ${errorText(err)}`];
+  }
 }
 
 /** Checks one endpoint, once more after `retryDelayMs` (default 5 s) when the first attempt fails. */
