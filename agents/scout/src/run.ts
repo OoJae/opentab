@@ -206,7 +206,7 @@ export async function runReport(deps: ScoutDeps, opts: RunOptions): Promise<RunR
 
   const brief = buildBrief(runId, opts.dryRun, deps.config, inScope, deps.notary !== null);
   const planner = await runPlanner({ client: deps.planner, maxTurns: deps.config.plannerMaxTurns, log }, plannerTools(session), brief, opts.signal);
-  log('info', 'planner finished', { runId, status: planner.status, turns: planner.turns, detail: planner.detail, paidCalls: session.ledger.calls });
+  log('info', 'planner finished', { runId, status: planner.status, turns: planner.turns, detail: planner.detail, paidCalls: session.paidCalls(), attemptedCalls: session.ledger.calls });
 
   const outcomes = await gatherAndCheck(session, deps);
 
@@ -231,7 +231,7 @@ export async function runReport(deps: ScoutDeps, opts: RunOptions): Promise<RunR
     const reason = redactLinksAndAddresses(d.reason);
     return { ...d, reason: wordingProblem(reason) === null ? reason : '(reason withheld by the wording check)' };
   });
-  const payments: PublicReport['payments'] = { decisions, sellers: sellerSpend(session), paidCalls: session.ledger.calls, openTabTxs: session.openTxs };
+  const payments: PublicReport['payments'] = { decisions, sellers: sellerSpend(session), paidCalls: session.paidCalls(), openTabTxs: session.openTxs };
   const scope = { owners: new Set(inScope.map((a) => a.owner)).size, agents: inScope.length };
   const untrusted = [
     ...(session.notes?.highlights.map((h) => `planner highlight: ${h}`) ?? []),
@@ -299,7 +299,7 @@ export async function runReport(deps: ScoutDeps, opts: RunOptions): Promise<RunR
       log('error', 'report anchor failed', { runId, error: e instanceof Error ? e.name : 'Error' });
     }
   }
-  log('info', 'report run finished', { runId, hash, paidCalls: session.ledger.calls, agents: inScope.length, anchorTx, durationMs: deps.now() - startedAt });
+  log('info', 'report run finished', { runId, hash, paidCalls: session.paidCalls(), attemptedCalls: session.ledger.calls, agents: inScope.length, anchorTx, durationMs: deps.now() - startedAt });
   return { runId, hash, report, saved, planner, anchorTx };
 }
 

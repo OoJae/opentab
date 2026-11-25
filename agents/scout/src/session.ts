@@ -118,6 +118,11 @@ export class RunSession {
   readonly evidence = new Map<string, AgentEvidence>();
   readonly decisions: DecisionRecord[] = [];
   readonly purchases: PurchaseRecord[] = [];
+
+  /** Calls the seller charged for. The ledger counts reservations, which include refused calls. */
+  paidCalls(): number {
+    return this.purchases.filter((p) => p.charged > 0n).length;
+  }
   readonly ledger: SpendLedger;
   readonly openTxs: string[] = [];
   notes: PlannerNotes | null = null;
