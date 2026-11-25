@@ -76,7 +76,7 @@ export function amountDue(tab: Pick<TabView, 'lanes' | 'maxLanes' | 'settledTota
     lanes[st.lane] = st.chargedCumulative;
   }
   const total = lanes.reduce((a, b) => a + b, 0n);
-  return total === close.total ? total - tab.settledTotal : null;
+  return total === close.total && total >= tab.settledTotal ? total - tab.settledTotal : null;
 }
 
 /** The requirement a redemption settles against: the amount due, to the tab's snapshot seller wallet. */

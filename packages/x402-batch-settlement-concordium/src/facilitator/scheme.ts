@@ -41,7 +41,10 @@ export interface BatchSettlementFacilitatorOptions {
   readonly views?: BureauPort;
   /** The facilitator's `/redeem` (@opentab/client's `HttpFacilitator`). Without it, `settle` refuses. */
   readonly redeem?: RedeemPort;
-  /** Accounts that sponsor redemptions, for `/supported`. */
+  /**
+   * The facilitator's sponsor accounts (base58check): listed in `/supported`, and a redemption must
+   * name one of them as sponsor. Without any, every redemption is refused (`not_sponsored`).
+   */
   readonly signers?: readonly string[];
   readonly now?: () => number;
   /** Largest accepted |now - issued_at|. Default 120 s, as the seller's. */
@@ -213,7 +216,12 @@ export class BatchSettlementConcordiumFacilitatorScheme implements SchemeNetwork
     const close = tx.params.close;
     if (tx.receiveName !== SETTLE_TAB) return fail('entrypoint_not_allowed', `${tx.receiveName} is not ${SETTLE_TAB}`);
     if (!contractAddressEqual(tx.contract, b)) return fail('wrong_instance', 'the transaction calls another contract');
-    if (tx.sponsor === null) return fail('not_sponsored', 'a redemption is a sponsored transaction');
+    // The facilitator pays the fee, so the transaction must name one of its own sponsor accounts.
+    // Fail closed: with no sponsor account configured it cannot tell its own from a stranger's.
+    const signers = this.#o.signers ?? [];
+    if (tx.sponsor === null || !signers.includes(tx.sponsor)) {
+      return fail('not_sponsored', "a redemption is sponsored by one of this facilitator's accounts");
+    }
     if (close.tabId !== r.tabId) return fail('tab_id_mismatch', 'the close is for another tab');
     if (!bytesEqual(close.genesis, this.#o.genesis) || !contractAddressEqual(close.bureau, b)) return fail('wrong_domain', 'the close is for another chain or bureau');
     if (tx.amount === 0n) return fail('nothing_due', 'the transaction attaches nothing');

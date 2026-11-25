@@ -17,7 +17,7 @@ import {
 import { batchSettlementRequirement } from '@opentab/seller';
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { localFacilitatorClient, redeemRequirements, x402Redeemer } from '../src/index.js';
+import { amountDue, BatchSettlementConcordiumFacilitatorScheme, localFacilitatorClient, redeemRequirements, x402Redeemer } from '../src/index.js';
 import {
   BUREAU,
   BUYER_SEED,
@@ -126,7 +126,7 @@ describe('verify (vouchers, no seller receipts)', () => {
 
 describe('redemption', () => {
   /** A TEST-ONLY buyer close of lane 0 at `total`, as a sponsored settleTab from the buyer wallet. */
-  async function redemption(total: bigint, attach: bigint = total): Promise<string> {
+  async function redemption(total: bigint, attach: bigint = total, sponsor: string = SPONSOR.address): Promise<string> {
     const close: CloseVoucherV1 = {
       genesis: GENESIS,
       bureau: BUREAU,
@@ -138,7 +138,7 @@ describe('redemption', () => {
     };
     return signSponsoredUpdate({
       sender: BUYER_WALLET.signer,
-      sponsor: SPONSOR.address,
+      sponsor,
       bureau: BUREAU,
       entrypoint: 'settleTab',
       parameter: encodeSettleTabParams({ close, buyerSig: CloseVoucherV1Codec.sign(close, BUYER_SEED), ackSig: null }),
@@ -176,11 +176,29 @@ describe('redemption', () => {
       [redeemPayload(await redemption(2n * PRICE, PRICE), { ...ok, amount: '1000' }), { ...ok, amount: '1000' }, 'amount_mismatch'],
       [redeemPayload('00ff', ok), ok, 'invalid_transaction'],
       [{ ...redeemPayload(tx, ok), payload: { type: 'redeem', tabId: '10', transaction: tx } }, ok, 'tab_id_mismatch'],
+      // Another account named as sponsor: this facilitator would pay a fee it did not agree to.
+      [redeemPayload(await redemption(2n * PRICE, 2n * PRICE, BUYER_WALLET.address), ok), ok, 'not_sponsored'],
     ];
     for (const [payload, req, reason] of cases) {
       expect(await w.facilitator.settle(payload, req), reason).toMatchObject({ success: false, errorReason: reason });
     }
     expect(w.redeem.calls).toHaveLength(0);
+  });
+
+  it('fails closed without sponsor accounts: no sponsor is its own', async () => {
+    const bare = new BatchSettlementConcordiumFacilitatorScheme({ genesis: GENESIS, bureau: BUREAU, views: w.bureau, redeem: w.redeem, now: w.clock.now });
+    const req = redeemRequirements({ network: NETWORK, bureau: BUREAU, payTo: SELLER_WALLET.address, amount: 2n * PRICE });
+    const payload = redeemPayload(await redemption(2n * PRICE), req);
+    expect(await bare.verify(payload, req)).toMatchObject({ isValid: false, invalidReason: 'not_sponsored' });
+    expect(await bare.settle(payload, req)).toMatchObject({ success: false, errorReason: 'not_sponsored' });
+    expect(w.redeem.calls).toHaveLength(0);
+  });
+
+  it('amountDue refuses a close whose total is below what is already settled', () => {
+    // Unreachable on a consistent chain view (settled_total is the sum of the recorded lanes); pinned anyway.
+    const close: CloseVoucherV1 = { genesis: GENESIS, bureau: BUREAU, tabId: TAB_ID, cycle: 0, lanes: [], total: 1000n, issuedAt: 0n };
+    expect(amountDue({ lanes: [{ seq: 2n, chargedCumulative: 1000n }], maxLanes: 1, settledTotal: 1000n }, close)).toBe(0n);
+    expect(amountDue({ lanes: [{ seq: 2n, chargedCumulative: 1000n }], maxLanes: 1, settledTotal: 1500n }, close)).toBeNull();
   });
 
   it('a redemption still waiting for finalization is settlement_pending with its transaction hash', async () => {
