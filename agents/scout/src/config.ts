@@ -140,7 +140,7 @@ export const runEnvShape = {
   NOTARY_URL: envFields.serviceUrl().optional(),
   SELLERS: SellersSchema.default([]),
   SCOPE_OWNERS: ownersSchema.optional(),
-  MAX_AGENTS: envFields.int(1, 1000, 200),
+  MAX_AGENTS: envFields.int(1, 5000, 200),
   RECENT_DAYS: envFields.int(1, 365, 30),
   MAX_PRICE_PER_CALL_MICROCCD: microCcd(1n * CCD),
   MAX_EXACT_MICROCCD: microCcd(25n * CCD),

@@ -165,3 +165,51 @@ describe('refreshCard', () => {
     expect(!r.ok && r.reason).toMatch(/in flight/);
   });
 });
+
+describe('refreshSellerPolicy', () => {
+  const ACCOUNTS = { owner: '3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG', wallet: '3Wpy6RiSnkqdFnQxwNQKGa4gxwP7Yy5QsYnnChYzYN3ggHirsE' };
+
+  async function plans() {
+    const { AGENTS, refreshSellerPolicy } = await import('../../scripts/testnet/register-agents.js');
+    const { createPlan } = await import('../../packages/onboard/src/index.js');
+    const { contractAddress } = await import('../../packages/codec/src/index.js');
+    const meter = AGENTS.find((a) => a.slug === 'meter');
+    if (meter === undefined) throw new Error('no meter');
+    const fresh = createPlan(
+      { ...meter.spec('https://meter.opentab.example', 'https://app.opentab.example'), owner: ACCOUNTS.owner, agentWallet: ACCOUNTS.wallet },
+      { bureau: contractAddress(13064n, 0n), now: new Date('2026-11-25T00:00:00Z') },
+    );
+    if (fresh.spec.seller === null) throw new Error('meter is a seller');
+    const oldSeller = { ...fresh.spec.seller, policy: { ...fresh.spec.seller.policy, priceScheduleHash: 'ab'.repeat(32) } };
+    const done = { ...fresh.steps.role, status: 'done' as const, txHash: 'dd'.repeat(32) };
+    const stored = { ...fresh, tokenId: '1494', spec: { ...fresh.spec, seller: oldSeller }, steps: { ...fresh.steps, role: done } };
+    return { refreshSellerPolicy, fresh, stored };
+  }
+
+  it('keeps a plan whose seller policy did not change', async () => {
+    const { refreshSellerPolicy, fresh } = await plans();
+    const r = refreshSellerPolicy(fresh, fresh);
+    expect(r.ok && r.changed).toBe(false);
+    expect(r.ok && r.plan).toBe(fresh);
+  });
+
+  it('takes the new policy (a new price schedule hash) and runs registerSeller again, keeping the earlier steps', async () => {
+    const { refreshSellerPolicy, fresh, stored } = await plans();
+    const r = refreshSellerPolicy(stored, fresh, new Date('2026-11-25T15:00:00Z'));
+    if (!r.ok) throw new Error(r.reason);
+    expect(r.changed).toBe(true);
+    expect(r.plan.spec.seller).toEqual(fresh.spec.seller);
+    expect(r.plan.steps.role.status).toBe('pending');
+    expect(r.plan.steps.role.txHash).toBeNull();
+    expect(r.plan.steps.register).toEqual(stored.steps.register);
+    expect(r.plan.tokenId).toBe('1494');
+  });
+
+  it('refuses while a registerSeller is in flight', async () => {
+    const { refreshSellerPolicy, fresh, stored } = await plans();
+    const inFlight = { ...stored, steps: { ...stored.steps, role: { ...stored.steps.role, status: 'submitted' as const } } };
+    const r = refreshSellerPolicy(inFlight, fresh);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.reason).toMatch(/in flight/);
+  });
+});

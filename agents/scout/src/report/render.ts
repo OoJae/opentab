@@ -89,6 +89,10 @@ export function renderPublicMarkdown(r: PublicReport, hash: string): string {
     '',
     `## Readiness checks (${r.scope.agents} agents of ${r.scope.owners} owners in scope)`,
     '',
+    r.scope.agents >= r.population.activeAgents
+      ? `Scope: every Active agent (${r.population.activeAgents}).`
+      : `Scope: the ${r.scope.agents} Active agents with the lowest token ids (the oldest), of ${r.population.activeAgents}. The results describe this sample, not all of testnet.`,
+    '',
     table(['Check', ...STATUSES], CHECK_IDS.map((id) => [CHECK_LABELS[id], ...STATUSES.map((s) => r.checks[id][s])])),
     '',
     'A valid badge shows that a card matches its registry record. It says nothing about how the agent behaves.',

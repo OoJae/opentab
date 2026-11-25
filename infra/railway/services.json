@@ -263,7 +263,7 @@
         "UPSTREAM_URL": "http://${{meter.RAILWAY_PRIVATE_DOMAIN}}:8081",
         "SELLER_TOKEN": "<set after register-agents: meter tokenId>",
         "BUREAU": "${{shared.BUREAU}}",
-        "PRICES": "{\"GET /v1/*\":\"1000000\",\"POST /v1/ask\":\"3000000\"}",
+        "PRICES": "{\"GET /v1/*\":\"5000\",\"POST /v1/ask\":\"3000000\"}",
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
         "KEYD_SELLER_KEY": "meter",
         "MODE": "full",

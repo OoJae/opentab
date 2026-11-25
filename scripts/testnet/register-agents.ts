@@ -246,6 +246,51 @@ const CARD_FIELDS = ['name', 'description', 'skills', 'services'] as const;
  * registration, agent wallet and session key steps are kept. Refused while a badge transaction is
  * in flight, so that nothing is sent twice.
  */
+/**
+ * A stored seller plan whose seller policy differs from the one this script builds now (for example
+ * after a price change, which changes `price_schedule_hash`) takes the new policy and runs `role`
+ * again: onboarding compares the on-chain policy hash and re-sends `registerSeller`, which replaces
+ * the seller record. Refuses while a `registerSeller` is in flight.
+ */
+export function refreshSellerPolicy(
+  stored: Plan,
+  fresh: Plan,
+  now: Date = new Date(),
+): { readonly ok: true; readonly plan: Plan; readonly changed: boolean } | { readonly ok: false; readonly reason: string } {
+  if (stored.spec.role !== 'seller' || fresh.spec.seller === null) return { ok: true, plan: stored, changed: false };
+  if (JSON.stringify(stored.spec.seller) === JSON.stringify(fresh.spec.seller)) return { ok: true, plan: stored, changed: false };
+  const role = stored.steps.role;
+  if (role.status === 'submitted' || role.status === 'awaiting_signature' || role.pending !== null) {
+    return { ok: false, reason: 'its seller policy changed while a registerSeller transaction is in flight; run again once it has finalized' };
+  }
+  const at = now.toISOString();
+  return {
+    ok: true,
+    changed: true,
+    plan: {
+      ...stored,
+      updatedAt: at,
+      spec: { ...stored.spec, seller: fresh.spec.seller },
+      steps: {
+        ...stored.steps,
+        role: {
+          status: 'pending',
+          attempts: 0,
+          txHash: null,
+          explorer: null,
+          blockHash: null,
+          pending: null,
+          unsigned: null,
+          error: null,
+          data: {},
+          notes: [`seller policy changed at ${at}: registerSeller runs again`],
+          updatedAt: at,
+        },
+      },
+    },
+  };
+}
+
 export function refreshCard(
   stored: Plan,
   fresh: Plan,
@@ -392,6 +437,14 @@ async function main(): Promise<number> {
         console.log(`[${a.slug}:card] the card's ${refreshed.changed.join(', ')} changed since the plan was saved: it is rebuilt and pinned again (setAgentURI) for the same token`);
       }
       plan = refreshed.plan;
+      const policy = refreshSellerPolicy(plan, fresh);
+      if (!policy.ok) {
+        console.error(`${a.slug}: ${policy.reason}`);
+        failures++;
+        continue;
+      }
+      if (policy.changed) console.log(`[${a.slug}:role] the seller policy changed since the plan was saved: registerSeller runs again (it replaces the record)`);
+      plan = policy.plan;
     }
     await store.save(plan);
     const funding = await checkFunding(chain, plan);

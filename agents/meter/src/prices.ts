@@ -9,9 +9,16 @@
 /** microCCD in one CCD. */
 export const CCD = 1_000_000n;
 
-/** tab-gate's `PRICES` for Meter. Every GET under /v1 is 1 CCD; `ask` is 3 CCD. */
+/**
+ * microCCD per data call: 0.005 CCD. A full Scout report (every Active agent's record and wallet
+ * history, every owner's keys: about 2,650 calls) then fits one 20 CCD tab cycle. It was 1 CCD until
+ * 25 Nov 2026.
+ */
+export const DATA_CALL_MICROCCD = CCD / 200n;
+
+/** tab-gate's `PRICES` for Meter. Every GET under /v1 is 0.005 CCD; `ask` (a model call) is 3 CCD. */
 export const METER_PRICES: Readonly<Record<string, string>> = Object.freeze({
-  'GET /v1/*': (1n * CCD).toString(),
+  'GET /v1/*': DATA_CALL_MICROCCD.toString(),
   'POST /v1/ask': (3n * CCD).toString(),
 });
 
@@ -38,7 +45,7 @@ export const METER_ENDPOINTS: readonly CatalogEndpoint[] = Object.freeze([
   {
     method: 'GET',
     path: '/v1/agents',
-    priceMicroCcd: '1000000',
+    priceMicroCcd: '5000',
     payment: 'tab',
     query: ['status', 'owner', 'limit', 'cursor'],
     description: 'CIS-8004 agents, newest first: Active lists and lists by owner, with cached badge results.',
@@ -46,22 +53,22 @@ export const METER_ENDPOINTS: readonly CatalogEndpoint[] = Object.freeze([
   {
     method: 'GET',
     path: '/v1/agents/:token',
-    priceMicroCcd: '1000000',
+    priceMicroCcd: '5000',
     payment: 'tab',
     description: 'One agent with its decoded CIS-8004 and CIS-2 history and its CIS-8 keys.',
   },
-  { method: 'GET', path: '/v1/agents/:token/wallet-history', priceMicroCcd: '1000000', payment: 'tab', description: 'Every agentWallet the agent has had.' },
+  { method: 'GET', path: '/v1/agents/:token/wallet-history', priceMicroCcd: '5000', payment: 'tab', description: 'Every agentWallet the agent has had.' },
   {
     method: 'GET',
     path: '/v1/agents/:token/badge',
-    priceMicroCcd: '1000000',
+    priceMicroCcd: '5000',
     payment: 'tab',
     description: 'The cached badge result: local recomputation from the chain and the card, and the last hosted check-badge.',
   },
   {
     method: 'GET',
     path: '/v1/cis8/keys',
-    priceMicroCcd: '1000000',
+    priceMicroCcd: '5000',
     payment: 'tab',
     query: ['owner', 'namespace', 'status', 'limit', 'cursor'],
     description: 'CIS-8 external keys by owner and namespace.',
@@ -69,7 +76,7 @@ export const METER_ENDPOINTS: readonly CatalogEndpoint[] = Object.freeze([
   {
     method: 'GET',
     path: '/v1/cis8/keys/:namespace/:keyId',
-    priceMicroCcd: '1000000',
+    priceMicroCcd: '5000',
     payment: 'tab',
     query: ['keyType'],
     description: 'One exact ExternalKeyId (keyType defaults to ed25519).',
@@ -77,7 +84,7 @@ export const METER_ENDPOINTS: readonly CatalogEndpoint[] = Object.freeze([
   {
     method: 'GET',
     path: '/v1/check',
-    priceMicroCcd: '1000000',
+    priceMicroCcd: '5000',
     payment: 'tab',
     query: ['token', 'payTo'],
     description: 'Per-payment check: the agent is Active, payTo is its agentWallet and not its owner, its badge is valid, and its owner account is not flagged in the bureau.',

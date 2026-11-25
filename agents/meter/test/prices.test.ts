@@ -41,7 +41,7 @@ describe('METER_PRICES', () => {
   });
 
   it('is the table the seller policy was registered with', () => {
-    expect(METER_PRICES).toEqual({ 'GET /v1/*': '1000000', 'POST /v1/ask': '3000000' });
+    expect(METER_PRICES).toEqual({ 'GET /v1/*': '5000', 'POST /v1/ask': '3000000' });
     expect(Object.isFrozen(METER_PRICES)).toBe(true);
   });
 });

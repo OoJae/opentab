@@ -25,19 +25,19 @@ and the card-path A2A alias are shared with Notary from @opentab/agent-kit (`edg
 
 ## Paid API (tab-gate `PRICES`)
 
-`METER_PRICES` = `{"GET /v1/*": "1000000", "POST /v1/ask": "3000000"}`: the table the seller
+`METER_PRICES` = `{"GET /v1/*": "5000", "POST /v1/ask": "3000000"}`: the table the seller
 policy's `price_schedule_hash` was registered with (`scripts/testnet/register-agents.ts`). Set
 tab-gate's `PRICES` to `meterPricesJson()`.
 
 | Route | Price | Answer |
 |---|---|---|
-| `GET /v1/agents?status=&owner=&limit=(≤500)&cursor=` | 1 CCD | `{ source: 'indexer', items: AgentSummary[], next }`: Active lists, lists by owner |
-| `GET /v1/agents/:token` | 1 CCD | `{ source: 'indexer', agent: AgentDetail }` (history and keys), or `{ source: 'registry', agent: ChainAgent }` when the indexer is down |
-| `GET /v1/agents/:token/wallet-history` | 1 CCD | `{ source, token, items: { wallet, txHash, at }[] }` |
-| `GET /v1/agents/:token/badge` | 1 CCD | `{ token, badge: BadgeResult \| null, hosted: BadgeResult \| null }` |
-| `GET /v1/cis8/keys?owner=&namespace=&status=&limit=&cursor=` | 1 CCD | `{ source: 'indexer', items: Cis8Key[], next }` |
-| `GET /v1/cis8/keys/:namespace/:keyId?keyType=ed25519` | 1 CCD | `{ source, key }` (exact ExternalKeyId; registry fallback) |
-| `GET /v1/check?token=&payTo=` | 1 CCD | `CheckResult`: `ok` only if the agent is Active, `payTo` is its current agentWallet (re-read on chain before an `ok` from a cached badge) and not its owner, its badge is valid for that wallet and its owner account is not flagged; `reasons[]` otherwise |
+| `GET /v1/agents?status=&owner=&limit=(≤500)&cursor=` | 0.005 CCD | `{ source: 'indexer', items: AgentSummary[], next }`: Active lists, lists by owner |
+| `GET /v1/agents/:token` | 0.005 CCD | `{ source: 'indexer', agent: AgentDetail }` (history and keys), or `{ source: 'registry', agent: ChainAgent }` when the indexer is down |
+| `GET /v1/agents/:token/wallet-history` | 0.005 CCD | `{ source, token, items: { wallet, txHash, at }[] }` |
+| `GET /v1/agents/:token/badge` | 0.005 CCD | `{ token, badge: BadgeResult \| null, hosted: BadgeResult \| null }` |
+| `GET /v1/cis8/keys?owner=&namespace=&status=&limit=&cursor=` | 0.005 CCD | `{ source: 'indexer', items: Cis8Key[], next }` |
+| `GET /v1/cis8/keys/:namespace/:keyId?keyType=ed25519` | 0.005 CCD | `{ source, key }` (exact ExternalKeyId; registry fallback) |
+| `GET /v1/check?token=&payTo=` | 0.005 CCD | `CheckResult`: `ok` only if the agent is Active, `payTo` is its current agentWallet (re-read on chain before an `ok` from a cached badge) and not its owner, its badge is valid for that wallet and its owner account is not flagged; `reasons[]` otherwise |
 | `POST /v1/ask` `{ question }` (3..1000 chars, at least one letter) | 3 CCD | `{ query, result }` |
 
 Types are the indexer contract's (`@opentab/indexer-client`). Every input is parsed strictly
@@ -140,7 +140,7 @@ LIVE_LLM=1 rtk proxy pnpm --dir agents/meter exec vitest run test/live.test.ts  
 Tests use an in-memory data source, a scripted `FakeClaudeClient` and data: URI cards; nothing
 calls the API, the chain or the hosted registry. `test/roundtrip.test.ts` runs a buyer `Tab`
 (`@opentab/client`, keyd LocalSigners) through the public edge, the real tab-gate (seller engine,
-SQLite receipts) and the paid API, with only the bureau faked: a 1 CCD data call, a 3 CCD `ask`, a
+SQLite receipts) and the paid API, with only the bureau faked: a 0.005 CCD data call, a 3 CCD `ask`, a
 refused `ask` and a 404 receipted at 0, an `ask` over the per-tab limit answered 429 at the edge
 (the lane goes on with the next paid call), and 12 concurrent calls over the lanes.
 

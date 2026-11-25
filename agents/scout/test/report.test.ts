@@ -102,6 +102,14 @@ describe('rendering', () => {
     expect(renderPublicMarkdown(sampleReport({ dryRun: true, payments: { ...sampleReport().payments, openTabTxs: [] } }), '00'.repeat(32))).toMatch(/DRY RUN[\s\S]*No tab was opened in this run\./);
   });
 
+  it('states the scope: every Active agent, or the lowest-token sample of the population', () => {
+    const base = sampleReport();
+    const all = renderPublicMarkdown({ ...base, scope: { owners: base.scope.owners, agents: base.population.activeAgents } }, '00'.repeat(32));
+    expect(all).toContain(`Scope: every Active agent (${base.population.activeAgents}).`);
+    const sample = renderPublicMarkdown({ ...base, scope: { owners: 1, agents: 2 } }, '00'.repeat(32));
+    expect(sample).toContain(`Scope: the 2 Active agents with the lowest token ids (the oldest), of ${base.population.activeAgents}.`);
+  });
+
   it('renders an owner document with checks, extracted notes and lint', () => {
     const md = renderOwnerMarkdown({
       schema: OWNER_DETAIL_SCHEMA,

@@ -22,10 +22,12 @@ import { parseEvidenceBundle, verifyReceipts } from '@useopentab/cli';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { evidenceBundle, receiptLog } from '../src/evidence.js';
 import { PROSE, riskRecordFor } from '../src/population.js';
+import { METER_PRICES } from '@opentab/agent-meter';
 import { type AgentsWorld, startAgentsWorld } from '../src/world.js';
 
 const KINDS = ['agent_detail', 'wallet_history', 'owner_keys'] as const;
-const METER_PRICE = 1_000_000n;
+// Meter's exported price for a data call (GET under /v1).
+const METER_PRICE = BigInt(METER_PRICES['GET /v1/*'] ?? '0');
 const LAPSE_CALLS = 12;
 
 let w: AgentsWorld;

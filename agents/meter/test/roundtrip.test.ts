@@ -186,12 +186,12 @@ afterEach(async () => {
 });
 
 describe('buyer → Meter edge → tab-gate → Meter API', () => {
-  it('pays a data call with a voucher and gets a verified receipt for 1 CCD', async () => {
+  it('pays a data call with a voucher and gets a verified receipt for 0.005 CCD', async () => {
     const res = await tab.fetch(`${PUBLIC}/v1/agents/5`);
     expect(res.status).toBe(200);
-    expect(charged(res)).toBe('1000000');
+    expect(charged(res)).toBe('5000');
     expect(await res.json()).toMatchObject({ source: 'indexer', agent: { token: '5' } });
-    expect(tab.status()).toMatchObject({ receiptedTotal: CCD, calls: 1 });
+    expect(tab.status()).toMatchObject({ receiptedTotal: 5_000n, calls: 1 });
   });
 
   it('charges 3 CCD for an answered ask and 0 for a refused one', async () => {
@@ -230,8 +230,8 @@ describe('buyer → Meter edge → tab-gate → Meter API', () => {
 
     // keyd's lane was rewound: paid data calls go on, receipted as usual.
     const data = await tab.fetch(`${PUBLIC}/v1/agents/5`);
-    expect([data.status, charged(data)]).toEqual([200, '1000000']);
-    expect(tab.status()).toMatchObject({ receiptedTotal: CCD, calls: 2 });
+    expect([data.status, charged(data)]).toEqual([200, '5000']);
+    expect(tab.status()).toMatchObject({ receiptedTotal: 5_000n, calls: 2 });
   });
 
   it('charges 0 for a lookup of an agent that does not exist', async () => {
@@ -244,8 +244,8 @@ describe('buyer → Meter edge → tab-gate → Meter API', () => {
   it('runs many calls over several lanes with one receipt each', async () => {
     // Unknown query parameters are refused (400, charged 0) by the strict schemas, so vary the token instead.
     const results = await Promise.all(Array.from({ length: 12 }, (_, i) => tab.fetch(`${PUBLIC}/v1/check?token=${i % 2 === 0 ? 5 : 6}&payTo=${WALLET}`)));
-    expect(results.every((r) => r.status === 200 && charged(r) === '1000000')).toBe(true);
-    expect(tab.status()).toMatchObject({ receiptedTotal: 12n * CCD, calls: 12 });
+    expect(results.every((r) => r.status === 200 && charged(r) === '5000')).toBe(true);
+    expect(tab.status()).toMatchObject({ receiptedTotal: 12n * 5_000n, calls: 12 });
   });
 
   it('answers an unpaid call with the 402 offer and keeps the catalog free', async () => {
