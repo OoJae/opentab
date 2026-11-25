@@ -104,9 +104,7 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
       // Node reads retry transient errors only until the deadline, so the command ends by then.
       const startedAt = env.io.now();
       const deadlineMs = a.timeoutS * 1000;
-      const source = a.bundle ?? (env.config.publicBaseUrl === null ? undefined : `${env.config.publicBaseUrl}/evidence/latest.json`);
-      if (source === undefined) throw new CliError('usage', 'pass --bundle <path-or-url>, or set PUBLIC_BASE_URL to read <PUBLIC_BASE_URL>/evidence/latest.json');
-      const bundle: EvidenceBundle = parseEvidenceBundle(await load(env, source));
+      const bundle: EvidenceBundle = parseEvidenceBundle(await load(env, a.bundle ?? env.config.evidenceUrl));
       return verifyDemo(await context(env, { deadlineAt: startedAt + deadlineMs }), bundle, { deadlineMs, startedAt, now: () => env.io.now() });
     }
     default:

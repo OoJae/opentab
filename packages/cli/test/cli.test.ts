@@ -9,7 +9,7 @@ import { runCli } from '../src/cli.js';
 import type { CommandEnv, VerifyChainOptions } from '../src/commands/env.js';
 import { EXIT_RUN_AGAIN } from '../src/commands/init.js';
 import type { SettleRequest } from '../src/commands/tab.js';
-import { cliConfig } from '../src/config.js';
+import { cliConfig, DEFAULT_EVIDENCE_URL } from '../src/config.js';
 import { CliError } from '../src/errors.js';
 import type { IndexedBureauEvent } from '../src/indexer.js';
 import type { CliIo } from '../src/io.js';
@@ -106,6 +106,9 @@ describe('usage', () => {
     const c = captureIo();
     expect(await runCli(['--help'], c.io, envFactory({}))).toBe(0);
     expect(text(c)).toMatch(/verify tx <hash>/);
+    // The default bundle of `verify demo`, and the variable that changes it.
+    expect(text(c)).toContain(`OPENTAB_EVIDENCE_URL (default ${DEFAULT_EVIDENCE_URL})`);
+    expect(text(c)).toMatch(/Environment: OPENTAB_EVIDENCE_URL \(the bundle of `verify demo` without --bundle;/);
     expect(await runCli([], captureIo().io, envFactory({}))).toBe(2);
     const bad = captureIo();
     expect(await runCli(['frobnicate'], bad.io, envFactory({}))).toBe(2);
@@ -214,7 +217,7 @@ describe('verify commands', () => {
     expect(bad.err.join('')).toMatch(/bad_bundle/);
   });
 
-  it('verify demo reads a bundle from a file, a URL or PUBLIC_BASE_URL', async () => {
+  it('verify demo reads a bundle from a file, a URL, OPENTAB_EVIDENCE_URL, PUBLIC_BASE_URL or the hosted default', async () => {
     const w = makeWorld();
     const json = utf8(JSON.stringify(w.bundle()));
     const file = captureIo();
@@ -229,10 +232,29 @@ describe('verify commands', () => {
     const viaBase = captureIo({ PUBLIC_BASE_URL: 'https://opentab.example' }, fetchImpl);
     expect(await runCli(['verify', 'demo'], viaBase.io, envFactory({ world: w }))).toBe(0);
     expect(seen).toEqual(['https://opentab.example/evidence/latest.json']);
+    // No argument and no configuration: the bundle the web app serves, as anyone without a
+    // checkout runs it (`npx @useopentab/cli verify demo`).
+    seen.length = 0;
+    const bare = captureIo({}, fetchImpl);
+    expect(await runCli(['verify', 'demo'], bare.io, envFactory({ world: w }))).toBe(0);
+    expect(text(bare)).toMatch(/^PASS evidence bundle run-1/);
+    expect(seen).toEqual([DEFAULT_EVIDENCE_URL]);
+    expect(DEFAULT_EVIDENCE_URL).toBe('https://app.useopentab.com/evidence/latest.json');
+    // OPENTAB_EVIDENCE_URL wins over PUBLIC_BASE_URL, and --bundle over both.
+    seen.length = 0;
+    const viaEnv = captureIo({ OPENTAB_EVIDENCE_URL: 'https://mirror.opentab.example/runs/r1.json', PUBLIC_BASE_URL: 'https://opentab.example' }, fetchImpl);
+    expect(await runCli(['verify', 'demo'], viaEnv.io, envFactory({ world: w }))).toBe(0);
+    expect(await runCli(['verify', 'demo', '--bundle', 'https://cli.opentab.example/b.json'], viaEnv.io, envFactory({ world: w }))).toBe(0);
+    expect(seen).toEqual(['https://mirror.opentab.example/runs/r1.json', 'https://cli.opentab.example/b.json']);
+    const badEnv = captureIo({ OPENTAB_EVIDENCE_URL: 'http://mirror.opentab.example/r1.json' }, fetchImpl);
+    expect(await runCli(['verify', 'demo'], badEnv.io, envFactory({ world: w }))).toBe(1);
+    expect(badEnv.err.join('')).toMatch(/bad_config: OPENTAB_EVIDENCE_URL must be https/);
+    // The hosted default unreachable: a bad_bundle error naming the URL (exit 1).
+    const down = captureIo();
+    expect(await runCli(['verify', 'demo'], down.io, envFactory({ world: w }))).toBe(1);
+    expect(down.err.join('')).toBe(`opentab: bad_bundle: ${DEFAULT_EVIDENCE_URL}: HTTP 599\n`);
     const http = captureIo();
     expect(await runCli(['verify', 'demo', '--bundle', 'http://opentab.example/b.json'], http.io, envFactory({ world: w }))).toBe(2);
-    const none = captureIo();
-    expect(await runCli(['verify', 'demo'], none.io, envFactory({ world: w }))).toBe(2);
     const big = captureIo({}, (async () => new Response('x', { headers: { 'content-length': String(64 * 1024 * 1024) } })) as typeof fetch);
     expect(await runCli(['verify', 'demo', '--bundle', 'https://opentab.example/b.json'], big.io, envFactory({ world: w }))).toBe(1);
     expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '0'], file.io, envFactory({ world: w }))).toBe(2);
