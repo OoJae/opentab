@@ -97,6 +97,11 @@ export interface ChainPort {
   lastFinalizedHeight(): Promise<bigint>;
   /** The finalized block at `height` (only call with height <= lastFinalizedHeight). */
   blockAt(height: bigint): Promise<string>;
+  /**
+   * The finalized blocks at heights `from` through `to`, oldest first (only call with
+   * `to` <= lastFinalizedHeight); empty when `to` < `from`. One batch for a range of heights.
+   */
+  blockHashes(from: bigint, to: bigint): Promise<string[]>;
   blockInfo(hash: string): Promise<BlockInfo>;
   /** Every account transaction in the block, in block order. Throws {@link ChainCompatError}. */
   blockItems(hash: string): Promise<RawTx[]>;

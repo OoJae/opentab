@@ -2,9 +2,12 @@
  * The ports every page uses, provided once at the root. Production wiring is createServices();
  * tests pass fakes.
  */
+import { contractAddress } from '@opentab/codec';
+import type { VerifyChain } from 'opentab/browser';
 import { createContext, type ReactNode, useContext } from 'react';
 import { type FacilitatorClient, httpFacilitatorClient } from './api/facilitator.js';
 import { httpIndexerClient, type IndexerClient } from './api/indexer.js';
+import { createNodeChain } from './api/node.js';
 import { httpVerifierClient, type VerifierClient } from './api/verifier.js';
 import { requestText } from './lib/http.js';
 import type { RuntimeConfig } from './runtimeConfig.js';
@@ -17,6 +20,11 @@ export interface Services {
   readonly verifier: VerifierClient;
   readonly facilitator: FacilitatorClient;
   readonly wallet: WalletPort;
+  /**
+   * The Concordium node (`config.nodeUrl`, gRPC-web) as the verify kit's chain port: the verify page
+   * reads what the indexer does not report (reject codes, views at a block, RegisterData payloads).
+   */
+  readonly node: VerifyChain;
   /** Fetches the published evidence bundle as text. */
   readonly fetchEvidence: (url: string) => Promise<string>;
   readonly now: () => number;
@@ -47,6 +55,7 @@ export function createServices(config: RuntimeConfig): Services {
     verifier: httpVerifierClient(config.verifierUrl, fetchFn),
     facilitator: httpFacilitatorClient(config.facilitatorUrl, fetchFn),
     wallet: createBrowserWallet(),
+    node: createNodeChain(config.nodeUrl, contractAddress(BigInt(config.bureauIndex), 0n)),
     fetchEvidence: (url) => requestText(fetchFn, url),
     now: () => Date.now(),
     randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),

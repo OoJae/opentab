@@ -42,6 +42,8 @@ on 18 Nov 2026 unless the role says otherwise. Each account's first incoming tra
 | `CI_PROBE2_WALLET` | `4o348rE1sqhuFqtmu7Sbko81SZaoT5g4j8a5jDKguSbdT1tcLE` | ops / 12 | agentWallet of CI_OWNER's second agent `ci-probe-2` (`rejected-open-line`, `cap-step`; created 20 Nov 2026) |
 | `CI_PROBE3_WALLET` | `417CrsgifeQtAWKPZF6r2PgxRigGBKUTfwLGrpKmAQ2ESNvwLA` | ops / 13 | agentWallet of CI_OWNER2's agent `ci-probe-3` (`drp`; created 20 Nov 2026) |
 | `CI_SELLER3_WALLET` | `3NhMtEpNigfuZDrPR9KD2rmdfPVy6RQTePpnNw1zdNdic4muXt` | ops / 14 | CI seller 3's agentWallet (`cap-step`; created 20 Nov 2026) |
+| `ANCHOR_INDEX` | `3jdFXKP3cRiPKVJAgXW7Vi6DaV9Hmvryb9mQ93vSe16vsZQnH1` | ops / 15 | the indexer's daily standing-root anchor account (`OTSTD1`; opt-in; created 20 Nov 2026) |
+| `ANCHOR_DRP` | `3mJWFAQpYYMSQLoTwWmGwNhBGSdL5XAaJYVwv7NnMuZmRgjE49` | ops / 16 | the Bureau's DRP-1 anchor account (`OTDRP1`; created 20 Nov 2026) |
 
 Explorer: `https://ccdexplorer.io/testnet/account/<address>`.
 
@@ -60,3 +62,17 @@ account's first incoming transaction:
 
 CI_OWNER and CI_OWNER2 are credentials of the same ops test identity. In the `drp` leg they stand
 for one person with two owner accounts, the pattern DRP-1 is about; both are test identities.
+
+## Anchor accounts created on 20 Nov 2026
+
+Two accounts created on 20 Nov 2026 so that each anchoring service sends from its own account and
+no two senders share a nonce: ANCHOR stays with `cvs` (CCDVRA/CCDVAA, `ANCHOR_ACCOUNT` of the
+verifier), ANCHOR_INDEX is the indexer's (daily `OTSTD1` root, opt-in) and ANCHOR_DRP the Bureau's
+(DRP-1 `OTDRP1` roots). `infra/railway/topology.ts` names them. Their credential deployment and
+their faucet drop, which was each account's first incoming transaction (afterwards each held
+exactly 20,000 CCD and had sent nothing, next account nonce 1):
+
+| Account | Credential deployment | Faucet drop (20,000 CCD) |
+|---|---|---|
+| `ANCHOR_INDEX` | `1c61290250283d2032a2cf86489d3a936225a137c4b1cb4139b686704fd45240` | `aefb7a6f2824da39d9f78dd887f8597676897177e0c50e6ec0b63fbe2c6c8f91` |
+| `ANCHOR_DRP` | `451d407799c2663625b15e2533239c43c02a6acfd271f8a46a65bae4ce53dd98` | `494646e3ce4af38f6b987a8389bd72a2debdbac5be73f4fbb30163b369c13bb1` |

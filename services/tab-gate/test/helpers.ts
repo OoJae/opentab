@@ -6,6 +6,8 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
+  accountAddressFromBase58,
+  accountAddressToBase58,
   contractAddress,
   type ContractAddress,
   ed25519KeyId,
@@ -27,7 +29,7 @@ import {
 import type { HandshakeChain } from '@opentab/handshake';
 import { createLocalSigners, type LocalSigners } from '@opentab/keyd';
 import { type BureauPort, type ChainEventHandler, type ChainEventSource, type RelayPort, SqliteSellerStore } from '@opentab/seller';
-import { createTabGate, type ExactOffer, parsePrices, type TabGate, type TabGateConfig } from '../src/index.js';
+import { createTabGate, type ExactOffer, type ExactPaymentLog, parsePrices, type TabGate, type TabGateConfig } from '../src/index.js';
 
 export function testSeed(label: string): Uint8Array {
   return sha256(utf8(`opentab tab-gate TEST-ONLY seed: ${label}`));
@@ -152,7 +154,7 @@ export interface Fixture {
   close(): Promise<void>;
 }
 
-export async function fixture(over: Partial<TabGateConfig> = {}, extra: { exact?: ExactOffer } = {}): Promise<Fixture> {
+export async function fixture(over: Partial<TabGateConfig> = {}, extra: { exact?: ExactOffer; exactPayments?: ExactPaymentLog } = {}): Promise<Fixture> {
   const clock = { ms: T0 };
   const s = await createLocalSigners({ bureau: BUREAU, now: () => clock.ms, sellerSeed: SELLER_SEED, buyerSeed: BUYER_SEED });
   const store = new SqliteSellerStore(path.join(await mkdtemp(path.join(tmpdir(), 'tabgate-')), 'store.sqlite'));
@@ -189,6 +191,7 @@ export async function fixture(over: Partial<TabGateConfig> = {}, extra: { exact?
     fetch: upstream.fetch,
     clock: () => BigInt(clock.ms),
     ...(extra.exact === undefined ? {} : { exact: extra.exact }),
+    ...(extra.exactPayments === undefined ? {} : { exactPayments: extra.exactPayments }),
     });
   } catch (e) {
     store.close();
@@ -240,4 +243,60 @@ export function voucherHeader(method: string, pathAndQuery: string, opts: { lane
 
 export function decodeB64<T>(value: string | null): T {
   return JSON.parse(Buffer.from(value ?? '', 'base64').toString('utf8')) as T;
+}
+
+/** The exact price of the fixtures' offers, microCCD. */
+export const EXACT_PRICE = '19000000';
+/** A TEST-ONLY buyer wallet address (32 bytes derived from a public label; never funded). */
+export const BUYER_WALLET = accountAddressToBase58(sha256(utf8('opentab tab-gate TEST-ONLY address: buyer wallet')));
+
+/** Another alias of `address`: the same account (its first 29 bytes), other last three bytes. */
+export function aliasOf(address: string, last: number): string {
+  const raw = Uint8Array.from(accountAddressFromBase58(address));
+  raw[29] = (last >> 16) & 0xff;
+  raw[30] = (last >> 8) & 0xff;
+  raw[31] = last & 0xff;
+  return accountAddressToBase58(raw);
+}
+
+export interface ExactHeaderOptions {
+  /** Makes payloads differ (another signed transfer). */
+  readonly marker?: string;
+  readonly sender?: string;
+  /** As the transaction JSON carries it: a number, or a decimal string above 2^53. */
+  readonly nonce?: number | string;
+  /** What the buyer accepted; default the fixtures' offer. */
+  readonly amount?: string;
+  readonly payTo?: string;
+  readonly paymentId?: string;
+}
+
+/**
+ * A synthetic exact `PAYMENT-SIGNATURE`: what @x402/concordium's client sends (`accepted` = the
+ * gate's offer, `payload.signedTransaction` = the sponsored transfer's JSON), with a fake
+ * signature. Only the fake facilitators of these tests read it.
+ */
+export function exactHeader(o: ExactHeaderOptions = {}): string {
+  const json = {
+    x402Version: 2,
+    accepted: {
+      scheme: 'exact',
+      network: NETWORK,
+      asset: 'CCD',
+      amount: o.amount ?? EXACT_PRICE,
+      payTo: o.payTo ?? PAY_TO,
+      maxTimeoutSeconds: 300,
+      extra: { feePayer: PAY_TO, sellerToken: SELLER_TOKEN.toString() },
+    },
+    payload: {
+      signedTransaction: {
+        version: 1,
+        header: { sender: o.sender ?? BUYER_WALLET, nonce: o.nonce ?? 7, expiry: 1_795_000_000, executionEnergyAmount: 500, numSignatures: 1 },
+        payload: { type: 'transfer', marker: o.marker ?? 'payment' },
+        signatures: { sender: { 0: { 0: 'ab'.repeat(64) } } },
+      },
+    },
+    extensions: { 'payment-identifier': { info: { required: true, id: o.paymentId ?? `pay_test_${o.marker ?? 'payment'}_000000` } } },
+  };
+  return Buffer.from(JSON.stringify(json)).toString('base64');
 }

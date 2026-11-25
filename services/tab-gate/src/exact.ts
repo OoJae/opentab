@@ -10,25 +10,52 @@
  * the payment has settled, every answer carries the settlement in `PAYMENT-RESPONSE` (a delivery
  * failure after settlement is a 502 with it, and is logged), so a caller is never charged by a
  * bare 5xx. A payment the facilitator submitted but could not confirm (`success: false` with a
- * transaction) is answered 402 `settlement_unconfirmed` with that transaction in `PAYMENT-RESPONSE`,
- * stays used and is logged, because the transfer may still finalize. An answer the gate did not
- * settle never carries a `PAYMENT-RESPONSE` the upstream set.
+ * transaction) is answered 402 `settlement_unconfirmed` with that transaction in `PAYMENT-RESPONSE`
+ * and is logged, because the transfer may still finalize. An answer the gate did not settle never
+ * carries a `PAYMENT-RESPONSE` the upstream set.
  *
  * The body is read before settling, not streamed after it: `/settle` waits for finalization, and
  * an upstream body left unread that long may time out or be cancelled (undici cancels the body of
  * a dropped fetch Response when it is garbage-collected), after the caller has paid.
  *
- * One payment pays for one call. The facilitator is idempotent (API.md): settling a payment again
- * replays the recorded success, and `/verify` of a settled payment answers `isValid: true` with
- * `extra.settled: true`. So the gate itself makes each payment single-use: a payment the
- * facilitator reports as settled is refused before the upstream, a payment already being served is
- * refused, and a settlement whose transaction already paid for a delivered call is refused (its
- * body withheld).
+ * One payment pays for exactly one delivered call. The facilitator is idempotent (API.md): settling
+ * a payment again replays the recorded settlement without a second transfer, and `/verify` of a
+ * settled payment answers `isValid: true` with `extra.settled`. The gate keeps a delivery state per
+ * payment (`ExactDeliveryStore`: pending, settled, delivered; on disk in `main.ts`):
+ *
+ * - a payment is `pending` from just before `/settle` until the outcome is known. When the answer
+ *   is lost (or unconfirmed), the same payment sent again asks `/settle` again, which replays or
+ *   resumes the facilitator's record;
+ * - a `settled` payment whose call was not delivered (the answer was lost, the gate stopped, the
+ *   upstream failed after settlement) is served once when it is sent again, without settling again.
+ *   So is a payment the facilitator reports settled that this gate has no record of;
+ * - once `delivered`, every replay is refused (`payment_already_used`) with the settlement in
+ *   `PAYMENT-RESPONSE`, and nothing reaches the upstream. A settlement transaction pays for at most
+ *   one delivered call.
+ *
+ * A pending or settled payment is resumed or served only for the header its buyer sent (its
+ * binding, {@link exactPaymentBinding}): once the transfer is on chain anyone can rebuild the signed
+ * payload, and so the payment id, from the block; the buyer's payment identifier is not on chain.
+ * Another header with the same signed payload is refused (`payment_mismatch`).
+ *
+ * A payment must have accepted this gate's offer (network, asset, amount, payTo): the facilitator
+ * reports a settlement it recorded without comparing the requirements of the asking seller.
+ *
+ * Sender nonces: a buyer can sign several transfers with one nonce, and only one of them can
+ * execute. The gate reserves the sender account's nonce (every alias of an account is one account)
+ * once `/verify` has accepted the payment (its signature included), or at once for a payment it
+ * recorded before, until the call ends, so only one payment per nonce is served at a time; the
+ * others are answered `409 nonce_in_use` without reaching the upstream or `/settle`. A payment
+ * `/verify` refuses (a forged signature naming someone's account and nonce) never holds the nonce.
+ * A nonce whose payment settled, or may have settled, stays reserved for {@link NONCE_HOLD_MS}; a
+ * payment that settled nothing frees it at once. The same payment sent while it is being served is
+ * answered `409 payment_in_flight`.
  */
-import { jcs, sha256, toHex } from '@opentab/codec';
+import { accountAddressFromBase58, jcs, sha256, toHex } from '@opentab/codec';
 import type { PaymentRequirements } from '@x402/core/types';
-import type { Context, MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler, Next } from 'hono';
 import { z } from 'zod';
+import { type ExactDeliveryRecord, type ExactDeliveryStore, MemoryExactDeliveryStore } from './exactStore.js';
 import { readBounded } from './proxy.js';
 
 /** Log sink of the exact path: one line per event, never the signed payment itself. */
@@ -51,6 +78,13 @@ export interface ExactOffer {
 
 /** Default bound on an exact-paid upstream body (the tab middleware's default too). */
 export const DEFAULT_EXACT_MAX_RESPONSE_BYTES = 8 << 20;
+
+/**
+ * How long a sender nonce stays reserved after a call whose payment settled, or may have settled
+ * (no answer, or unconfirmed): longer than the latest transaction expiry the facilitator accepts
+ * (600 s), so no other transfer with that nonce is served while the first may still execute.
+ */
+export const NONCE_HOLD_MS = 15 * 60_000;
 
 const stderrLog: ExactLog = (level, msg, fields) => {
   if (level !== 'info') process.stderr.write(`${JSON.stringify({ level, msg, time: new Date().toISOString(), ...fields })}\n`);
@@ -76,6 +110,7 @@ const verifySchema = z
   .object({
     isValid: z.boolean(),
     invalidReason: z.string().max(256).optional(),
+    payer: z.string().optional(),
     extra: z.unknown().optional(),
   })
   .loose();
@@ -84,54 +119,102 @@ const verifySchema = z
 const settleSchema = z
   .object({ success: z.boolean(), errorReason: z.string().optional(), transaction: z.unknown().optional() })
   .loose();
+// What the transaction JSON of @x402/concordium's client carries (web-sdk `Transaction.toJSON`):
+// the sender as Base58Check, the nonce as a number (a decimal string above 2^53).
+const nonceSchema = z
+  .object({
+    signedTransaction: z.object({ header: z.object({ sender: z.string().max(64), nonce: z.union([z.number(), z.string().max(40)]) }).loose() }).loose(),
+  })
+  .loose();
 
-/** How long a delivered payment is remembered in this process (the facilitator's ledger remembers it for good). */
-const USED_RETENTION_MS = 3_600_000;
-const MAX_USED = 100_000;
+export interface ExactPaymentLogOptions {
+  /** The delivery state of each payment. Default in memory (lost on restart); `main.ts` passes SQLite. */
+  readonly store?: ExactDeliveryStore;
+  readonly now?: () => number;
+}
 
 /**
- * Which exact payments this gate is serving or has delivered. A payment is identified by the
- * SHA-256 of the JCS form of its signed payload, and a settled one also by its transaction hash.
+ * Which exact payments this gate is serving, their delivery state, and the sender nonces they
+ * reserve. A payment is identified by the SHA-256 of the JCS form of its signed payload
+ * ({@link exactPaymentId}); a nonce by the sender account and the nonce ({@link exactNonceKey}).
  */
 export class ExactPaymentLog {
-  readonly #serving = new Set<string>();
-  readonly #used = new Map<string, number>();
+  readonly #store: ExactDeliveryStore;
   readonly #now: () => number;
+  readonly #serving = new Set<string>();
+  /** Nonces of calls in flight: nonce → payment id. */
+  readonly #inFlight = new Map<string, string>();
+  /** Nonces held after their call ended, in order of expiry: nonce → payment id and expiry. */
+  readonly #held = new Map<string, { readonly id: string; readonly until: number }>();
 
-  constructor(now: () => number = Date.now) {
-    this.#now = now;
+  constructor(opts: ExactPaymentLogOptions = {}) {
+    this.#store = opts.store ?? new MemoryExactDeliveryStore();
+    this.#now = opts.now ?? Date.now;
   }
 
-  /** Claims a payment for one call; false when it is being served or was delivered. */
+  /** The payment's delivery record, or null when this gate never sent it to `/settle`. */
+  record(id: string): ExactDeliveryRecord | null {
+    return this.#store.get(id);
+  }
+
+  /** Claims a payment for one request; false while another request is serving it. */
   claim(id: string): boolean {
-    this.#prune();
-    if (this.#serving.has(id) || this.#used.has(id)) return false;
+    if (this.#serving.has(id)) return false;
     this.#serving.add(id);
     return true;
   }
 
-  /** Gives a claim back (nothing was settled, so the payment may be retried). */
+  /** Ends a request's claim. */
   release(id: string): void {
     this.#serving.delete(id);
   }
 
-  /** Records a delivered call; false when its settlement transaction already paid for another one. */
-  consume(id: string, transaction: string | undefined): boolean {
-    this.#serving.delete(id);
-    const tx = transaction === undefined || transaction === '' ? null : `tx:${transaction.toLowerCase()}`;
-    if (tx !== null && this.#used.has(tx)) return false;
-    const at = this.#now();
-    this.#used.set(id, at);
-    if (tx !== null) this.#used.set(tx, at);
+  /** Reserves a sender nonce for a payment's call; false while another payment holds it. */
+  reserveNonce(nonce: string, id: string): boolean {
+    const now = this.#now();
+    for (const [key, held] of this.#held) {
+      if (held.until > now) break;
+      this.#held.delete(key);
+    }
+    const owner = this.#inFlight.get(nonce) ?? this.#held.get(nonce)?.id;
+    if (owner !== undefined && owner !== id) return false;
+    this.#inFlight.set(nonce, id);
     return true;
   }
 
-  #prune(): void {
-    const cutoff = this.#now() - USED_RETENTION_MS;
-    for (const [key, at] of this.#used) {
-      if (at > cutoff && this.#used.size <= MAX_USED) break;
-      this.#used.delete(key);
-    }
+  /** Frees a payment's nonce: nothing of it reached the chain. */
+  releaseNonce(nonce: string, id: string): void {
+    if (this.#inFlight.get(nonce) === id) this.#inFlight.delete(nonce);
+    if (this.#held.get(nonce)?.id === id) this.#held.delete(nonce);
+  }
+
+  /** Keeps a payment's nonce reserved for {@link NONCE_HOLD_MS} after its call: it is, or may be, on chain. */
+  holdNonce(nonce: string, id: string): void {
+    if (this.#inFlight.get(nonce) === id) this.#inFlight.delete(nonce);
+    const owner = this.#held.get(nonce)?.id;
+    if (owner !== undefined && owner !== id) return;
+    this.#held.delete(nonce);
+    this.#held.set(nonce, { id, until: this.#now() + NONCE_HOLD_MS });
+  }
+
+  /** The payment goes (or went) to `/settle`, and its outcome is not known. `binding`: of the header sent ({@link exactPaymentBinding}). */
+  pending(id: string, transaction: string | null, binding: string | null = null): void {
+    this.#store.pending(id, transaction, this.#now(), binding);
+  }
+
+  /** The facilitator settled the payment; its call is not delivered yet. `binding`: of the header sent. */
+  settled(id: string, transaction: string | null, settlement: string, binding: string | null = null): void {
+    this.#store.settled(id, transaction, settlement, this.#now(), binding);
+  }
+
+  /** The facilitator refused the payment before anything reached the chain: it may be sent again. */
+  forget(id: string): void {
+    this.#store.forget(id);
+  }
+
+  /** Records a settled payment's call as delivered; false when it was delivered, or its transaction paid for another call. */
+  consume(id: string): boolean {
+    return this.#store.deliver(id, this.#now());
   }
 }
 
@@ -139,6 +222,36 @@ export class ExactPaymentLog {
 export function exactPaymentId(payment: Record<string, unknown>): string | null {
   try {
     return toHex(sha256(jcs(payment['payload'] ?? null)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a recorded payment is redeemed for: hex SHA-256 of the JCS form of the whole payment header
+ * (its accepted offer, signed payload and extensions, the buyer's payment identifier among them), or
+ * null. The signed payload alone is public once the transfer is on chain; the whole header is not.
+ */
+export function exactPaymentBinding(payment: Record<string, unknown>): string | null {
+  try {
+    return toHex(sha256(jcs(payment)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The sender nonce an exact payment uses: `<hex of the sender's first 29 bytes>:<nonce>`. Every
+ * alias of an account (the same first 29 bytes) shares its nonces, and the nonce is read as
+ * web-sdk reads it (`BigInt` of the JSON number or string). Null when the payment names no
+ * readable sender and nonce.
+ */
+export function exactNonceKey(payment: Record<string, unknown>): string | null {
+  const parsed = nonceSchema.safeParse(payment['payload']);
+  if (!parsed.success) return null;
+  const { sender, nonce } = parsed.data.signedTransaction.header;
+  try {
+    return `${toHex(accountAddressFromBase58(sender).subarray(0, 29))}:${BigInt(nonce)}`;
   } catch {
     return null;
   }
@@ -156,6 +269,16 @@ export function exactPayload(header: string | undefined): Record<string, unknown
     return null;
   }
   return headerSchema.safeParse(json).success ? (json as Record<string, unknown>) : null;
+}
+
+/**
+ * Whether the payment accepted this offer. The facilitator checks the transfer against what the
+ * buyer accepted, and reports a recorded settlement without comparing it to the asking seller's
+ * requirements; so a payment for another payee or price is refused here before anything else.
+ */
+function acceptedOffer(payment: Record<string, unknown>, req: PaymentRequirements): boolean {
+  const a = payment['accepted'] as Record<string, unknown>;
+  return a['scheme'] === req.scheme && a['network'] === req.network && a['asset'] === req.asset && a['amount'] === req.amount && a['payTo'] === req.payTo;
 }
 
 async function post(offer: ExactOffer, path: string, body: unknown): Promise<unknown> {
@@ -184,18 +307,23 @@ function replaceResponse(c: Context, res: Response): void {
 }
 
 /**
- * Removes a `PAYMENT-RESPONSE` the upstream set on an answer the gate did not settle: the caller
- * reads that header as the gate's settlement. The body is kept as it is (still streamed).
+ * Sets the `PAYMENT-RESPONSE` of an upstream answer passed on as it is: the gate's settlement, or
+ * none (an upstream must not hand the caller a settlement the gate did not make). The body is kept
+ * as it is (still streamed).
  */
-function dropUpstreamPaymentResponse(c: Context): void {
-  if (!c.res.headers.has('PAYMENT-RESPONSE')) return;
+function setPaymentResponse(c: Context, settlement: string | null): void {
+  if (settlement === null && !c.res.headers.has('PAYMENT-RESPONSE')) return;
+  const set = (headers: Headers): void => {
+    if (settlement === null) headers.delete('PAYMENT-RESPONSE');
+    else headers.set('PAYMENT-RESPONSE', settlement);
+  };
   try {
-    c.res.headers.delete('PAYMENT-RESPONSE');
+    set(c.res.headers);
   } catch {
     // Immutable headers (a fetch Response passed on as it is): the same body under copied headers.
     const res = c.res;
     const headers = new Headers(res.headers);
-    headers.delete('PAYMENT-RESPONSE');
+    set(headers);
     (c as unknown as { res: Response | undefined }).res = undefined;
     c.res = new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   }
@@ -207,6 +335,24 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 
 function refuse(reason: string): Response {
   return json(402, { error: 'exact_payment_refused', message: reason });
+}
+
+/** A request that conflicts with one being served (the same payment, or the same sender nonce). */
+function conflict(reason: 'payment_in_flight' | 'nonce_in_use'): Response {
+  return json(409, { error: 'exact_payment_refused', message: reason });
+}
+
+/** A payment whose one call was delivered: refused, with the settlement it paid. */
+function alreadyUsed(settlement: string | null, transaction: string | null): Response {
+  return json(
+    402,
+    { error: 'exact_payment_refused', message: 'payment_already_used', ...(transaction === null ? {} : { transaction }) },
+    settlement === null ? {} : { 'PAYMENT-RESPONSE': settlement },
+  );
+}
+
+function base64Json(value: unknown): string {
+  return Buffer.from(JSON.stringify(value), 'utf8').toString('base64');
 }
 
 /** Statuses whose responses carry no body (fetch spec "null body status"). */
@@ -251,6 +397,15 @@ function logField(value: unknown): string | null {
   return typeof value === 'string' ? value.slice(0, 128) : null;
 }
 
+/** A payment the facilitator settled: the `PAYMENT-RESPONSE` value and its transaction. */
+interface Settled {
+  readonly settlement: string;
+  readonly transaction: string | null;
+}
+
+/** What `/settle` said: settled, or an answer to send (`onChain`: the transfer is, or may be, on chain). */
+type SettleOutcome = ({ readonly kind: 'settled' } & Settled) | { readonly kind: 'refused'; readonly res: Response; readonly onChain: boolean };
+
 /**
  * Handles requests paid with `exact`; anything else goes to `next`. `requirement` is the exact
  * accept this route offers (the price of the route).
@@ -269,35 +424,186 @@ export function exactPayment(
       // A failing log sink must not change the answer to a paid call.
     }
   };
+
+  /**
+   * Asks the facilitator to settle. The payment is recorded `pending` first, so a lost answer or a
+   * stop of this process leaves a record that makes the next request with it ask again.
+   */
+  async function settle(id: string, binding: string, body: unknown): Promise<SettleOutcome> {
+    log.pending(id, null, binding);
+    let settled;
+    try {
+      settled = settleSchema.safeParse(await post(offer, '/settle', body));
+    } catch (e) {
+      // The facilitator may still settle it; its ledger has the outcome, and asking again gets it.
+      emit('warn', 'exact settlement did not answer', { paymentId: id, error: errorText(e) });
+      return { kind: 'refused', res: refuse('settlement_unavailable'), onChain: true };
+    }
+    if (!settled.success) return { kind: 'refused', res: refuse('settlement_failed'), onChain: true };
+    if (!settled.data.success) {
+      const submitted = settled.data.transaction;
+      if (typeof submitted === 'string' && submitted !== '') {
+        // The scheme submitted the transfer but could not confirm it (finalization timed out, or
+        // it finalized but did not match): it may still have moved the CCD. The caller learns the
+        // transaction, the payment stays pending here, and the operator sees it.
+        log.pending(id, submitted.slice(0, 128), binding);
+        emit('error', 'exact payment submitted but not confirmed; the call was not delivered', {
+          paymentId: id,
+          transaction: logField(submitted),
+          reason: logField(settled.data.errorReason),
+        });
+        const res = json(
+          402,
+          { error: 'exact_payment_refused', message: 'settlement_unconfirmed', transaction: submitted.slice(0, 128) },
+          { 'PAYMENT-RESPONSE': base64Json(unconfirmedSettlement(settled.data, submitted)) },
+        );
+        return { kind: 'refused', res, onChain: true };
+      }
+      log.forget(id);
+      return { kind: 'refused', res: refuse((settled.data.errorReason ?? 'settlement_failed').slice(0, 256)), onChain: false };
+    }
+    const tx = settled.data.transaction;
+    const transaction = typeof tx === 'string' && tx !== '' ? tx.slice(0, 128) : null;
+    const settlement = base64Json(settled.data);
+    log.settled(id, transaction, settlement, binding);
+    emit('info', 'exact payment settled', {
+      paymentId: id,
+      transaction: logField(tx),
+      network: logField(settled.data['network']),
+      payer: logField(settled.data['payer']),
+    });
+    return { kind: 'settled', settlement, transaction };
+  }
+
+  /** Sends a settled payment's answer and records its call delivered (once per payment and per transaction). */
+  function deliver(c: Context, id: string, answer: Response, s: Settled): void {
+    answer.headers.set('PAYMENT-RESPONSE', s.settlement);
+    if (!log.consume(id)) {
+      emit('warn', 'exact settlement already paid for a delivered call', { paymentId: id, transaction: s.transaction });
+      replaceResponse(c, alreadyUsed(s.settlement, s.transaction));
+      return;
+    }
+    replaceResponse(c, answer);
+  }
+
+  /**
+   * Serves the call of a payment that is already settled: the upstream, a bounded read, then the
+   * answer. Until it is delivered the payment stays settled, so a failed attempt can be repeated.
+   */
+  async function redeem(c: Context, next: Next, id: string, s: Settled): Promise<void> {
+    await next();
+    if (c.res.status >= 400) {
+      setPaymentResponse(c, s.settlement);
+      return;
+    }
+    let answer: Response | null;
+    try {
+      answer = await buffered(c.res, maxResponse);
+    } catch {
+      replaceResponse(
+        c,
+        json(502, { error: 'upstream_failed', message: 'the upstream response failed; the payment is settled and can be sent again' }, { 'PAYMENT-RESPONSE': s.settlement }),
+      );
+      return;
+    }
+    if (answer === null) {
+      const message = `the upstream response exceeded ${maxResponse} bytes; the payment is settled and can be sent again`;
+      replaceResponse(c, json(502, { error: 'response_too_large', message }, { 'PAYMENT-RESPONSE': s.settlement }));
+      return;
+    }
+    deliver(c, id, answer, s);
+  }
+
+  /** A settlement `/verify` reports for this payment (`extra.settled` with its transaction), or null. */
+  function reportedSettlement(data: { payer?: string | undefined; extra?: unknown }, req: PaymentRequirements): Settled | 'no_transaction' | null {
+    const extra = data.extra;
+    if (typeof extra !== 'object' || extra === null || (extra as { settled?: unknown }).settled !== true) return null;
+    const tx = (extra as { transaction?: unknown }).transaction;
+    if (typeof tx !== 'string' || tx === '') return 'no_transaction';
+    const transaction = tx.slice(0, 128);
+    const payer = data.payer === undefined ? {} : { payer: data.payer.slice(0, 128) };
+    return { transaction, settlement: base64Json({ success: true, transaction, network: req.network, ...payer }) };
+  }
+
   return async (c, next) => {
     const payload = exactPayload(c.req.header('PAYMENT-SIGNATURE'));
     if (payload === null) return next();
     const req = requirement(c);
     if (req === null) return next();
     const id = exactPaymentId(payload);
-    if (id === null) return refuse('invalid');
+    const binding = exactPaymentBinding(payload);
+    if (id === null || binding === null) return refuse('invalid');
+    if (!acceptedOffer(payload, req)) return refuse('accepted_mismatch');
+    const nonce = exactNonceKey(payload);
+    if (nonce === null) return refuse('invalid_transaction_format');
+    const known = log.record(id);
+    if (known?.state === 'delivered') return alreadyUsed(known.settlement, known.transaction);
+    // Recorded here: resumed or served only for the header the buyer sent, not for one rebuilt from
+    // the public transaction (a record without a binding is never redeemed).
+    if (known !== null && known.binding !== binding) return refuse('payment_mismatch');
+    if (!log.claim(id)) return conflict('payment_in_flight');
+    // A payment recorded here was verified before and takes its nonce at once; a new one only once
+    // /verify accepted it (below), so a forgery naming an account and nonce never holds them.
+    let reserved = false;
+    if (known !== null) {
+      if (!log.reserveNonce(nonce, id)) {
+        log.release(id);
+        return conflict('nonce_in_use');
+      }
+      reserved = true;
+    }
     const body = { x402Version: 2, paymentPayload: payload, paymentRequirements: req };
-    let verified;
+    /** Whether the payment is, or may be, on chain when this request ends (its nonce stays reserved). */
+    let onChain = known !== null;
+    /** The settlement, once known: from here on every answer carries it. */
+    let settled: Settled | null = null;
     try {
-      verified = verifySchema.safeParse(await post(offer, '/verify', body));
-    } catch {
-      return json(503, { error: 'facilitator_unavailable', message: 'the facilitator did not answer' });
-    }
-    if (!verified.success || !verified.data.isValid) return refuse(verified.success ? (verified.data.invalidReason ?? 'invalid') : 'invalid');
-    // A settled payment already paid for its call; the facilitator would only replay that settlement.
-    const extra = verified.data.extra;
-    if (typeof extra === 'object' && extra !== null && (extra as { settled?: unknown }).settled === true) {
-      return refuse('payment_already_used');
-    }
-    if (!log.claim(id)) return refuse('payment_already_used');
-    /** The PAYMENT-RESPONSE value once the facilitator reported the payment settled. */
-    let settlement: string | null = null;
-    let transaction: string | undefined;
-    try {
+      if (known?.state === 'settled' && known.settlement !== null) {
+        // Settled earlier, call not delivered (a lost answer, a stopped process, a failed upstream).
+        settled = { settlement: known.settlement, transaction: known.transaction };
+        emit('warn', 'serving the call of an exact payment settled earlier', { paymentId: id, transaction: known.transaction });
+        await redeem(c, next, id, settled);
+        return;
+      }
+      if (known?.state === 'pending') {
+        // Sent to /settle before, outcome unknown here: ask again (the facilitator replays or
+        // resumes its record; the transfer executes at most once).
+        const outcome = await settle(id, binding, body);
+        if (outcome.kind === 'refused') {
+          onChain = outcome.onChain;
+          return outcome.res;
+        }
+        settled = outcome;
+        await redeem(c, next, id, settled);
+        return;
+      }
+      let verified;
+      try {
+        verified = verifySchema.safeParse(await post(offer, '/verify', body));
+      } catch {
+        return json(503, { error: 'facilitator_unavailable', message: 'the facilitator did not answer' });
+      }
+      if (!verified.success || !verified.data.isValid) return refuse(verified.success ? (verified.data.invalidReason ?? 'invalid') : 'invalid');
+      // Verified (its signature included): from here on it holds the sender nonce, or is refused.
+      if (!log.reserveNonce(nonce, id)) return conflict('nonce_in_use');
+      reserved = true;
+      const reported = reportedSettlement(verified.data, req);
+      if (reported === 'no_transaction') return refuse('payment_already_used');
+      if (reported !== null) {
+        // The facilitator settled this payment and this gate holds no record of it (an in-memory or
+        // lost store, or a payment settled at the facilitator directly), so it never delivered its
+        // call: serve it once, without settling again. It accepted this gate's offer (checked above).
+        onChain = true;
+        settled = reported;
+        log.settled(id, reported.transaction, reported.settlement, binding);
+        emit('warn', 'serving the call of an exact payment settled earlier', { paymentId: id, transaction: reported.transaction });
+        await redeem(c, next, id, settled);
+        return;
+      }
       await next();
-      // An upstream error is passed on and nothing is settled (the claim is released below).
+      // An upstream error is passed on and nothing is settled (the nonce is freed below).
       if (c.res.status >= 400) {
-        dropUpstreamPaymentResponse(c);
+        setPaymentResponse(c, null);
         return;
       }
       let answer: Response | null;
@@ -311,71 +617,33 @@ export function exactPayment(
         replaceResponse(c, json(502, { error: 'response_too_large', message: `the upstream response exceeded ${maxResponse} bytes; the payment was not settled` }));
         return;
       }
-      let settled;
-      try {
-        settled = settleSchema.safeParse(await post(offer, '/settle', body));
-      } catch (e) {
-        // The facilitator may still settle it; its ledger has the outcome (`/verify` reports `extra.settled`).
-        emit('warn', 'exact settlement did not answer', { paymentId: id, error: errorText(e) });
-        replaceResponse(c, refuse('settlement_unavailable'));
+      onChain = true;
+      const outcome = await settle(id, binding, body);
+      if (outcome.kind === 'refused') {
+        onChain = outcome.onChain;
+        replaceResponse(c, outcome.res);
         return;
       }
-      if (!settled.success) {
-        replaceResponse(c, refuse('settlement_failed'));
-        return;
-      }
-      if (!settled.data.success) {
-        const submitted = settled.data.transaction;
-        if (typeof submitted === 'string' && submitted !== '') {
-          // The scheme submitted the transfer but could not confirm it (finalization timed out, or
-          // it finalized but did not match): it may still have moved the CCD. The caller learns the
-          // transaction, the payment stays used here, and the operator sees it.
-          log.consume(id, submitted);
-          emit('error', 'exact payment submitted but not confirmed; the call was not delivered', {
-            paymentId: id,
-            transaction: logField(submitted),
-            reason: logField(settled.data.errorReason),
-          });
-          replaceResponse(
-            c,
-            json(
-              402,
-              { error: 'exact_payment_refused', message: 'settlement_unconfirmed', transaction: submitted.slice(0, 128) },
-              { 'PAYMENT-RESPONSE': Buffer.from(JSON.stringify(unconfirmedSettlement(settled.data, submitted)), 'utf8').toString('base64') },
-            ),
-          );
-          return;
-        }
-        replaceResponse(c, refuse((settled.data.errorReason ?? 'settlement_failed').slice(0, 256)));
-        return;
-      }
-      settlement = Buffer.from(JSON.stringify(settled.data), 'utf8').toString('base64');
-      const tx = settled.data.transaction;
-      transaction = typeof tx === 'string' ? tx : undefined;
-      emit('info', 'exact payment settled', {
-        paymentId: id,
-        transaction: logField(transaction),
-        network: logField(settled.data['network']),
-        payer: logField(settled.data['payer']),
-      });
-      if (!log.consume(id, transaction)) {
-        emit('warn', 'exact settlement already paid for a delivered call', { paymentId: id, transaction: transaction ?? null });
-        replaceResponse(c, refuse('payment_already_used'));
-        return;
-      }
-      answer.headers.set('PAYMENT-RESPONSE', settlement);
-      replaceResponse(c, answer);
+      settled = outcome;
+      deliver(c, id, answer, settled);
     } catch (e) {
-      if (settlement === null) throw e;
+      if (settled === null) throw e;
       // Settled but not delivered: the caller learns it was charged, and the operator sees it.
-      emit('error', 'exact payment settled but the call was not delivered', { paymentId: id, transaction: transaction ?? null, error: errorText(e) });
-      replaceResponse(
-        c,
-        json(502, { error: 'delivery_failed', message: 'the payment settled (see PAYMENT-RESPONSE) but the response could not be delivered' }, { 'PAYMENT-RESPONSE': settlement }),
-      );
+      let redeemable = false;
+      try {
+        redeemable = log.record(id)?.state === 'settled';
+      } catch {
+        // The store failed too; the settlement in PAYMENT-RESPONSE is what the caller needs.
+      }
+      emit('error', 'exact payment settled but the call was not delivered', { paymentId: id, transaction: settled.transaction, error: errorText(e) });
+      const message = `the payment settled (see PAYMENT-RESPONSE) but the response could not be delivered${redeemable ? '; send the same payment again for its call' : ''}`;
+      replaceResponse(c, json(502, { error: 'delivery_failed', message }, { 'PAYMENT-RESPONSE': settled.settlement }));
     } finally {
-      // A settled payment stays claimed: it paid for this call, delivered or not.
-      if (settlement === null) log.release(id);
+      log.release(id);
+      if (reserved) {
+        if (onChain) log.holdNonce(nonce, id);
+        else log.releaseNonce(nonce, id);
+      }
     }
   };
 }

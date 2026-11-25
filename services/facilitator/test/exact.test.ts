@@ -73,6 +73,40 @@ describe('x402 exact', () => {
     expect(await verify(body)).toMatchObject({ isValid: true, extra: { settled: true, transaction: first['transaction'] } });
   });
 
+  it('reports a settled payment only to the requirements it paid', async () => {
+    const body = await payment(h);
+    expect(await settle(body)).toMatchObject({ success: true });
+    // Another seller (payee) or price asks about the same payment: it paid neither.
+    for (const other of [
+      { ...body.paymentRequirements, payTo: accounts.relay.address },
+      { ...body.paymentRequirements, amount: '60000' },
+      { ...body.paymentRequirements, network: 'ccd:00000000000000000000000000000000' },
+    ]) {
+      const v = await verify({ ...body, paymentRequirements: other });
+      expect(v['isValid']).toBe(false);
+      expect(v['extra']).toBeUndefined();
+    }
+    expect(await verify(body)).toMatchObject({ isValid: true, extra: { settled: true } });
+    expect(h.chain.sent).toHaveLength(1);
+  });
+
+  it('replays a settlement only to the requirements it paid', async () => {
+    const body = await payment(h);
+    const first = await settle(body);
+    expect(first).toMatchObject({ success: true });
+    // Another seller (payee) or price settles the same payment: it paid neither, so it gets no success.
+    for (const other of [
+      { ...body.paymentRequirements, payTo: accounts.relay.address },
+      { ...body.paymentRequirements, amount: '60000' },
+    ]) {
+      const s = await settle({ ...body, paymentRequirements: other });
+      expect(s['success']).toBe(false);
+      expect(s['transaction']).toBe('');
+    }
+    expect(await settle(body)).toEqual(first);
+    expect(h.chain.sent).toHaveLength(1);
+  });
+
   it('duplicate payment id with a different payment', async () => {
     await settle(await payment(h, { paymentId: 'pay_duplicate_0000000001' }));
     const other = await payment(h, { paymentId: 'pay_duplicate_0000000001', amount: 60_000n });

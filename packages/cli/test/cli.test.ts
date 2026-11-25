@@ -114,6 +114,21 @@ describe('usage', () => {
     expect(JSON.parse(json.err.join(''))).toEqual({ error: 'usage', message: 'the transaction must be a 64-hex-digit transaction hash' });
   });
 
+  it('refuses a malformed hash or id before it reads the chain', async () => {
+    // envFactory({}) has no chain: reading it would fail with `error: no chain`, exit 1.
+    for (const args of [
+      ['verify', 'tx', 'not-a-hash'],
+      ['verify', 'settlement', 'ab'],
+      ['verify', 'line', 'x', '--tx', 'ab'.repeat(32)],
+      ['verify', 'line', '3', '--tx', 'zz'],
+      ['verify', 'tab', '7', '--tx', 'ab'.repeat(32), '--settlement', 'zz'],
+    ]) {
+      const c = captureIo();
+      expect(await runCli(args, c.io, envFactory({})), args.join(' ')).toBe(2);
+      expect(c.err.join(''), args.join(' ')).toMatch(/^opentab: usage: /);
+    }
+  });
+
   it('refuses bad configuration', async () => {
     const c = captureIo({ INDEXER_URL: 'http://indexer.example' });
     expect(await runCli(['verify', 'tx', 'ab'.repeat(32)], c.io, envFactory({}))).toBe(1);

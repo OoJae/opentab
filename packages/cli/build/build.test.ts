@@ -5,9 +5,11 @@
  * package's own dependencies (pnpm installs nothing else where the bundle can see it).
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   type BuildResult,
@@ -96,27 +98,48 @@ describe('the bundle', () => {
     expect(imported).toEqual(manifest.dependencies);
   });
 
-  it('is one executable file with the node shebang, no local path, no source map and no @opentab import', () => {
+  it('is an executable entry with the node shebang plus the chunks it loads, none with a local path, a source map or an @opentab import', () => {
     expect(code.startsWith(SHEBANG)).toBe(true);
     expect(code.split('\n', 2)[1]).not.toMatch(/^#!/);
     expect(statSync(built.outFile).mode & 0o111).toBe(0o111);
     expect(outputProblems(code)).toEqual([]);
+    expect(built.files[0]?.path).toBe(built.outFile);
+    const chunks = built.files.slice(1);
+    // The commands are split into chunks loaded on demand (src/cli.ts).
+    expect(chunks.length).toBeGreaterThan(0);
+    for (const f of chunks) {
+      expect(path.dirname(f.path), f.path).toBe(path.join(outDir, 'chunks'));
+      const text = readFileSync(f.path, 'utf8');
+      expect(text.startsWith('#!'), f.path).toBe(false);
+      expect(outputProblems(text, { entry: false }), f.path).toEqual([]);
+    }
+    // No source file is in two output files (type-only and unused ones are in none).
+    const placed = built.files.flatMap((f) => f.inputs);
+    expect(new Set(placed).size).toBe(placed.length);
+    for (const src of placed) expect(built.inputs, src).toContain(src);
   });
 
   function run(...args: string[]): { status: number | null; stdout: string; stderr: string } {
-    const r = spawnSync(process.execPath, [built.outFile, ...args], {
+    return runWith({}, ...args);
+  }
+
+  function runWith(env: Record<string, string>, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
+    const r = spawnSync(process.execPath, [...(env.NODE_IMPORT === undefined ? [] : ['--import', env.NODE_IMPORT]), built.outFile, ...args], {
       encoding: 'utf8',
       timeout: 30_000,
       // Nothing that would point the CLI at a service or a key.
-      env: { PATH: process.env.PATH ?? '', HOME: outDir },
+      env: { PATH: process.env.PATH ?? '', HOME: outDir, ...env },
     });
     return { status: r.status, stdout: r.stdout, stderr: r.stderr };
   }
 
-  it('runs with plain node (no tsx): --help, init --help and a usage error', () => {
+  it('runs with plain node (no tsx): --help, --version, init --help and a usage error', () => {
     const help = run('--help');
     expect(help.status, help.stderr).toBe(0);
     expect(help.stdout.startsWith('usage: opentab <command>')).toBe(true);
+    const version = run('--version');
+    expect(version.status, version.stderr).toBe(0);
+    expect(version.stdout).toBe(`${manifest.version}\n`);
     const init = run('init', '--help');
     expect(init.status, init.stderr).toBe(0);
     expect(init.stdout).toContain('init --role buyer|seller');
@@ -130,6 +153,105 @@ describe('the bundle', () => {
     expect(settle.status).toBe(2);
     expect(settle.stderr).toContain('tab settle needs --url, --wallet-key and --key');
   }, 60_000);
+
+  it('inlines the name and version of the manifest it is built from, and nothing else of it', async () => {
+    expect(code).not.toMatch(/prepublishOnly|devDependencies|publishConfig/);
+    const other = mkdtempSync(path.join(cache, 'opentab-build-version-'));
+    try {
+      const b = await buildCli({ outDir: other, manifest: { ...manifest, version: '9.8.7' } });
+      const r = spawnSync(process.execPath, [b.outFile, '--version'], { encoding: 'utf8', timeout: 30_000, env: { PATH: process.env.PATH ?? '' } });
+      expect(r.stdout, r.stderr).toBe('9.8.7\n');
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  describe('loads each command only when it runs', () => {
+    /**
+     * Runs the bundle with a module hook that records every file Node loads (ESM and CommonJS), and
+     * returns them: the bundle's own files relative to its directory, packages by name.
+     */
+    function loads(...args: string[]): { status: number | null; stderr: string; own: string[]; packages: string[] } {
+      const log = path.join(outDir, `loads-${Math.random().toString(36).slice(2)}.log`);
+      writeFileSync(log, '');
+      const res = runWith({ NODE_IMPORT: pathToFileURL(path.join(outDir, 'record-loads.mjs')).href, OPENTAB_LOAD_LOG: log, OPENTAB_GRPC_HOST: '127.0.0.1', OPENTAB_GRPC_PORT: '9' }, ...args);
+      const urls = readFileSync(log, 'utf8').split('\n').filter((u) => u.startsWith('file:'));
+      const files = urls.map((u) => new URL(u).pathname);
+      const own = files.filter((f) => f.startsWith(`${outDir}/`)).map((f) => path.relative(outDir, f));
+      const packages = new Set<string>();
+      for (const f of files) {
+        // `…/node_modules/<name>/…` or pnpm's `…/node_modules/.pnpm/<id>/node_modules/<name>/…`
+        const m = /\/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)\//.exec(f);
+        if (!f.startsWith(`${outDir}/`) && m !== null) packages.add(m[1]!);
+      }
+      return { status: res.status, stderr: res.stderr, own: own.sort(), packages: [...packages].sort() };
+    }
+
+    /** The bundled source files in the output files a run loaded. */
+    const sourcesOf = (own: readonly string[]): string[] => built.files.filter((f) => own.includes(path.relative(outDir, f.path))).flatMap((f) => f.inputs);
+
+    /** Code of the other commands and what only they use. */
+    const notForVerify = (src: string): boolean =>
+      /^packages\/cli\/src\/(commands\/(tab|init|line|notary|gate)|liveSettle|liveOnboard|onboardError)\.ts$/.test(src) ||
+      /^packages\/(client|onboard|keyd|handshake|agent-kit)\//.test(src) ||
+      src === 'packages/registry/src/hosted.ts';
+
+    beforeAll(() => {
+      writeFileSync(
+        path.join(outDir, 'record-loads.mjs'),
+        [
+          "import { appendFileSync } from 'node:fs';",
+          "import { registerHooks } from 'node:module';",
+          'const log = process.env.OPENTAB_LOAD_LOG;',
+          'registerHooks({ load(url, context, nextLoad) { appendFileSync(log, `${url}\\n`); return nextLoad(url, context); } });',
+          '',
+        ].join('\n'),
+      );
+    });
+
+    it('--help and --version load the entry and two small chunks, and no installed package', () => {
+      for (const flag of ['--help', '--version']) {
+        const r = loads(flag);
+        expect(r.status, r.stderr).toBe(0);
+        expect(r.packages, flag).toEqual([]);
+        expect(sourcesOf(r.own).sort(), flag).toEqual(
+          ['packages/cli/package.json', 'packages/cli/src/bin.ts', 'packages/cli/src/cli.ts', 'packages/cli/src/errors.ts', 'packages/cli/src/io.ts', 'packages/cli/src/live.ts', 'packages/cli/src/report.ts', 'packages/cli/src/version.ts'],
+        );
+      }
+    });
+
+    it('verify loads neither the other commands nor the buyer SDK, onboarding, keyd or the MCP client', () => {
+      const usage = loads('verify', 'tx', 'not-a-hash');
+      expect(usage.status, usage.stderr).toBe(2);
+      // A verify run against a node that does not answer (port 9 on this machine), ended by --timeout.
+      const file = path.join(outDir, 'empty-bundle.json');
+      const empty = { format: 'opentab-evidence/v1', network: 'testnet', genesis: TESTNET_GENESIS_HEX, bureau: '<13064,0>', generatedAt: '2026-11-20T00:00:00Z', run: { id: 'empty' }, transactions: [], lines: [], tabs: [], receipts: [] };
+      writeFileSync(file, JSON.stringify(empty));
+      const demo = loads('verify', 'demo', '--bundle', file, '--timeout', '1');
+      expect(demo.status, demo.stderr).toBe(1);
+      expect(demo.stderr).toMatch(/^opentab: node_unavailable: /);
+      for (const r of [usage, demo]) {
+        const sources = sourcesOf(r.own);
+        expect(sources).toContain('packages/cli/src/commands/verify.ts');
+        expect(sources.filter(notForVerify)).toEqual([]);
+        for (const p of ['@modelcontextprotocol/sdk', '@x402/concordium', '@x402/core', '@x402/extensions', 'hono', 'undici']) expect(r.packages, p).not.toContain(p);
+      }
+      // The node client: the verify kit's reader over @concordium/web-sdk.
+      expect(sourcesOf(demo.own)).toContain('packages/cli/src/verify/grpc.ts');
+      expect(demo.packages).toContain('@concordium/web-sdk');
+    }, 60_000);
+
+    it('the other commands load their own code (the records above are real)', () => {
+      const settle = loads('tab', 'settle', '1', '--url', 'https://seller.opentab.example', '--wallet-key', '/nonexistent/w.export', '--key', 'buyer');
+      expect(settle.status).toBe(2);
+      expect(settle.stderr).toContain('FACILITATOR_URL');
+      expect(sourcesOf(settle.own)).toContain('packages/cli/src/commands/tab.ts');
+      const init = loads('init', '--role', 'buyer');
+      expect(init.status).not.toBe(0);
+      expect(sourcesOf(init.own)).toContain('packages/cli/src/commands/init.ts');
+      expect(sourcesOf(init.own).some((src) => src.startsWith('packages/onboard/'))).toBe(true);
+    }, 60_000);
+  });
 });
 
 describe('build checks', () => {
@@ -168,5 +290,9 @@ describe('build checks', () => {
     expect(outputProblems(`${SHEBANG}//# sourceMappingURL=bin.js.map\n`)).toEqual([expect.stringMatching(/source map/)]);
     expect(outputProblems(`${SHEBANG}import { x } from "@opentab/codec";\n`)).toEqual([expect.stringMatching(/workspace package/)]);
     expect(outputProblems('console.log(1);\n')).toEqual([expect.stringMatching(/shebang/)]);
+    // A chunk has no shebang; the other checks hold for it too.
+    expect(outputProblems('console.log(1);\n', { entry: false })).toEqual([]);
+    expect(outputProblems(`${SHEBANG}console.log(1);\n`, { entry: false })).toEqual([expect.stringMatching(/chunk starts with a shebang/)]);
+    expect(outputProblems('import { x } from "@opentab/codec";\n', { entry: false })).toEqual([expect.stringMatching(/workspace package/)]);
   });
 });

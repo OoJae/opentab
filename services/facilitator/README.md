@@ -7,6 +7,14 @@ The OpenTab facilitator, sponsor and relay for Concordium testnet:
   layer (no facilitator account as sender *or* recipient, `payTo` = the paid agent's CIS-8004
   agentWallet, CCD only unless a PLT is allow-listed with a pause / allow / deny preflight, an energy
   cap, payment-identifier idempotency, one payment in flight per payer, EUR budgets).
+  `/verify` of a settled payment reports it (`extra.settled` with its transaction) only to the
+  requirements the payment accepted (network, asset, amount, payTo, after the same static checks
+  as the policy); any other requirements get the policy's reason, such as `accepted_mismatch`. A
+  resource server that serves a payment it never delivered on `extra.settled` (tab-gate does, once)
+  therefore never serves a payment made to another payee or price. `/verify` does not reserve the
+  sender's nonce: several transfers signed with one nonce all verify until one of them executes,
+  and `/settle` executes only one. tab-gate reserves the nonce itself, per gate process, from before
+  `/verify` until the call ends (`services/tab-gate/README.md`).
 - **`/redeem`**: co-signs a buyer-signed, sponsored `tab_bureau.settleTab` after recomputing the
   amount due from `tabOf` and the CloseVoucherV1, checking the sender is the tab's buyer wallet, and a
   dry run; waits for finalization; idempotent on the transaction.

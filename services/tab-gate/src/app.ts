@@ -45,7 +45,7 @@ import {
 } from '@opentab/seller';
 import { type Context, Hono } from 'hono';
 import type { PaymentRequirements } from '@x402/core/types';
-import { exactPayload, exactPayment, type ExactOffer, exactRequirement } from './exact.js';
+import { exactPayload, exactPayment, type ExactOffer, type ExactPaymentLog, exactRequirement } from './exact.js';
 import { Metrics } from './metrics.js';
 import { maxPrice, type PriceRule, priceOf } from './prices.js';
 import { forward } from './proxy.js';
@@ -89,6 +89,11 @@ export interface TabGateDeps {
   readonly events?: ChainEventSource;
   /** Offer and accept x402 `exact` (full mode). */
   readonly exact?: ExactOffer;
+  /**
+   * Which exact payments are being served, their delivery state and reserved nonces. Default: a
+   * log over an in-memory store, lost on restart; `main.ts` keeps the state in the SQLite store file.
+   */
+  readonly exactPayments?: ExactPaymentLog;
   /** Stricter limits than the on-chain SellerPolicy for new tabs. */
   readonly localPolicy?: LocalPolicy;
   readonly replay?: ReplayStore;
@@ -217,7 +222,7 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     unpaid: cfg.mode === 'passthrough' ? 'next' : 'reject',
     ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
   });
-  const exactMw = exact === undefined ? undefined : exactPayment(exact, () => exactAccept() ?? null);
+  const exactMw = exact === undefined ? undefined : exactPayment(exact, () => exactAccept() ?? null, deps.exactPayments);
   // An exact payment goes to the facilitator; anything else (a voucher, or no payment) to the tab middleware.
   app.use('*', (c, next) =>
     exactMw !== undefined && exactPayload(c.req.header(PAYMENT_SIGNATURE_HEADER)) !== null ? exactMw(c, next) : tab(c, next),

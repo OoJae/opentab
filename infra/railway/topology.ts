@@ -33,6 +33,11 @@ export interface SecretVar {
   readonly name: string;
   readonly source: SecretSource;
   readonly required: boolean;
+  /**
+   * Turns on a feature that sends transactions, so it is never set by default: railway-secrets.ts
+   * sets it only when named with `--opt-in <service>.<NAME>` (implies not required).
+   */
+  readonly optIn?: boolean;
   readonly purpose: string;
 }
 
@@ -110,9 +115,16 @@ const shared = (name: keyof typeof SHARED_VARIABLES): string => `\${{shared.${na
  */
 const DATABASE_URL = '${{Postgres.DATABASE_URL}}';
 
-/** Accounts from docs/provenance.md the services name (addresses only). */
-const ACCOUNTS = {
+/**
+ * Accounts from docs/provenance.md the services name (addresses only). Each account that sends
+ * transactions has one sender, so no two services race for its nonce: ANCHOR pays the `cvs`
+ * verification anchors (CCDVRA/CCDVAA; the verifier's ANCHOR_ACCOUNT), ANCHOR_INDEX the indexer's
+ * daily standing root (opt-in) and ANCHOR_DRP the Bureau's DRP-1 roots.
+ */
+export const ACCOUNTS = {
   ANCHOR: '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo',
+  ANCHOR_INDEX: '3jdFXKP3cRiPKVJAgXW7Vi6DaV9Hmvryb9mQ93vSe16vsZQnH1',
+  ANCHOR_DRP: '3mJWFAQpYYMSQLoTwWmGwNhBGSdL5XAaJYVwv7NnMuZmRgjE49',
   SPONSOR: '3DG5CPMm8SX6yFymJBs8C37ijkenDa3irdVF47pcUZ87KEkXrE',
   W_scout: '4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj',
   O2: '4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X',
@@ -132,11 +144,70 @@ const ANTHROPIC: SecretVar = {
  * docs/deployments/testnet.json): `~/.opentab/keyd/bureau-attestor.key.json`, role `attestor`. keyd
  * finds a key by the name inside its file, so the verifier's KEYD_ATTESTOR_KEY must be this name.
  */
-const ATTESTOR_KEY = 'bureau-attestor';
+export const ATTESTOR_KEY_NAME = 'bureau-attestor';
+const ATTESTOR_KEY = ATTESTOR_KEY_NAME;
 const ATTESTOR_PUBLIC_KEY = '4caeea7eb2e36885794559ab50a91d28b5a3c7454ed680b40f6ba8a2a6fbca49';
 
-/** The tab_bureau token of an agent, known once scripts/testnet/register-agents.ts has run. */
-const AFTER_REGISTRATION = '<set after register-agents>';
+/** The agents scripts/testnet/register-agents.ts onboards, by its slugs. */
+export const AGENT_SLUGS = ['scout', 'meter', 'notary', 'bureau', 'lapse-1', 'lapse-2'] as const;
+export type AgentSlug = (typeof AGENT_SLUGS)[number];
+/** The public role (subdomain, `infra/cards/<role>/`) of an agent: both Lapse agents live on `lapse`. */
+export const agentRole = (slug: AgentSlug): PublicRole => (slug === 'lapse-1' || slug === 'lapse-2' ? 'lapse' : slug);
+
+/** What register-agents.ts produces for an agent that a deployment needs: its CIS-8004 token id and its pinned card's SHA-256. */
+export type RegistrationField = 'tokenId' | 'cardSha256';
+export interface Registration {
+  /** u64 decimal. */
+  readonly tokenId: string;
+  /** 64 lowercase hex digits: the card `setAgentURI` pinned (`infra/cards/<role>/<sha256>.json`). */
+  readonly cardSha256: string;
+}
+/**
+ * A value known once register-agents.ts has run: `<set after register-agents: <slug> <field>>`. The
+ * placeholder names its source, so `resolveRegistrations` fills it from the agent's onboarding plan
+ * (scripts/deploy/domain-day.ts); services.json shows it as is.
+ */
+export const afterRegistration = (slug: AgentSlug, field: RegistrationField): string => `<set after register-agents: ${slug} ${field}>`;
+const AFTER_REGISTRATION_RE = /<set after register-agents: ([a-z0-9-]+) (tokenId|cardSha256)>/g;
+/** A value only a person can supply (the line id, once the owner opened the line in the web app). */
+export const AFTER_LINE = '<set after the owner opens the line>';
+const PLACEHOLDER_RE = /<set after [^>]*>/;
+
+/** The variables of `env` that wait for register-agents.ts, with the agent and field each one needs. */
+export function registrationInputs(env: Readonly<Record<string, string>>): { readonly key: string; readonly slug: AgentSlug; readonly field: RegistrationField }[] {
+  const inputs: { key: string; slug: AgentSlug; field: RegistrationField }[] = [];
+  for (const [key, v] of Object.entries(env)) {
+    for (const m of v.matchAll(AFTER_REGISTRATION_RE)) inputs.push({ key, slug: m[1] as AgentSlug, field: m[2] as RegistrationField });
+  }
+  return inputs;
+}
+
+/**
+ * `env` with every {@link afterRegistration} placeholder filled from `registrations`. Variables whose
+ * value still waits for a person ({@link AFTER_LINE}) are left out and named in `pending`: a service
+ * must not get the placeholder text, which its configuration would reject. Throws when an agent's
+ * registration is missing or malformed.
+ */
+export function resolveRegistrations(
+  env: Readonly<Record<string, string>>,
+  registrations: ReadonlyMap<AgentSlug, Registration>,
+): { readonly env: Record<string, string>; readonly pending: string[] } {
+  const out: Record<string, string> = {};
+  const pending: string[] = [];
+  for (const [k, v] of Object.entries(env)) {
+    const filled = v.replace(AFTER_REGISTRATION_RE, (_m, slug: string, field: RegistrationField) => {
+      const r = registrations.get(slug as AgentSlug);
+      if (r === undefined) throw new Error(`${k}: no registration for agent ${slug}`);
+      const value = r[field];
+      const ok = field === 'tokenId' ? /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) < 1n << 64n : /^[0-9a-f]{64}$/.test(value);
+      if (!ok) throw new Error(`${k}: the ${field} of ${slug} is malformed`);
+      return value;
+    });
+    if (PLACEHOLDER_RE.test(filled)) pending.push(k);
+    else out[k] = filled;
+  }
+  return { env: out, pending };
+}
 
 /** Where onboarding's pinned cards live in the image (`infra/cards/<slug>/<sha256>.json`, committed). */
 const cardsDir = (slug: string): string => `/repo/infra/cards/${slug}`;
@@ -169,7 +240,7 @@ function tabGate(seller: 'meter' | 'notary', prices: Readonly<Record<string, str
       // The audience buyers dial: the agent's public origin, whose edge forwards tab routes here.
       PUBLIC_URL: publicUrl(seller),
       UPSTREAM_URL: privateUrl(seller, AGENT_API_PORT),
-      SELLER_TOKEN: AFTER_REGISTRATION,
+      SELLER_TOKEN: afterRegistration(seller, 'tokenId'),
       BUREAU: shared('BUREAU'),
       PRICES: JSON.stringify(prices),
       FACILITATOR_URL: privateUrl('facilitator', 8402),
@@ -319,6 +390,8 @@ export const SERVICES: readonly RailwayService[] = [
       NOTARY_WALLET: ACCOUNTS.W_notary,
       FOLLOW_CONCURRENCY: '6',
       EXPECTED_BUREAU_MODULE: BUREAU_MODULE,
+      // The account its key file must be for (the default would be ANCHOR, which cvs sends from).
+      ANCHOR_ACCOUNT: ACCOUNTS.ANCHOR_INDEX,
     },
     envAfterAgents: {
       // Scraped for metrics; the indexer rejects an empty host, which is what Railway renders while
@@ -328,9 +401,10 @@ export const SERVICES: readonly RailwayService[] = [
     secrets: [
       {
         name: 'SECRET_FILE__ANCHOR_KEY_FILE',
-        source: { kind: 'keys-file', path: 'ANCHOR.export' },
+        source: { kind: 'keys-file', path: 'ANCHOR_INDEX.export' },
         required: false,
-        purpose: `sends the daily OTSTD1 standing-root anchor, a RegisterData transaction from ANCHOR (${ACCOUNTS.ANCHOR}, the default of ANCHOR_ACCOUNT); unset, the roots are computed and served but not anchored`,
+        optIn: true,
+        purpose: `turns on the daily OTSTD1 standing-root anchor, a RegisterData transaction a day from ANCHOR_INDEX (${ACCOUNTS.ANCHOR_INDEX}, ANCHOR_ACCOUNT); opt-in (railway-secrets.ts --opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE, then redeploy); unset, the roots are computed and served but not anchored`,
       },
     ],
   },
@@ -358,8 +432,11 @@ export const SERVICES: readonly RailwayService[] = [
       TAB_GATE_URL: privateUrl('tab-gate-meter', TAB_GATE_PORT),
       INDEXER_URL: privateUrl('indexer', 8080),
       BUREAU: shared('BUREAU'),
+      // The per-buyer limit on `ask` model calls (Meter's code defaults, set explicitly).
+      ASK_LIMIT_PER_MINUTE: '6',
+      ASK_BURST: '10',
       CARDS_DIR: cardsDir('meter'),
-      CARD_SHA256: AFTER_REGISTRATION,
+      CARD_SHA256: afterRegistration('meter', 'cardSha256'),
     },
     secrets: [ANTHROPIC],
   },
@@ -385,10 +462,10 @@ export const SERVICES: readonly RailwayService[] = [
       TAB_GATE_URL: privateUrl('tab-gate-notary', TAB_GATE_PORT),
       BUREAU: shared('BUREAU'),
       FACILITATOR_URL: privateUrl('facilitator', 8402),
-      SELLER_TOKEN: AFTER_REGISTRATION,
+      SELLER_TOKEN: afterRegistration('notary', 'tokenId'),
       PAY_TO: ACCOUNTS.W_notary,
       CARDS_DIR: cardsDir('notary'),
-      CARD_SHA256: AFTER_REGISTRATION,
+      CARD_SHA256: afterRegistration('notary', 'cardSha256'),
     },
     secrets: [ANTHROPIC],
   },
@@ -413,17 +490,17 @@ export const SERVICES: readonly RailwayService[] = [
       KEYD_BUREAU: shared('BUREAU'),
       KEYD_STATE_DIR: '/data/keyd-state',
       KEYD_BUYER_KEY: 'scout',
-      SCOUT_TOKEN: AFTER_REGISTRATION,
+      SCOUT_TOKEN: afterRegistration('scout', 'tokenId'),
       SCOUT_OWNER: ACCOUNTS.O2,
       SCOUT_WALLET: ACCOUNTS.W_scout,
-      LINE_ID: '<set after the owner opens the line>',
+      LINE_ID: AFTER_LINE,
       INDEXER_URL: privateUrl('indexer', 8080),
       NOTARY_URL: publicUrl('notary'),
       FACILITATOR_URL: privateUrl('facilitator', 8402),
-      SELLERS: JSON.stringify([{ id: 'meter', origin: publicUrl('meter'), token: AFTER_REGISTRATION, probePath: '/v1/agents?limit=1' }]),
+      SELLERS: JSON.stringify([{ id: 'meter', origin: publicUrl('meter'), token: afterRegistration('meter', 'tokenId'), probePath: '/v1/agents?limit=1' }]),
       SETTLE_EVERY_MS: '60000',
       CARDS_DIR: cardsDir('scout'),
-      CARD_SHA256: AFTER_REGISTRATION,
+      CARD_SHA256: afterRegistration('scout', 'cardSha256'),
     },
     secrets: [
       { name: 'KEYD_KEY__SCOUT', source: { kind: 'keyd-key', name: 'scout' }, required: true, purpose: "Scout's line session key (signs vouchers and closes)" },
@@ -453,9 +530,17 @@ export const SERVICES: readonly RailwayService[] = [
       BUREAU: shared('BUREAU'),
       LLM_DRAFTS: 'off',
       CARDS_DIR: cardsDir('bureau'),
-      CARD_SHA256: AFTER_REGISTRATION,
+      CARD_SHA256: afterRegistration('bureau', 'cardSha256'),
+      // The account its DRP-1 anchor key file must be for (the code default is ANCHOR, which cvs sends from).
+      DRP_ANCHOR_ACCOUNT: ACCOUNTS.ANCHOR_DRP,
     },
     secrets: [
+      {
+        name: 'SECRET_FILE__DRP_ANCHOR_KEY_FILE',
+        source: { kind: 'keys-file', path: 'ANCHOR_DRP.export' },
+        required: true,
+        purpose: `ANCHOR_DRP (${ACCOUNTS.ANCHOR_DRP}, DRP_ANCHOR_ACCOUNT) anchors each DRP-1 pack root ("OTDRP1" ‖ root, RegisterData); without it packs are issued unanchored`,
+      },
       ANTHROPIC,
       { name: 'OPERATOR_TOKEN', source: { kind: 'manual', how: 'a random 32+ character token (openssl rand -hex 32)' }, required: false, purpose: 'the operator-only review memo route' },
     ],
@@ -483,13 +568,14 @@ export const SERVICES: readonly RailwayService[] = [
       STATE_FILE: '/data/lapse-state.json',
       RUN_ON_START: 'off',
       METER_URL: publicUrl('meter'),
-      METER_SELLER_TOKEN: AFTER_REGISTRATION,
-      AGENT_TOKEN: AFTER_REGISTRATION,
-      LINE_ID: '<set after the owner opens the line>',
+      METER_SELLER_TOKEN: afterRegistration('meter', 'tokenId'),
+      AGENT_TOKEN: afterRegistration('lapse-1', 'tokenId'),
+      LINE_ID: AFTER_LINE,
       FACILITATOR_URL: privateUrl('facilitator', 8402),
       KEYD_BUYER_KEY: 'lapse1',
       CARDS_DIR: cardsDir('lapse'),
-      CARD_SHA256: AFTER_REGISTRATION,
+      // Lapse-1's card; Lapse-2's (also in infra/cards/lapse/) is served at its own hash path.
+      CARD_SHA256: afterRegistration('lapse-1', 'cardSha256'),
     },
     secrets: [
       { name: 'KEYD_KEY__LAPSE1', source: { kind: 'keyd-key', name: 'lapse1' }, required: true, purpose: "Lapse-1's line session key (STAGED)" },
@@ -532,7 +618,6 @@ export const SERVICES: readonly RailwayService[] = [
 export const UNASSIGNED_ROLES: readonly PublicRole[] = ['api'];
 
 /** The public base URL of an agent slug on a real domain (register-agents.ts): `https://<role>.<domain>`. */
-export function agentBaseUrl(slug: 'scout' | 'meter' | 'notary' | 'bureau' | 'lapse-1' | 'lapse-2', apexDomain: string): string {
-  const role: PublicRole = slug === 'lapse-1' || slug === 'lapse-2' ? 'lapse' : slug;
-  return `https://${role}.${apexDomain}`;
+export function agentBaseUrl(slug: AgentSlug, apexDomain: string): string {
+  return `https://${agentRole(slug)}.${apexDomain}`;
 }

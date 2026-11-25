@@ -1,7 +1,8 @@
 /**
  * Fakes for every port: a scripted wallet, an in-memory indexer, a verifier whose attestor really
- * signs ConsentAttestationV1 with a test key, and a facilitator that builds the sponsored
- * transaction JSON the way the real one does (web-sdk Transaction.toJSON, bigints as numbers).
+ * signs ConsentAttestationV1 with a test key, a facilitator that builds the sponsored transaction
+ * JSON the way the real one does (web-sdk Transaction.toJSON, bigints as numbers), and a node that
+ * answers the verify kit's chain port from in-memory transactions and views.
  */
 import {
   accountAddressToBase58,
@@ -16,6 +17,7 @@ import {
   termsHash,
   toHex,
 } from '@opentab/codec';
+import type { TxLookup, TxRecord, VerifyChain } from 'opentab/browser';
 import type { FacilitatorClient, SponsorBuildRequest, SponsorBuildResult } from '../src/api/facilitator.js';
 import type { AgentDetail, BureauModule, IndexerClient, LineRecord, MetricsLedger, MetricsSummary, ReviewRequest, Standing, Explanation, TabRecord, TxDetail } from '../src/api/indexer.js';
 import type { AttestBody, AttestResult, CreateRequestBody, CreateRequestResult, VerifierClient, VerifierConfig, VerifyResult } from '../src/api/verifier.js';
@@ -35,6 +37,7 @@ export const runtimeConfig: RuntimeConfig = {
   verifierUrl: 'https://verifier.opentab.example',
   bureauIndex: BUREAU_INDEX.toString(),
   evidenceUrl: '/evidence/demo.json',
+  nodeUrl: 'https://node.opentab.example:20000',
 };
 
 const bytes = (fill: number, length = 32): Uint8Array => new Uint8Array(length).fill(fill);
@@ -370,11 +373,60 @@ export class FakeIndexer implements IndexerClient {
   }
 }
 
+/**
+ * A node behind the verify kit's chain port (opentab/browser `VerifyChain`). Views are keyed by
+ * entrypoint, parameter and block; an unset view or `fail` throws, as an unreachable node would.
+ */
+export class FakeNode implements VerifyChain {
+  readonly txs = new Map<string, TxLookup>();
+  readonly views = new Map<string, Uint8Array>();
+  genesisHex = TESTNET_GENESIS;
+  fail: Error | null = null;
+  reads: string[] = [];
+
+  private guard(read: string): void {
+    this.reads.push(read);
+    if (this.fail !== null) throw this.fail;
+  }
+
+  setTx(tx: TxRecord): void {
+    this.txs.set(tx.hash, { status: 'finalized', tx });
+  }
+
+  setView(entrypoint: string, parameter: Uint8Array, result: Uint8Array, block: string): void {
+    this.views.set(`${entrypoint}:${toHex(parameter)}@${block}`, result);
+  }
+
+  async genesis(): Promise<string> {
+    this.guard('genesis');
+    return this.genesisHex;
+  }
+
+  async transaction(hash: string): Promise<TxLookup> {
+    this.guard(`tx ${hash}`);
+    return this.txs.get(hash) ?? { status: 'absent' };
+  }
+
+  async instanceBalance(): Promise<bigint> {
+    this.guard('balance');
+    return 0n;
+  }
+
+  async bureauView(entrypoint: string, parameter: Uint8Array, block?: string): Promise<Uint8Array> {
+    const key = `${entrypoint}:${toHex(parameter)}@${block ?? 'last'}`;
+    this.guard(`view ${key}`);
+    const v = this.views.get(key);
+    if (v === undefined) throw new Error(`tab_bureau.${entrypoint} view failed`);
+    return v;
+  }
+}
+
 export interface FakeServices extends Services {
   readonly wallet: FakeWallet;
   readonly indexer: FakeIndexer;
   readonly verifier: FakeVerifier;
   readonly facilitator: FakeFacilitator;
+  readonly node: FakeNode;
   evidence: Map<string, string>;
 }
 
@@ -387,6 +439,7 @@ export function fakeServices(overrides: Partial<Services> = {}): FakeServices {
     verifier: new FakeVerifier(),
     facilitator: new FakeFacilitator(),
     wallet: new FakeWallet(),
+    node: new FakeNode(),
     evidence,
     fetchEvidence: async (url: string) => {
       const text = evidence.get(url);

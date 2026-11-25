@@ -50,6 +50,8 @@ const envSchema = z.object({
   HOSTED_BADGES: bool.default(true),
   BADGE_TTL_MINUTES: int(1, 100_000).default(360),
   HOSTED_BADGE_TTL_MINUTES: int(1, 100_000).default(1_440),
+  BADGE_READS_PER_SECOND: z.coerce.number().positive().max(50).default(1),
+  BADGE_READ_CONCURRENCY: int(1, 8).default(1),
   FACILITATOR_URL: httpUrl.optional(),
   TAB_GATE_URLS: csv,
   METRICS_SCRAPE_SECONDS: int(10, 3_600).default(60),
@@ -58,6 +60,7 @@ const envSchema = z.object({
   RATE_LIMIT_PER_MINUTE: int(1, 100_000).default(300),
   REVIEWS_PER_HOUR: int(1, 1_000).default(5),
   LIVE_TX_LOOKUP: bool.default(true),
+  CHAIN_READS_PER_SECOND: z.coerce.number().min(0).max(100).default(6.5),
   FOLLOW_CONCURRENCY: int(1, 32).default(4),
   FOLLOW_WINDOW: int(1, 10_000).default(64),
   FOLLOW_POLL_MS: int(250, 60_000).default(2_000),
@@ -92,7 +95,15 @@ export interface Config {
   readonly notaryWallet: string | null;
   readonly anchor: { readonly keyFile: string | null; readonly account: string | null; readonly delayMs: number };
   readonly hostedIndexerUrl: string | null;
-  readonly badges: { readonly local: boolean; readonly hosted: boolean; readonly ttlMs: number; readonly hostedTtlMs: number };
+  readonly badges: {
+    readonly local: boolean;
+    readonly hosted: boolean;
+    readonly ttlMs: number;
+    readonly hostedTtlMs: number;
+    /** Node reads of local badge checks: started per second and in flight at once (src/badges/registryPort.ts). */
+    readonly readsPerSecond: number;
+    readonly readConcurrency: number;
+  };
   readonly facilitatorUrl: string | null;
   readonly tabGateUrls: readonly string[];
   readonly metricsScrapeMs: number;
@@ -101,6 +112,11 @@ export interface Config {
   readonly rateLimitPerMinute: number;
   readonly reviewsPerHour: number;
   readonly liveTxLookup: boolean;
+  /**
+   * Node reads started per second by every job together (follower, backfill, checks, badge reads),
+   * evenly spaced; 0: no limit (src/chain/retry.ts, README "Catch-up speed").
+   */
+  readonly chainReadsPerSecond: number;
   readonly follow: { readonly concurrency: number; readonly window: number; readonly pollMs: number };
   readonly bootstrapConcurrency: number;
   readonly backfillConcurrency: number;
@@ -153,7 +169,14 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (path: string) => s
       delayMs: e.ANCHOR_DELAY_MINUTES * 60_000,
     },
     hostedIndexerUrl: e.HOSTED_INDEXER_URL === '' ? null : e.HOSTED_INDEXER_URL,
-    badges: { local: e.LOCAL_BADGES, hosted: e.HOSTED_BADGES, ttlMs: e.BADGE_TTL_MINUTES * 60_000, hostedTtlMs: e.HOSTED_BADGE_TTL_MINUTES * 60_000 },
+    badges: {
+      local: e.LOCAL_BADGES,
+      hosted: e.HOSTED_BADGES,
+      ttlMs: e.BADGE_TTL_MINUTES * 60_000,
+      hostedTtlMs: e.HOSTED_BADGE_TTL_MINUTES * 60_000,
+      readsPerSecond: e.BADGE_READS_PER_SECOND,
+      readConcurrency: e.BADGE_READ_CONCURRENCY,
+    },
     facilitatorUrl: e.FACILITATOR_URL ?? null,
     tabGateUrls: e.TAB_GATE_URLS.map((u) => httpUrl.parse(u)),
     metricsScrapeMs: e.METRICS_SCRAPE_SECONDS * 1_000,
@@ -162,6 +185,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (path: string) => s
     rateLimitPerMinute: e.RATE_LIMIT_PER_MINUTE,
     reviewsPerHour: e.REVIEWS_PER_HOUR,
     liveTxLookup: e.LIVE_TX_LOOKUP,
+    chainReadsPerSecond: e.CHAIN_READS_PER_SECOND,
     follow: { concurrency: e.FOLLOW_CONCURRENCY, window: e.FOLLOW_WINDOW, pollMs: e.FOLLOW_POLL_MS },
     bootstrapConcurrency: e.BOOTSTRAP_CONCURRENCY,
     backfillConcurrency: e.BACKFILL_CONCURRENCY,

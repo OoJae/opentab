@@ -5,6 +5,30 @@ import { FakeChain } from './helpers/chain.js';
 
 const rateLimited = (): Error => Object.assign(new Error('Received HTTP status code 429'), { code: 'UNAVAILABLE' });
 
+/** A fake clock whose sleeps end in time order: `settle` runs the timers until the promise settles. */
+function fakeClock(): { now: () => number; sleep: (ms: number) => Promise<void>; settle: <T>(p: Promise<T>) => Promise<T> } {
+  let now = 0;
+  const timers: { at: number; wake: () => void }[] = [];
+  return {
+    now: () => now,
+    sleep: (ms) => new Promise<void>((wake) => void timers.push({ at: now + ms, wake })),
+    async settle<T>(p: Promise<T>): Promise<T> {
+      let done = false;
+      const out = p.finally(() => {
+        done = true;
+      });
+      for (;;) {
+        await new Promise((r) => setImmediate(r));
+        if (done || timers.length === 0) return out;
+        timers.sort((a, b) => a.at - b.at);
+        const t = timers.shift() as { at: number; wake: () => void };
+        now = Math.max(now, t.at);
+        t.wake();
+      }
+    },
+  };
+}
+
 describe('isTransient', () => {
   it('retries rate limits, timeouts and dropped connections, never decode or reject errors', () => {
     expect(isTransient(rateLimited())).toBe(true);
@@ -80,6 +104,118 @@ describe('Backoff', () => {
     expect(await other).toBe('second');
     expect(sleeps).toEqual([1_000, 600]);
     expect(b.pausedForMs).toBe(0);
+  });
+
+  // The shared pause follows the node, not one read's history: an unlucky read that keeps getting
+  // 429 while other reads succeed must not close the gate for everyone for up to a minute.
+  it('keeps the shared pause short while other reads succeed between one read’s 429s', async () => {
+    let now = 0;
+    const sleeps: number[] = [];
+    const b = new Backoff({ baseMs: 100, maxMs: 60_000, random: () => 1, now: () => now, sleep: async (ms) => void (sleeps.push(ms), (now += ms)) });
+    let attempts = 0;
+    const result = await b.run(async () => {
+      attempts += 1;
+      if (attempts > 6) return 'unlucky';
+      // Meanwhile another caller's read is answered: the node is serving.
+      expect(await b.run(async () => 'served')).toBe('served');
+      throw rateLimited();
+    });
+    expect(result).toBe('unlucky');
+    expect(sleeps).toEqual([100, 100, 100, 100, 100, 100]);
+  });
+
+  it('backs off exponentially, for every caller, while every read is refused', async () => {
+    let now = 0;
+    const sleeps: number[] = [];
+    const b = new Backoff({ baseMs: 100, maxMs: 1_000, random: () => 1, now: () => now, sleep: async (ms) => void (sleeps.push(ms), (now += ms)) });
+    let attempts = 0;
+    const result = await b.run(async () => {
+      attempts += 1;
+      if (attempts <= 6) throw rateLimited();
+      return 'through';
+    });
+    expect(result).toBe('through');
+    expect(sleeps).toEqual([100, 200, 400, 800, 1_000, 1_000]);
+  });
+
+  it('spaces reads at `ratePerSecond` across callers, and sends none during a shared pause', async () => {
+    const clock = fakeClock();
+    const sentAt: number[] = [];
+    const b = new Backoff({ ratePerSecond: 4, baseMs: 1_000, random: () => 1, now: clock.now, sleep: clock.sleep });
+    const read = async (): Promise<number> => {
+      sentAt.push(clock.now());
+      return clock.now();
+    };
+    await clock.settle(Promise.all([b.run(read), b.run(read), b.run(read), b.run(read), b.run(read)]));
+    expect(sentAt).toEqual([0, 250, 500, 750, 1_000]);
+    // A 429 at 1,250 pauses everyone for 1 s: the read whose slot was 1,500 waits for the pause too,
+    // then the retry and that read start one slot apart.
+    let refused = false;
+    const refusedOnce = async (): Promise<number> => {
+      sentAt.push(clock.now());
+      if (!refused) {
+        refused = true;
+        throw rateLimited();
+      }
+      return 0;
+    };
+    await clock.settle(Promise.all([b.run(refusedOnce), b.run(read)]));
+    expect(sentAt.slice(5)).toEqual([1_250, 2_250, 2_500]);
+    // Without a rate, reads are not spaced.
+    const free = new Backoff({ now: clock.now, sleep: clock.sleep });
+    const at = clock.now();
+    expect(await clock.settle(Promise.all([free.run(read), free.run(read)]))).toEqual([at, at]);
+  });
+
+  it('turn() gives a read made elsewhere (badge checks) a slot of the same budget, after any pause', async () => {
+    const clock = fakeClock();
+    const b = new Backoff({ ratePerSecond: 2, baseMs: 1_000, random: () => 1, now: clock.now, sleep: clock.sleep });
+    const at: string[] = [];
+    let refused = false;
+    await clock.settle(
+      Promise.all([
+        b.run(async () => {
+          at.push(`chain@${clock.now()}`);
+          if (!refused) {
+            refused = true;
+            throw rateLimited();
+          }
+        }),
+        b.turn().then(() => void at.push(`badge@${clock.now()}`)),
+        b.turn().then(() => void at.push(`badge@${clock.now()}`)),
+      ]),
+    );
+    // Slots 0, 500, 1000; the 429 at 0 pauses everyone until 1000, so the later turns move back.
+    expect(at).toEqual(['chain@0', 'badge@1000', 'chain@1500', 'badge@2000']);
+  });
+
+  it('raises the shared pause once for a burst of 429s to reads sent together', async () => {
+    let now = 0;
+    const pauses: number[] = [];
+    let release: () => void = () => {};
+    const sent = new Promise<void>((r) => (release = r));
+    const b = new Backoff({
+      baseMs: 100,
+      maxMs: 60_000,
+      random: () => 1,
+      now: () => now,
+      onRetry: () => pauses.push(b.pausedForMs),
+      sleep: async (ms) => void (now += ms),
+    });
+    // Four reads in flight at once; the node refuses all four, once.
+    let inFlight = 0;
+    const seen = new Set<number>();
+    const read = (i: number) => async (): Promise<number> => {
+      if (seen.has(i)) return i;
+      seen.add(i);
+      inFlight += 1;
+      if (inFlight === 4) release();
+      await sent;
+      throw rateLimited();
+    };
+    expect(await Promise.all([0, 1, 2, 3].map((i) => b.run(read(i))))).toEqual([0, 1, 2, 3]);
+    // Each refusal sees a pause of one base step, not 100, 200, 400, 800.
+    expect(pauses.every((ms) => ms <= 100)).toBe(true);
   });
 });
 

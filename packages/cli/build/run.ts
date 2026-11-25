@@ -1,5 +1,5 @@
 /**
- * `pnpm --dir packages/cli build`: writes dist/bin.js (see build.ts). Also the `prepack` script, so
+ * `pnpm --dir packages/cli build`: writes dist/bin.js and dist/chunks/ (see build.ts). Also the `prepack` script, so
  * every tarball is built from the current source.
  *
  * `--publish` (the `prepublishOnly` script) additionally refuses to publish with anything but pnpm:
@@ -24,9 +24,9 @@ if (refusal !== null) {
 try {
   const manifest = readManifest();
   const r = await buildCli({ outDir: path.join(PACKAGE_DIR, 'dist'), manifest });
-  const kib = (r.bytes / 1024).toFixed(1);
+  const kib = (n: number): string => (n / 1024).toFixed(1);
   process.stdout.write(
-    `${manifest.name}@${manifest.version}: ${path.relative(PACKAGE_DIR, r.outFile)} (${kib} KiB, ${r.inputs.length} source files bundled)\n` +
+    `${manifest.name}@${manifest.version}: ${path.relative(PACKAGE_DIR, r.outFile)} (${kib(r.files[0]?.bytes ?? 0)} KiB) and ${r.files.length - 1} chunks (${kib(r.bytes)} KiB in all, ${r.inputs.length} source files bundled)\n` +
       `imports at runtime: ${r.externals.map((e) => `${e.name}@${e.version}`).join(', ')}\n`,
   );
 } catch (err) {

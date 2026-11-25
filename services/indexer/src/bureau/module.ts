@@ -106,7 +106,8 @@ export async function backfillBureauModules(deps: ModuleBackfillDeps): Promise<v
       const info = await chain.blockInfo(hash);
       const items = await chain.blockItems(hash);
       await sql.transaction(async (q) => {
-        for (const tx of items) await recordBureauModules(q, { height, at: info.at }, decodeTx(tx, watched, (s) => s === 'bureau'));
+        // Only the init and upgrade elements are read here; the events were applied by the follower.
+        for (const tx of items) await recordBureauModules(q, { height, at: info.at }, decodeTx(tx, watched, (s) => s === 'bureau', { undecodable: 'collect' }));
       });
       blocks += 1;
     }

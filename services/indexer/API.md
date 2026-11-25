@@ -111,7 +111,10 @@ Ordered by owner address. `badgeValid` counts the owner's agents whose current b
 ## CIS-8 keys
 
 Enumerated from CIS-8 events (the hosted `/cis8/keys` returns an empty row). Keys registered before
-the follower's start come from the targeted backfill (see README).
+the follower's start come from the targeted backfill (see README). A key is named as the registry
+stores, lists and answers it: a secp256k1 key registered as `secp256k1-uncompressed` appears as its
+`secp256k1-compressed` key (README, "CIS-8 key identity"), in `Cis8Key`, in agents' `keys` and in
+the `cis8` SSE items; an event's `data` keeps the key as logged.
 
 ### `GET /v1/cis8/keys?owner=&namespace=&status=&limit=&cursor=`
 
@@ -426,12 +429,20 @@ disconnected. A comment line is sent every `SSE_HEARTBEAT_MS`. `503 too_many_cli
 { "status": "ok", "database": "ok",
   "follower": { "height": "51041800", "tip": "51041801", "lag": "1", "halted": null },
   "bootstrap": { "cis8004": "done", "cis8": "done (2 not located)" },
+  "undecodable": { "recorded": 0 },
   "bureauModule": { "expected": "0e9c4127…1229", "live": "0e9c4127…1229", "matches": true, "checkedAt": "2026-11-21T11:05:00.000Z" } }
 ```
 
 `bureauModule` is the summary of `GET /v1/bureau/module` (full 64-character module references).
 
-`degraded`: the follower halted (an undecodable event, an SDK that cannot read a block, or an upgraded
-registry: `halted` gives the reason), lags more than 120 blocks, has not run yet, a one-off job
-failed, or tab_bureau runs a module other than `EXPECTED_BUREAU_MODULE` (`bureauModule.matches` is
+`undecodable.recorded` counts the logged events the codec could not decode that came from history
+before the module the indexer pins for their contract; they are stored raw and skipped (README,
+"Undecodable events"). It does not make the status degraded. Indexers older than the field do not
+send the field.
+
+`degraded`: the follower halted (an undecodable event that may come from a pinned module, an SDK
+that cannot read a block, or an upgraded registry: `halted` gives the reason), lags more than 120
+blocks, has not run yet, a one-off job failed (`bootstrap.*` starts with `failed:`) or halted (the
+CIS-8 backfill met an undecodable event that may come from the pinned module: `halted: …`, not
+retried), or tab_bureau runs a module other than `EXPECTED_BUREAU_MODULE` (`bureauModule.matches` is
 `false`). An unknown live module (`live` null, the node not read yet) does not make it degraded.

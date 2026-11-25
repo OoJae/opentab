@@ -226,5 +226,137 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     so a same-day extended record cannot stand in for the CI run's own.
   - Open: the Railway topology does not pass the Bureau its anchor key; the web app's `/verify` page
     does not read `expect.rejectCode` yet and would look for `LineOpened` on the rejected openLine.
-- Open: hosting is a Railway project `opentab` with Postgres; services are not deployed yet. The
-  custom domain is pending.
+- 20 Nov 2026: restart safety, third round (CI tests and a LOCAL SIMULATION; nothing sent to the
+  chain).
+  - Seller epochs (`packages/seller`). Every claim on a voucher carries the epoch of the seller
+    process that made it. `engine.recover()` opens a new epoch when a process starts, and tab-gate's
+    `main.ts` runs it before it serves. Claims of an earlier epoch belong to a process that is gone, so
+    they count as stale at once instead of after `pendingTimeoutMs`: a tab-gate killed with calls in
+    flight and restarted on the same store serves the buyer's resent voucher, and the dead calls
+    reserve nothing against the limit. Taking over a claim is a compare-and-set on its epoch and
+    claim time, so of two concurrent replays of one dead claim exactly one is served; the other gets
+    `409 voucher_in_flight` and then the stored receipt. If the old process was still running, its
+    late completion gets the stored receipt: nothing is charged twice, but the upstream may have run
+    the request twice. One process serves a store at a time (`test/restart.test.ts`).
+  - tab-gate retries its startup reads (the testnet genesis check and `sellerOf`) through transient
+    node errors, up to 10 attempts within 2 minutes; another network or an unregistered seller still
+    fails at once.
+  - Client reconciliation (`packages/client`). A lost answer (`facilitator_unreachable`, or a
+    502/503/504 that did not come from the facilitator) leaves the outcome of a sponsored
+    `settleTab` open. `SponsoredSender` then reads the wallet's next nonce on chain and sends the
+    same signed transaction again: at most 10 times, waits of 1 s doubling to 15 s, and no resend
+    after 180 s. The facilitator keys the request by that transaction and records the co-signed hash
+    before sending it, so a restarted facilitator answers from its ledger, and the chain takes the
+    nonce once. Without an answer the client reports `not_submitted`, `submitted_unconfirmed` or
+    `facilitator_unreachable`; in the last two cases `Tab` keeps the redemption and the next
+    `settle()` sends it first. `e2e/local`'s chaos suite stops the facilitator in the middle of a
+    redemption, and the client gets the settlement from the restarted one (LOCAL SIMULATION).
+  - Facilitator, x402 `exact` (`services/facilitator`). The scheme submits its transfer inside its
+    own `settle`, so the sponsor signer adapter hands the transaction hash to the ledger just before
+    the submission. After a stop between submission and record, a retry of the same payment, or
+    `recover()` at start, asks the node for that hash and records the outcome instead of making a
+    second transfer. `recover()` resolves each row in its sender's queue, so it never races a retry
+    of the same request (`test/restart.test.ts`). Until then `exact` was the one path without a
+    write-ahead hash.
+- 20 Nov 2026: filters on model output, and a limit on Meter's `ask` (CI tests and offline evals
+  against agent-kit's `FakeClaudeClient`; no live model run is recorded).
+  - Notary's prose guard (`agents/notary/src/repair/prose.ts`). Hosts are read only from URLs and
+    from dotted names that end in a real top-level domain (delegated, special-use or
+    internationalized), start with `www.` or are IPv4 addresses (`textHosts`, `src/urls.ts`), so rule
+    ids (`badge.present`), file names (`agent.json`) and JSON paths no longer discard a valid edit. A
+    name under a delegated TLD still counts (`README.md`). Explanations may name no account, badge,
+    contract or hash outside the agent's registry record (owner, agentWallet, badge, the CIS-8004
+    and CIS-8 contracts, the on-chain metadata_hash), and new prose only those and the ones the card
+    already named (`src/identifiers.ts`). Both checks read text as it displays: zero-width characters
+    removed, full-width forms folded, defanged and spaced-out dots read as dots, and an account
+    address written in groups found by its Base58Check checksum. Any violation still discards the
+    whole edit. The eval case `hostile-wallet` now ends with its edit discarded.
+  - Scout (`agents/scout/src/llm/wording.ts`). Links and account addresses are removed from the
+    report prose and from the published decision reasons before the wording check: URLs of any
+    scheme, e-mail addresses, dotted host names, IPv4 addresses, CAIP-10 ids, hex identifiers of 32
+    digits or more, long Base58 runs and addresses written in groups. Each becomes `[link removed]`
+    or `[address removed]`. Removal is by shape and errs on the side of removing (`Node.js` goes too).
+  - Meter (`agents/meter/src/askLimit.ts`). A token bucket per buyer at the public edge limits the
+    `POST /v1/ask` answers that called the model. The buyer is a tab (`tab:<id>`) or an exact payer
+    (`payer:<account>`), and every alias of one account counts as one payer. The bucket allows 10
+    calls at once (`ASK_BURST`), then 6 a minute (`ASK_LIMIT_PER_MINUTE`). Beyond that the edge
+    answers `429 rate_limited` with `Retry-After` before tab-gate, so the voucher or payment is not
+    used and nothing is charged. The API marks answers that called the model (`x-meter-model-call`);
+    the edge counts them and removes the mark, so cached answers, pre-check refusals and forged
+    payment headers use no budget. Answers of 400 and above are still not charged, and a buyer with
+    many tabs or accounts gets a budget for each.
+- 20 Nov 2026: the indexer watches the `tab_bureau` module (CI tests). It records the module the
+  instance was created from and every `Upgraded` trace element of the instance in `bureau_modules`
+  (migration `002`), in the same database transaction as the block. Blocks indexed before that table
+  existed are read again once. Every `BUREAU_MODULE_CHECK_SECONDS` (default 60) it reads the module
+  the instance runs at the last finalized block and compares it with `EXPECTED_BUREAU_MODULE` (in
+  the Railway topology, the verifiable build `0e9c4127…1229`). A difference is logged at `error` on
+  every check and makes `/healthz` `degraded`; `GET /v1/bureau/module` serves the history and the
+  check (`services/indexer/src/bureau/module.ts`). The web app's `/verify` page shows the live module
+  against `docs/deployments/verifiable-build.json`, with the upgrade history. This makes an upgrade
+  visible after the fact. It does not stop one: following goes on through a bureau upgrade (it halts
+  only for registry upgrades), and keyd, the client and tab-gate do not pin the module. The staged
+  indexer runs `703bb86`, which predates the check (`infra/railway/README.md`).
+- 20 Nov 2026: spec draft 0.4 adds §2.11 `DrpRequestV1`, the claimant seller's signed,
+  single-use request for a DRP-1 pack. It writes down the format `services/drp` and keyd already
+  used: 126 bytes under the domain tag `"CCD-TAB/v1/drp"`, the `CCD-TAB-DRP` header, the route's
+  checks in order, and what keyd checks before it signs. The golden vector
+  `spec/vectors/offchain/DrpRequestV1.json` is TS-generated and checked by the tests of both
+  `services/drp` and keyd. The contract and every existing byte layout are unchanged (spec §7).
+- 20 Nov 2026: GitHub release
+  [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1), published at 06:54
+  UTC, with its tag on `623f380`. It holds the source archive `tab_bureau.wasm.v1.tar` (SHA-256
+  `ace1ed25…9723`, the archive hash in the module's build info), the module `tab_bureau.wasm.v1`
+  (140,537 bytes, SHA-256 `0e9c4127…1229`, the module `<13064,0>` runs) and `SHA256SUMS`. The
+  repository, and with it the release, is private until submission. The module embeds no source
+  link; adding one would change the module ref (`docs/deployments/verifiable-build.json`).
+- 20 Nov 2026: the nightly's secrets are environment secrets. The GitHub environment
+  `testnet-nightly` (created at 06:54 UTC) allows deployments from `main` only and holds the eight
+  secrets `nightly-testnet.yml` names. The repository has no repository-level secrets. Only the two
+  jobs that declare the environment (`gate`, `golden-path`) get the secrets, and GitHub starts them
+  only for `main`, so a `workflow_dispatch` from another branch is refused at the gate job. The
+  environment has no required reviewers, and repository admins can bypass its rules (GitHub's
+  default). No run of the nightly had used it at the time of this entry.
+- 20 Nov 2026: the CLI is packaged for npm as `opentab` 0.1.0 (`packages/cli`). `build/build.ts`
+  bundles every `@opentab/*` workspace package with esbuild. Its 11 third-party packages stay imports,
+  pinned to the versions the workspace tests ran. The build fails unless `dependencies` lists exactly
+  the packages the bundle imports at those versions, and the output holds no local path and no
+  source map. `prepublishOnly` builds and runs every test of the package, and it refuses `npm
+  publish` (only pnpm applies `publishConfig.exports`). Piped output is no longer cut at 64 KiB:
+  the process exits once stdout and stderr are flushed. The package is built and packed from
+  `168b7e4`; publishing it waits for the owner's npm two-factor confirmation, so it is not on npm
+  yet.
+- 20 Nov 2026: `opentab --version`, and commands loaded on demand (`packages/cli`, CI tests, LOCAL
+  timings). `--version` prints the package version, which the bundle inlines from package.json at
+  build time (only `name` and `version`). `src/cli.ts` and `src/live.ts` import each command and
+  adapter when it is used, and esbuild splits them into chunks. A build now writes `dist/bin.js`
+  plus `dist/chunks/`: 14.2 KiB and 23 chunks, about 430 KiB in all (one 389 KiB file before). The
+  tarball packed from `168b7e4` predates this change. `--help` and `--version` load no installed
+  package. `verify …` loads neither the tab, line, init, notary and gate commands nor the buyer SDK,
+  onboarding, keyd's client or the MCP SDK. For the bundle, the build treats
+  `packages/registry/src` as free of side effects, which it is (declarations only), so the
+  registry's MCP client stays out of the verify path. `build/build.test.ts` records the files Node
+  loads for each case. Run from source, `verify` still loads the MCP SDK, because
+  `@opentab/registry`'s index imports it. A malformed hash given to `verify tx` or
+  `verify settlement` is now a usage error before the node is contacted; before, the command read
+  the node's genesis first. LOCAL timings (macOS, Apple M5,
+  Node 26.0.0, median of 20 runs; `node -e 0` takes 43 ms): `node dist/bin.js --help` took 212 ms
+  before and 54 ms after; `--version` takes 54 ms. From source (`tsx src/bin.ts --help`, median of
+  5 and 10 runs), it took 423 ms before and 144 ms after. A read-only `verify demo` of
+  `2026-11-20-golden-path-083936Z` with the new bundle passed (23 items).
+- 20 Nov 2026: first tier staged on Railway (RAILWAY; details and measurements in
+  `infra/railway/README.md`, "Staging status"). Project `opentab`, environment `production`, region
+  `sfo`, one replica each: `facilitator`, `cvs`, `verifier`, `indexer` and `web`, with `Postgres`.
+  Each was built from a clean `git archive` of `703bb86` (`railway up`, no GitHub connection). No
+  service has a public or Railway domain, and the tier has sent no transactions. The shared
+  `PUBLIC_DOMAIN` is `useopentab.com`, the planned domain, which is not registered yet. The
+  verifier's first deployment failed its health check: its secrets were not set, and the topology
+  named the attestor key `attestor` instead of the allow-listed `bureau-attestor`. The topology was
+  corrected, and the 07:06 UTC deployment passed. Open defects of the staged indexer:
+  - its CIS-8 backfill fails every few minutes on `fe8958103e0b…6eb90b4d` (the `<12801,0>` upgrade at
+    block 46,650,578) with "unknown CIS-8 event tag 234", and restarts the whole backfill;
+  - its memory grew by about 0.15 GB an hour while it caught up;
+  - its badge checks get many HTTP 429 answers from the public node.
+- Open: the second tier (both tab-gates and the agents) and the custom domain are not deployed. The
+  owner registers `useopentab.com` before 22 Nov, and the second tier follows the steps in
+  `infra/railway/README.md`.

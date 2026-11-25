@@ -1,11 +1,14 @@
 /**
  * `/verify`: "verify this demo". Every transaction of the published evidence bundle with its
- * CCDExplorer link, matched against the events and values the indexer decoded; every receipt log
- * checked under the CLI's receipt rules, with its keys matched against the tab and line the indexer
- * reports; and every signed message re-verified in this browser with @opentab/codec. A bundle file
- * can also be loaded from disk. Above the bundle: the module tab_bureau runs, compared with the
- * verifiable build, and every module change the indexer has seen.
+ * CCDExplorer link, matched against the events and values the indexer decoded; what only a node
+ * reports (an expected rejection and its code, a ladder step or none, a DRP-1 anchor and its root)
+ * checked against the node with the CLI verify kit's own rules; every receipt log checked under the
+ * CLI's receipt rules, with its keys matched against the tab and line the indexer reports; and every
+ * signed message re-verified in this browser with @opentab/codec. `/verify/<id>` opens one run
+ * record by id, and a bundle file can also be loaded from disk. Above the bundle: the module
+ * tab_bureau runs, compared with the verifiable build, and every module change the indexer has seen.
  */
+import { contractAddress } from '@opentab/codec';
 import { type ChangeEvent, type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { BureauModule, LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
 import { ErrorNotice, Facts, Hex, Loading, Notice, TxLink } from '../components/ui.js';
@@ -17,17 +20,24 @@ import {
   checkTransaction,
   type EvidenceBundle,
   MAX_BUNDLE_CHARS,
+  needsNode,
   parseBundle,
   type ReceiptLogView,
   verifySignature,
 } from '../lib/bundle.js';
+import { describeError } from '../lib/errors.js';
+import { type EvidenceIndex, evidenceIndexSchema, evidenceIndexUrl, evidenceRecordUrl, isEvidenceId } from '../lib/evidence.js';
 import { formatCcd, formatUtc, shortHex } from '../lib/format.js';
 import { ApiError } from '../lib/http.js';
+import type { DrpView, NodeCheck } from '../lib/nodeChecks.js';
 import { VERIFIABLE_BUILD } from '../lib/verifiableBuild.js';
+import { Link } from '../router.js';
 import { useServices } from '../services.js';
 
 /** Indexer lookups run at most this many at a time. */
 const LOOKUP_CONCURRENCY = 4;
+/** Node checks run at most this many at a time (the public node rate-limits). */
+const NODE_CONCURRENCY = 2;
 
 type Lookup = { readonly status: 'loading' } | { readonly status: 'found'; readonly tx: TxDetail } | { readonly status: 'missing' } | { readonly status: 'error'; readonly error: unknown };
 
@@ -99,6 +109,58 @@ function useKeyLookups(tabIds: readonly string[]): ReadonlyMap<string, KeyLookup
   return results;
 }
 
+type NodeState = { readonly status: 'loading' } | NodeCheck;
+
+/**
+ * The node checks of every transaction that needs them (lib/bundle.ts `needsNode`): the node must be
+ * on testnet; a DRP-1 anchor also needs the anchor account the verifier publishes. Nothing is read
+ * from the node for a bundle without such transactions.
+ */
+function useNodeChecks(bundle: EvidenceBundle): ReadonlyMap<BundleTransaction, NodeState> {
+  const services = useServices();
+  const items = useMemo(() => bundle.transactions.filter(needsNode), [bundle]);
+  const [results, setResults] = useState<ReadonlyMap<BundleTransaction, NodeState>>(new Map());
+  useEffect(() => {
+    setResults(new Map(items.map((t) => [t, { status: 'loading' } as const])));
+    if (items.length === 0) return;
+    let alive = true;
+    const settle = (t: BundleTransaction, r: NodeCheck): void => {
+      if (alive) setResults((prev) => new Map(prev).set(t, r));
+    };
+    const run = async (): Promise<void> => {
+      const lib = await import('../lib/nodeChecks.js');
+      const chain = lib.memoChain(services.node);
+      const problem = await lib.checkGenesis(chain, services.config.nodeUrl);
+      if (problem !== null) {
+        for (const t of items) settle(t, { status: 'unchecked', reason: problem });
+        return;
+      }
+      const anchorAccount = items.some((t) => t.kind === 'anchorDRP')
+        ? await services.verifier.config().then(
+            (c) => ({ ok: true as const, value: c.anchorAccount }),
+            (e: unknown) => ({ ok: false as const, reason: describeError(e).title }),
+          )
+        : { ok: false as const, reason: 'not needed' };
+      const ctx = { chain, bureau: contractAddress(BigInt(services.config.bureauIndex), 0n), anchorAccount };
+      let next = 0;
+      const worker = async (): Promise<void> => {
+        while (alive && next < items.length) {
+          const t = items[next++] as BundleTransaction;
+          settle(t, await lib.checkOnNode(ctx, t));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(NODE_CONCURRENCY, items.length) }, worker));
+    };
+    run().catch(() => {
+      for (const t of items) settle(t, { status: 'unchecked', reason: 'the node checks could not be loaded' });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [items, services]);
+  return results;
+}
+
 type LogVerdict = { readonly kind: 'ok' | 'bad' | 'pending' | 'unchecked'; readonly text: string };
 
 /** What the page says about one receipt log: its rule problems, then its keys against the indexer. */
@@ -121,9 +183,105 @@ function logVerdict(log: ReceiptLogView, keys: KeyLookup | undefined): LogVerdic
 
 const VERDICT_CLASS: Readonly<Record<LogVerdict['kind'], string>> = { ok: 'status-ok', bad: 'status-bad', pending: 'muted', unchecked: 'status-warn' };
 
-function TxRow({ item, lookup }: { item: BundleTransaction; lookup: Lookup | undefined }) {
+/**
+ * A DRP-1 anchor as the node returned it: its RegisterData payload, the root in it and the root the
+ * bundle names. The root itself cannot be recomputed in a browser.
+ */
+function DrpAnchor({ hash, drp }: { hash: string; drp: DrpView }) {
+  return (
+    <div className="drp">
+      <p className="small">
+        RegisterData payload{drp.payload === null ? '' : ` (${drp.payload.length / 2} bytes)`}:{' '}
+        <code className="hex" data-testid={`drp-payload-${hash}`}>
+          {drp.payload ?? 'none'}
+        </code>
+      </p>
+      <p className="small">
+        Root in it (<code>"OTDRP1" ‖ root</code>):{' '}
+        <code className="hex" data-testid={`drp-root-${hash}`}>
+          {drp.root ?? 'not a DRP-1 payload'}
+        </code>
+      </p>
+      {drp.expected === null ? null : (
+        <p className={drp.root === drp.expected ? 'status-ok' : 'status-bad'} data-testid={`drp-expected-${hash}`}>
+          {drp.root === drp.expected ? `✓ equals the bundle’s expected root ${drp.expected}` : `✗ differs from the bundle’s expected root ${drp.expected}`}
+        </p>
+      )}
+      <p className="small muted" data-testid={`drp-note-${hash}`}>
+        This page cannot recompute the root: that needs the DRP-1 pack and its key, which only the claimant holds (<code>drp verify</code> in
+        services/drp recomputes it). It checks that the anchor is a RegisterData of exactly <code>"OTDRP1" ‖ root</code> from the anchor
+        account and that the root is the one the bundle names.
+      </p>
+    </div>
+  );
+}
+
+/** The node's answer for one transaction: the verdict of the verify kit's rules, and what it showed. */
+function NodeResult({ item, state }: { item: BundleTransaction; state: NodeState }) {
+  const id = `tx-node-${item.hash}`;
+  if (state.status === 'loading') {
+    return (
+      <p className="muted" data-testid={id}>
+        checking on the node…
+      </p>
+    );
+  }
+  if (state.status === 'unchecked') {
+    return (
+      <p className="status-warn" data-testid={id}>
+        ! not checked on the node: {state.reason}
+      </p>
+    );
+  }
+  return (
+    <>
+      <p className={state.verdict.kind === 'ok' ? 'status-ok' : 'status-bad'} data-testid={id}>
+        {state.verdict.text}
+      </p>
+      {state.acked === null ? null : (
+        <p className="small" data-testid={`tx-acked-${item.hash}`}>
+          {state.acked ? 'settled with a CloseAck' : 'settled without a CloseAck'}
+        </p>
+      )}
+      {state.drp === null ? null : <DrpAnchor hash={item.hash} drp={state.drp} />}
+    </>
+  );
+}
+
+/** Every check the node answers went through, and the facts the verify kit decoded. */
+function NodeDetails({ item, state }: { item: BundleTransaction; state: NodeState }) {
+  if (state.status !== 'checked') return null;
+  const { report } = state;
+  const failed = report.checks.filter((c) => !c.ok).length;
+  return (
+    <details data-testid={`tx-node-checks-${item.hash}`}>
+      <summary>
+        Node checks: {report.checks.length}
+        {failed === 0 ? '' : `, ${failed} failed`}
+      </summary>
+      <ul className="events">
+        {report.checks.map((c, i) => (
+          <li key={`${i}-${c.name}`} className={c.ok ? undefined : 'status-bad'}>
+            {c.ok ? '✓' : '✗'} {c.name}
+            {c.detail === '' ? '' : `: ${c.detail}`}
+          </li>
+        ))}
+      </ul>
+      <Facts items={Object.entries(report.facts)} />
+      {item.kind === 'settleTab' && item.expect?.rejectCode === undefined ? (
+        <p className="small muted">
+          The settlement’s own checks (the close, the transfer to the seller’s wallet, the bureau’s balance after it) run in{' '}
+          <code>opentab verify demo</code>.
+        </p>
+      ) : null}
+    </details>
+  );
+}
+
+function TxRow({ item, lookup, node }: { item: BundleTransaction; lookup: Lookup | undefined; node: NodeState | undefined }) {
   let status: ReactNode;
-  if (lookup === undefined || lookup.status === 'loading') status = <span className="muted">checking…</span>;
+  if (item.expect?.rejectCode !== undefined) status = <span className="muted">rejected on chain: no events to match; checked on the node</span>;
+  else if (lookup === undefined || lookup.status === 'loading') status = <span className="muted">checking…</span>;
   else if (lookup.status === 'missing') status = <span className="status-bad">✗ not found by the indexer</span>;
   else if (lookup.status === 'error') status = <span className="status-warn">! indexer unavailable</span>;
   else {
@@ -143,8 +301,12 @@ function TxRow({ item, lookup }: { item: BundleTransaction; lookup: Lookup | und
       <td>
         <TxLink hash={item.hash} />
       </td>
-      <td data-testid={`tx-status-${item.hash}`}>{status}</td>
       <td>
+        <div data-testid={`tx-status-${item.hash}`}>{status}</div>
+        {node === undefined ? null : <NodeResult item={item} state={node} />}
+      </td>
+      <td>
+        {node === undefined ? null : <NodeDetails item={item} state={node} />}
         {lookup?.status === 'found' ? (
           <details>
             <summary>
@@ -184,9 +346,26 @@ function TxRow({ item, lookup }: { item: BundleTransaction; lookup: Lookup | und
   );
 }
 
+type NodeSummary = { readonly kind: 'ok' | 'bad' | 'pending' | 'unchecked'; readonly text: string };
+
+function nodeSummary(states: readonly (NodeState | undefined)[]): NodeSummary {
+  const n = states.length;
+  const bad = states.filter((s) => s?.status === 'checked' && s.verdict.kind === 'bad').length;
+  if (bad > 0) return { kind: 'bad', text: `✗ ${bad} of ${n} expectations checked on the node fail.` };
+  if (states.some((s) => s === undefined || s.status === 'loading')) return { kind: 'pending', text: `Checking ${n} expectations on the node…` };
+  const unchecked = states.filter((s) => s?.status === 'unchecked').length;
+  if (unchecked > 0) return { kind: 'unchecked', text: `! ${unchecked} expectations could not be checked on the node.` };
+  return { kind: 'ok', text: `✓ All ${n} expectations checked on the node pass.` };
+}
+
 function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
+  const { config } = useServices();
   const checks = useMemo(() => bundle.signatures.map((s) => verifySignature(s, bundle)), [bundle]);
-  const lookups = useTxLookups(useMemo(() => bundle.transactions.map((t) => t.hash), [bundle]));
+  // A transaction the bundle expects rejected logs no event: only the node can check it.
+  const lookups = useTxLookups(useMemo(() => bundle.transactions.filter((t) => t.expect?.rejectCode === undefined).map((t) => t.hash), [bundle]));
+  const nodeChecks = useNodeChecks(bundle);
+  const nodeItems = bundle.transactions.filter(needsNode);
+  const nodeVerdict = nodeSummary(nodeItems.map((t) => nodeChecks.get(t)));
   const keyLookups = useKeyLookups(useMemo(() => bundle.receiptLogs.map((l) => l.tabId), [bundle]));
   const valid = checks.filter((c) => c.status === 'valid').length;
   const failed = checks.length - valid;
@@ -207,10 +386,12 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
         <h2 id="bundle-title">The evidence bundle</h2>
         <Facts
           items={[
+            ['Run', <span key="r" className="mono wrap">{bundle.runId}</span>],
             ['Generated', formatUtc(bundle.generatedAt)],
             ['Bureau', `<${bundle.bureau.index},${bundle.bureau.subindex}> on testnet`],
             ['Transactions', String(bundle.transactions.length)],
             ['Signed messages', String(bundle.signatures.length)],
+            ...(nodeItems.length === 0 ? [] : [['Node', <span key="n" className="mono wrap">{config.nodeUrl}</span>] as const]),
           ]}
         />
         {bundle.labels.length === 0 ? null : (
@@ -228,6 +409,11 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
             {receiptsSummary.text}
           </p>
         )}
+        {nodeItems.length === 0 ? null : (
+          <p data-testid="node-summary" className={VERDICT_CLASS[nodeVerdict.kind]}>
+            {nodeVerdict.text}
+          </p>
+        )}
         {bundle.omittedSignatures === 0 ? null : (
           <p className="small" data-testid="signature-omitted">
             {bundle.omittedSignatures} more signed messages are in the bundle; check all of them with <code>opentab verify demo</code>.
@@ -239,7 +425,7 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
         <h2 id="tx-title">Transactions</h2>
         <div className="table-scroll">
           <table className="table table-wide">
-            <caption>Each transaction, its CCDExplorer link and what the indexer decoded from it</caption>
+            <caption>Each transaction, its CCDExplorer link, what the indexer decoded from it and, where the indexer cannot tell, what the node reports</caption>
             <thead>
               <tr>
                 <th scope="col">Step</th>
@@ -250,7 +436,7 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
             </thead>
             <tbody>
               {bundle.transactions.map((t) => (
-                <TxRow key={`${t.hash}-${t.label}`} item={t} lookup={lookups.get(t.hash)} />
+                <TxRow key={`${t.hash}-${t.label}`} item={t} lookup={lookups.get(t.hash)} node={needsNode(t) ? (nodeChecks.get(t) ?? { status: 'loading' }) : undefined} />
               ))}
             </tbody>
           </table>
@@ -468,11 +654,49 @@ function BureauModuleSection() {
   );
 }
 
-export function VerifyPage() {
+/** The run records the server publishes next to the configured bundle (`index.json`), newest first. */
+function RunRecords({ index, current }: { index: EvidenceIndex; current: string | null }) {
+  if (index.records.length === 0) return null;
+  return (
+    <section className="card" aria-labelledby="runs-title">
+      <h2 id="runs-title">Run records</h2>
+      <p className="small">
+        Recorded runs of the golden path on testnet, newest first. A default-path record is a run without optional legs, the path the
+        nightly workflow runs; an extended record adds optional legs (a rejected openLine, a cap step, a DRP-1 anchor). Each record’s own
+        label says how it ran and what in it is CI-flagged.
+      </p>
+      <ul className="runs" data-testid="run-records">
+        {index.records.map((r) => (
+          <li key={r.id} aria-current={r.id === current ? 'true' : undefined}>
+            <Link to={`/verify/${r.id}`} className="mono">
+              {r.id}
+            </Link>{' '}
+            ({r.kind === 'default' ? (r.id === index.latest ? 'default path, the latest' : 'default path') : 'extended: optional legs'})
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+async function loadIndex(fetchEvidence: (url: string) => Promise<string>, evidenceUrl: string): Promise<EvidenceIndex | null> {
+  try {
+    return evidenceIndexSchema.parse(JSON.parse(await fetchEvidence(evidenceIndexUrl(evidenceUrl))));
+  } catch {
+    // No list next to this bundle (another host, or an older server): the page shows the bundle alone.
+    return null;
+  }
+}
+
+export function VerifyPage({ run = null }: { run?: string | null }) {
   useTitle('Verify the demo');
   const services = useServices();
   const evidenceUrl = services.config.evidenceUrl;
-  const published = useAsync(async () => (evidenceUrl === null ? null : parseBundle(await services.fetchEvidence(evidenceUrl))), [evidenceUrl]);
+  const runValid = run === null || isEvidenceId(run);
+  /** The bundle to load: the configured one, or the run record `/verify/<id>` names. */
+  const source = run === null ? evidenceUrl : runValid && evidenceUrl !== null ? evidenceRecordUrl(evidenceUrl, run) : null;
+  const published = useAsync(async () => (source === null ? null : parseBundle(await services.fetchEvidence(source))), [source]);
+  const index = useAsync(async () => (evidenceUrl === null ? null : loadIndex(services.fetchEvidence, evidenceUrl)), [evidenceUrl]);
   const [local, setLocal] = useState<{ readonly name: string; readonly bundle: EvidenceBundle } | null>(null);
   const [fileError, setFileError] = useState<unknown>(null);
 
@@ -490,16 +714,19 @@ export function VerifyPage() {
   };
 
   const bundle = local?.bundle ?? (published.status === 'ready' ? published.data : null);
+  const shownRun = local === null && published.status === 'ready' && published.data !== null ? published.data.runId : null;
 
   return (
     <>
       <h1>Verify this demo</h1>
       <p className="lead">
-        Every transaction of the recorded run links to CCDExplorer and is matched against the events and values the indexer decoded.
-        Every voucher and receipt is re-verified in this browser with @opentab/codec, which matches the contract byte for byte on its
-        golden vectors, under the same receipt rules as <code>opentab verify receipts</code>, and each receipt log’s keys are matched
-        against the tab and line the indexer reports. This page relies on the indexer for chain data; <code>opentab verify demo</code>{' '}
-        re-checks the whole bundle, including closes, attestations, anchors and settled totals, against a Concordium node.
+        Every transaction of the recorded run links to CCDExplorer and is matched against the events and values the indexer decoded. What
+        the indexer does not report (an expected rejection and its reject code, a ladder step or none, a DRP-1 anchor and its root) is read
+        from a Concordium node and checked with the same rules as <code>opentab verify demo</code>. Every voucher and receipt is re-verified
+        in this browser with @opentab/codec, which matches the contract byte for byte on its golden vectors, under the same receipt rules as{' '}
+        <code>opentab verify receipts</code>, and each receipt log’s keys are matched against the tab and line the indexer reports.{' '}
+        <code>opentab verify demo</code> re-checks the whole bundle against a node, including closes, attestations, anchors and settled
+        totals.
       </p>
       <div className="card">
         <label htmlFor="bundle-file">Check another evidence bundle (JSON file)</label>
@@ -507,9 +734,16 @@ export function VerifyPage() {
         {local === null ? null : <p className="muted small">Showing {local.name}.</p>}
         {fileError === null ? null : <ErrorNotice error={fileError} />}
       </div>
-      {local === null && evidenceUrl === null ? <Notice tone="info" title="No evidence bundle is published for this deployment yet." /> : null}
-      {local === null && published.status === 'loading' && evidenceUrl !== null ? <Loading what="the evidence bundle" /> : null}
+      {local === null && run !== null && !runValid ? <ErrorNotice error={new BundleError(`“${run.slice(0, 80)}” is not a run record id.`)} /> : null}
+      {local === null && run !== null && runValid && evidenceUrl !== null ? (
+        <p className="muted small" data-testid="run-showing">
+          Showing run record {run}.
+        </p>
+      ) : null}
+      {local === null && runValid && evidenceUrl === null ? <Notice tone="info" title="No evidence bundle is published for this deployment yet." /> : null}
+      {local === null && published.status === 'loading' && source !== null ? <Loading what="the evidence bundle" /> : null}
       {local === null && published.status === 'error' ? <ErrorNotice error={published.error} onRetry={published.reload} /> : null}
+      {index.status === 'ready' && index.data !== null ? <RunRecords index={index.data} current={shownRun} /> : null}
       <BureauModuleSection />
       {bundle === null ? null : <BundleReport bundle={bundle} />}
     </>

@@ -10,7 +10,8 @@ export type Route =
   | { readonly name: 'init' }
   | { readonly name: 'dashboard' }
   | { readonly name: 'standing'; readonly key: string | null }
-  | { readonly name: 'verify' }
+  /** `/verify`, or `/verify/<id>` for one run record (the page checks the id). */
+  | { readonly name: 'verify'; readonly run?: string }
   | { readonly name: 'notFound' };
 
 const NOT_FOUND: Route = { name: 'notFound' };
@@ -40,7 +41,7 @@ export function matchRoute(pathname: string): Route {
     case 'dashboard':
       return second === undefined ? { name: 'dashboard' } : NOT_FOUND;
     case 'verify':
-      return second === undefined ? { name: 'verify' } : NOT_FOUND;
+      return second === undefined ? { name: 'verify' } : { name: 'verify', run: segment(second) ?? '' };
     case 'standing':
       return second === undefined ? { name: 'standing', key: null } : { name: 'standing', key: segment(second) ?? '' };
     default:

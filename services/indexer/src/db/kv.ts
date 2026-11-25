@@ -12,6 +12,8 @@ export const KV = Object.freeze({
   cis8004Bootstrap: 'bootstrap.cis8004',
   /** Targeted CIS-8 backfill: JSON { status }. */
   cis8Backfill: 'backfill.cis8',
+  /** The one-off re-key of CIS-8 secp256k1 keys to the form the registry stores (src/ingest/canonicalKeys.ts). */
+  cis8CanonicalKeys: 'cis8.canonical_keys',
   /** The one-off re-read of the bureau's module history: JSON { status, through }. */
   bureauModules: 'bureau.modules',
 } as const);

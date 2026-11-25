@@ -14,14 +14,12 @@ import type { PaymentRequirements } from '@x402/core/types';
 import { Hono } from 'hono';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { type ExactOffer, exactPayment, ExactPaymentLog, forward, type ProxyOptions } from '../src/index.js';
-import { decodeB64, type Fixture, fixture, NETWORK, PAY_TO } from './helpers.js';
+import { decodeB64, EXACT_PRICE, exactHeader as syntheticExact, type Fixture, fixture, NETWORK, PAY_TO } from './helpers.js';
 
 const TX = 'ab'.repeat(32);
 const UPSTREAM_BODY = JSON.stringify({ ok: true, pad: 'y'.repeat(100) });
 const SIGNED_MARKER = 'sender-signed-transaction-marker';
-const exactHeader = Buffer.from(
-  JSON.stringify({ x402Version: 2, accepted: { scheme: 'exact', network: NETWORK }, payload: { signedTransaction: { marker: SIGNED_MARKER } } }),
-).toString('base64');
+const exactHeader = syntheticExact({ marker: SIGNED_MARKER });
 
 // node-server replaces the global Request and Response when it serves; put them back afterwards.
 const GLOBALS = { Request: globalThis.Request, Response: globalThis.Response };
@@ -160,7 +158,7 @@ describe('exact payments that fail after settling', () => {
     scheme: 'exact',
     network: NETWORK as PaymentRequirements['network'],
     asset: 'CCD',
-    amount: '19000000',
+    amount: EXACT_PRICE,
     payTo: PAY_TO,
     maxTimeoutSeconds: 300,
     extra: { feePayer: PAY_TO, sellerToken: '77' },
@@ -226,7 +224,7 @@ describe('exact-paid calls whose upstream answer has no body (as a HEAD answer h
         scheme: 'exact',
         network: NETWORK as PaymentRequirements['network'],
         asset: 'CCD',
-        amount: '19000000',
+        amount: EXACT_PRICE,
         payTo: PAY_TO,
         maxTimeoutSeconds: 300,
         extra: { feePayer: PAY_TO, sellerToken: '77' },
@@ -294,13 +292,16 @@ describe('the proxy keeps the upstream body after the fetch Response is dropped'
 });
 
 describe('a payment that settled but was not delivered', () => {
-  class FailingLedger extends ExactPaymentLog {
-    override consume(): boolean {
-      throw new Error('ledger fault');
+  /** A payment ledger whose first delivery fails (an unexpected fault in the gate after settling). */
+  class FailingOnceLedger extends ExactPaymentLog {
+    failures = 1;
+    override consume(id: string): boolean {
+      if (this.failures-- > 0) throw new Error('ledger fault');
+      return super.consume(id);
     }
   }
 
-  it('stays claimed, so the same payment is not served again even when /verify does not report it settled', async () => {
+  it('stays settled, so the same payment is served once when it is sent again, without a second settlement', async () => {
     const fac = facilitator();
     const app = new Hono();
     app.use(
@@ -310,27 +311,31 @@ describe('a payment that settled but was not delivered', () => {
           scheme: 'exact',
           network: NETWORK as PaymentRequirements['network'],
           asset: 'CCD',
-          amount: '19000000',
+          amount: EXACT_PRICE,
           payTo: PAY_TO,
           maxTimeoutSeconds: 300,
           extra: { feePayer: PAY_TO, sellerToken: '77' },
         }),
-        new FailingLedger(),
+        new FailingOnceLedger(),
       ),
     );
     let served = 0;
     app.get('/x', () => {
       served++;
-      return new Response('paid body');
+      return new Response(`paid body ${served}`);
     });
     const first = await app.request('/x', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
     expect(first.status).toBe(502);
-    expect(await first.json()).toMatchObject({ error: 'delivery_failed' });
-    // This facilitator never reports `extra.settled`; the gate's own claim must refuse the retry.
+    expect(await first.json()).toMatchObject({ error: 'delivery_failed', message: expect.stringContaining('send the same payment again') });
+    // The gate's own record says settled and not delivered; this facilitator never reports `extra.settled`.
     const again = await app.request('/x', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
-    expect(again.status).toBe(402);
-    expect(await again.json()).toMatchObject({ error: 'exact_payment_refused', message: 'payment_already_used' });
-    expect(served).toBe(1);
-    expect(fac.posted.filter((p) => p === '/settle')).toHaveLength(1);
+    expect(again.status).toBe(200);
+    expect(await again.text()).toBe('paid body 2');
+    expect(decodeB64<Record<string, unknown>>(again.headers.get('PAYMENT-RESPONSE'))).toMatchObject({ success: true, transaction: TX });
+    const replay = await app.request('/x', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(replay.status).toBe(402);
+    expect(await replay.json()).toMatchObject({ error: 'exact_payment_refused', message: 'payment_already_used' });
+    expect(served).toBe(2);
+    expect(fac.posted).toEqual(['/verify', '/settle']);
   });
 });

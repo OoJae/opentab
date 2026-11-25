@@ -3,6 +3,13 @@
  * with HTTP 429 (surfaced by gRPC as UNAVAILABLE); a 429 closes a gate shared by every caller, so
  * concurrent workers back off together instead of hammering the node.
  *
+ * The shared pause after a 429 follows the node, not one read: it doubles with the 429s in a row
+ * node-wide (a burst of refusals to reads sent together counts once) and drops back to one base
+ * step as soon as any read is answered. Before, it doubled with the attempts of the read that got
+ * the 429, so one unlucky read closed the gate for every worker for up to a minute while the node
+ * was serving the others (README, "Catch-up speed"). Other transient errors (timeouts, dropped
+ * connections) back off per read, as before, without closing the gate.
+ *
  * On shutdown the `signal` fires: waits end at once, a read still in flight is abandoned (reads only,
  * so nothing is left half done), and every later `run` rejects with the signal's AbortError without
  * calling the node.
@@ -23,6 +30,11 @@ export interface RetryOptions {
   readonly onRetry?: (error: unknown, attempt: number, delayMs: number) => void;
   /** Stops every wait and read (shutdown). */
   readonly signal?: AbortSignal;
+  /**
+   * Reads started per second across every caller, evenly spaced (retries included); 0 or unset:
+   * no limit. Staying under the node's limit avoids its refusals and the pauses they cause.
+   */
+  readonly ratePerSecond?: number;
 }
 
 /** The signal's reason (an AbortError), thrown when work is cut short by a stop. */
@@ -82,7 +94,16 @@ export class Backoff {
   readonly #random: () => number;
   readonly #onRetry: (error: unknown, attempt: number, delayMs: number) => void;
   readonly #signal: AbortSignal | undefined;
+  /** Milliseconds between read starts; 0: no limit. */
+  readonly #interval: number;
+  /** The earliest time the next read may start. */
+  #nextSlot = 0;
   #pausedUntil = 0;
+  /** 429s in a row, node-wide: raised once per burst, reset by any answered read. */
+  #streak = 0;
+  /** Reads sent so far, and how many had been sent when the streak was last raised. */
+  #sent = 0;
+  #raisedAt = 0;
 
   constructor(opts: RetryOptions = {}) {
     this.#retries = opts.retries ?? 8;
@@ -95,11 +116,31 @@ export class Backoff {
     this.#random = opts.random ?? Math.random;
     this.#onRetry = opts.onRetry ?? (() => {});
     this.#signal = opts.signal;
+    const rate = opts.ratePerSecond ?? 0;
+    if (!(rate >= 0)) throw new RangeError('ratePerSecond must be 0 or more');
+    this.#interval = rate === 0 ? 0 : 1_000 / rate;
   }
 
   /** Milliseconds until the shared gate opens. */
   get pausedForMs(): number {
     return Math.max(0, this.#pausedUntil - this.#now());
+  }
+
+  /**
+   * Waits until a read may start: out the shared pause, then for the next slot of `ratePerSecond`
+   * (a pause raised meanwhile comes first). `run` takes a turn before every attempt; a read sent
+   * elsewhere (the badge checks' own client) takes one to share the same budget.
+   */
+  async turn(): Promise<void> {
+    const signal = this.#signal;
+    for (;;) {
+      if (signal?.aborted === true) throw abortReason(signal);
+      const wait = this.pausedForMs;
+      if (wait > 0) await unlessAborted(this.#sleep(wait), signal);
+      const slot = this.#takeSlot();
+      if (slot > 0) await unlessAborted(this.#sleep(slot), signal);
+      if (this.pausedForMs === 0) return;
+    }
   }
 
   async run<T>(op: () => Promise<T>): Promise<T> {
@@ -108,20 +149,47 @@ export class Backoff {
     const stopped = (): boolean => signal?.aborted === true;
     for (let attempt = 0; ; attempt++) {
       if (signal !== undefined && stopped()) throw abortReason(signal);
-      const wait = this.pausedForMs;
-      if (wait > 0) await unlessAborted(this.#sleep(wait), signal);
+      await this.turn();
+      const seq = ++this.#sent;
       try {
-        return await unlessAborted(op(), signal);
+        const value = await unlessAborted(op(), signal);
+        this.#streak = 0;
+        return value;
       } catch (e) {
         if (signal !== undefined && stopped()) throw abortReason(signal);
         if (!isTransient(e) || attempt >= this.#retries) throw e;
-        const exp = Math.min(this.#max, this.#base * 2 ** attempt);
-        const delay = Math.round(exp / 2 + this.#random() * (exp / 2));
-        if (isRateLimited(e)) this.#pausedUntil = Math.max(this.#pausedUntil, this.#now() + delay);
+        let delay: number;
+        if (isRateLimited(e)) {
+          // Only a read sent after the streak was last raised raises it again, so reads refused
+          // together count once; the pause is the streak's step, the same for every caller.
+          if (seq > this.#raisedAt) {
+            this.#streak += 1;
+            this.#raisedAt = this.#sent;
+          }
+          delay = this.#delay(Math.max(1, this.#streak) - 1);
+          this.#pausedUntil = Math.max(this.#pausedUntil, this.#now() + delay);
+        } else {
+          delay = this.#delay(attempt);
+        }
         this.#onRetry(e, attempt + 1, delay);
         await unlessAborted(this.#sleep(delay), signal);
       }
     }
+  }
+
+  /** Reserves the next start slot; returns how long to wait for it (0 without a rate). */
+  #takeSlot(): number {
+    if (this.#interval === 0) return 0;
+    const t = this.#now();
+    const at = Math.max(t, this.#nextSlot);
+    this.#nextSlot = at + this.#interval;
+    return at - t;
+  }
+
+  /** The jittered wait of backoff step `step`: between half and all of base * 2^step, at most the ceiling. */
+  #delay(step: number): number {
+    const exp = Math.min(this.#max, this.#base * 2 ** step);
+    return Math.round(exp / 2 + this.#random() * (exp / 2));
   }
 }
 
@@ -141,6 +209,10 @@ export class RetryingChain implements ChainPort {
 
   blockAt(height: bigint): Promise<string> {
     return this.#backoff.run(() => this.#inner.blockAt(height));
+  }
+
+  blockHashes(from: bigint, to: bigint): Promise<string[]> {
+    return this.#backoff.run(() => this.#inner.blockHashes(from, to));
   }
 
   blockInfo(hash: string): Promise<BlockInfo> {

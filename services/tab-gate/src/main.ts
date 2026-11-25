@@ -1,7 +1,8 @@
 /**
  * Process entry: `tsx src/main.ts`. Reads the environment, connects to testnet (read-only) and to
  * keyd (the seller session key never enters this process), releases the calls a previous process
- * left in flight in the receipt store, and serves the gate. Imported (by a test), it starts nothing.
+ * left in flight in the receipt store, and serves the gate. Imported (by a test), it starts nothing;
+ * `main()` takes its outside world as parameters, so a test runs it without a chain or a socket.
  */
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -19,8 +20,10 @@ import {
 } from '@opentab/registry';
 import { type BureauPort, FinalizedBlockWatcher, GrpcBureauReader, HttpRelayClient, SqliteSellerStore } from '@opentab/seller';
 import { z } from 'zod';
-import { createTabGate } from './app.js';
-import { loadEnv } from './config.js';
+import { createTabGate, type TabGate } from './app.js';
+import { loadEnv, type TabGateEnv } from './config.js';
+import { ExactPaymentLog } from './exact.js';
+import { SqliteExactDeliveryStore } from './exactStore.js';
 
 /**
  * The chain reads made before serving: the node's genesis must be testnet's, and the seller token
@@ -63,68 +66,135 @@ async function feePayer(facilitatorUrl: string): Promise<string> {
   return kind.extra.feePayer;
 }
 
-async function main(): Promise<void> {
-  const env = loadEnv(process.env);
-  const log = (level: string, msg: string, fields: Record<string, unknown> = {}): void => {
-    process.stdout.write(`${JSON.stringify({ level, msg, time: new Date().toISOString(), ...fields })}\n`);
-  };
+/** The process log: one JSON line per event on stdout. */
+export type GateLog = (level: 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
+
+const stdoutLog: GateLog = (level, msg, fields = {}) => {
+  process.stdout.write(`${JSON.stringify({ level, msg, time: new Date().toISOString(), ...fields })}\n`);
+};
+
+/** A gate built from the environment, with what has to be closed when it stops. */
+export interface BuiltGate {
+  readonly gate: Pick<TabGate, 'app' | 'engine' | 'start' | 'stop'>;
+  /** Closes the stores and the keyd connection (after the server closed). */
+  close(): void;
+}
+
+/** The HTTP server main() starts; `close` stops accepting and calls back once open requests ended. */
+export interface GateServer {
+  close(done?: (err?: Error) => void): unknown;
+}
+
+/** What main() takes from the outside world. The defaults are the live ones; tests replace them. */
+export interface MainDeps {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly log: GateLog;
+  /** Connects to the chain and keyd, checks the seller and builds the gate (default {@link buildLiveGate}). */
+  readonly build: (env: TabGateEnv, log: GateLog) => Promise<BuiltGate>;
+  /** Starts serving (default: @hono/node-server's `serve`). */
+  readonly serve: (
+    options: { readonly fetch: (request: Request) => Response | Promise<Response>; readonly hostname: string; readonly port: number },
+    listening: (info: { port: number }) => void,
+  ) => GateServer;
+  readonly onSignal: (signal: 'SIGTERM' | 'SIGINT', handler: () => void) => void;
+  readonly exit: (code: number) => void;
+}
+
+/**
+ * The live gate: testnet reads (genesis and seller registration checked first), keyd for the
+ * seller key, the SQLite receipt store, and the exact payments' delivery state in a table of the
+ * same SQLite file, so a payment settled before a restart is served or refused as it should be.
+ */
+export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<BuiltGate> {
   const grpc = createTestnetGrpcClient(env.grpc);
   const bureau = new GrpcBureauReader(grpc, env.bureau);
   const seller = await startupChecks(grpc, bureau, env.sellerToken, (r) => log('warn', 'node read retry', retryLogFields(r)));
+  const exact =
+    env.exactPriceMicroCcd === null
+      ? null
+      : {
+          priceMicroCcd: env.exactPriceMicroCcd,
+          feePayer: await feePayer(env.facilitatorUrl),
+          facilitatorUrl: env.facilitatorUrl,
+          fetch,
+          // Every settlement, and any settled call that was not delivered, is logged.
+          log: (level: 'info' | 'warn' | 'error', msg: string, fields: Record<string, unknown>) => log(level, msg, fields),
+        };
   const keyd = new KeydClient({ socketPath: env.keydSocket ?? defaultSocketPath() });
   const store = new SqliteSellerStore(env.storePath);
-  const gate = createTabGate({
-    config: {
-      genesis: testnetGenesis(),
-      bureau: env.bureau,
-      sellerToken: env.sellerToken,
-      publicUrl: env.publicUrl,
-      payTo: env.payTo ?? accountAddressToBase58(seller.wallet),
-      upstream: env.upstream,
-      prices: env.prices,
-      mode: env.mode,
-      upstreamTimeoutMs: env.upstreamTimeoutMs,
-      maxRequestBytes: env.maxRequestBytes,
-      ...(env.passthroughSecretFile === null ? {} : { passthroughSecret: readSecret(env.passthroughSecretFile) }),
-    },
-    signer: keyd.seller(env.keydSellerKey),
-    bureau,
-    store,
-    relay: new HttpRelayClient({ baseUrl: env.facilitatorUrl }),
-    handshakeChain: registryChain({ client: grpc, bureau: env.bureau }),
-    // Its own client: a stream on `grpc` would be cut at every GRPC_TIMEOUT_MS deadline.
-    events: new FinalizedBlockWatcher(createTestnetGrpcClient(env.grpcStream), { bureau: env.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }),
-    ...(env.exactPriceMicroCcd === null
-      ? {}
-      : {
-          exact: {
-            priceMicroCcd: env.exactPriceMicroCcd,
-            feePayer: await feePayer(env.facilitatorUrl),
-            facilitatorUrl: env.facilitatorUrl,
-            fetch,
-            // Every settlement, and any settled call that was not delivered, is logged.
-            log,
-          },
-        }),
-  });
+  const deliveries = exact === null ? null : new SqliteExactDeliveryStore(env.storePath);
+  const close = (): void => {
+    deliveries?.close();
+    store.close();
+    keyd.close();
+  };
+  try {
+    const gate = createTabGate({
+      config: {
+        genesis: testnetGenesis(),
+        bureau: env.bureau,
+        sellerToken: env.sellerToken,
+        publicUrl: env.publicUrl,
+        payTo: env.payTo ?? accountAddressToBase58(seller.wallet),
+        upstream: env.upstream,
+        prices: env.prices,
+        mode: env.mode,
+        upstreamTimeoutMs: env.upstreamTimeoutMs,
+        maxRequestBytes: env.maxRequestBytes,
+        ...(env.passthroughSecretFile === null ? {} : { passthroughSecret: readSecret(env.passthroughSecretFile) }),
+      },
+      signer: keyd.seller(env.keydSellerKey),
+      bureau,
+      store,
+      relay: new HttpRelayClient({ baseUrl: env.facilitatorUrl }),
+      handshakeChain: registryChain({ client: grpc, bureau: env.bureau }),
+      // Its own client: a stream on `grpc` would be cut at every GRPC_TIMEOUT_MS deadline.
+      events: new FinalizedBlockWatcher(createTestnetGrpcClient(env.grpcStream), { bureau: env.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }),
+      ...(exact === null || deliveries === null ? {} : { exact, exactPayments: new ExactPaymentLog({ store: deliveries }) }),
+    });
+    return { gate, close };
+  } catch (e) {
+    close();
+    throw e;
+  }
+}
+
+const LIVE: MainDeps = {
+  env: process.env,
+  log: stdoutLog,
+  build: buildLiveGate,
+  serve: (options, listening) => serve({ fetch: options.fetch, hostname: options.hostname, port: options.port }, listening),
+  onSignal: (signal, handler) => void process.once(signal, handler),
+  exit: (code) => process.exit(code),
+};
+
+/**
+ * Starts the gate: reads the environment, builds the gate, releases the calls a previous process
+ * left in flight in the receipt store (`engine.recover()`), and only then starts the reporter and
+ * the server. SIGTERM / SIGINT stop the gate, close the server, then the stores, and exit.
+ */
+export async function main(over: Partial<MainDeps> = {}): Promise<{ readonly server: GateServer; readonly shutdown: () => void }> {
+  const d: MainDeps = { ...LIVE, ...over };
+  const env = loadEnv(d.env);
+  const { gate, close } = await d.build(env, d.log);
   // Calls a previous process claimed and never answered are released before anything is served, so
   // the buyers' resent vouchers are served here at once (not refused 409 until pendingTimeoutMs).
   const recovered = await gate.engine.recover();
-  if (recovered.released > 0) log('warn', 'released calls a previous process left in flight', { released: recovered.released, epoch: recovered.epoch.toString() });
-  gate.start(env.reportIntervalMs, (e) => log('error', 'reporter', { error: e instanceof Error ? e.message : String(e) }));
-  const server = serve({ fetch: gate.app.fetch, hostname: env.host, port: env.port }, (info) =>
-    log('info', 'tab-gate listening', { port: info.port, mode: env.mode, sellerToken: env.sellerToken.toString() }),
+  if (recovered.released > 0) d.log('warn', 'released calls a previous process left in flight', { released: recovered.released, epoch: recovered.epoch.toString() });
+  gate.start(env.reportIntervalMs, (e) => d.log('error', 'reporter', { error: e instanceof Error ? e.message : String(e) }));
+  const server = d.serve({ fetch: gate.app.fetch, hostname: env.host, port: env.port }, (info) =>
+    d.log('info', 'tab-gate listening', { port: info.port, mode: env.mode, sellerToken: env.sellerToken.toString() }),
   );
   const shutdown = (): void => {
     gate.stop();
     server.close(() => {
-      store.close();
-      keyd.close();
-      process.exit(0);
+      close();
+      d.exit(0);
     });
   };
-  process.once('SIGTERM', shutdown);
-  process.once('SIGINT', shutdown);
+  d.onSignal('SIGTERM', shutdown);
+  d.onSignal('SIGINT', shutdown);
+  return { server, shutdown };
 }
 
 /** Whether this module is the process entry (`tsx src/main.ts`) rather than imported. */

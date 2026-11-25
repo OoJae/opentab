@@ -18,17 +18,22 @@
  *
  * Keys: <OPENTAB_KEYS_DIR or ~/opentab-keys>/<NAME>.export (owners and wallets) are loaded by path
  * inside this script and never printed. Session keys live in KEYD_KEY_DIR (default ~/.opentab/keyd);
- * the Bureau's attestor key must already be there and equal the allow-listed attestor in
- * docs/deployments/testnet.json. Plans (no secrets) go to --plan-dir, built cards to
- * --cards-dir/<agent>/<sha256>.json; serve each agent's directory at <agent URL>/cards/.
+ * the Bureau's attestor key, the keyd key named `bureau-attestor` (`bureau-attestor.key.json`, the
+ * verifier's KEYD_ATTESTOR_KEY in infra/railway/topology.ts), must already be there and equal the
+ * allow-listed attestor in docs/deployments/testnet.json; --execute checks it before sending anything.
+ * Plans (no secrets) go to --plan-dir, built cards to --cards-dir/<agent>/<sha256>.json; serve each
+ * agent's directory at <agent URL>/cards/.
+ *
+ * Importing this module runs nothing: scripts/deploy/domain-day.ts reads AGENTS and the default
+ * directories from it.
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { METER_PRICES } from '../../agents/meter/src/prices.js';
 import { NOTARY_PRICES } from '../../agents/notary/src/prices.js';
-import { agentBaseUrl, publicUrl } from '../../infra/railway/topology.js';
+import { type AgentSlug, agentBaseUrl, ATTESTOR_KEY_NAME, publicUrl } from '../../infra/railway/topology.js';
 import { parseContractAddress } from '../../packages/codec/src/index.js';
 import { createTestnetGrpcClient, HostedRegistry, RegistryReader } from '../../packages/registry/src/index.js';
 import {
@@ -60,10 +65,12 @@ const DEPLOYMENT = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..',
   instance: { index: string; subindex: string };
   config: { attestors: string[] };
 };
-const BUREAU = parseContractAddress(`${DEPLOYMENT.instance.index},${DEPLOYMENT.instance.subindex}`);
+export const BUREAU = parseContractAddress(`${DEPLOYMENT.instance.index},${DEPLOYMENT.instance.subindex}`);
+/** The attestor allow-listed in the bureau (docs/deployments/testnet.json `config.attestors[0]`). */
+export const ATTESTOR_PUBLIC_KEY: string | null = DEPLOYMENT.config.attestors[0] ?? null;
 
 /** Accounts from docs/provenance.md (addresses only). */
-const ACCOUNTS = {
+export const ACCOUNTS = {
   O1: '3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG',
   W_meter: '3Wpy6RiSnkqdFnQxwNQKGa4gxwP7Yy5QsYnnChYzYN3ggHirsE',
   W_notary: '3hC6uLjLrh2SZ95XrjykJWdxAKpnAnbEGka8vbAgPcwbuCZDo1',
@@ -76,7 +83,7 @@ const ACCOUNTS = {
   O4: '397n9BYoUymavXEc3oVQVRAdUkcCt3MiLwfHkfBXap7XY8oo5x',
   W_bureau: '33UQzkVBXBuG59brmjv3uA2uJCMj4QnNn97t5FPSig7GjgALj5',
 } as const;
-type AccountName = keyof typeof ACCOUNTS;
+export type AccountName = keyof typeof ACCOUNTS;
 
 /**
  * The seller policy. Its `price_schedule_hash` is computed from the seller's exported price table,
@@ -96,14 +103,15 @@ function sellerPolicy(maxTabCcd: bigint, prices: Readonly<Record<string, string>
   };
 }
 
-interface AgentDef {
-  readonly slug: 'scout' | 'meter' | 'notary' | 'bureau' | 'lapse-1' | 'lapse-2';
+export interface AgentDef {
+  readonly slug: AgentSlug;
   readonly owner: AccountName;
   readonly wallet: AccountName;
   readonly spec: (agentUrl: string, webBaseUrl: string) => Omit<AgentSpecInput, 'owner' | 'agentWallet'>;
 }
 
-const AGENTS: readonly AgentDef[] = [
+/** Our agents, in the order they are onboarded. */
+export const AGENTS: readonly AgentDef[] = [
   {
     slug: 'scout',
     owner: 'O2',
@@ -167,7 +175,8 @@ const AGENTS: readonly AgentDef[] = [
       role: 'operator',
       publicBaseUrl: url,
       webBaseUrl: web,
-      sessionKey: { name: 'attestor', role: 'attestor', mustExist: true, expectedPublicKey: DEPLOYMENT.config.attestors[0] ?? null },
+      // The allow-listed attestor key: keyd's `bureau-attestor`, the one the verifier loads on Railway.
+      sessionKey: { name: ATTESTOR_KEY_NAME, role: 'attestor', mustExist: true, expectedPublicKey: ATTESTOR_PUBLIC_KEY },
     }),
   },
   {
@@ -202,111 +211,156 @@ const AGENTS: readonly AgentDef[] = [
   },
 ];
 
-const { values } = parseArgs({
-  options: {
-    domain: { type: 'string' },
-    execute: { type: 'boolean', default: false },
-    only: { type: 'string' },
-    'agent-url': { type: 'string', multiple: true },
-    'plan-dir': { type: 'string' },
-    'cards-dir': { type: 'string' },
-  },
-  strict: true,
-});
-const domainArg = values.domain;
-if (domainArg === undefined || !/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domainArg)) {
-  console.error('usage: register-agents.ts --domain <domain> [--execute] [--only a,b] [--agent-url slug=url]');
-  process.exit(2);
-}
-const domain: string = domainArg;
-/** The web app (consent page), as the deployment serves it. */
-const webBase = normalizeBaseUrl(publicUrl('app').replace('${{shared.PUBLIC_DOMAIN}}', domain));
-const overrides = new Map((values['agent-url'] ?? []).map((kv) => {
-  const at = kv.indexOf('=');
-  return [kv.slice(0, at), normalizeBaseUrl(kv.slice(at + 1))] as const;
-}));
-const only = values.only === undefined ? null : new Set(values.only.split(','));
-const selected = AGENTS.filter((a) => only === null || only.has(a.slug));
-if (only !== null && selected.length !== only.size) {
-  console.error(`unknown agent in --only; known: ${AGENTS.map((a) => a.slug).join(', ')}`);
-  process.exit(2);
-}
-const keysDir = process.env.OPENTAB_KEYS_DIR ?? join(homedir(), 'opentab-keys');
-const planDir = values['plan-dir'] ?? join(homedir(), '.opentab', 'onboard', 'plans');
-const cardsDir = values['cards-dir'] ?? join(homedir(), '.opentab', 'onboard', 'cards');
+/** Where plans are kept unless --plan-dir says otherwise. */
+export const defaultPlanDir = (): string => join(homedir(), '.opentab', 'onboard', 'plans');
+/** Where built cards are written unless --cards-dir says otherwise (`<dir>/<slug>/<sha256>.json`). */
+export const defaultCardsDir = (): string => join(homedir(), '.opentab', 'onboard', 'cards');
+/** The keyd key directory unless KEYD_KEY_DIR says otherwise. */
+export const defaultKeydDir = (): string => process.env.KEYD_KEY_DIR ?? join(homedir(), '.opentab', 'keyd');
 
-if (values.execute) {
-  for (const a of selected) {
-    const host = new URL(overrides.get(a.slug) ?? agentBaseUrl(a.slug, domain)).hostname;
-    if (/\.(example|invalid|test|localhost)$/.test(host) || host === 'localhost') {
-      console.error(`refusing --execute: ${host} is not a real domain, and card URLs are pinned on chain`);
-      process.exit(2);
+/**
+ * Before anything is sent: the Bureau's attestor key must be in keyd's directory under its keyd
+ * name and be the allow-listed key, so its register and setAgentWallet are not sent for an agent
+ * whose sessionKey step cannot finish. Reads the public key only; the secret is wiped at once.
+ */
+async function checkAttestorKey(keydDir: string): Promise<string | null> {
+  try {
+    const info = await new KeydSessionKeys(keydDir).ensure(ATTESTOR_KEY_NAME, 'attestor', { mustExist: true });
+    const hex = Buffer.from(info.publicKey).toString('hex');
+    return hex === ATTESTOR_PUBLIC_KEY ? null : `keyd key ${ATTESTOR_KEY_NAME} is ${hex.slice(0, 8)}…, not the allow-listed attestor ${(ATTESTOR_PUBLIC_KEY ?? '').slice(0, 8)}…`;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
+
+async function main(): Promise<number> {
+  const { values } = parseArgs({
+    options: {
+      domain: { type: 'string' },
+      execute: { type: 'boolean', default: false },
+      only: { type: 'string' },
+      'agent-url': { type: 'string', multiple: true },
+      'plan-dir': { type: 'string' },
+      'cards-dir': { type: 'string' },
+    },
+    strict: true,
+  });
+  const domainArg = values.domain;
+  if (domainArg === undefined || !/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domainArg)) {
+    console.error('usage: register-agents.ts --domain <domain> [--execute] [--only a,b] [--agent-url slug=url]');
+    return 2;
+  }
+  const domain: string = domainArg;
+  /** The web app (consent page), as the deployment serves it. */
+  const webBase = normalizeBaseUrl(publicUrl('app').replace('${{shared.PUBLIC_DOMAIN}}', domain));
+  const overrides = new Map((values['agent-url'] ?? []).map((kv) => {
+    const at = kv.indexOf('=');
+    return [kv.slice(0, at), normalizeBaseUrl(kv.slice(at + 1))] as const;
+  }));
+  const only = values.only === undefined ? null : new Set(values.only.split(','));
+  const selected = AGENTS.filter((a) => only === null || only.has(a.slug));
+  if (only !== null && selected.length !== only.size) {
+    console.error(`unknown agent in --only; known: ${AGENTS.map((a) => a.slug).join(', ')}`);
+    return 2;
+  }
+  const keysDir = process.env.OPENTAB_KEYS_DIR ?? join(homedir(), 'opentab-keys');
+  const planDir = values['plan-dir'] ?? defaultPlanDir();
+  const cardsDir = values['cards-dir'] ?? defaultCardsDir();
+  const keydDir = defaultKeydDir();
+
+  if (values.execute) {
+    for (const a of selected) {
+      const host = new URL(overrides.get(a.slug) ?? agentBaseUrl(a.slug, domain)).hostname;
+      if (/\.(example|invalid|test|localhost)$/.test(host) || host === 'localhost') {
+        console.error(`refusing --execute: ${host} is not a real domain, and card URLs are pinned on chain`);
+        return 2;
+      }
     }
   }
-}
 
-function planFor(a: AgentDef): Plan {
-  const url = overrides.get(a.slug) ?? agentBaseUrl(a.slug, domain);
-  return createPlan({ ...a.spec(url, webBase), owner: ACCOUNTS[a.owner], agentWallet: ACCOUNTS[a.wallet] }, { bureau: BUREAU });
-}
+  const planFor = (a: AgentDef): Plan => {
+    const url = overrides.get(a.slug) ?? agentBaseUrl(a.slug, domain);
+    return createPlan({ ...a.spec(url, webBase), owner: ACCOUNTS[a.owner], agentWallet: ACCOUNTS[a.wallet] }, { bureau: BUREAU });
+  };
 
-if (!values.execute) {
+  if (!values.execute) {
+    for (const a of selected) {
+      const plan = planFor(a);
+      const card = buildAgentCard({
+        name: plan.spec.name,
+        description: plan.spec.description,
+        skills: plan.spec.skills,
+        publicBaseUrl: plan.spec.publicBaseUrl,
+        agentWallet: plan.spec.agentWallet,
+        ccdTab: { role: plan.spec.role, bureau: planBureau(plan), staged: plan.spec.staged },
+        services: plan.spec.services,
+      });
+      console.log(`${planSummary(plan).join('\n')}\n  owner key ${a.owner}.export, wallet key ${a.wallet}.export`);
+      console.log(`  first card ${card.url} (${card.bytes.length} bytes)\n`);
+    }
+    console.log('dry run: nothing loaded or sent. Re-run with --execute once the domain serves the cards.');
+    return 0;
+  }
+
+  if (selected.some((a) => a.slug === 'bureau')) {
+    const problem = await checkAttestorKey(keydDir);
+    if (problem !== null) {
+      console.error(`refusing --execute: the Bureau's attestor key: ${problem} (${join(keydDir, `${ATTESTOR_KEY_NAME}.key.json`)})`);
+      return 2;
+    }
+  }
+
+  const grpc = createTestnetGrpcClient({ timeoutMs: 30_000 });
+  const reader = new RegistryReader(grpc);
+  const chain = new GrpcOnboardChain(grpc, reader);
+  const hosted = new HostedRegistry();
+  let failures = 0;
+  // One agent at a time: Meter and Notary share the owner O1, so their transactions share its nonce.
   for (const a of selected) {
-    const plan = planFor(a);
-    const card = buildAgentCard({
-      name: plan.spec.name,
-      description: plan.spec.description,
-      skills: plan.spec.skills,
-      publicBaseUrl: plan.spec.publicBaseUrl,
-      agentWallet: plan.spec.agentWallet,
-      ccdTab: { role: plan.spec.role, bureau: planBureau(plan), staged: plan.spec.staged },
-      services: plan.spec.services,
-    });
-    console.log(`${planSummary(plan).join('\n')}\n  owner key ${a.owner}.export, wallet key ${a.wallet}.export`);
-    console.log(`  first card ${card.url} (${card.bytes.length} bytes)\n`);
+    const store = new FilePlanStore(join(planDir, `${a.slug}.plan.json`));
+    const fresh = planFor(a);
+    const stored = await store.load();
+    // A plan saved before a change to the agent's session key would bind the old key name.
+    if (stored !== null && stored.spec.sessionKey.name !== fresh.spec.sessionKey.name) {
+      console.error(`${a.slug}: the saved plan ${store.file} names session key ${stored.spec.sessionKey.name}, expected ${fresh.spec.sessionKey.name}; check the chain and move the plan aside`);
+      failures++;
+      continue;
+    }
+    const plan = stored ?? fresh;
+    await store.save(plan);
+    const funding = await checkFunding(chain, plan);
+    if (!funding.ok) {
+      console.error(`${a.slug}: owner ${funding.address} holds ${funding.balance} microCCD, needs ${funding.required}. ${FAUCET_HINT}`);
+      failures++;
+      continue;
+    }
+    const signer = await KeyFileOwnerSigner.fromFile(join(keysDir, `${a.owner}.export`));
+    const walletProver = await KeyFileWalletProver.fromFile(join(keysDir, `${a.wallet}.export`));
+    try {
+      const onboarder = new Onboarder({
+        chain,
+        mcp: new HostedRegistryMcp(hosted),
+        signer,
+        walletProver,
+        keys: new KeydSessionKeys(keydDir),
+        cards: new DirCardStore(join(cardsDir, a.slug)),
+        fetchCard: new SafeCardFetcher(),
+        store,
+        log: (e) => console.log(`[${a.slug}:${e.step}] ${e.message}${e.txHash === undefined ? '' : ` ${explorerTx(e.txHash)}`}`),
+      });
+      const r = await onboarder.run(plan);
+      console.log(`${planSummary(r.plan).join('\n')}\n  state: ${r.state}\n`);
+      if (r.state === 'failed') failures++;
+      if (r.state === 'pending_hosting') console.log(`  serve ${join(cardsDir, a.slug)}/*.json at ${r.plan.spec.publicBaseUrl}/cards/ and run again`);
+    } finally {
+      signer.destroy();
+      walletProver.destroy();
+    }
   }
-  console.log('dry run: nothing loaded or sent. Re-run with --execute once the domain serves the cards.');
-  process.exit(0);
+  await hosted.close();
+  return failures === 0 ? 0 : 1;
 }
 
-const grpc = createTestnetGrpcClient({ timeoutMs: 30_000 });
-const reader = new RegistryReader(grpc);
-const chain = new GrpcOnboardChain(grpc, reader);
-const hosted = new HostedRegistry();
-let failures = 0;
-// One agent at a time: Meter and Notary share the owner O1, so their transactions share its nonce.
-for (const a of selected) {
-  const store = new FilePlanStore(join(planDir, `${a.slug}.plan.json`));
-  const plan = (await store.load()) ?? planFor(a);
-  await store.save(plan);
-  const funding = await checkFunding(chain, plan);
-  if (!funding.ok) {
-    console.error(`${a.slug}: owner ${funding.address} holds ${funding.balance} microCCD, needs ${funding.required}. ${FAUCET_HINT}`);
-    failures++;
-    continue;
-  }
-  const signer = await KeyFileOwnerSigner.fromFile(join(keysDir, `${a.owner}.export`));
-  const walletProver = await KeyFileWalletProver.fromFile(join(keysDir, `${a.wallet}.export`));
-  try {
-    const onboarder = new Onboarder({
-      chain,
-      mcp: new HostedRegistryMcp(hosted),
-      signer,
-      walletProver,
-      keys: new KeydSessionKeys(process.env.KEYD_KEY_DIR ?? join(homedir(), '.opentab', 'keyd')),
-      cards: new DirCardStore(join(cardsDir, a.slug)),
-      fetchCard: new SafeCardFetcher(),
-      store,
-      log: (e) => console.log(`[${a.slug}:${e.step}] ${e.message}${e.txHash === undefined ? '' : ` ${explorerTx(e.txHash)}`}`),
-    });
-    const r = await onboarder.run(plan);
-    console.log(`${planSummary(r.plan).join('\n')}\n  state: ${r.state}\n`);
-    if (r.state === 'failed') failures++;
-    if (r.state === 'pending_hosting') console.log(`  serve ${join(cardsDir, a.slug)}/*.json at ${r.plan.spec.publicBaseUrl}/cards/ and run again`);
-  } finally {
-    signer.destroy();
-    walletProver.destroy();
-  }
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+  process.exit(await main());
 }
-await hosted.close();
-process.exit(failures === 0 ? 0 : 1);

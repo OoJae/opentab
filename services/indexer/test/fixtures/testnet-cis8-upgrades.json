@@ -1,0 +1,291 @@
+{
+  "_comment": "READ-ONLY testnet recording (scripts/record-cis8-upgrades.ts): the CIS-8 <12801,0> module history before the tab_bureau init block, and each upgrade block as RawTx JSON.",
+  "recordedAt": "2026-11-20T10:25:19.106Z",
+  "contract": "<12801,0>",
+  "createdAt": "43395585",
+  "createdModule": "6314d4e897622009c59dfda5a94fd7e861b745f725018e432c9aaafeface380b",
+  "bureauInitHeight": "50981655",
+  "moduleBeforeBureauInit": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd",
+  "upgrades": [
+    {
+      "height": "44622628",
+      "hash": "8c84602fc119bb3093222f650958cd1a1200b2bc7a247cc70a7aa85f74839485",
+      "at": 1782300448614,
+      "from": "6314d4e897622009c59dfda5a94fd7e861b745f725018e432c9aaafeface380b",
+      "to": "5a01f4133c353c640120cd0303316bd18ebd9e120a909cd5ff639e92227e75da",
+      "txs": [
+        {
+          "hash": "c555a130cdfff57eed6bfb8f6a8c4002ddb68168ecb15f16f35668a1c3e2411a",
+          "index": 0,
+          "sender": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+          "sponsor": null,
+          "costMicroCcd": "9014473",
+          "sponsorCostMicroCcd": "0",
+          "traces": [
+            {
+              "tag": "interrupted",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "events": []
+            },
+            {
+              "tag": "upgraded",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "from": "6314d4e897622009c59dfda5a94fd7e861b745f725018e432c9aaafeface380b",
+              "to": "5a01f4133c353c640120cd0303316bd18ebd9e120a909cd5ff639e92227e75da"
+            },
+            {
+              "tag": "resumed",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "success": true
+            },
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8.upgrade",
+              "amount": "0",
+              "parameter": "5a01f4133c353c640120cd0303316bd18ebd9e120a909cd5ff639e92227e75da00",
+              "instigator": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+              "events": [
+                "ea5a01f4133c353c640120cd0303316bd18ebd9e120a909cd5ff639e92227e75da669762f99e010000"
+              ]
+            }
+          ],
+          "transfer": null,
+          "data": null,
+          "init": null,
+          "rejected": null,
+          "kind": "update"
+        }
+      ]
+    },
+    {
+      "height": "46433205",
+      "hash": "725637196185f7f119791fa09cc1dcacc13bc9e3b15afb0bf8e25574b373bc74",
+      "at": 1785922702516,
+      "from": "5a01f4133c353c640120cd0303316bd18ebd9e120a909cd5ff639e92227e75da",
+      "to": "ee38b9fe416e9a3ba2f569eaaeb955755dd84506d677389aa55663c1a8f6b3fb",
+      "txs": [
+        {
+          "hash": "961f84e090cf61dc61f31a76a3199a743baf9830a81de21ab3a8ebcbde664751",
+          "index": 0,
+          "sender": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+          "sponsor": null,
+          "costMicroCcd": "9768845",
+          "sponsorCostMicroCcd": "0",
+          "traces": [
+            {
+              "tag": "interrupted",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "events": []
+            },
+            {
+              "tag": "upgraded",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "from": "5a01f4133c353c640120cd0303316bd18ebd9e120a909cd5ff639e92227e75da",
+              "to": "ee38b9fe416e9a3ba2f569eaaeb955755dd84506d677389aa55663c1a8f6b3fb"
+            },
+            {
+              "tag": "resumed",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "success": true
+            },
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8.upgrade",
+              "amount": "0",
+              "parameter": "ee38b9fe416e9a3ba2f569eaaeb955755dd84506d677389aa55663c1a8f6b3fb00",
+              "instigator": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+              "events": [
+                "eaee38b9fe416e9a3ba2f569eaaeb955755dd84506d677389aa55663c1a8f6b3fbb4cc49d19f010000"
+              ]
+            }
+          ],
+          "transfer": null,
+          "data": null,
+          "init": null,
+          "rejected": null,
+          "kind": "update"
+        }
+      ]
+    },
+    {
+      "height": "46650578",
+      "hash": "c31aa410ece222bc50472a7e42e2747ab0a26de9b9dcbe9e31762096e7093127",
+      "at": 1786357599824,
+      "from": "ee38b9fe416e9a3ba2f569eaaeb955755dd84506d677389aa55663c1a8f6b3fb",
+      "to": "e003cc210627c96b817983a701734a3fb6a77ec25782dc792524259e77573d61",
+      "txs": [
+        {
+          "hash": "fe8958103e0b4348217089de478c3479c0e9a7fdff3ac00e36b86b566eb90b4d",
+          "index": 0,
+          "sender": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+          "sponsor": null,
+          "costMicroCcd": "848192067",
+          "sponsorCostMicroCcd": "0",
+          "traces": [
+            {
+              "tag": "interrupted",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "events": []
+            },
+            {
+              "tag": "upgraded",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "from": "ee38b9fe416e9a3ba2f569eaaeb955755dd84506d677389aa55663c1a8f6b3fb",
+              "to": "e003cc210627c96b817983a701734a3fb6a77ec25782dc792524259e77573d61"
+            },
+            {
+              "tag": "resumed",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "success": true
+            },
+            {
+              "tag": "interrupted",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "events": []
+            },
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8.migrate",
+              "amount": "0",
+              "parameter": "",
+              "instigator": "<12801,0>",
+              "events": []
+            },
+            {
+              "tag": "resumed",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "success": true
+            },
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8.upgrade",
+              "amount": "0",
+              "parameter": "e003cc210627c96b817983a701734a3fb6a77ec25782dc792524259e77573d610107006d6967726174650000",
+              "instigator": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+              "events": [
+                "eae003cc210627c96b817983a701734a3fb6a77ec25782dc792524259e77573d6150ce35eb9f010000"
+              ]
+            }
+          ],
+          "transfer": null,
+          "data": null,
+          "init": null,
+          "rejected": null,
+          "kind": "update"
+        }
+      ]
+    },
+    {
+      "height": "48939093",
+      "hash": "e63688b8727d54171a3d281c20947b06f0f3250bb2b495af9097efc1a945475a",
+      "at": 1790936243932,
+      "from": "e003cc210627c96b817983a701734a3fb6a77ec25782dc792524259e77573d61",
+      "to": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd",
+      "txs": [
+        {
+          "hash": "100f976f4955cc1080ba2ec2f31552834b0ba79e010be5ff99f088ac09329139",
+          "index": 0,
+          "sender": "3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8",
+          "sponsor": null,
+          "costMicroCcd": "9003036",
+          "sponsorCostMicroCcd": "0",
+          "traces": [
+            {
+              "tag": "interrupted",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "events": []
+            },
+            {
+              "tag": "upgraded",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "from": "e003cc210627c96b817983a701734a3fb6a77ec25782dc792524259e77573d61",
+              "to": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd"
+            },
+            {
+              "tag": "resumed",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "success": true
+            },
+            {
+              "tag": "updated",
+              "contract": {
+                "index": "12801",
+                "subindex": "0"
+              },
+              "receiveName": "CIS-8.upgrade",
+              "amount": "0",
+              "parameter": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd00",
+              "instigator": "3whdieGHx43KKRwQYbC5pAUdmWZ61B7yreNRU9i36MtdCvajR8",
+              "events": [
+                "ea3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afddc5e1efca0010000"
+              ]
+            }
+          ],
+          "transfer": null,
+          "data": null,
+          "init": null,
+          "rejected": null,
+          "kind": "update"
+        }
+      ]
+    }
+  ]
+}

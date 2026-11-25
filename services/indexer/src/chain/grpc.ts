@@ -40,6 +40,7 @@ export type IndexerGrpcClient = Pick<
   ConcordiumGRPCClient,
   | 'getConsensusStatus'
   | 'getBlocksAtHeight'
+  | 'getAncestors'
   | 'getBlockInfo'
   | 'getBlockTransactionEvents'
   | 'getBlockChainParameters'
@@ -78,6 +79,44 @@ export class GrpcChain implements ChainPort {
     return BlockHash.toHexString(blocks[0]);
   }
 
+  async blockHashes(from: bigint, to: bigint): Promise<string[]> {
+    if (to < from) return [];
+    // The top block by height, then it and its ancestors in one stream: a block's ancestors are its
+    // parent chain, so below a finalized block they are the finalized blocks at each lower height.
+    const top = await this.blockAt(to);
+    const n = to - from + 1n;
+    // Caught up, a window is often one block: its hash is all there is to read.
+    if (n === 1n) return [top];
+    const out = await this.#stream((signal) => this.#client.getAncestors(n, BlockHash.fromHexString(top), signal), (h) => BlockHash.toHexString(h));
+    if (BigInt(out.length) !== n || out[0] !== top) throw new Error(`expected ${n} ancestors from block ${top} at height ${to}, got ${out.length}`);
+    return out.reverse();
+  }
+
+  /**
+   * Collects a server stream. Each stream gets a signal of its own, linked to the stop signal only
+   * while it runs: the SDK's transport (@protobuf-ts/grpc-transport 2.11) adds an 'abort' listener
+   * that cancels the call to the signal it is given and never removes it, so on the process-long
+   * stop signal every finished call stayed reachable, one per block read (README, "Memory while
+   * catching up").
+   */
+  async #stream<I, O>(open: (signal: AbortSignal) => AsyncIterable<I>, map: (item: I) => O | null): Promise<O[]> {
+    const call = new AbortController();
+    const stop = this.#signal;
+    const onStop = (): void => call.abort(stop?.reason);
+    if (stop?.aborted === true) call.abort(stop.reason);
+    else stop?.addEventListener('abort', onStop, { once: true });
+    try {
+      const out: O[] = [];
+      for await (const item of open(call.signal)) {
+        const v = map(item);
+        if (v !== null) out.push(v);
+      }
+      return out;
+    } finally {
+      stop?.removeEventListener('abort', onStop);
+    }
+  }
+
   async blockInfo(hash: string): Promise<BlockInfo> {
     const info = await this.#client.getBlockInfo(BlockHash.fromHexString(hash));
     if (!info.finalized) throw new Error(`block ${hash} is not finalized`);
@@ -85,12 +124,7 @@ export class GrpcChain implements ChainPort {
   }
 
   async blockItems(hash: string): Promise<RawTx[]> {
-    const out: RawTx[] = [];
-    for await (const summary of this.#client.getBlockTransactionEvents(BlockHash.fromHexString(hash), this.#signal)) {
-      const tx = normalizeSummary(summary);
-      if (tx !== null) out.push(tx);
-    }
-    return out;
+    return this.#stream((signal) => this.#client.getBlockTransactionEvents(BlockHash.fromHexString(hash), signal), normalizeSummary);
   }
 
   async rates(blockHash: string): Promise<ChainRates> {

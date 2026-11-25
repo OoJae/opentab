@@ -73,10 +73,16 @@ export interface VerifyArgs {
 
 export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report> {
   switch (a.sub) {
-    case 'tx':
-      return verifyTx(await context(env), hash(a.target, 'the transaction'));
-    case 'settlement':
-      return verifySettlement(await context(env), hash(a.target, 'the settlement transaction'));
+    // Arguments are checked before the node is contacted, so a malformed one is a usage error even
+    // when the node is unreachable.
+    case 'tx': {
+      const txHash = hash(a.target, 'the transaction');
+      return verifyTx(await context(env), txHash);
+    }
+    case 'settlement': {
+      const txHash = hash(a.target, 'the settlement transaction');
+      return verifySettlement(await context(env), txHash);
+    }
     case 'line': {
       const lineId = id(a.target, 'the line');
       const openTx = a.tx === undefined ? (await locate(env, 'lines', lineId)).openTx : hash(a.tx, '--tx');

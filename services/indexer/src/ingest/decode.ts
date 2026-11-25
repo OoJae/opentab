@@ -1,7 +1,9 @@
 /**
- * Decodes the watched contracts' logged events in a {@link RawTx} with the codec, strictly: an event
- * the codec cannot decode throws {@link EventDecodeError}, which halts following instead of letting
- * the index silently miss a state change.
+ * Decodes the watched contracts' logged events in a {@link RawTx} with the codec, strictly: by
+ * default an event the codec cannot decode throws {@link EventDecodeError}, which halts following
+ * instead of letting the index silently miss a state change. With `{ undecodable: 'collect' }` such
+ * events are returned in `undecodable` instead, for the caller's policy (src/ingest/undecodable.ts:
+ * fail closed on the pinned module, record and continue for history before it).
  *
  * `index` is the ordinal of the event among the events the same contract logged in the transaction
  * (interrupted and resumed segments included, in trace order), matching the hosted registry indexer's
@@ -31,9 +33,25 @@ export interface BureauCall {
   readonly amount: bigint;
 }
 
+/** A logged event of a watched contract that the codec could not decode (`collect` mode). */
+export interface UndecodedEvent {
+  readonly source: EventSource;
+  /** Its ordinal among the contract's events in the transaction (it keeps its place in the count). */
+  readonly index: number;
+  readonly rawHex: string;
+  readonly error: string;
+}
+
+export interface DecodeOptions {
+  /** `throw` (default): an undecodable event throws {@link EventDecodeError}; `collect`: it is returned in `undecodable`. */
+  readonly undecodable?: 'throw' | 'collect';
+}
+
 export interface DecodedTx {
   readonly tx: RawTx;
   readonly events: readonly DecodedEvent[];
+  /** Events that did not decode (always empty in `throw` mode). */
+  readonly undecodable: readonly UndecodedEvent[];
   /** The top-level tab_bureau call, when the transaction made one. */
   readonly bureauCall: BureauCall | null;
   /** CCD the bureau forwarded to accounts in this transaction (settleTab). */
@@ -47,31 +65,34 @@ export interface DecodedTx {
 }
 
 export class EventDecodeError extends Error {
-  override readonly name = 'EventDecodeError';
+  override readonly name: string = 'EventDecodeError';
 }
 
-function decodeOne(source: EventSource, hex: string, index: number, txHash: string): DecodedEvent {
-  try {
-    const bytes = fromHex(hex);
-    switch (source) {
-      case 'bureau':
-        return { source, index, rawHex: hex, event: decodeBureauEvent(bytes) };
-      case 'cis8':
-        return { source, index, rawHex: hex, event: decodeCis8Event(bytes) };
-      case 'cis8004':
-        return { source, index, rawHex: hex, event: decodeCis8004Event(bytes) };
-    }
-  } catch (e) {
-    throw new EventDecodeError(`tx ${txHash}: undecodable ${source} event #${index}: ${messageOf(e)}`);
+function decodeOne(source: EventSource, hex: string, index: number): DecodedEvent {
+  const bytes = fromHex(hex);
+  switch (source) {
+    case 'bureau':
+      return { source, index, rawHex: hex, event: decodeBureauEvent(bytes) };
+    case 'cis8':
+      return { source, index, rawHex: hex, event: decodeCis8Event(bytes) };
+    case 'cis8004':
+      return { source, index, rawHex: hex, event: decodeCis8004Event(bytes) };
   }
+}
+
+/** The text of an {@link EventDecodeError} for one event. */
+export function undecodableMessage(txHash: string, u: Pick<UndecodedEvent, 'source' | 'index' | 'error'>): string {
+  return `tx ${txHash}: undecodable ${u.source} event #${u.index}: ${u.error}`;
 }
 
 /**
  * Decodes one transaction. `include(source)` says whether events of that contract are recorded at
  * this height (the CIS-8004 cut-over after the hosted bootstrap); excluded contracts are ignored.
  */
-export function decodeTx(tx: RawTx, watched: WatchedContracts, include: (source: EventSource) => boolean = () => true): DecodedTx {
+export function decodeTx(tx: RawTx, watched: WatchedContracts, include: (source: EventSource) => boolean = () => true, opts: DecodeOptions = {}): DecodedTx {
+  const collect = opts.undecodable === 'collect';
   const events: DecodedEvent[] = [];
+  const undecodable: UndecodedEvent[] = [];
   const counters: Record<EventSource, number> = { bureau: 0, cis8: 0, cis8004: 0 };
   const touches = new Set<EventSource>();
   const upgrades: { source: EventSource; from: string; to: string }[] = [];
@@ -81,8 +102,15 @@ export function decodeTx(tx: RawTx, watched: WatchedContracts, include: (source:
 
   const take = (source: EventSource, logged: readonly string[]): void => {
     for (const hex of logged) {
-      events.push(decodeOne(source, hex, counters[source], tx.hash));
+      const index = counters[source];
       counters[source] += 1;
+      try {
+        events.push(decodeOne(source, hex, index));
+      } catch (e) {
+        const u: UndecodedEvent = { source, index, rawHex: hex, error: messageOf(e) };
+        if (!collect) throw new EventDecodeError(undecodableMessage(tx.hash, u));
+        undecodable.push(u);
+      }
     }
   };
   const watchedSource = (c: { index: bigint; subindex: bigint }): EventSource | null => {
@@ -137,5 +165,5 @@ export function decodeTx(tx: RawTx, watched: WatchedContracts, include: (source:
     const s = watchedSource(tx.rejected.contract);
     if (s !== null) touches.add(s);
   }
-  return { tx, events, bureauCall, bureauTransfers, upgrades, initialized, touches };
+  return { tx, events, undecodable, bureauCall, bureauTransfers, upgrades, initialized, touches };
 }

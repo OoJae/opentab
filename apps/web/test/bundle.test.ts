@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { commitmentId, contractAddress, encodeVoucherV1, receiptHash, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { BundleError, checkExpectedEvents, checkTransaction, MAX_BROWSER_SIGNATURES, MAX_BUNDLE_CHARS, parseBundle, verifySignature } from '../src/lib/bundle.js';
+import { BundleError, checkExpectedEvents, checkTransaction, MAX_BROWSER_SIGNATURES, MAX_BUNDLE_CHARS, needsNode, parseBundle, verifySignature } from '../src/lib/bundle.js';
 import { describeFields } from '../src/lib/fields.js';
 import { bundleJson, bundleWithCalls, OPEN_TAB_TX, receipt, SETTLE_TX, voucher } from './bundles.js';
-import { OWNER, SPONSOR } from './fakes.js';
+import { DRP_ANCHOR, DRP_ROOT, extendedBundle, FLAGGED, REJECTED_OPEN_LINE, SETTLE_ACKED } from './extended.js';
+import { ANCHOR, OWNER, SPONSOR } from './fakes.js';
 
 const flip = (hex: string, at = 10): string => `${hex.slice(0, at)}${hex[at] === '0' ? '1' : '0'}${hex.slice(at + 1)}`;
 
@@ -179,6 +182,42 @@ describe('describeFields', () => {
       ['lanes[0].seq', '2'],
       ['flag', 'true'],
       ['bureau', '<5,0>'],
+    ]);
+  });
+});
+
+describe('expectations the node checks (expect.rejectCode, expect.capStepped, anchorDRP, expect.drpRoot)', () => {
+  it('expects no event of a transaction the bundle expects rejected, and keeps every expectation', () => {
+    const view = parseBundle(JSON.stringify(extendedBundle()));
+    const byHash = new Map(view.transactions.map((t) => [t.hash, t]));
+    expect(byHash.get(REJECTED_OPEN_LINE)?.expectEvents).toEqual([]);
+    expect(byHash.get(REJECTED_OPEN_LINE)?.expect).toEqual({ sender: OWNER, rejectCode: FLAGGED });
+    expect(byHash.get(SETTLE_ACKED)?.expectEvents).toEqual([{ contract: '<13064,0>', kind: 'TabSettled' }]);
+    expect(byHash.get(SETTLE_ACKED)?.expect?.capStepped).toBe(true);
+    expect(byHash.get(DRP_ANCHOR)?.expect).toEqual({ sender: ANCHOR, drpRoot: DRP_ROOT });
+    expect(view.transactions.map(needsNode)).toEqual([true, true, true, true]);
+  });
+
+  it('needs no node for transactions without such expectations', () => {
+    expect(parseBundle(JSON.stringify(bundleJson())).transactions.map(needsNode)).toEqual([false, false]);
+  });
+
+  it('reads the real extended run record and picks the four entries the CLI checks against a node', () => {
+    const text = readFileSync(join(import.meta.dirname, '..', '..', '..', 'e2e', 'runs', '2026-11-20-golden-path-extended-082242Z.json'), 'utf8');
+    const view = parseBundle(text);
+    expect(view.transactions).toHaveLength(42);
+    const node = view.transactions.filter(needsNode);
+    expect(node.map((t) => [t.kind, t.hash.slice(0, 8), t.expectEvents.map((e) => e.kind)])).toEqual([
+      ['settleTab', '9bd2d856', ['TabSettled']],
+      ['settleTab', '386fafbb', ['TabSettled']],
+      ['openLine', 'fe4a699d', []],
+      ['anchorDRP', '487719b4', []],
+    ]);
+    expect(node.map((t) => t.expect?.capStepped ?? t.expect?.rejectCode ?? t.expect?.drpRoot)).toEqual([
+      false,
+      true,
+      -7316,
+      '18331bee068449bc702137766f59caa718a5ae9d58fa6c8657447209d6d1259a',
     ]);
   });
 });

@@ -168,7 +168,10 @@ describe('GrpcChain', () => {
     stop.abort();
     const out = await Promise.race([items, new Promise((r) => setTimeout(() => r('still streaming'), 1_000))]);
     expect(out).toMatchObject({ code: 'CANCELLED' });
-    expect(seen).toEqual([stop.signal]);
+    // The stream got a signal of its own (test/memory.test.ts), aborted by the stop.
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).not.toBe(stop.signal);
+    expect(seen[0]?.aborted).toBe(true);
   });
 
   it('rejects ambiguous heights, unfinalized blocks and failed views', async () => {

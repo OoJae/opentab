@@ -14,7 +14,8 @@
  *
  * Sent as `CCD-TAB-DRP: <hex(DrpRequestV1)>.<hex(signature)>`, an ed25519 signature by the key
  * `sellerOf(seller_token).session_key` pins. No ccd-tab/v1 domain tag is a prefix of this one or
- * has it as a prefix. It is a proposed addition to spec §2, like TabStatusRequestV1.
+ * has it as a prefix. Specified in spec §2.11 (spec/ccd-tab-v1.md), which also gives the route's
+ * order of checks; golden vector spec/vectors/offchain/DrpRequestV1.json.
  */
 import {
   ascii,

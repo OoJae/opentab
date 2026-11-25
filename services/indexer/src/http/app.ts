@@ -51,6 +51,8 @@ export interface AppDeps {
   readonly metrics: MetricsConfig;
   readonly paidCalls: () => PaidCallReading | null;
   readonly status: () => { readonly follower: FollowerStatus; readonly cis8004: string; readonly cis8: string };
+  /** Undecodable events recorded from history before a pinned module (src/ingest/undecodable.ts). */
+  readonly undecodableCount?: () => Promise<number>;
   /** The module tab_bureau runs, against `EXPECTED_BUREAU_MODULE` (src/bureau/module.ts). */
   readonly bureauModule: () => BureauModuleStatus;
   /** Reads unrecorded transactions from the node; null disables it. */
@@ -339,8 +341,10 @@ export function createApp(deps: AppDeps): Hono {
   // --- health -------------------------------------------------------------------------------------
   app.get('/healthz', async (c) => {
     let database: Health['database'] = 'ok';
+    let recorded = 0;
     try {
       await deps.sql.query('SELECT 1');
+      recorded = (await deps.undecodableCount?.()) ?? 0;
     } catch {
       database = 'down';
     }
@@ -353,6 +357,7 @@ export function createApp(deps: AppDeps): Hono {
       lag > BigInt(deps.maxLagBlocks ?? 120) ||
       s.cis8004.startsWith('failed') ||
       s.cis8.startsWith('failed') ||
+      s.cis8.startsWith('halted') ||
       m.matches === false;
     const body: Health = {
       status: database === 'down' ? 'down' : degraded ? 'degraded' : 'ok',
@@ -364,6 +369,7 @@ export function createApp(deps: AppDeps): Hono {
         halted: s.follower.halted,
       },
       bootstrap: { cis8004: s.cis8004.slice(0, 64), cis8: s.cis8.slice(0, 64) },
+      undecodable: { recorded },
       bureauModule: {
         expected: m.expected,
         live: m.live?.moduleRef ?? null,

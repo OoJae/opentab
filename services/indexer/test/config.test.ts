@@ -94,6 +94,13 @@ describe('loadConfig', () => {
     }
     expect(() => loadConfig({ ...env, BUREAU_MODULE_CHECK_SECONDS: '1' }, read)).toThrow(/BUREAU_MODULE_CHECK_SECONDS/);
   });
+
+  it('reads CHAIN_READS_PER_SECOND: the node read budget shared by every job, 0 for none', () => {
+    expect(loadConfig(env, read).chainReadsPerSecond).toBe(6.5);
+    expect(loadConfig({ ...env, CHAIN_READS_PER_SECOND: '0' }, read).chainReadsPerSecond).toBe(0);
+    expect(loadConfig({ ...env, CHAIN_READS_PER_SECOND: '2.5' }, read).chainReadsPerSecond).toBe(2.5);
+    for (const bad of ['-1', '101', 'fast']) expect(() => loadConfig({ ...env, CHAIN_READS_PER_SECOND: bad }, read)).toThrow(/CHAIN_READS_PER_SECOND/);
+  });
 });
 
 describe('start heights', () => {

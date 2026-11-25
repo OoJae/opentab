@@ -1,11 +1,14 @@
 /**
- * Follows finalized blocks from the stored cursor. Blocks are fetched with bounded concurrency and
- * applied strictly in height order, each in one transaction that also advances the cursor, so a
+ * Follows finalized blocks from the stored cursor, a window at a time: the window's block hashes are
+ * read in one batch, then the blocks are fetched with bounded concurrency and applied strictly in
+ * height order, each in one transaction that also advances the cursor, so a
  * crash resumes at the first unapplied block and a re-applied block is a no-op. Only heights at or
  * below the last finalized block are read, so there is nothing to reorganise.
  *
- * Errors that a retry cannot fix (an undecodable event, an SDK that cannot read a block, an upgraded
- * registry) halt the follower; the API keeps serving what is stored and /healthz reports the reason.
+ * Errors that a retry cannot fix (an undecodable event that may come from a pinned module, an SDK
+ * that cannot read a block, an upgraded registry) halt the follower; the API keeps serving what is
+ * stored and /healthz reports the reason. With an {@link UndecodablePolicy}, an undecodable event
+ * from history before the pinned module is recorded with its block instead (src/ingest/undecodable.ts).
  * An upgrade of tab_bureau itself does not halt it: the block records it in `bureau_modules`, and a
  * warning names it (src/bureau/module.ts compares the live module with the expected one).
  *
@@ -25,6 +28,7 @@ import { applyBlock, RegistryUpgradedError } from './apply.js';
 import { EventDecodeError } from './decode.js';
 import { enrichBlock } from './enrich.js';
 import { type FetchedBlock, fetchBlock, type Relevance } from './fetch.js';
+import type { UndecodablePolicy } from './undecodable.js';
 
 export interface FollowerDeps {
   readonly sql: Sql;
@@ -34,6 +38,8 @@ export interface FollowerDeps {
   readonly log: Logger;
   /** Receives the SSE messages of every applied block. */
   readonly publish: (items: readonly StreamItem[]) => void;
+  /** Classifies undecodable events; without it the first one halts the follower. */
+  readonly undecodable?: UndecodablePolicy;
 }
 
 export interface FollowerOptions {
@@ -90,7 +96,7 @@ export class Follower {
    * stops between blocks once the signal fires: reads in flight are dropped, a write is finished.
    */
   async runOnce(signal?: AbortSignal): Promise<number> {
-    const { sql, chain, reader, relevance, publish } = this.#deps;
+    const { sql, chain, reader, relevance, publish, undecodable } = this.#deps;
     const cursor = await getKvBigint(sql, KV.followHeight);
     if (cursor === null) throw new Error('the follower cursor is not initialised');
     this.#height = cursor;
@@ -98,12 +104,14 @@ export class Follower {
     this.#tip = tip;
     if (cursor >= tip) return 0;
     const end = tip < cursor + this.#window ? tip : cursor + this.#window;
+    // The window's block hashes in one batch, so each block costs one read (its stream), not two.
+    const hashes = await unlessAborted(chain.blockHashes(cursor + 1n, end), signal);
 
     let next = cursor + 1n;
     const pending: Promise<FetchedBlock>[] = [];
     const launch = (): void => {
       if (next > end || signal?.aborted === true) return;
-      const p = fetchBlock(chain, next, relevance);
+      const p = fetchBlock(chain, next, relevance, undecodable === undefined ? null : { policy: undecodable, anchor: tip }, hashes[Number(next - cursor - 1n)]);
       p.catch(() => undefined);
       pending.push(p);
       next += 1n;

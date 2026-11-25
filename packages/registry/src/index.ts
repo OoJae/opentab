@@ -9,6 +9,7 @@
  * - badge.ts       local badge recomputation over an SSRF-safe card fetch
  * - safeFetch.ts   the SSRF-safe fetch itself
  * - retry.ts       backoff and retry for node reads that fail in transit (429, deadlines)
+ * - readGate.ts    concurrency, rate and shared 429 pause for background reads (badge checks)
  */
 export * from './constants.js';
 export * from './errors.js';
@@ -24,6 +25,7 @@ export * from './chain.js';
 export * from './lru.js';
 export * from './retryAfter.js';
 export * from './retry.js';
+export * from './readGate.js';
 export * from './hosted.js';
 export * from './ip.js';
 export * from './safeFetch.js';

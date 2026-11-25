@@ -8,6 +8,7 @@ const valid = {
   verifierUrl: 'https://verifier.opentab.example/base//',
   bureauIndex: '13064',
   evidenceUrl: '/evidence/demo.json',
+  nodeUrl: 'https://node.opentab.example:20000',
 };
 
 describe('service URLs', () => {
@@ -59,6 +60,9 @@ describe('runtimeConfigSchema', () => {
     ['a leading-zero bureau', { bureauIndex: '013064' }],
     ['a bureau beyond u64', { bureauIndex: '18446744073709551616' }],
     ['a relative evidence path', { evidenceUrl: 'demo.json' }],
+    ['an http node', { nodeUrl: 'http://node.opentab.example:20000' }],
+    ['a node URL with a query', { nodeUrl: 'https://node.opentab.example:20000/?x=1' }],
+    ['no node', { nodeUrl: undefined }],
     ['an unknown field', { extra: 1 }],
   ])('refuses %s', (_name, patch) => {
     expect(runtimeConfigSchema.safeParse({ ...valid, ...patch }).success).toBe(false);

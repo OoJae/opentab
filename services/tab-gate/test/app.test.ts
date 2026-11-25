@@ -1,8 +1,9 @@
 import { decodeReceiptV1, ed25519PublicKey, ReceiptV1Codec, sha256, toHex } from '@opentab/codec';
 import { encodeTabAuthHeader, encodeTabStatusRequestV1, TAB_AUTH_HEADER } from '@opentab/keyd';
 import { afterEach, describe, expect, it } from 'vitest';
-import { INTERNAL_PAID_HEADER, termsDocument } from '../src/index.js';
-import { BUREAU, decodeB64, type Fixture, fixture, GENESIS, NETWORK, PAY_TO, PUBLIC, SECRET, SELLER_SEED, SELLER_TOKEN, voucherHeader } from './helpers.js';
+import { exactPayload, exactPaymentId, ExactPaymentLog, INTERNAL_PAID_HEADER, MemoryExactDeliveryStore, termsDocument } from '../src/index.js';
+import { IdempotentFacilitator } from './exactFacilitator.js';
+import { BUREAU, decodeB64, exactHeader as syntheticExact, type Fixture, fixture, GENESIS, NETWORK, PAY_TO, PUBLIC, SECRET, SELLER_SEED, SELLER_TOKEN, voucherHeader } from './helpers.js';
 
 let f: Fixture | undefined;
 
@@ -176,7 +177,7 @@ describe('passthrough mode', () => {
 });
 
 describe('x402 exact in full mode', () => {
-  const exactHeader = Buffer.from(JSON.stringify({ x402Version: 2, accepted: { scheme: 'exact', network: NETWORK }, payload: { signedTransaction: {} } })).toString('base64');
+  const exactHeader = syntheticExact({ marker: 'full-mode' });
 
   async function withFacilitator(verify: unknown, settle: unknown): Promise<string[]> {
     const posted: string[] = [];
@@ -269,7 +270,9 @@ describe('x402 exact in full mode', () => {
     expect(first.status).toBe(200);
     const replay = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
     expect(replay.status).toBe(402);
-    expect(await replay.json()).toMatchObject({ error: 'exact_payment_refused', message: 'payment_already_used' });
+    expect(await replay.json()).toMatchObject({ error: 'exact_payment_refused', message: 'payment_already_used', transaction: 'ab'.repeat(32) });
+    // The replay gets the settlement its one call was delivered with.
+    expect(replay.headers.get('PAYMENT-RESPONSE')).toBe(first.headers.get('PAYMENT-RESPONSE'));
     expect(fx().upstream.calls).toHaveLength(1);
   });
 
@@ -279,8 +282,27 @@ describe('x402 exact in full mode', () => {
       req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } }),
       req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } }),
     ]);
-    expect(answers.map((a) => a.status).sort()).toEqual([200, 402]);
+    // The second is refused while the first is served (409 payment_in_flight).
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
     expect(fx().upstream.calls).toHaveLength(1);
+  });
+
+  it('keeps the delivery state in the store it is given, so a restarted gate refuses the replay', async () => {
+    const store = new MemoryExactDeliveryStore();
+    const fac = new IdempotentFacilitator();
+    f = await fixture({}, { exact: fac.offer, exactPayments: new ExactPaymentLog({ store }) });
+    const header = syntheticExact({ marker: 'wired-store' });
+    expect((await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': header } })).status).toBe(200);
+    expect(store.get(exactPaymentId(exactPayload(header) ?? {}) ?? '')).toMatchObject({ state: 'delivered', transaction: '01'.repeat(32) });
+    await fx().close();
+    // A new gate process over the same store: the replay is refused from the record alone.
+    f = await fixture({}, { exact: fac.offer, exactPayments: new ExactPaymentLog({ store }) });
+    const posted = fac.posted.length;
+    const replay = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': header } });
+    expect(replay.status).toBe(402);
+    expect(await replay.json()).toMatchObject({ message: 'payment_already_used', transaction: '01'.repeat(32) });
+    expect(fac.posted.length).toBe(posted);
+    expect(fx().upstream.calls).toHaveLength(0);
   });
 
   it('lets a payment be retried after the upstream failed and nothing was settled', async () => {
@@ -294,7 +316,7 @@ describe('x402 exact in full mode', () => {
 });
 
 describe('payment headers and streamed upstream bodies', () => {
-  const exactHeader = Buffer.from(JSON.stringify({ x402Version: 2, accepted: { scheme: 'exact', network: NETWORK }, payload: { signedTransaction: { sender: 'S' } } })).toString('base64');
+  const exactHeader = syntheticExact({ marker: 'streamed' });
 
   function facilitator(settle: unknown = { success: true, transaction: 'cd'.repeat(32), network: NETWORK, payer: PAY_TO }, posted: string[] = []) {
     return {

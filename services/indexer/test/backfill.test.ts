@@ -131,6 +131,32 @@ describe('Cis8Backfill', () => {
     expect(await sql.query("SELECT 1 FROM events WHERE origin <> 'backfill'")).toEqual([]);
   });
 
+  // The live CIS-8 stores a secp256k1 key in compressed form: a key registered uncompressed (logged
+  // as such), or migrated from an earlier module at 46,650,578 (no event), is listed and answered
+  // compressed. The pair is agent 7's key on testnet (packages/registry/test/cis8.test.ts).
+  it('locates a key the view lists compressed from a registration event that logged it uncompressed', async () => {
+    const chain = setup();
+    const uncompressed = {
+      namespace: 'eip155:1',
+      keyType: 'secp256k1-uncompressed',
+      publicKey: fromHex('04187b4f9fd2c80c64890e89ad3e7131d4e06703bb03d74561742f80916257b539862ded8b4cadbdd615fc03ce9894f29c7b7207daec24a182f0cfd62f0d8d13cb'),
+    };
+    const compressed = { namespace: 'eip155:1', keyType: 'secp256k1-compressed', publicKey: fromHex('03187b4f9fd2c80c64890e89ad3e7131d4e06703bb03d74561742f80916257b539') };
+    chain.addBlock(1_600n, [cis8Tx('regD', owner, [{ type: 'ExternalKeyRegistered', owner: accountBytes(owner), externalKey: uncompressed, proofScheme: 'ethereum-personal-sign', metadata: [] }])]);
+    chain.cis8.push({
+      from: 1_600n,
+      reg: { owner: accountBytes(owner), externalKey: compressed, proofScheme: 'ethereum-personal-sign', metadata: [], status: 'Active', lastUpdated: BigInt(chain.timeOf(1_600n)) },
+    });
+    const b = backfill(chain);
+    await b.run();
+    expect(b.status()).toBe('done (1 not located)');
+    const keys = await sql.query<{ key_type: string; key_hex: string; tx_hash: string }>("SELECT key_type, key_hex, tx_hash FROM cis8_keys WHERE tx_hash = $1", [txHash('regD')]);
+    expect(keys).toEqual([{ key_type: 'secp256k1-compressed', key_hex: toHex(compressed.publicKey), tx_hash: txHash('regD') }]);
+    // The event keeps the key as it was logged.
+    const ev = await sql.query<{ data: { externalKeyType: string } }>("SELECT data FROM events WHERE tx_hash = $1", [txHash('regD')]);
+    expect(JSON.stringify(ev[0]?.data)).toContain('secp256k1-uncompressed');
+  });
+
   it('is idempotent and resumable', async () => {
     const chain = setup();
     await backfill(chain).run();

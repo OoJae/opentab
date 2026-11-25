@@ -111,18 +111,52 @@ pnpm exec tsx scripts/deploy/railway-secrets.ts --service scout     # one servic
 ```
 
 It never sets the variables a person sets by hand (`ANTHROPIC_API_KEY`, `OPERATOR_TOKEN`,
-`REOWN_PROJECT_ID`); the dry run lists them. `--skip-deploys` sets the variables without
-redeploying: with CLI 5.54.1 they took effect at once (they did not join the dashboard's staged
-changes), and the service's next deployment reads them. To rotate a key, replace the file, run the
-script again for that service and redeploy it.
+`REOWN_PROJECT_ID`); the dry run lists them. With Railway CLI 5.54.x, `--skip-deploys` sets each
+variable at once (it does not become a staged change in the dashboard) and starts no deployment:
+the running deployment keeps its old environment until the service is redeployed. The script ends
+by printing `railway redeploy --service <name> --yes` for each service it set; run those (or let
+`scripts/deploy/domain-day.ts` deploy). To rotate a key, replace the file, run the script again for
+that service and redeploy it.
+
+Opt-in secrets turn on something that sends transactions, so the script sets them only when named:
+`--opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE` (the only one, below). The dry run lists them as
+`opt-in, not set`.
 
 Before the first run, create the verifier's two key files (`docs/runbooks/verifier.md`, step 1;
 `attestor.seed` is not needed, keyd holds the attestor key). The verifier's attestor is the keyd key
 named `bureau-attestor` (`~/.opentab/keyd/bureau-attestor.key.json`, public key `4caeea7e…ca49`,
 `config.attestors[0]` in `docs/deployments/testnet.json`); keyd finds a key by the name inside its
-file, so `KEYD_ATTESTOR_KEY` is that name. The indexer's `SECRET_FILE__ANCHOR_KEY_FILE` is optional
-and the script sets it whenever `ANCHOR.export` exists: with it, the indexer sends a RegisterData
-transaction from ANCHOR every day, from the account that also pays the `cvs` anchors.
+file, so `KEYD_ATTESTOR_KEY` is that name; `scripts/testnet/register-agents.ts` binds the Bureau
+agent to the same key name.
+
+### One sending account per service
+
+Two services sending from one account race for its nonce, so each anchoring sender has an account
+of its own (`docs/provenance.md`, created 20 Nov 2026, each funded by its faucet drop first):
+
+| Account | Sent by | What | Topology |
+|---|---|---|---|
+| `ANCHOR` | `cvs` | CCDVRA/CCDVAA verification anchors | `cvs`'s `SECRET_FILE__CREDENTIAL_VERIFICATION_SERVICE_ACCOUNT` (`ANCHOR.export`); the verifier's `ANCHOR_ACCOUNT` |
+| `ANCHOR_INDEX` | `indexer` | the daily `OTSTD1` standing root (RegisterData), **opt-in** | `SECRET_FILE__ANCHOR_KEY_FILE` (`ANCHOR_INDEX.export`, `optIn`), `ANCHOR_ACCOUNT` |
+| `ANCHOR_DRP` | `bureau` | each DRP-1 pack root (`OTDRP1`, RegisterData) | `SECRET_FILE__DRP_ANCHOR_KEY_FILE` (`ANCHOR_DRP.export`, required), `DRP_ANCHOR_ACCOUNT` |
+
+The code defaults of the indexer's `ANCHOR_ACCOUNT` and the Bureau's `DRP_ANCHOR_ACCOUNT` name
+ANCHOR, so the topology sets both explicitly; each service checks that its key file is for that
+account and refuses to start otherwise. The indexer computes and serves its daily roots without a
+key. To turn its anchoring on (one RegisterData transaction a day, paid by ANCHOR_INDEX, which
+holds its 20,000 CCD faucet drop):
+
+```sh
+pnpm exec tsx scripts/deploy/railway-secrets.ts --service indexer --opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE
+railway redeploy --service indexer --yes
+```
+
+To turn it off again, delete the variable (`railway variable delete SECRET_FILE__ANCHOR_KEY_FILE
+--service indexer`) and redeploy. A DRP-1 anchor from ANCHOR_DRP is checked by
+`drp verify --check-anchor --anchor-sender <ANCHOR_DRP>`. `opentab verify demo` checks every anchor
+kind against one account (`OPENTAB_ANCHOR_ACCOUNT`, default ANCHOR), so a bundle that holds a
+deployed Bureau's DRP-1 anchor fails its sender check until the verify kit knows ANCHOR_DRP; the
+recorded runs anchored from ANCHOR and are not affected.
 
 ## Adding the Claude API key for the agents
 
@@ -153,7 +187,9 @@ repository, never in a chat, and agent-kit's logger redacts anything shaped like
    ```sh
    read -rs KEY && printf %s "$KEY" | railway variable set ANTHROPIC_API_KEY --stdin --service scout --skip-deploys; unset KEY
    ```
-5. **Deploy the staged changes** (Railway stages variable changes until you deploy them).
+5. **Deploy.** Changes made in the dashboard are staged until you deploy them there. A variable set
+   with the CLI (5.54.x) and `--skip-deploys` is set at once and starts nothing: redeploy each service
+   (`railway redeploy --service <name> --yes`).
 6. **Check it** without spending much: the agents start without errors, and Meter's
    `POST https://meter.<domain>/v1/ask` (a paid call) answers instead of `503 ask_unavailable`.
    Locally, the one-call smoke test (a few cents) confirms the account accepts the request shape:
@@ -177,16 +213,93 @@ on chain by `setAgentURI`, so settle the domain **before** registering the agent
      Registrar, Namecheap, DNSimple), if you want the domain outside Railway.
 3. **Check your Railway plan**: the Trial plan allows one custom domain in total, which is not
    enough; the Hobby plan allows two per service (one each is enough here) and Pro twenty.
-4. **Attach the subdomains.** For each public service: Settings > Networking > Public Networking >
-   **+ Custom Domain**, enter `<role>.<domain>` (`app`, `index`, `pay`, `verify`, `meter`, `notary`,
-   `scout`, `bureau`, `lapse`) and pick the service's port from the table above. With an outside
-   registrar, add the **CNAME and TXT records** Railway shows (both are required). Railway issues the
-   TLS certificate, usually within an hour of DNS updating. If the DNS is on Cloudflare, either keep
-   the records DNS-only (recommended: no proxy in front of the SSE feed and payment headers) or, if
-   proxied, set SSL/TLS to **Full** (not Full (Strict)).
-5. **Set `PUBLIC_DOMAIN`** (Project > Settings > Shared Variables) to the domain, without `https://`,
-   and deploy. Every service builds its URLs and CORS origins from it.
-6. **Check**: `curl https://app.<domain>/healthz` and the same for each role.
+4. **Set `PUBLIC_DOMAIN`** (Project > Settings > Shared Variables) to the domain, without
+   `https://`. Every service builds its URLs and CORS origins from it.
+5. **Run domain day** (next section): it attaches the subdomains, puts or prints their DNS records,
+   waits for TLS and deploys everything else. If the DNS is on Cloudflare, keep the records DNS-only
+   (recommended: no proxy in front of the SSE feed and payment headers) or, if proxied, set SSL/TLS
+   to **Full** (not Full (Strict)).
+
+## Domain day
+
+[`scripts/deploy/domain-day.ts`](../../scripts/deploy/domain-day.ts) takes the project from a
+registered domain to every agent live and badged. It is a dry run unless given `--execute`:
+
+```sh
+railway login && railway link                                   # once, to the opentab project
+pnpm exec tsx scripts/deploy/domain-day.ts --domain <domain>               # dry run: reads, prints, changes nothing
+pnpm exec tsx scripts/deploy/domain-day.ts --domain <domain> --execute     # acts; run it again after any stop
+pnpm exec tsx scripts/deploy/domain-day.ts --list-steps
+```
+
+Options: `--records auto|manual|vercel` (default `auto`: Vercel's API when the name servers are
+Vercel's and `VERCEL_TOKEN` is set, else `manual`), `--wait-minutes` (DNS, TLS and health, default
+60), `--poll-seconds` (30), `--deploy-minutes` (25), `--from <step>` (re-run from a step), and the key,
+plan and state directories. `VERCEL_TOKEN` (and `VERCEL_TEAM_ID` for a team) is read from the
+environment, sent only to `api.vercel.com` and never printed: `read -rs VERCEL_TOKEN && export
+VERCEL_TOKEN`.
+
+Each step looks at what is already true and does only what is missing, so a second run changes
+nothing. The state file `~/.opentab/domain-day/<domain>.json` (public values only) records the
+finished steps, and a lock file next to it keeps runs one at a time. Exit codes: 0 done, 1 failed
+(fix the cause and run the same command; it resumes at the failed step), 3 waiting for something
+outside the script (DNS, a commit): run it again later. A dry run reads `railway status`, variable
+**names** (no values), domains, DNS, git, the agents' plans and the owners' balances; it sets
+nothing on Railway, creates no DNS record, sends no transaction and writes no file.
+
+| Step | Part | What it does | Typical time |
+|---|---|---|---|
+| `preflight` | | the CLI is linked to `opentab`/`production`; the first tier and Postgres exist | under 1 min |
+| `dns` | a | NS and SOA of the domain; the DNS provider from the name servers | seconds |
+| `domains-1` | b | attaches `pay`, `verify`, `index` and `app` (ports from `topology.ts`) and prints the CNAME and TXT records Railway asks for | 1 min |
+| `dns-1` | b | creates the records with the Vercel API, or prints them for you to add; polls public resolvers until they resolve | 1–5 min with the API; minutes to hours by hand (TTL) |
+| `live-1` | c | waits until Railway verified each domain, its certificate is valid and `https://<role>.<domain>/healthz` answers 200 | 5–60 min |
+| `public-domain` | d | the shared `PUBLIC_DOMAIN` equals the domain (it stops if not; it does not set it) | seconds |
+| `vars-1` | d | the first tier's non-secret variables equal `topology.ts` (adds the indexer's `ANCHOR_ACCOUNT`) | under 1 min |
+| `deploy-1` | d | `railway up` of a `git archive` of HEAD to the five first-tier services, waits for SUCCESS and `/healthz` | 5–10 min |
+| `register-1` | e | checks the owners' balances and key files, runs `register-agents.ts --execute` until every agent is at `pending_hosting` | 10–20 min |
+| `cards` | e | copies each agent's cards to `infra/cards/<role>/` and prints the variables they fill (token ids, `CARD_SHA256`, `SELLERS`) | seconds |
+| `cards-committed` | e | stops (exit 3) until the pinned cards are committed: deployments are archives of HEAD | 1 min (you commit and push) |
+| `services-2` | f | creates `tab-gate-meter`, `tab-gate-notary`, `meter`, `notary`, `scout`, `bureau`, `lapse`; health check path, restart policy, `/data` volumes | 1–2 min |
+| `vars-2` | f | their variables, with every `<set after register-agents: …>` filled from the plans; `LINE_ID` stays unset | under 1 min |
+| `secrets-2` | f | `railway-secrets.ts --service <name>` for each (skipped when the names are already set) | 1 min |
+| `domains-2`, `dns-2` | f | `meter`, `notary`, `scout`, `bureau`, `lapse`, as in b | as in b |
+| `deploy-agents` | f | deploys Meter, Notary, Scout, the Bureau and Lapse | 5–10 min |
+| `live-2` | f | DNS, TLS, `/healthz` and each pinned card served at its URL with its hash | 5–60 min |
+| `register-2` | f | `register-agents.ts --execute` again: badge checks, `registerSeller` for Meter and Notary, the consent URLs | 3–8 min |
+| `deploy-gates` | f | deploys the two tab-gates (tab-gate refuses to start for a seller the bureau does not know, so after `register-2`) | 3–5 min |
+| `indexer-gates` | f | sets the indexer's `TAB_GATE_URLS` (`variablesAfterAgents`) and redeploys it | 2–3 min |
+| `badges` | g | each agent's badge at the hosted check-badge (`?network=testnet`): a table with CCDExplorer links | under 1 min |
+
+In all, about 45–90 minutes of script time, plus the waits for DNS and certificates and the card
+commit; with records added by hand at a slow DNS provider, a few hours. Deployments carry the
+message `domain-day <domain> <phase> <commit>`, which is how a later run knows a service is done.
+After it, a person still: opens each buyer's line at the consent URL printed by `register-2` and
+then sets `LINE_ID` on `scout` and `lapse`; sets `ANTHROPIC_API_KEY=${{shared.ANTHROPIC_API_KEY}}`
+on `scout`, `meter`, `notary` and `lapse` (above); optionally sets `OPERATOR_TOKEN` on `bureau` and
+turns on the indexer's anchor (above).
+
+**Dry run against the project (STAGED, 20 Nov 2026, `--domain useopentab.com`, commit `168b7e4`).**
+Read-only. Railway: project `opentab`, environment `production`, the five first-tier services and
+Postgres SUCCESS on their 703bb86 deployments, no second-tier service. Blocker: `useopentab.com`
+has no NS and no SOA record yet (not registered), so steps b and c could only be described. It
+would attach `pay`, `verify`, `index` and `app`, add the indexer's `ANCHOR_ACCOUNT`, redeploy the
+first tier from HEAD, run register-agents for all six agents (each owner, O1 to O4 and O3p, held
+20,000 CCD; the attestor key and every owner and wallet export were present), fill 12 variables
+from the registrations, create the seven second-tier services with five volumes, and set their
+secrets once register-agents has created the four keyd session keys.
+
+**By hand, if the script cannot be used.** In this order: attach each `<role>.<domain>` (Settings >
+Networking > **+ Custom Domain**, the port from the table above) and add the CNAME and TXT records
+Railway shows (both are required); when `curl https://<role>.<domain>/healthz` answers, redeploy the
+first tier; run `register-agents.ts --domain <domain> --execute`, copy
+`~/.opentab/onboard/cards/<agent>/*.json` to `infra/cards/<role>/` and commit them; create the
+second-tier services with the `variables` of their `services.json` entries (fill each
+`<set after register-agents: <agent> <field>>` from `~/.opentab/onboard/plans/<agent>.plan.json`:
+`tokenId`, and `cards.badged.sha256` for `CARD_SHA256`; leave `LINE_ID` unset), their health check
+path and volume, run `railway-secrets.ts --service <name>`, attach their domains, deploy the
+agents, run `register-agents.ts` again, deploy the tab-gates, then set the indexer's
+`TAB_GATE_URLS` and redeploy it.
 
 ## First deployment, in order
 
@@ -208,16 +321,17 @@ on chain by `setAgentURI`, so settle the domain **before** registering the agent
    service (the second tier's keyd keys exist only after register-agents).
 5. **Deploy** `facilitator`, `cvs`, `verifier`, `indexer` and `web`. The agents and tab-gates come
    after registration, because they need the agents' token ids and pinned cards.
-6. **Register the agents** (docs/runbooks/onboarding.md):
-   `pnpm exec tsx scripts/testnet/register-agents.ts --domain <domain> --execute`. It stops at
-   `pending_hosting` once each card is built. Copy each agent's cards into `infra/cards/<role>/`
-   (both Lapse agents into `infra/cards/lapse/`), commit them, and fill in the variables marked
-   `<set after register-agents>` in `services.json` (token ids, `CARD_SHA256`, `SELLERS`).
-7. **Deploy** `tab-gate-meter`, `tab-gate-notary`, `meter`, `notary`, `scout`, `bureau` and `lapse`,
-   set the `variablesAfterAgents` of the first-tier services (the indexer's `TAB_GATE_URLS`) and
-   redeploy them, then run `register-agents.ts` again to finish the badge and the seller registrations. Buyers'
-   owners then open the consent URL it prints (`https://app.<domain>/line/<token>#p=…`), and the
-   `LINE_ID` of `scout` and `lapse` is set once the line is open.
+6. **Register the agents and deploy the second tier**: `scripts/deploy/domain-day.ts` (Domain day,
+   above) runs `register-agents.ts --domain <domain> --execute` to `pending_hosting`, copies the
+   cards to `infra/cards/<role>/` (commit them), fills every variable marked
+   `<set after register-agents: <agent> <field>>` in `services.json` (token ids, `CARD_SHA256`,
+   `SELLERS`) from the onboarding plans (`resolveRegistrations` in `topology.ts`), creates and
+   deploys the agents, runs `register-agents.ts` again for the badges and the seller registrations,
+   deploys the tab-gates (after `registerSeller`: a tab-gate refuses to start for an unregistered
+   seller), and sets the indexer's `variablesAfterAgents` (`TAB_GATE_URLS`) and redeploys it.
+7. Buyers' owners open the consent URL it prints (`https://app.<domain>/line/<token>#p=…`), and the
+   `LINE_ID` of `scout` and `lapse` (`<set after the owner opens the line>`) is set once the line is
+   open.
 
 ## Staging status (RAILWAY, 20 Nov 2026)
 
@@ -256,7 +370,7 @@ does not read it yet. Secrets were set with `scripts/deploy/railway-secrets.ts -
   `subject-hmac.key` unlinks T1/T2 standing from past lines, and without `audit.key` the audit
   records cannot be read.
 
-Not set: the indexer's optional ANCHOR key (above), the verifier's optional `REOWN_PROJECT_ID`, and
+Not set: the indexer's opt-in anchor key (above), the verifier's optional `REOWN_PROJECT_ID`, and
 `ANTHROPIC_API_KEY`, which the first tier does not use. The project's sealed shared
 `ANTHROPIC_API_KEY` is still a staged change that has not been deployed (added 19 Nov).
 
@@ -325,22 +439,16 @@ usage is billed. Watch the indexer's memory.
 **Left before the domain:**
 
 - Back up `~/opentab-keys/verifier/subject-hmac.key` and `audit.key`.
-- `scripts/testnet/register-agents.ts` and `docs/runbooks/onboarding.md` still name the Bureau's
-  attestor key `attestor`; the allow-listed key is `bureau-attestor`.
 - The CIS-8 backfill defect (above).
-- Decide whether the indexer anchors; ANCHOR also pays the `cvs` anchors.
+- Done since: `register-agents.ts` and `docs/runbooks/onboarding.md` name the Bureau's attestor key
+  `bureau-attestor` (and `--execute` checks it before sending anything); the indexer's anchoring is
+  opt-in from its own account, ANCHOR_INDEX, and the Bureau anchors DRP-1 roots from ANCHOR_DRP
+  (One sending account per service, above). These are in the repository, not on Railway yet: the
+  next first-tier deployment (`deploy-1` of domain day) brings them.
 
-**Left after the domain:**
-
-- Register `useopentab.com`, or set `PUBLIC_DOMAIN` to the chosen name and redeploy the five
-  services.
-- Attach `app`, `index`, `pay` and `verify` as custom domains on their services, with the ports
-  above. With an outside registrar, add the CNAME and TXT records Railway shows; a domain bought in
-  Railway needs none. Then `curl https://<role>.<domain>/healthz` for each.
-- Deploy the staged `ANTHROPIC_API_KEY`, run register-agents with `--domain`, and deploy the second
-  tier (`tab-gate-meter`, `tab-gate-notary`, `meter`, `notary`, `scout`, `bureau`, `lapse`) with its
-  volumes and secrets. Attach `meter`, `notary`, `scout`, `bureau` and `lapse`. Set the indexer's
-  `TAB_GATE_URLS` (`variablesAfterAgents`) and redeploy it.
+**Left after the domain:** register `useopentab.com` (or set `PUBLIC_DOMAIN` to the chosen name),
+then run domain day (above). Deploy the staged `ANTHROPIC_API_KEY` in the dashboard before the
+agents need it.
 
 ## Local image check (LOCAL, 19–20 Nov 2026)
 
@@ -478,4 +586,5 @@ Nothing went to Railway or to the chain; the services only read the public testn
 | `infra/cvs/` | the credential-verification-service image and its entrypoint |
 | `infra/cards/<role>/` | onboarding's pinned agent cards, served by each agent (`CARDS_DIR`) |
 | `scripts/deploy/railway-secrets.ts` | sets the secret variables from the local key files |
-| `infra/test/` | tests of the topology, the generated files, the entrypoint and the secrets script |
+| `scripts/deploy/domain-day.ts`, `scripts/deploy/domain-day/` | the domain-day orchestrator: steps (`orchestrator.ts`), ports, the Railway CLI, DNS and Vercel adapters, state file |
+| `infra/test/` | tests of the topology, the generated files, the entrypoint, the secrets script, register-agents.ts and domain day (with fakes) |

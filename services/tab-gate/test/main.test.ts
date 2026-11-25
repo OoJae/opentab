@@ -9,8 +9,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SellerView } from '@opentab/codec';
 import { ReadRetryExhaustedError, retryLogFields, TESTNET_GENESIS, WrongNetworkError } from '@opentab/registry';
-import { describe, expect, it } from 'vitest';
-import { startupChecks } from '../src/main.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { main, type MainDeps, startupChecks } from '../src/main.js';
+import { type Fixture, fixture } from './helpers.js';
 
 type Grpc = Parameters<typeof startupChecks>[0];
 type Status = Awaited<ReturnType<Grpc['getConsensusStatus']>>;
@@ -90,13 +91,108 @@ describe('tab-gate process entry', () => {
   it('runs when started as the container does (`tsx src/main.ts`): with no configuration it fails at once', () => {
     // Importing the module (above) starts nothing; started as the entry, it reads the environment.
     const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-    const run = spawnSync(path.join(dir, 'node_modules', '.bin', 'tsx'), ['src/main.ts'], {
+    // tsx is a devDependency of the workspace root only (the image runs it from there too), so a
+    // clean install has no services/tab-gate/node_modules/.bin/tsx.
+    const tsx = path.resolve(dir, '..', '..', 'node_modules', '.bin', 'tsx');
+    const run = spawnSync(tsx, ['src/main.ts'], {
       cwd: dir,
       env: { PATH: process.env['PATH'] ?? '', HOME: process.env['HOME'] ?? '' },
       encoding: 'utf8',
       timeout: 60_000,
     });
+    expect(run.error).toBeUndefined();
     expect(run.status).toBe(1);
     expect(run.stderr).toMatch(/^tab-gate failed to start: invalid configuration: /);
   }, 90_000);
+});
+
+describe('tab-gate main()', () => {
+  const ENV = {
+    PUBLIC_URL: 'https://api.seller.example',
+    UPSTREAM_URL: 'http://127.0.0.1:9',
+    SELLER_TOKEN: '77',
+    BUREAU: '<5150,0>',
+    PRICES: '{"GET /v1/quote": "1000"}',
+    FACILITATOR_URL: 'http://127.0.0.1:9',
+    HOST: '127.0.0.1',
+    PORT: '8403',
+  };
+
+  let f: Fixture | undefined;
+  afterEach(async () => {
+    await f?.close();
+    f = undefined;
+  });
+
+  /** main() over the fixture's gate; every outside effect is recorded in `events` instead of happening. */
+  async function run(recover: () => Promise<{ epoch: bigint; released: number }>) {
+    f = await fixture();
+    const gate = f.gate;
+    const events: string[] = [];
+    const logs: { level: string; msg: string; fields: Record<string, unknown> }[] = [];
+    const signals = new Map<string, () => void>();
+    let served: ((request: Request) => Response | Promise<Response>) | undefined;
+    gate.engine.recover = async () => {
+      events.push('recover');
+      const r = await recover();
+      events.push('recovered');
+      return r;
+    };
+    gate.start = () => void events.push('start reporter');
+    const deps: MainDeps = {
+      env: ENV,
+      log: (level, msg, fields = {}) => logs.push({ level, msg, fields }),
+      build: async (env) => {
+        events.push(`build ${env.sellerToken}`);
+        return { gate, close: () => void events.push('close stores') };
+      },
+      serve: (options, listening) => {
+        events.push(`serve ${options.hostname}:${options.port}`);
+        served = options.fetch;
+        listening({ port: options.port });
+        return { close: (done) => void (events.push('server closed'), done?.()) };
+      },
+      onSignal: (signal, handler) => void signals.set(signal, handler),
+      exit: (code) => void events.push(`exit ${code}`),
+    };
+    return { running: main(deps), events, logs, signals, served: () => served, gate };
+  }
+
+  it('recovers the receipt store before the server accepts requests', async () => {
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const real = async () => {
+      await held;
+      return { epoch: 1n, released: 0 };
+    };
+    const r = await run(real);
+    for (let i = 0; i < 50 && !r.events.includes('recover'); i++) await new Promise((resolve) => setTimeout(resolve, 1));
+    // Recovery is running: nothing is served and the reporter has not started.
+    expect(r.events).toEqual(['build 77', 'recover']);
+    finish();
+    await r.running;
+    expect(r.events).toEqual(['build 77', 'recover', 'recovered', 'start reporter', 'serve 127.0.0.1:8403']);
+    expect(r.served()).toBe(r.gate.app.fetch);
+    expect(r.logs.map((l) => l.msg)).toEqual(['tab-gate listening']);
+    // SIGTERM stops the gate, then closes the server, the stores and the process.
+    r.signals.get('SIGTERM')?.();
+    expect(r.events.slice(5)).toEqual(['server closed', 'close stores', 'exit 0']);
+    expect([...r.signals.keys()].sort()).toEqual(['SIGINT', 'SIGTERM']);
+  });
+
+  it('logs the calls a previous process left in flight', async () => {
+    const r = await run(async () => ({ epoch: 3n, released: 2 }));
+    await r.running;
+    expect(r.logs[0]).toEqual({ level: 'warn', msg: 'released calls a previous process left in flight', fields: { released: 2, epoch: '3' } });
+  });
+
+  it('does not serve when recovery fails', async () => {
+    const r = await run(async () => {
+      throw new Error('store unreadable');
+    });
+    await expect(r.running).rejects.toThrow('store unreadable');
+    expect(r.events).toEqual(['build 77', 'recover']);
+  });
 });

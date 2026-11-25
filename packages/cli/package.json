@@ -24,7 +24,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./bundle": "./src/bundle.ts",
-    "./receipts": "./src/verify/receiptRules.ts"
+    "./receipts": "./src/verify/receiptRules.ts",
+    "./browser": "./src/verify/browser.ts"
   },
   "bin": {
     "opentab": "./dist/bin.js"

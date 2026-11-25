@@ -9,10 +9,10 @@
 import { serve } from '@hono/node-server';
 import type { ConcordiumGRPCClient } from '@concordium/web-sdk';
 import { TESTNET_CIS8, TESTNET_CIS8004 } from '@opentab/codec';
-import { HostedRegistry, RegistryReader, type RegistryGrpcClient } from '@opentab/registry';
+import { HostedRegistry, ReadGate, type RegistryGrpcClient, retryLogFields } from '@opentab/registry';
 import { BadgeWorker } from './badges/worker.js';
 import { backfillBureauModules, BureauModuleWatch } from './bureau/module.js';
-import { registryBadgePort } from './badges/registryPort.js';
+import { localBadgeReader, registryBadgePort } from './badges/registryPort.js';
 import { BureauReader, Cis8Reader } from './bureau/reader.js';
 import { GrpcChain, type IndexerGrpcClient } from './chain/grpc.js';
 import { Backoff, RetryingChain } from './chain/retry.js';
@@ -26,9 +26,11 @@ import { replayEvents } from './http/queries.js';
 import { EventHub } from './http/sse.js';
 import { Cis8004Bootstrap } from './ingest/bootstrap.js';
 import { Cis8Backfill } from './ingest/cis8Backfill.js';
-import { Follower } from './ingest/follower.js';
+import { canonicalizeCis8Keys } from './ingest/canonicalKeys.js';
+import { Follower, isFatal } from './ingest/follower.js';
 import type { Relevance } from './ingest/fetch.js';
 import { resolveStartHeights } from './ingest/startHeights.js';
+import { countUndecodable, pinnedModules, UndecodablePolicy } from './ingest/undecodable.js';
 import { type Logger, messageOf } from './log.js';
 import { PaidCallScraper } from './metrics/prometheus.js';
 import { AnchorScheduler } from './standing/anchor.js';
@@ -63,16 +65,25 @@ async function settleWithin(tasks: Readonly<Record<string, Promise<unknown>>>, m
   return [...pending];
 }
 
-/** Runs a one-off job until it succeeds, retrying failures after a pause. */
-async function untilDone(name: string, job: () => Promise<void>, log: Logger, signal: AbortSignal): Promise<void> {
+/**
+ * Runs a one-off job until it succeeds, retrying failures after a pause. A fatal error (see
+ * `isFatal`: an undecodable event that may come from a pinned module, an SDK that cannot read a
+ * block) ends it without a retry, so one transaction is never read again and again; the job's own
+ * status (in /healthz) keeps the reason.
+ */
+export async function untilDone(name: string, job: () => Promise<void>, log: Logger, signal: AbortSignal, retryMs = 60_000): Promise<void> {
   while (!signal.aborted) {
     try {
       await job();
       return;
     } catch (e) {
       if (signal.aborted) return;
+      if (isFatal(e)) {
+        log('error', `${name} halted`, { error: messageOf(e) });
+        return;
+      }
       log('warn', `${name} failed; retrying`, { error: messageOf(e) });
-      await abortableSleep(60_000, signal);
+      await abortableSleep(retryMs, signal);
     }
   }
 }
@@ -93,16 +104,27 @@ async function every(everyMs: number, step: () => Promise<void>, name: string, l
 export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3_000 }: StartOptions): Promise<RunningIndexer> {
   // One stop signal for everything: chain waits and reads, block streams, job loops.
   const abort = new AbortController();
-  const backoff = new Backoff({ signal: abort.signal, onRetry: (e, attempt, ms) => log('debug', 'chain read retry', { attempt, ms, error: messageOf(e) }) });
+  // One node budget for every job: reads evenly spaced at CHAIN_READS_PER_SECOND, and one pause after a 429.
+  const backoff = new Backoff({
+    signal: abort.signal,
+    ratePerSecond: cfg.chainReadsPerSecond,
+    onRetry: (e, attempt, ms) => log('debug', 'chain read retry', { attempt, ms, error: messageOf(e) }),
+  });
   const chain = new RetryingChain(new GrpcChain(grpc, { signal: abort.signal }), backoff);
 
   const watched: WatchedContracts = { bureau: cfg.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 };
+  // Undecodable events: fail closed on the pinned modules, record history before them (README).
+  const undecodable = new UndecodablePolicy({ chain, watched, pinned: pinnedModules(cfg.expectedBureauModule), log });
   const heights = await resolveStartHeights(sql, chain, {
     bureauInitTx: cfg.bureauInitTx,
     cis8: watched.cis8,
     bureauStartOverride: cfg.bureauStartHeight,
     cis8StartOverride: cfg.cis8StartHeight,
   });
+
+  // A database written before CIS-8 keys were named in the registry's (compressed) form is re-keyed
+  // once, before the backfill reads its per-key outcomes (src/ingest/canonicalKeys.ts).
+  await canonicalizeCis8Keys(sql, log);
 
   const hub = new EventHub({
     maxClients: cfg.sse.maxClients,
@@ -120,7 +142,7 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
     { concurrency: cfg.bootstrapConcurrency },
   );
   const backfill = new Cis8Backfill(
-    { sql, chain, cis8: new Cis8Reader(chain, watched.cis8), watched, log, cis8Start: heights.cis8Start, followStart: heights.bureauStart },
+    { sql, chain, cis8: new Cis8Reader(chain, watched.cis8), watched, log, cis8Start: heights.cis8Start, followStart: heights.bureauStart, undecodable },
     { concurrency: cfg.backfillConcurrency },
   );
   let cutover: bigint | null = null;
@@ -131,7 +153,7 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
     include: (source: EventSource, height: bigint) => source !== 'cis8004' || (cutover !== null && height > cutover),
   };
   const follower = new Follower(
-    { sql, chain, reader: new BureauReader(chain, watched.bureau), relevance, log, publish: (items) => hub.publish(items) },
+    { sql, chain, reader: new BureauReader(chain, watched.bureau), relevance, log, publish: (items) => hub.publish(items), undecodable },
     cfg.follow,
   );
   const scraper = new PaidCallScraper({ facilitatorUrl: cfg.facilitatorUrl, tabGateUrls: cfg.tabGateUrls, log });
@@ -145,6 +167,7 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
     metrics: { team: [...cfg.provenance.addresses], sponsors: cfg.sponsors, notaryWallet: cfg.notaryWallet },
     paidCalls: () => scraper.reading(),
     status: () => ({ follower: follower.status(), cis8004: bootstrap.status(), cis8: backfill.status() }),
+    undecodableCount: () => countUndecodable(sql),
     bureauModule: () => moduleWatch.status(),
     liveTx: cfg.liveTxLookup ? liveTxLookup(chain, watched) : null,
     bureau: formatContract(watched.bureau),
@@ -171,8 +194,21 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
     return h === null ? null : (await chain.blockInfo(await chain.blockAt(h))).at;
   };
   const anchors = new AnchorScheduler({ sql, chain, signer: anchorSigner, log, progress }, { delayMs: cfg.anchor.delayMs });
+  // Badge checks read the node through a gate: bounded rate and concurrency, retries with backoff, and
+  // a pause after a 429, also while the follower's own reads are backing off; each read they send also
+  // takes a slot of the shared node budget (README, "Badge checks").
+  const badgeGate = new ReadGate({
+    concurrency: cfg.badges.readConcurrency,
+    ratePerSecond: cfg.badges.readsPerSecond,
+    pausedFor: () => backoff.pausedForMs,
+    onRetry: (r) => log('debug', 'badge read retry', retryLogFields(r)),
+  });
   const badges = new BadgeWorker(
-    { sql, port: registryBadgePort(new RegistryReader(grpc), cfg.badges.hosted ? new HostedRegistry() : null), log },
+    {
+      sql,
+      port: registryBadgePort(localBadgeReader(grpc, badgeGate, () => backoff.turn()), cfg.badges.hosted ? new HostedRegistry() : null, Date.now, { gate: badgeGate }),
+      log,
+    },
     {
       local: { enabled: cfg.badges.local, ttlMs: cfg.badges.ttlMs, intervalMs: 2_000 },
       hosted: { enabled: cfg.badges.hosted, ttlMs: cfg.badges.hostedTtlMs, intervalMs: 5_000 },

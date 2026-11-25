@@ -17,9 +17,9 @@ function start(): void {
     logger.error('config_invalid', { message: e instanceof ConfigError ? e.message : 'unreadable configuration' });
     process.exit(1);
   }
-  const app = createWebServer({ runtime: config.runtime, distDir: config.distDir, logger });
+  const app = createWebServer({ runtime: config.runtime, distDir: config.distDir, evidenceDir: config.evidenceDir, logger });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
-    logger.info('listening', { port: info.port, network: config.runtime.network, bureauIndex: config.runtime.bureauIndex });
+    logger.info('listening', { port: info.port, network: config.runtime.network, bureauIndex: config.runtime.bureauIndex, evidenceDir: config.evidenceDir });
   });
   const stop = (signal: string): void => {
     logger.info('stopping', { signal });

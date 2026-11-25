@@ -8,9 +8,11 @@
  * Under load and on a slow node:
  * - one read per tab is in flight at a time: concurrent lookups of a tab (16 lanes opening it at
  *   once) share it, and a failed read fails all of them; nothing of a failed read is cached;
- * - a `fresh` lookup only shares a read that was itself started fresh, so its answer never comes
- *   from a read that began before the caller found its cached terms wanting; and a read that began
- *   earlier never overwrites the cached terms of a later one;
+ * - a `fresh` lookup skips the cache and never shares a read that was started without `fresh`. It
+ *   may join a `fresh` read already in flight, which can have begun before this lookup did (so its
+ *   answer can come from a node read started before this caller found its cached terms wanting);
+ *   otherwise it starts a new read. A read that began earlier never overwrites the cached terms of
+ *   a later one;
  * - each node call is retried on transient errors ({@link ReadRetry}: bounded attempts, backoff
  *   with jitter, a time budget per lookup, a shared pause after HTTP 429);
  * - the genesis check (once per process) runs beside the first `tabOf` and is shared too; terms are

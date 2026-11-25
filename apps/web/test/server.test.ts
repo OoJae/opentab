@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { contentSecurityPolicy, createWebServer, routeClass } from '../server/app.js';
-import { ConfigError, connectOrigins, loadServerConfig } from '../server/config.js';
+import { ConfigError, connectOrigins, DEFAULT_NODE_URL, loadServerConfig } from '../server/config.js';
 import { jsonLogger } from '../server/log.js';
 import { runtimeConfig } from './fakes.js';
 
@@ -26,6 +26,7 @@ describe('loadServerConfig', () => {
       verifierUrl: 'https://verifier.opentab.example',
       bureauIndex: '13064',
       evidenceUrl: null,
+      nodeUrl: DEFAULT_NODE_URL,
     });
     expect(c.distDir.endsWith(join('apps', 'web', 'dist'))).toBe(true);
   });
@@ -59,9 +60,10 @@ describe('loadServerConfig', () => {
     expect((error as Error).message).not.toContain('verifier.opentab.example');
   });
 
-  it('lists the distinct API origins for connect-src', () => {
+  it('lists the distinct API origins for connect-src, the node included', () => {
     expect(connectOrigins({ ...runtimeConfig, facilitatorUrl: 'https://indexer.opentab.example/fac' })).toEqual([
       'https://indexer.opentab.example',
+      'https://node.opentab.example:20000',
       'https://verifier.opentab.example',
     ]);
     expect(connectOrigins({ ...runtimeConfig, evidenceUrl: 'https://cdn.opentab.example/demo.json' })).toContain('https://cdn.opentab.example');
@@ -76,7 +78,9 @@ describe('contentSecurityPolicy', () => {
     expect(csp).not.toContain('unsafe-inline');
     expect(csp).not.toMatch(/'unsafe-eval'/);
     expect(csp).toContain("frame-ancestors 'none'");
-    expect(csp).toContain("connect-src 'self' https://facilitator.opentab.example https://indexer.opentab.example https://verifier.opentab.example");
+    expect(csp).toContain(
+      "connect-src 'self' https://facilitator.opentab.example https://indexer.opentab.example https://node.opentab.example:20000 https://verifier.opentab.example",
+    );
     expect(csp).toContain('upgrade-insecure-requests');
   });
 

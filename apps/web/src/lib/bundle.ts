@@ -13,6 +13,11 @@
  * protocol (each answers its voucher, charges at most its `max_price`, and the lanes chain) comes
  * from the receipt rules; that the log's keys are the line's and the tab's comes from
  * {@link checkLogKeys} against the indexer's decoded views.
+ *
+ * Some expectations need what only a node reports: a reject code (`expect.rejectCode`), views at a
+ * block (`expect.capStepped`, and the owner flagged before a `Flagged` openLine) and a RegisterData
+ * payload (`anchorDRP`, `expect.drpRoot`). {@link needsNode} marks those transactions; the page
+ * checks them against a node with the verify kit's own rules (lib/nodeChecks.ts).
  */
 import { bytesEqual, contractAddressEqual, ed25519Verify, formatContractAddress, fromHex, MESSAGE_CODECS, parseContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { EVIDENCE_FORMAT, evidenceBundleSchema, MAX_BUNDLE_BYTES, type TxKind } from 'opentab/bundle';
@@ -35,13 +40,22 @@ export interface TxExpectation {
   readonly amountMicroCcd?: string | undefined;
   readonly tabId?: string | undefined;
   readonly lineId?: string | undefined;
+  /** The transaction failed on chain, rejected by its kind's entrypoint with this code. */
+  readonly rejectCode?: number | undefined;
+  /** settleTab: whether it logged CapStepped for the tab's line. */
+  readonly capStepped?: boolean | undefined;
+  /** anchorDRP: the DRP-1 root the RegisterData carries. */
+  readonly drpRoot?: string | undefined;
 }
 
 export interface BundleTransaction {
   readonly hash: string;
   readonly label: string;
   readonly kind: TxKind;
-  /** Bureau events the transaction must have logged, matched against the indexer's decoding. */
+  /**
+   * Bureau events the transaction must have logged, matched against the indexer's decoding. None for
+   * a transaction the bundle expects rejected: a rejected transaction logs no event.
+   */
   readonly expectEvents: readonly { readonly contract: string; readonly kind: string }[];
   /** The bundle's expected values, or null when it states none. */
   readonly expect: TxExpectation | null;
@@ -74,6 +88,8 @@ export interface EvidenceBundle {
   readonly genesis: string;
   readonly bureau: { readonly index: string; readonly subindex: string };
   readonly generatedAt: string;
+  /** The run's id (for a run record, its file name without `.json`). */
+  readonly runId: string;
   /** The run's label, and a CI marker for runs that used the flagged CI attestor. */
   readonly labels: readonly string[];
   readonly transactions: readonly BundleTransaction[];
@@ -122,7 +138,7 @@ export function parseBundle(textValue: string): EvidenceBundle {
   if (b.run.ci === true) labels.push('CI run: lines opened with the flagged CI attestor (excluded from metrics)');
 
   const transactions = b.transactions.map((t): BundleTransaction => {
-    const event = BUREAU_EVENT_OF[t.kind];
+    const event = t.expect?.rejectCode === undefined ? BUREAU_EVENT_OF[t.kind] : undefined;
     return {
       hash: t.hash,
       label: t.label ?? t.kind,
@@ -166,12 +182,22 @@ export function parseBundle(textValue: string): EvidenceBundle {
     genesis: b.genesis,
     bureau: { index: bureau.index.toString(), subindex: bureau.subindex.toString() },
     generatedAt: b.generatedAt,
+    runId: b.run.id,
     labels,
     transactions,
     receiptLogs,
     signatures,
     omittedSignatures: total - signatures.length,
   };
+}
+
+/**
+ * Whether a transaction's expectations need a node (the indexer does not report them): an expected
+ * rejection, a ladder step or none, and every DRP-1 anchor (its payload and sender).
+ */
+export function needsNode(t: Pick<BundleTransaction, 'kind' | 'expect'>): boolean {
+  const e = t.expect;
+  return t.kind === 'anchorDRP' || (e !== null && (e.rejectCode !== undefined || e.capStepped !== undefined || e.drpRoot !== undefined));
 }
 
 export type SignatureStatus = 'valid' | 'invalid' | 'malformed' | 'wrong_domain';

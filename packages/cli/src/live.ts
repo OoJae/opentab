@@ -2,90 +2,80 @@
  * The live command environment: a TLS gRPC client for the testnet node (shared, created on first
  * use), the registry reader, the hosted registry MCP, the indexer locator, the SSRF-safe card fetch
  * and the tab settler over @opentab/client + keyd.
+ *
+ * Every adapter, and the module that holds it, is loaded on first use: building the environment
+ * imports none of them, a verify command loads the node client and the verify kit's reader only,
+ * and onboarding (with the hosted-registry MCP adapter), the buyer SDK and keyd's client load only
+ * for the commands that use them (test/lazy.test.ts).
  */
-import { caip2FromGenesis, fromHex, TESTNET_GENESIS_HEX } from '@opentab/codec';
-import { GrpcClientChain, HttpFacilitator, SponsoredSender, Tab } from '@opentab/client';
-import { KeydClient, KeyFileAccountSigner } from '@opentab/keyd';
-import { type CardFetcher, GrpcOnboardChain, HostedRegistryMcp, type OnboardChain, type RegistryMcp, SafeCardFetcher } from '@opentab/onboard';
-import { createTestnetGrpcClient, HostedRegistry, RegistryReader } from '@opentab/registry';
+import type { CardFetcher, OnboardChain, RegistryMcp } from '@opentab/onboard';
+import type { createTestnetGrpcClient, HostedRegistry } from '@opentab/registry';
 import type { CommandEnv, VerifyChainOptions } from './commands/env.js';
 import type { SettleOutcome, SettleRequest, TabSettler } from './commands/tab.js';
 import type { CliConfig } from './config.js';
-import { CliError } from './errors.js';
-import { HttpIndexer, type IndexerPort } from './indexer.js';
+import type { IndexerPort, IndexedBureauEvent } from './indexer.js';
 import type { CliIo } from './io.js';
-import { GrpcVerifyChain } from './verify/grpc.js';
 import type { VerifyChain } from './verify/chain.js';
 
-class LiveTabSettler implements TabSettler {
-  readonly #env: () => { config: CliConfig; io: CliIo; grpc: ReturnType<typeof createTestnetGrpcClient> };
-
-  constructor(env: () => { config: CliConfig; io: CliIo; grpc: ReturnType<typeof createTestnetGrpcClient> }) {
-    this.#env = env;
-  }
-
-  async settle(req: SettleRequest): Promise<SettleOutcome | null> {
-    const { config, io, grpc } = this.#env();
-    if (config.facilitatorUrl === null) throw new CliError('usage', 'set FACILITATOR_URL');
-    const chain = new GrpcClientChain(grpc, { bureau: config.bureau });
-    const facilitator = new HttpFacilitator({ baseUrl: config.facilitatorUrl, fetch: io.fetch });
-    const now = (): number => io.now();
-    const sender = new SponsoredSender({ chain, facilitator, bureau: config.bureau, now });
-    const view = await chain.tabOf(req.tabId);
-    if (view === null) throw new CliError('not_found', `tab ${req.tabId} does not exist`);
-    const keyd = new KeydClient({ socketPath: config.keydSocket });
-    const wallet = await KeyFileAccountSigner.fromFile(req.walletKeyFile);
-    try {
-      const genesis = fromHex(TESTNET_GENESIS_HEX, 32);
-      const tab = new Tab({
-        tabId: req.tabId,
-        view,
-        genesis,
-        bureau: config.bureau,
-        network: caip2FromGenesis(genesis),
-        origin: new URL(req.origin).origin,
-        signer: keyd.buyer(req.keyName),
-        wallet,
-        chain,
-        sender,
-        fetch: io.fetch,
-        now,
-        maxPricePerCall: req.maxPricePerCall,
-      });
-      await tab.resync();
-      const s = await tab.settle({ through: req.through });
-      return s === null ? null : { cycle: s.cycle, total: s.total, amount: s.amount, acked: s.acked, txHash: s.txHash };
-    } finally {
-      wallet.destroy();
-      keyd.close();
-    }
-  }
-}
+type NodeClient = ReturnType<typeof createTestnetGrpcClient>;
 
 /** Builds the real adapters lazily; `close()` releases them. */
 export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
-  let grpc: ReturnType<typeof createTestnetGrpcClient> | undefined;
-  let hosted: HostedRegistry | undefined;
-  const client = (): ReturnType<typeof createTestnetGrpcClient> => {
-    grpc ??= createTestnetGrpcClient({ host: config.grpcHost, port: config.grpcPort, timeoutMs: 30_000 });
+  let grpc: Promise<NodeClient> | undefined;
+  let hosted: Promise<HostedRegistry> | undefined;
+  let cards: Promise<CardFetcher> | undefined;
+  const client = (): Promise<NodeClient> => {
+    grpc ??= import('./liveNode.js').then(({ createTestnetGrpcClient }) =>
+      createTestnetGrpcClient({ host: config.grpcHost, port: config.grpcPort, timeoutMs: 30_000 }),
+    );
     return grpc;
   };
-  const settler = new LiveTabSettler(() => ({ config, io, grpc: client() }));
+  const settler: TabSettler = {
+    settle: async (req: SettleRequest): Promise<SettleOutcome | null> => {
+      const [{ settleLive }, node] = await Promise.all([import('./liveSettle.js'), client()]);
+      return settleLive({ config, io, grpc: node }, req);
+    },
+  };
+  const indexerUrl = config.indexerUrl;
+  let indexer: Promise<IndexerPort> | undefined;
+  const indexerPort: IndexerPort | null =
+    indexerUrl === null
+      ? null
+      : {
+          events: async (kind: 'lines' | 'tabs', id: bigint): Promise<readonly IndexedBureauEvent[]> => {
+            indexer ??= import('./indexer.js').then(({ HttpIndexer }) => new HttpIndexer(indexerUrl, io.fetch));
+            return (await indexer).events(kind, id);
+          },
+        };
+  const cardFetcher: CardFetcher = {
+    fetch: async (url: string) => {
+      cards ??= import('./liveOnboard.js').then(({ SafeCardFetcher }) => new SafeCardFetcher());
+      return (await cards).fetch(url);
+    },
+  };
   return {
     io,
     config,
-    verifyChain: async (opts?: VerifyChainOptions): Promise<VerifyChain> =>
-      new GrpcVerifyChain(client(), config.bureau, { retry: { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) } }),
-    indexer: (): IndexerPort | null => (config.indexerUrl === null ? null : new HttpIndexer(config.indexerUrl, io.fetch)),
-    onboardChain: async (): Promise<OnboardChain> => new GrpcOnboardChain(client(), new RegistryReader(client())),
+    verifyChain: async (opts?: VerifyChainOptions): Promise<VerifyChain> => {
+      const [{ GrpcVerifyChain }, node] = await Promise.all([import('./liveNode.js'), client()]);
+      return new GrpcVerifyChain(node, config.bureau, { retry: { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) } });
+    },
+    indexer: (): IndexerPort | null => indexerPort,
+    onboardChain: async (): Promise<OnboardChain> => {
+      const [{ GrpcOnboardChain, RegistryReader }, node] = await Promise.all([import('./liveOnboard.js'), client()]);
+      return new GrpcOnboardChain(node, new RegistryReader(node));
+    },
     mcp: async (): Promise<RegistryMcp | null> => {
-      hosted ??= new HostedRegistry();
-      return new HostedRegistryMcp(hosted);
+      hosted ??= import('./liveOnboard.js').then(({ HostedRegistry }) => new HostedRegistry());
+      const [{ HostedRegistryMcp }, registry] = await Promise.all([import('./liveOnboard.js'), hosted]);
+      return new HostedRegistryMcp(registry);
     },
     settler: () => settler,
-    cardFetcher: (): CardFetcher => new SafeCardFetcher(),
+    cardFetcher: (): CardFetcher => cardFetcher,
     close: async () => {
-      await hosted?.close();
+      // A hosted registry that failed to load has already failed its command; nothing to close.
+      const registry = await hosted?.catch(() => undefined);
+      await registry?.close();
     },
   };
 }

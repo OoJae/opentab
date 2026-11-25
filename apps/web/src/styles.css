@@ -679,6 +679,21 @@ input[type='file'] {
   font-weight: 600;
 }
 
+/* /verify: the run records list, the record shown marked */
+.runs {
+  padding-left: 1.1rem;
+}
+
+.runs li[aria-current='true'] {
+  font-weight: 600;
+}
+
+/* /verify: a DRP-1 anchor's payload and root, under the node's verdict */
+.drp {
+  margin-top: 0.5rem;
+  max-width: 48rem;
+}
+
 .init-steps {
   list-style: none;
   padding: 0;

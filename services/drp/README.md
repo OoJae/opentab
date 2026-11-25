@@ -66,8 +66,10 @@ only its own tabs. Answers: `200 { pack, key, anchored }` (`cache-control: no-st
 unauthorized` (missing, malformed, expired, wrong key, unknown seller); `409 replayed`; `403
 claimant_mismatch` / `not_claimant_tab`; `400 invalid_case`; `422 unknown_seller`, `unknown_tab`,
 `unknown_line`, `report_not_found`, `no_malpractice_pattern` (the checklist statuses only, no pack);
-`413`, `415`, `405`, `429`; `503 chain_unavailable`. `DrpRequestV1` is a proposed addition to spec §2,
-like `TabStatusRequestV1`; no other ccd-tab/v1 tag is a prefix of its tag or has it as a prefix.
+`413`, `415`, `405`, `429`; `503 chain_unavailable`. `DrpRequestV1` is specified in spec §2.11
+([`spec/ccd-tab-v1.md`](../../spec/ccd-tab-v1.md), draft 0.4), with the golden vector
+`spec/vectors/offchain/DrpRequestV1.json`; no other ccd-tab/v1 tag is a prefix of its tag or has it
+as a prefix.
 
 Logs carry only error codes, counts and the keyed root: never an account, credential id, AR share,
 standing key, tab id or case content (tested).

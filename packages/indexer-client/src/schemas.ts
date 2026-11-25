@@ -352,6 +352,13 @@ export const healthSchema = z.object({
     halted: z.string().max(500).nullable(),
   }),
   bootstrap: z.object({ cis8004: z.string().max(64), cis8: z.string().max(64) }),
+  /**
+   * Logged events the indexer could not decode that came from history before the module it pins for
+   * their contract: stored raw and skipped (services/indexer README, "Undecodable events"). An
+   * undecodable event that may come from a pinned module halts the job instead. Absent from indexers
+   * that predate it.
+   */
+  undecodable: z.object({ recorded: z.number().int().min(0) }).optional(),
   /** The module tab_bureau runs at the last finalized block it was read at, against the expected one. */
   bureauModule: z.object({
     expected: hash32Schema.nullable(),

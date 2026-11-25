@@ -9,7 +9,7 @@ The OpenTab web app (Vite 8 + React 19) and the small Hono server that serves it
 | `/init` | The onboarding companion for `opentab init`: decodes an unsigned `InitRequestV1` from the URL fragment, shows exactly what each step signs, and sends the steps through the wallet in order. |
 | `/dashboard` | Measured figures from the indexer, ours vs external: the three-line € ledger, paid calls per sponsored transaction, registry checks per call. A null is shown as "not measured yet". |
 | `/standing`, `/standing/:key` | Payment standing of an owner account (T0) or a subject key (T1/T2), its facts and explanation, and a human review request. |
-| `/verify` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events, and every signed message re-verified in the browser. A bundle file can also be loaded from disk. |
+| `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; and every signed message re-verified in the browser. `/verify` shows the published bundle (the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
 
 The page never asks for, sees or stores a key or a recovery phrase. Every signature happens in the
 wallet, after the person approves it there.
@@ -86,7 +86,10 @@ imported from `opentab/bundle`; documented in `docs/verify-kit.md`), the same fi
   `openLine`, `openTab`, `settleTab`, `reportDefault`, `closeTab` and `closeLine` must show their
   bureau event (`SellerRegistered`, `LineOpened`, … on `<index,subindex>`), and every `expect` value
   the bundle states must match: the sender, the CCD the transaction moved (its transfers summed) and
-  the tab or line one of its events names;
+  the tab or line one of its events names. A transaction the bundle expects rejected
+  (`expect.rejectCode`) logs no event, so the page does not look it up at the indexer;
+- what the indexer does not report, read from a Concordium node (below): an expected rejection, a
+  ladder step or none, and every DRP-1 anchor;
 - every receipt log (`opentab-receipts/v1`) under the CLI's offline receipt rules, imported from
   `opentab/receipts` (the same code `opentab verify receipts` runs): each message names the log's
   network, bureau and tab, each receipt answers its voucher, charges at most its `max_price` and
@@ -98,8 +101,65 @@ imported from `opentab/bundle`; documented in `docs/verify-kit.md`), the same fi
   with the log's buyer or seller key. At most 2,000 messages are checked in the page; the rest are
   counted and left to `opentab verify demo`.
 
-The page relies on the indexer for chain data. `opentab verify demo` re-checks the whole bundle
+### Expectations checked against the node
+
+The indexer reports no reject codes, no views at a past block and no RegisterData payloads. For a
+transaction with `expect.rejectCode`, `expect.capStepped` or `expect.drpRoot`, and for every
+`anchorDRP`, the page reads the node at `NODE_URL` directly over gRPC-web and applies the CLI verify
+kit's own rules, imported from `opentab/browser` (`packages/cli/src/verify/expectRules.ts` and
+`nodeReads.ts`: the functions and node reads `opentab verify demo` runs, not copies):
+
+- `expect.rejectCode`: the transaction is finalized and failed, the call the node names as
+  rejecting it is this kind's entrypoint on this bureau, and the reject code is exactly the expected
+  one. For an `openLine` refused `Flagged` (-7316) the parameter is decoded (buyer token, owner,
+  limit, tier) and the line owner's standing key (for T1/T2 also the subject key) must have been
+  flagged at the block before the transaction's block (`standingOf` at the parent block). The row
+  shows, for example, "✓ rejected on chain as expected: -7316 (Flagged) from tab_bureau.openLine;
+  the line owner was flagged at the block before".
+- `expect.capStepped`: `true` needs a `CapStepped` for the settled tab's line whose `k` equals the
+  standing key's `k` after the block; `false` needs no `CapStepped`. The row also says whether the
+  settlement carried a CloseAck (`TabSettled.acked`): a ladder step needs one.
+- `anchorDRP` / `expect.drpRoot`: a `RegisterData` of exactly `"OTDRP1" ‖ root` from the anchor
+  account the verifier publishes (`GET /config`), carrying the root the bundle names. The row shows
+  the payload, the root in it and the expected root. The page cannot recompute the root: that needs
+  the DRP-1 pack and its key, which only the claimant holds (`drp verify` in `services/drp`).
+- the sender, amount, tab and line expectations of the same transaction.
+
+The node must be on testnet (its genesis is checked first). Reads that hit the public node's rate
+limit (HTTP 429) or a slow spell are asked again, at most 6 times with waits from about 0.5 s up to
+4 s; two transactions are checked at a time. A read that still fails marks the transaction "not
+checked on the node", never failed. The settlement, line and tab checks of the same transactions
+(the close, the transfer, the attestation and anchors) need the whole verify kit and are left to
+`opentab verify demo`. A bundle without such expectations makes no node read.
+
+For everything else the page relies on the indexer. `opentab verify demo` re-checks the whole bundle
 against a Concordium node, including closes, attestations, anchors and the settled totals.
+
+LOCAL, 20 Nov 2026 (read-only, the public testnet node over gRPC-web): the built app, served by
+`server.ts` under the production CSP in headless Chromium, opened
+`/verify/2026-11-20-golden-path-extended-082242Z`; all four node expectations of that record passed
+(the two cap-line settlements, the openLine rejected with -7316 `Flagged`, the DRP-1 anchor) and all
+848 signatures verified. The indexer was not running in that check. `LIVE=1` runs the same node
+checks from Node (`test/nodeChecks.live.test.ts`).
+
+### Run records
+
+The server serves the run records of one directory (`EVIDENCE_DIR`, by default the repository's
+`e2e/runs`, which the image contains):
+
+| Path | What it serves |
+|---|---|
+| `GET /evidence/latest.json` | the newest default-path record (`YYYY-MM-DD-golden-path-HHMMSSZ`), the one the nightly workflow verifies; never an extended record, even a newer one (`no-cache`) |
+| `GET /evidence/index.json` | `{ "format": "opentab-evidence-index/v1", "latest": "<id>" \| null, "records": [{ "id", "kind": "default" \| "extended", "bytes" }] }`, newest first (`no-cache`) |
+| `GET /evidence/<id>.json` | one record by run id, extended ones (`YYYY-MM-DD-golden-path-extended-HHMMSSZ`) included (one hour) |
+
+An id must match the runner's pattern and name a regular file found by listing the directory (not a
+link, not a directory, at most 16 MiB); the file is opened without following links. Anything else
+under `/evidence/` is 404, so a request cannot reach another file. When the directory does not
+exist, `/evidence/*` is served from the build as before. With `EVIDENCE_URL=/evidence/latest.json`,
+`/verify` shows the latest default-path record and lists every record from `index.json` (next to
+the configured bundle); `/verify/<id>` opens one. An id that is not a run id is refused without a
+request.
 
 Above the bundle, "The bureau module" shows the module the bureau runs, as the indexer reads it at
 the last finalized block (`GET /v1/bureau/module`), and whether it equals the verifiable build's
@@ -117,11 +177,12 @@ note instead.
 - `GET /healthz` → `{ "status": "ok" }`;
 - `GET /config.json` → the runtime configuration, from the environment (`no-store`), so one build
   serves any domain;
+- `/evidence/*`: run records from the evidence directory, when it exists (above);
 - `/assets/*` immutable for a year; other build files for an hour; any extension-less path gets
   `index.html` (`no-store`); a missing file is 404; other methods are 405;
 - on every response: a Content-Security-Policy with scripts and styles from this origin only (no
   inline script, no `unsafe-eval`; `wasm-unsafe-eval` lets the wallet SDK compile its WebAssembly),
-  `connect-src` limited to the configured services, `frame-ancestors 'none'`; HSTS; `nosniff`;
+  `connect-src` limited to the configured services and the node (`NODE_URL`), `frame-ancestors 'none'`; HSTS; `nosniff`;
   `Referrer-Policy: no-referrer`; `X-Frame-Options: DENY`; COOP/CORP same-origin; a restrictive
   Permissions-Policy;
 - one JSON log line per request (method, first path segment, status, time; never the full path,
@@ -136,22 +197,26 @@ note instead.
 | `VERIFIER_URL` | required | Bureau attestor base URL |
 | `BUREAU_INDEX` | required | `tab_bureau` instance index (subindex 0), see `docs/deployments/testnet.json` |
 | `NETWORK` | `testnet` | only testnet is accepted |
-| `EVIDENCE_URL` | unset | the published evidence bundle: an https URL or a same-origin path such as `/evidence/demo.json` |
+| `EVIDENCE_URL` | unset | the published evidence bundle: an https URL or a same-origin path such as `/evidence/latest.json`; the record list and `/verify/<id>` read `index.json` and `<id>.json` next to it |
+| `EVIDENCE_DIR` | the repository's `e2e/runs` | the run records served under `/evidence/` |
+| `NODE_URL` | `https://grpc.testnet.concordium.com:20000` | the Concordium node the verify page reads over gRPC-web (its origin; https, with the port) |
 | `PORT`, `HOST` | `8080`, `0.0.0.0` | listen address |
 | `DIST_DIR` | `apps/web/dist` | the Vite build |
 
-Service URLs must be https (http only for `localhost`) without credentials, query or fragment. They
-become the CSP `connect-src`, and each service must allow this site's origin in CORS. A
-same-origin evidence path is served from the build: put the file under `public/evidence/` before
-`vite build`. `.env.example` lists the variables.
+Service URLs (the node's included) must be https (http only for `localhost`) without credentials,
+query or fragment. They become the CSP `connect-src`, and each service must allow this site's
+origin in CORS (the public testnet node allows any origin for gRPC-web). A same-origin evidence path
+is served from `EVIDENCE_DIR` when that directory exists, else from the build (put the file under
+`public/evidence/` before `vite build`). `.env.example` lists the variables.
 
 ## Running
 
 ```sh
-pnpm --dir apps/web dev          # Vite dev server; /config.json from the same variables (local defaults)
+pnpm --dir apps/web dev          # Vite dev server; /config.json from the same variables (local defaults), /evidence/* from e2e/runs
 pnpm --dir apps/web build        # dist/
 pnpm --dir apps/web start        # tsx server.ts, serves dist/ (needs the variables above)
 rtk proxy pnpm --dir apps/web exec vitest run
+LIVE=1 rtk proxy pnpm --dir apps/web exec vitest run test/nodeChecks.live.test.ts   # read-only testnet node
 pnpm --dir apps/web typecheck
 docker build -f apps/web/Dockerfile -t opentab-web .   # from the repository root
 ```
@@ -160,10 +225,12 @@ Deployment on Railway: [docs/runbooks/web.md](../../docs/runbooks/web.md).
 
 ## Mocked vs live
 
-The wallet (`src/wallet/port.ts`), the indexer, the attestor and the facilitator (`src/api/*`) sit
-behind small interfaces. Tests use fakes (`test/fakes.ts`): the fake attestor signs real
-`ConsentAttestationV1` bytes with a test key, the fake facilitator returns the same JSON shape as
-web-sdk `Transaction.toJSON`, and the evidence bundles are signed with test keys. The real wallet
+The wallet (`src/wallet/port.ts`), the indexer, the attestor, the facilitator and the node
+(`src/api/*`) sit behind small interfaces. Tests use fakes (`test/fakes.ts`): the fake attestor signs
+real `ConsentAttestationV1` bytes with a test key, the fake facilitator returns the same JSON shape as
+web-sdk `Transaction.toJSON`, the evidence bundles are signed with test keys, and the fake node
+answers the verify kit's chain port from codec-encoded transactions and views in the shapes of the
+extended run record (`test/extended.ts`: synthetic keys and accounts). The real wallet
 adapter is tested against a fake `window.concordium` with the real SDK (JSON to SDK objects, the
 `ByteArray` parameter path). A smoke run of the built app in Chromium under the production CSP
 verified bundle signatures, loaded the SDK chunk and computed an anchor hash with its WebAssembly.

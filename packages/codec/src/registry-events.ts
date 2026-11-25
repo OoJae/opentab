@@ -6,6 +6,12 @@
  * timestamp (`registered_at`, `updated_at` or `revoked_at`), and CIS-8 `ExternalKeyRegistered`
  * (231) also carries `proof_scheme` and the metadata, while `UpdateMetadata` (233) has no owner.
  *
+ * CIS-8 `Upgraded` (234) is `{ new_module: ModuleRef, upgraded_at: Timestamp }`. Every CIS-8
+ * module `<12801,0>` ran before the pinned one (6314d4e8…, 5a01f413…, ee38b9fe…, e003cc21…)
+ * declares it, and each of the four upgrades before the tab_bureau init block logged one, from its
+ * `upgrade` entrypoint (e.g. tx fe8958103e0b…6eb90b4d at block 46,650,578). The pinned module
+ * 3236c12f… no longer declares it; it is decoded for that history.
+ *
  * tab-gate's watcher needs: CIS-8 ExternalKeyRevoked (232), CIS-8004 Revoked (244),
  * AgentWalletSet (245) and the CIS-2 Transfer (255).
  */
@@ -20,6 +26,7 @@ import {
   externalKeyId,
   type FieldCodec,
   hash,
+  moduleRef,
   option,
   type StructFields,
   string,
@@ -137,12 +144,15 @@ export type Cis8Event =
     }
   | { type: 'ExternalKeyRevoked'; owner: Uint8Array; externalKey: ExternalKeyId }
   | { type: 'UpdateMetadata'; externalKey: ExternalKeyId; metadata: Cis8MetadataEntry[] }
+  /** Logged by `upgrade` in the modules before the pinned one: the module upgraded to, and the block time. */
+  | { type: 'Upgraded'; newModule: Uint8Array; upgradedAt: bigint }
   | { type: 'AdminTransferred'; previous: Uint8Array | null; next: Uint8Array | null; updatedAt: bigint };
 
 export const CIS8_EVENT_TAGS = Object.freeze({
   ExternalKeyRegistered: 231,
   ExternalKeyRevoked: 232,
   UpdateMetadata: 233,
+  Upgraded: 234,
   AdminTransferred: 235,
 } as const);
 
@@ -166,6 +176,10 @@ const CIS8_EVENTS: readonly EventDef[] = [
   ev(233, 'UpdateMetadata', [
     ['externalKey', externalKeyId],
     ['metadata', vec(cis8MetadataEntry, 4)],
+  ]),
+  ev<{ newModule: Uint8Array; upgradedAt: bigint }>(234, 'Upgraded', [
+    ['newModule', moduleRef],
+    ['upgradedAt', timestamp],
   ]),
   ev<{ previous: Uint8Array | null; next: Uint8Array | null; updatedAt: bigint }>(235, 'AdminTransferred', adminTransferred),
 ];

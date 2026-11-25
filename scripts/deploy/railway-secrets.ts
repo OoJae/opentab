@@ -4,6 +4,7 @@
  *
  *   pnpm exec tsx scripts/deploy/railway-secrets.ts --dry-run                 names and sizes only
  *   pnpm exec tsx scripts/deploy/railway-secrets.ts [--service scout]... [--environment production]
+ *     [--opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE]...
  *
  * For each service in infra/railway/topology.ts it reads the files its secret variables come from
  * (`<keys dir>/<file>` for wallet exports and verifier keys, `<keyd dir>/<name>.key.json` for keyd
@@ -13,11 +14,16 @@
  *
  * with the value on stdin. infra/entrypoint.mjs turns them back into 0600 files on a tmpfs.
  * Variables a person sets (ANTHROPIC_API_KEY, OPERATOR_TOKEN, REOWN_PROJECT_ID) are listed, never
- * set. The railway CLI must be logged in and linked to the project (`railway link`).
+ * set. Opt-in secrets (`optIn` in the topology: the indexer's daily anchor key) are set only when
+ * named with --opt-in. The railway CLI must be logged in and linked to the project (`railway link`).
+ *
+ * With Railway CLI 5.54.x, `--skip-deploys` sets each variable at once (it does not become a staged
+ * change in the dashboard) and starts no deployment: the service reads it at its next deployment,
+ * so redeploy each service afterwards (the script prints the commands).
  *
  * Options: --keys-dir (default OPENTAB_KEYS_DIR or ~/opentab-keys), --keyd-dir (default
  * KEYD_KEY_DIR or ~/.opentab/keyd), --service (repeatable; default every service),
- * --environment (default production), --dry-run.
+ * --opt-in <service>.<NAME> (repeatable), --environment (default production), --dry-run.
  */
 import { spawn } from 'node:child_process';
 import { lstat, readFile } from 'node:fs/promises';
@@ -51,6 +57,8 @@ export interface Prepared {
   readonly manual: string[];
   /** Required files that are missing or unusable (the run sets nothing when there are any). */
   readonly problems: string[];
+  /** Opt-in secrets that were not asked for: `<service>.<NAME>`. */
+  readonly optedOut: string[];
 }
 
 /** Where a secret's file is, or null for a manual one. */
@@ -78,13 +86,21 @@ async function readSecretFile(file: string): Promise<Buffer | string> {
   return readFile(file);
 }
 
-/** Reads and encodes every secret of `services`. Missing optional files are skipped. */
-export async function prepare(services: readonly RailwayService[], dirs: SecretDirs): Promise<Prepared> {
+/**
+ * Reads and encodes every secret of `services`. Missing optional files are skipped; opt-in secrets
+ * are skipped (and not read) unless `optIn` names them as `<service>.<NAME>`.
+ */
+export async function prepare(services: readonly RailwayService[], dirs: SecretDirs, optIn: ReadonlySet<string> = new Set()): Promise<Prepared> {
   const secrets: PreparedSecret[] = [];
   const manual: string[] = [];
   const problems: string[] = [];
+  const optedOut: string[] = [];
   for (const s of services) {
     for (const v of s.secrets) {
+      if (v.optIn === true && !optIn.has(`${s.name}.${v.name}`)) {
+        optedOut.push(`${s.name}.${v.name}`);
+        continue;
+      }
       const file = sourceFile(v, dirs);
       if (file === null) {
         manual.push(`${s.name}.${v.name}${v.required ? '' : ' (optional)'}`);
@@ -92,7 +108,7 @@ export async function prepare(services: readonly RailwayService[], dirs: SecretD
       }
       const read = await readSecretFile(file);
       if (typeof read === 'string') {
-        if (v.required || read !== 'missing') problems.push(`${s.name}.${v.name}: ${file}: ${read}`);
+        if ((v.required && v.optIn !== true) || read !== 'missing' || optIn.has(`${s.name}.${v.name}`)) problems.push(`${s.name}.${v.name}: ${file}: ${read}`);
         continue;
       }
       if (v.source.kind === 'keyd-key') {
@@ -112,7 +128,7 @@ export async function prepare(services: readonly RailwayService[], dirs: SecretD
       read.fill(0);
     }
   }
-  return { secrets, manual, problems };
+  return { secrets, manual, problems, optedOut };
 }
 
 /** Runs `railway <args>` with `stdin` as input; resolves to its exit code. Output is captured, not printed. */
@@ -152,8 +168,25 @@ export async function apply(
 export function describe(p: Prepared): string {
   const lines = p.secrets.map((s) => `${s.service}.${s.name}: ${s.fileBytes} bytes from ${s.file} (${s.value.length} base64 characters)`);
   for (const m of p.manual) lines.push(`${m}: set by hand in the Railway dashboard`);
+  for (const o of p.optedOut) lines.push(`${o}: opt-in, not set (--opt-in ${o})`);
   for (const problem of p.problems) lines.push(`PROBLEM ${problem}`);
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * What to do once the variables are set. With Railway CLI 5.54.x, `railway variable set
+ * --skip-deploys` applies a variable at once (it is not a staged change waiting in the dashboard)
+ * and deploys nothing, so each service runs without it until its next deployment.
+ */
+export function afterSetMessage(services: readonly string[]): string {
+  const names = [...new Set(services)];
+  if (names.length === 0) return 'No variable was set.\n';
+  return [
+    'These variables are already set on Railway: with CLI 5.54.x, --skip-deploys applies each one at once and starts no deployment.',
+    'Each service reads them at its next deployment. Redeploy:',
+    ...names.map((n) => `  railway redeploy --service ${n} --yes`),
+    '',
+  ].join('\n');
 }
 
 async function main(): Promise<number> {
@@ -162,6 +195,7 @@ async function main(): Promise<number> {
       'dry-run': { type: 'boolean', default: false },
       service: { type: 'string', multiple: true },
       environment: { type: 'string', default: 'production' },
+      'opt-in': { type: 'string', multiple: true },
       'keys-dir': { type: 'string' },
       'keyd-dir': { type: 'string' },
     },
@@ -177,7 +211,15 @@ async function main(): Promise<number> {
     process.stderr.write(`unknown service; known: ${SERVICES.map((s) => s.name).join(', ')}\n`);
     return 2;
   }
-  const prepared = await prepare(services, dirs);
+  const optIn = new Set(values['opt-in'] ?? []);
+  const known = new Set(SERVICES.flatMap((s) => s.secrets.filter((v) => v.optIn === true).map((v) => `${s.name}.${v.name}`)));
+  for (const o of optIn) {
+    if (!known.has(o)) {
+      process.stderr.write(`--opt-in ${o}: not an opt-in secret; known: ${[...known].join(', ')}\n`);
+      return 2;
+    }
+  }
+  const prepared = await prepare(services, dirs, optIn);
   if (values['dry-run']) {
     process.stdout.write(describe(prepared));
     process.stdout.write('dry run: nothing was set.\n');
@@ -189,7 +231,9 @@ async function main(): Promise<number> {
   }
   const failed = await apply(prepared.secrets, values.environment, railwayCli);
   for (const m of prepared.manual) process.stdout.write(`manual ${m}\n`);
-  process.stdout.write('Variables are staged with --skip-deploys: review and deploy the changes in the Railway dashboard.\n');
+  for (const o of prepared.optedOut) process.stdout.write(`opt-in ${o}: not set\n`);
+  const set = prepared.secrets.filter((x) => !failed.includes(`${x.service}.${x.name}`)).map((x) => x.service);
+  process.stdout.write(afterSetMessage(set));
   return failed.length === 0 ? 0 : 1;
 }
 

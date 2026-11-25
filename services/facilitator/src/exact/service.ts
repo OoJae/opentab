@@ -17,7 +17,7 @@ import type { Network, PaymentPayload, PaymentRequirements, SettleResponse, Supp
 import { microCcdToMicroEur } from '../cost.js';
 import { FacilitatorError, messageOf } from '../errors.js';
 import type { Pipeline } from '../pipeline.js';
-import { checkExactPolicy, paymentKey, type ExactCheck, type PaymentKey } from './policy.js';
+import { checkExactPolicy, checkRequirements, paymentKey, type ExactCheck, type PaymentKey } from './policy.js';
 import { SponsorFacilitatorSigner, type Submission } from './signerAdapter.js';
 
 function isNetwork(value: string): value is Network {
@@ -75,6 +75,9 @@ export class ExactService {
       if (existing !== null) {
         if (existing.requestHash !== key.requestHash && existing.status !== 'released') return invalid(conflict());
         if (existing.status === 'finalized' && existing.txHash !== null) {
+          // Reported only to the requirements the settlement paid: a seller whose payee or price
+          // differs gets the policy's reason (`accepted_mismatch`, ...), not "settled".
+          checkRequirements(this.#pipeline, payload, requirements);
           return { isValid: true, payer: existing.sender, extra: { settled: true, transaction: existing.txHash } };
         }
       }
@@ -94,9 +97,13 @@ export class ExactService {
   async settle(payload: PaymentPayload, requirements: PaymentRequirements): Promise<SettleResponse> {
     let check: ExactCheck;
     try {
-      // A recorded settlement is replayed before any chain state is consulted again.
+      // A recorded settlement is replayed before any chain state is consulted again, and only to the
+      // requirements it paid (as `/verify` reports it): another payee or price gets the policy's reason.
       const replay = await this.#replay(paymentKey(payload));
-      if (replay !== null) return replay;
+      if (replay !== null) {
+        checkRequirements(this.#pipeline, payload, requirements);
+        return replay;
+      }
       check = await checkExactPolicy(this.#pipeline, payload, requirements);
     } catch (e) {
       return failure(this.#network, e);

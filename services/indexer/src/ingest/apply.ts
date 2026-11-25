@@ -25,6 +25,7 @@ import { type BlockEnrichment, lineKeys } from './enrich.js';
 import { account, bureauData, cis8004Data, cis8004Token, cis8Data, cis8Key, type EventData } from './eventData.js';
 import type { FetchedBlock } from './fetch.js';
 import { insertEvent, type NewEvent, refreshProjections } from './insert.js';
+import { recordUndecodable } from './undecodable.js';
 import { recordBureauModules } from '../bureau/module.js';
 
 /** A registry the indexer decodes was upgraded: its event layouts may have changed, so following stops. */
@@ -356,6 +357,7 @@ export async function applyBlock(deps: ApplyDeps, fb: FetchedBlock, enr: BlockEn
     }
     await upsertViews(q, fb, enr, openTx);
     await refreshProjections(q, inserted);
+    await recordUndecodable(q, fb.undecodable);
     if (opts.cursorKey !== null) await setKv(q, opts.cursorKey, fb.height.toString());
     return inserted.map(streamItemFromRow).filter(nonNull);
   });

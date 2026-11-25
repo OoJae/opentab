@@ -168,6 +168,12 @@ describe('IndexerClient', () => {
     ]) {
       await expect(client(() => Response.json({ ...down, bureauModule }, { status: 503 })).health()).rejects.toMatchObject({ code: 'invalid_response' });
     }
+    // The count of undecodable history events recorded and skipped; older indexers do not send it.
+    const counted = { ...down, undecodable: { recorded: 2 } };
+    expect(await client(() => Response.json(counted, { status: 503 })).health()).toEqual(counted);
+    for (const undecodable of [{ recorded: -1 }, { recorded: 1.5 }, { recorded: '2' }, {}]) {
+      await expect(client(() => Response.json({ ...down, undecodable }, { status: 503 })).health()).rejects.toMatchObject({ code: 'invalid_response' });
+    }
   });
 
   it('reads the bureau module, its expected value and its history', async () => {

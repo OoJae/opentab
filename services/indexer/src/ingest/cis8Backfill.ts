@@ -12,6 +12,10 @@
  *    registration is never deleted, so existence is monotonic), and its events are ingested.
  * Events are decoded with the codec and inserted idempotently; every block read also brings in the
  * other CIS-8 events it holds. Per-key progress is stored, so a restart resumes.
+ *
+ * An event the codec cannot decode goes to the {@link UndecodablePolicy} with the follower's start as
+ * the anchor: from a module before the pinned one it is recorded and the backfill goes on; otherwise
+ * the backfill halts (`halted: …` in /healthz) and is not retried until the process restarts.
  */
 import { type Registration, toHex } from '@opentab/codec';
 import type { Cis8Reader } from '../bureau/reader.js';
@@ -22,7 +26,9 @@ import type { Sql } from '../db/sql.js';
 import { type Logger, messageOf } from '../log.js';
 import { decodeTx } from './decode.js';
 import { cis8Data, cis8Key } from './eventData.js';
+import { isFatal } from './follower.js';
 import { insertEvent, refreshProjections } from './insert.js';
+import { recordUndecodable, type UndecodablePolicy } from './undecodable.js';
 
 /** Finds block heights by slot time, caching every time it reads. */
 export class BlockLocator {
@@ -80,6 +86,8 @@ export interface Cis8BackfillDeps {
   readonly cis8Start: bigint;
   /** First height the follower applies. */
   readonly followStart: bigint;
+  /** Classifies undecodable events; without it the first one fails the run. */
+  readonly undecodable?: UndecodablePolicy;
 }
 
 export interface Cis8BackfillOptions {
@@ -130,8 +138,15 @@ export class Cis8Backfill {
       );
       const todo = regs.filter((r) => !done.has(keyText(r).join('\u0000')));
       let next = 0;
+      // After one worker fails the others start no new key.
+      let failed = false;
       const worker = async (): Promise<void> => {
-        while (next < todo.length && signal?.aborted !== true) await this.#locate(todo[next++] as Registration, last);
+        try {
+          while (!failed && next < todo.length && signal?.aborted !== true) await this.#locate(todo[next++] as Registration, last);
+        } catch (e) {
+          failed = true;
+          throw e;
+        }
       };
       await Promise.all(Array.from({ length: this.#concurrency }, worker));
       if (signal?.aborted === true) {
@@ -142,7 +157,8 @@ export class Cis8Backfill {
       this.#state = 'done';
       log('info', 'cis8 backfill done', { registrations: regs.length, notLocated: this.#missing });
     } catch (e) {
-      this.#state = `failed: ${messageOf(e)}`;
+      // A fatal error (an undecodable event that may come from the pinned module) is not retried.
+      this.#state = `${isFatal(e) ? 'halted' : 'failed'}: ${messageOf(e)}`;
       throw e;
     }
   }
@@ -184,13 +200,19 @@ export class Cis8Backfill {
 
   /** Decodes and stores every CIS-8 event of the block at `height`; returns what the block holds. */
   async #ingestBlock(height: bigint): Promise<SeenEvent[]> {
-    const { sql, chain, watched } = this.#deps;
+    const { sql, chain, watched, undecodable: policy, followStart } = this.#deps;
     const hash = await chain.blockAt(height);
-    const decoded = (await chain.blockItems(hash)).map((tx) => decodeTx(tx, watched, (s) => s === 'cis8')).filter((d) => d.events.length > 0);
+    const mode = policy === undefined ? 'throw' : 'collect';
+    const all = (await chain.blockItems(hash)).map((tx) => decodeTx(tx, watched, (s) => s === 'cis8', { undecodable: mode }));
+    const decoded = all.filter((d) => d.events.length > 0 || d.undecodable.length > 0);
     if (decoded.length === 0) return [];
+    // History before the pinned module is recorded; anything else throws a fatal error here. Every
+    // transaction goes in, so an upgrade earlier in the block counts.
+    const skipped = policy === undefined || decoded.every((d) => d.undecodable.length === 0) ? [] : await policy.resolve({ height, hash }, all, followStart - 1n, 'backfill');
     const at = (await chain.blockInfo(hash)).at;
     const seen: SeenEvent[] = [];
     await sql.transaction(async (q) => {
+      await recordUndecodable(q, skipped);
       const inserted: EventRow[] = [];
       for (const d of decoded) {
         for (const ev of d.events) {

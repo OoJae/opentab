@@ -1,8 +1,8 @@
-import { encodeBureauEvent, toHex } from '@opentab/codec';
+import { encodeBureauEvent, fromHex, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { rawTxFromJson, rawTxToJson } from '../src/chain/types.js';
 import { decodeTx, EventDecodeError } from '../src/ingest/decode.js';
-import { cis8004Data, cis8Data } from '../src/ingest/eventData.js';
+import { cis8004Data, cis8Data, cis8Key } from '../src/ingest/eventData.js';
 import { BUREAU, WATCHED } from './helpers/chain.js';
 import { bureauTx, O2, settleParams, W_METER, W_SCOUT } from './helpers/builders.js';
 import { RECORDED_BLOCKS, recordedBlock } from './helpers/fixtures.js';
@@ -157,5 +157,32 @@ describe('decodeTx on synthetic bureau transactions', () => {
     expect(() => rawTxFromJson({ ...good, extra: 1 })).toThrow();
     expect(() => rawTxFromJson({ ...good, costMicroCcd: '-1' })).toThrow();
     expect(() => rawTxFromJson({ ...good, traces: [{ tag: 'mystery' }] })).toThrow();
+  });
+});
+
+describe('cis8Key', () => {
+  const owner = new Uint8Array(32);
+  // Agent 7's key on testnet: logged uncompressed, stored and answered compressed by the live CIS-8.
+  const X = '187b4f9fd2c80c64890e89ad3e7131d4e06703bb03d74561742f80916257b539';
+  const Y_ODD = '862ded8b4cadbdd615fc03ce9894f29c7b7207daec24a182f0cfd62f0d8d13cb';
+
+  it('names a secp256k1 key in the compressed form the registry stores it under', () => {
+    const k = cis8Key({ type: 'ExternalKeyRevoked', owner, externalKey: { namespace: 'eip155:1', keyType: 'secp256k1-uncompressed', publicKey: fromHex(`04${X}${Y_ODD}`) } });
+    expect(k && { ...k, publicKey: toHex(k.publicKey) }).toEqual({ namespace: 'eip155:1', keyType: 'secp256k1-compressed', publicKey: `03${X}` });
+    const even = cis8Key({ type: 'ExternalKeyRevoked', owner, externalKey: { namespace: 'eip155:1', keyType: 'secp256k1-uncompressed', publicKey: fromHex(`04${X}${Y_ODD.slice(0, -2)}c8`) } });
+    expect(even && toHex(even.publicKey)).toBe(`02${X}`);
+  });
+
+  it('leaves every other key as logged', () => {
+    for (const externalKey of [
+      { namespace: 'eip155:1', keyType: 'secp256k1-compressed', publicKey: fromHex(`03${X}`) },
+      { namespace: 'ccdtab:session-v1', keyType: 'ed25519', publicKey: fromHex(X) },
+      // Not a 65-byte 0x04 point: kept as it is.
+      { namespace: 'eip155:1', keyType: 'secp256k1-uncompressed', publicKey: fromHex(`05${X}${Y_ODD}`) },
+      { namespace: 'eip155:1', keyType: 'secp256k1-uncompressed', publicKey: fromHex(`04${X}`) },
+    ]) {
+      expect(cis8Key({ type: 'ExternalKeyRevoked', owner, externalKey })).toEqual(externalKey);
+    }
+    expect(cis8Key({ type: 'Upgraded', newModule: new Uint8Array(32), upgradedAt: 0n })).toBeNull();
   });
 });

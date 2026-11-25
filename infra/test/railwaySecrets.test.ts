@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { apply, describe as describePrepared, prepare, type RailwayRunner, setArgs } from '../../scripts/deploy/railway-secrets.js';
+import { afterSetMessage, apply, describe as describePrepared, prepare, type RailwayRunner, setArgs } from '../../scripts/deploy/railway-secrets.js';
 import { SERVICES } from '../railway/topology.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -67,7 +67,27 @@ describe('prepare', () => {
       expect.stringMatching(/facilitator\.SECRET_FILE__RELAY_KEY_FILE: .*: missing/),
     ]);
     const optional = await prepare(indexer, none);
-    expect(optional).toEqual({ secrets: [], manual: [], problems: [] });
+    expect(optional).toEqual({ secrets: [], manual: [], problems: [], optedOut: ['indexer.SECRET_FILE__ANCHOR_KEY_FILE'] });
+  });
+
+  it("never sets an opt-in secret unless it is named: the indexer's daily anchor from ANCHOR_INDEX", async () => {
+    // The indexer sends a RegisterData transaction a day once it has an anchor key, so its key is
+    // set only on request, even though ANCHOR_INDEX.export exists on the operator's machine.
+    const keys = await fakeKeys();
+    const plain = await prepare(indexer, keys);
+    expect(plain.secrets).toEqual([]);
+    expect(plain.optedOut).toEqual(['indexer.SECRET_FILE__ANCHOR_KEY_FILE']);
+    expect(describePrepared(plain)).toMatch(/indexer\.SECRET_FILE__ANCHOR_KEY_FILE: opt-in, not set \(--opt-in indexer\.SECRET_FILE__ANCHOR_KEY_FILE\)/);
+    const opted = await prepare(indexer, keys, new Set(['indexer.SECRET_FILE__ANCHOR_KEY_FILE']));
+    expect(opted.secrets.map((x) => `${x.service}.${x.name}`)).toEqual(['indexer.SECRET_FILE__ANCHOR_KEY_FILE']);
+    expect(opted.secrets[0]?.file).toMatch(/ANCHOR_INDEX\.export$/);
+    expect(opted.optedOut).toEqual([]);
+  });
+
+  it('gives the Bureau its own DRP-1 anchor account, not the ANCHOR account cvs sends from', async () => {
+    const p = await prepare(SERVICES.filter((s) => s.name === 'bureau'), await fakeKeys());
+    const drp = p.secrets.find((x) => x.name === 'SECRET_FILE__DRP_ANCHOR_KEY_FILE');
+    expect(drp?.file).toMatch(/ANCHOR_DRP\.export$/);
   });
 
   it('describes names and sizes only, never a value', async () => {
@@ -100,6 +120,90 @@ describe('apply', () => {
       expect(c.stdin).toBe(s?.value);
       expect(c.args.join(' ')).not.toContain(s?.value ?? '');
     }
+  });
+});
+
+describe('the message after setting variables', () => {
+  it('says the variables are already set (CLI 5.54.x applies --skip-deploys at once) and each service needs a redeploy', () => {
+    const text = afterSetMessage(['verifier', 'scout']);
+    expect(text).not.toMatch(/staged|dashboard/i);
+    expect(text).toMatch(/already set/);
+    expect(text).toContain('railway redeploy --service verifier --yes');
+    expect(text).toContain('railway redeploy --service scout --yes');
+  });
+});
+
+/** A stand-in `railway` binary that records its arguments (never stdin, where the values are) and exits 0. */
+async function fakeRailway(): Promise<{ bin: string; log: string }> {
+  const root = await mkdtemp(path.join(tmpdir(), 'otrw-'));
+  dirs.push(root);
+  const bin = path.join(root, 'railway');
+  const log = path.join(root, 'args.log');
+  await writeFile(bin, `#!/bin/sh\ncat > /dev/null\necho "$@" >> '${log}'\nexit 0\n`, { mode: 0o755 });
+  return { bin, log };
+}
+
+describe('the script', () => {
+  it('sets one service with a stand-in railway CLI and ends with the redeploy it needs', async () => {
+    const { keysDir, keydDir } = await fakeKeys();
+    const { bin, log } = await fakeRailway();
+    const out = await new Promise<{ code: number | null; stdout: string }>((resolve) => {
+      const c = spawn(process.execPath, ['--import', 'tsx', path.join(ROOT, 'scripts/deploy/railway-secrets.ts'), '--service', 'bureau', '--keys-dir', keysDir, '--keyd-dir', keydDir], {
+        cwd: ROOT,
+        env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', RAILWAY_BIN: bin },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      let stdout = '';
+      c.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
+      c.on('exit', (code) => resolve({ code, stdout }));
+    });
+    expect(out.code).toBe(0);
+    expect(out.stdout).toContain('set    bureau.SECRET_FILE__DRP_ANCHOR_KEY_FILE');
+    expect(out.stdout).not.toMatch(/staged/i);
+    expect(out.stdout).toContain('railway redeploy --service bureau --yes');
+    const args = await readFile(log, 'utf8');
+    expect(args).toContain('variable set SECRET_FILE__DRP_ANCHOR_KEY_FILE --stdin --service bureau --environment production --skip-deploys');
+    expect(args).not.toContain('TEST-ONLY');
+  });
+});
+
+describe('the script with an opt-in secret', () => {
+  /** Runs the script for the indexer with a stand-in railway CLI; returns its output and the CLI's arguments. */
+  async function setIndexer(extra: readonly string[]): Promise<{ code: number | null; stdout: string; stderr: string; args: string }> {
+    const { keysDir, keydDir } = await fakeKeys();
+    const { bin, log } = await fakeRailway();
+    const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const c = spawn(
+        process.execPath,
+        ['--import', 'tsx', path.join(ROOT, 'scripts/deploy/railway-secrets.ts'), '--service', 'indexer', '--keys-dir', keysDir, '--keyd-dir', keydDir, ...extra],
+        { cwd: ROOT, env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', RAILWAY_BIN: bin }, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let stdout = '';
+      let stderr = '';
+      c.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
+      c.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+      c.on('exit', (code) => resolve({ code, stdout, stderr }));
+    });
+    return { ...out, args: await readFile(log, 'utf8').catch(() => '') };
+  }
+
+  it('sets the indexer’s anchor key only when --opt-in names it', async () => {
+    const plain = await setIndexer([]);
+    expect(plain.code, plain.stderr).toBe(0);
+    expect(plain.stdout).toContain('opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE: not set');
+    expect(plain.args).not.toContain('SECRET_FILE__ANCHOR_KEY_FILE');
+    const opted = await setIndexer(['--opt-in', 'indexer.SECRET_FILE__ANCHOR_KEY_FILE']);
+    expect(opted.code, opted.stderr).toBe(0);
+    expect(opted.stdout).toContain('railway redeploy --service indexer --yes');
+    expect(opted.args).toContain('variable set SECRET_FILE__ANCHOR_KEY_FILE --stdin --service indexer --environment production --skip-deploys');
+    expect(opted.args).not.toContain('TEST-ONLY');
+  });
+
+  it('refuses an --opt-in that names no opt-in secret, and sets nothing', async () => {
+    const out = await setIndexer(['--opt-in', 'indexer.SECRET_FILE__RELAY_KEY_FILE']);
+    expect(out.code).toBe(2);
+    expect(out.stderr).toMatch(/^--opt-in indexer\.SECRET_FILE__RELAY_KEY_FILE: not an opt-in secret; known: indexer\.SECRET_FILE__ANCHOR_KEY_FILE/);
+    expect(out.args).toBe('');
   });
 });
 

@@ -21,14 +21,14 @@ Everything runs on Concordium **testnet**.
 
 The `tab_bureau` instance `<13064,0>` runs module `0e9c4127…1229`. This module is a verifiable build (image
 `concordium/verifiable-sc-wasm32v1:1`). With its source archive, `cargo concordium verify-build` rebuilds it and
-compares the result. The source archive, the module and `SHA256SUMS` are attached to the release
-[`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1); the repository is private until
-submission. See [`docs/verify-kit.md`](docs/verify-kit.md#the-bureau-module)
+compares the result. The source archive is published: it is attached, with the module and `SHA256SUMS`, to the
+release [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1); the repository, and with it
+the release, is private until submission. See [`docs/verify-kit.md`](docs/verify-kit.md#the-bureau-module)
 and [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
 
 Every recorded run in `e2e/runs/` can be re-checked from public chain data with the verify kit. From a checkout:
-`pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"`. The CLI is packaged for npm as
-`opentab` 0.1.0 but not published yet. After publication the same check is
+`pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"`. The CLI `opentab` 0.1.0 is built
+and will be published to npm. After publication the same check is
 `npx opentab verify demo --bundle <path-or-url>` (Node.js 22.19 or later).
 
 ## Layout

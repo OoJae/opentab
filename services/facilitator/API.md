@@ -182,8 +182,13 @@ the sponsor or relay), `missing_seller_token`, `invalid_seller_token`, `missing_
 
 Idempotency: settling the same payment id with the same payload again returns the recorded
 `SettleResponse`; `/verify` of a settled payment answers
-`{ "isValid": true, "payer", "extra": { "settled": true, "transaction": "<tx hash>" } }`. The
-replay happens before any chain state is read again. The same id with another payload is
+`{ "isValid": true, "payer", "extra": { "settled": true, "transaction": "<tx hash>" } }`. Both
+happen only when the presented requirements are the ones the payment accepted (the static policy
+checks: scheme, network, `accepted` = presented network, asset, amount and payTo, fee payer,
+`sellerToken`); otherwise the answer is the policy's reason (for example `accepted_mismatch`), a
+`/settle` failure with no transaction, so a settlement never reads as paid to another payee or price. The replay happens before any
+chain state is read again. `/verify` reserves nothing: transfers signed with one sender nonce all
+verify until one of them executes. The same id with another payload is
 `payment_id_conflict`, unless the earlier attempt never reached the chain (for example a stale
 nonce): a rebuilt payment may reuse the id. Settlements from one payer run one at a time.
 

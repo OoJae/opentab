@@ -123,6 +123,20 @@ x402 `exact` payments get the same restart handling in the facilitator (the tran
 written ahead of its submission and `recover()` resolves exact rows); those cases are tested in
 `services/facilitator/test/restart.test.ts`, not here, because this loop's gates offer no `exact`.
 
+## x402 exact (`test/exact.test.ts`, LOCAL SIMULATION)
+
+The facilitator over HTTP with a PGlite ledger and the real `@x402/concordium` scheme, seller
+tab-gates in full mode over HTTP that keep their exact delivery state in a table of the SQLite
+store file (as `main.ts` runs them), and the buyer client's `ExactPayer`. The chain is a node in
+the test that checks each transfer's sender and sponsor signatures and nonce and moves the CCD.
+Stopped processes are simulated as in the chaos suite.
+
+| Fault | What the test shows |
+|---|---|
+| The facilitator stops after the node took the transfer, before it recorded the outcome | The gate answers `402 settlement_unavailable`. The new facilitator's `recover()` records the settlement. The buyer sends the same signed payment again: the gate asks `/settle` again, gets the recorded settlement and serves the call once. A further replay gets `402 payment_already_used` with the settlement and no upstream call. One transfer on chain; the seller is paid the price once. |
+| The tab-gate stops while it waits for `/settle` | The buyer's connection is cut; the facilitator settles. A new gate over the same SQLite file finds the payment pending, asks `/settle` again and serves the resent payment once; a gate started after that refuses the replay from its records alone. One transfer on chain. |
+| Three distinct transfers signed with one nonce, sent at once | Each is verified; one reaches the upstream and `/settle`; the other two get `409 nonce_in_use` without either. One transfer on chain. (Built in the same second, the transfers would be one signed transfer, which the gate treats as one payment: `409 payment_in_flight`.) |
+
 ## The agents
 
 [e2e/agents](../agents/README.md) runs Scout, Meter, Notary and Lapse on this package's fakes: Scout
@@ -135,7 +149,7 @@ run's evidence bundle passes the CLI's receipt checks. This package exports its 
 ## Run
 
 ```sh
-rtk proxy pnpm --dir e2e/local exec vitest run         # the loop, load and chaos suites
+rtk proxy pnpm --dir e2e/local exec vitest run         # the loop, load, chaos and exact suites
 rtk proxy pnpm --dir e2e/local test:load               # the 2,000-call burst only
 rtk proxy pnpm --dir e2e/local test:chaos              # the chaos suite only
 pnpm --dir e2e/local typecheck

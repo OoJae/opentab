@@ -14,6 +14,8 @@
     "test:live": "LIVE=1 vitest run test/live.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "record-fixtures": "tsx scripts/record-fixtures.ts",
+    "record-cis8-upgrades": "tsx scripts/record-cis8-upgrades.ts",
+    "measure-catchup": "node --expose-gc --import tsx scripts/measure-catchup.ts",
     "dev:memory": "tsx scripts/dev-memory.ts"
   },
   "dependencies": {

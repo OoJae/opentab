@@ -40,7 +40,22 @@ export const WATCHED: WatchedContracts = { bureau: BUREAU, cis8: TESTNET_CIS8, c
 /** 1 EUR = 2 CCD: 2 000 000 microCCD per EUR. */
 export const RATES: ChainRates = { microCcdPerEuro: { numerator: 2_000_000n, denominator: 1n } };
 
-export const blockHash = (height: bigint): string => toHex(sha256(utf8(`block ${height}`)));
+/** Heights of the hashes {@link blockHash} has made, for fake `getAncestors` streams. */
+const HEIGHTS = new Map<string, bigint>();
+export const blockHash = (height: bigint): string => {
+  const hash = toHex(sha256(utf8(`block ${height}`)));
+  HEIGHTS.set(hash, height);
+  return hash;
+};
+
+/** A fake node's `getAncestors(n, hash)`: the block and its ancestors, newest first, as hex. */
+export function fakeAncestors(n: bigint, from: string): string[] {
+  const top = HEIGHTS.get(from);
+  if (top === undefined) throw Object.assign(new Error(`unknown block ${from}`), { code: 'NOT_FOUND' });
+  const out: string[] = [];
+  for (let h = top; h > top - n && h >= 0n; h--) out.push(blockHash(h));
+  return out;
+}
 export const txHash = (label: string): string => toHex(sha256(utf8(`tx ${label}`)));
 
 /** tab_bureau state at one height; absent entries are None / zero. */
@@ -135,6 +150,19 @@ export class FakeChain implements ChainPort {
     const hash = this.blocks.get(height)?.hash ?? blockHash(height);
     this.#hashes.set(hash, height);
     return hash;
+  }
+
+  async blockHashes(from: bigint, to: bigint): Promise<string[]> {
+    this.calls.push(`blockHashes:${from}-${to}`);
+    this.#maybeFail('blockHashes');
+    if (to > this.tip) throw new Error(`height ${to} is not finalized`);
+    const out: string[] = [];
+    for (let h = from; h <= to; h++) {
+      const hash = this.blocks.get(h)?.hash ?? blockHash(h);
+      this.#hashes.set(hash, h);
+      out.push(hash);
+    }
+    return out;
   }
 
   async blockInfo(hash: string): Promise<BlockInfo> {

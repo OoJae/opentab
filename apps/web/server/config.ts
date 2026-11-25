@@ -12,12 +12,20 @@ export interface ServerConfig {
   readonly host: string;
   /** Directory of the Vite build output. */
   readonly distDir: string;
+  /** Directory of the run records served under `/evidence/` (server/evidence.ts). */
+  readonly evidenceDir: string;
   /** Served as `/config.json`. */
   readonly runtime: RuntimeConfig;
 }
 
 /** The default build output: `apps/web/dist`, next to this package. */
 export const DEFAULT_DIST_DIR = fileURLToPath(new URL('../dist', import.meta.url));
+
+/** The default run records: the repository's e2e/runs (the image holds the whole repository). */
+export const DEFAULT_EVIDENCE_DIR = fileURLToPath(new URL('../../../e2e/runs', import.meta.url));
+
+/** The public testnet node, over gRPC-web (the CLI's default node, OPENTAB_GRPC_HOST/PORT). */
+export const DEFAULT_NODE_URL = 'https://grpc.testnet.concordium.com:20000';
 
 const envSchema = z.object({
   PORT: z
@@ -28,12 +36,14 @@ const envSchema = z.object({
     .default(8080),
   HOST: z.string().min(1).max(255).default('0.0.0.0'),
   DIST_DIR: z.string().min(1).max(4096).optional(),
+  EVIDENCE_DIR: z.string().min(1).max(4096).optional(),
   NETWORK: z.literal('testnet', { error: 'NETWORK must be testnet' }).default('testnet'),
   INDEXER_URL: z.string({ error: 'INDEXER_URL is required' }),
   FACILITATOR_URL: z.string({ error: 'FACILITATOR_URL is required' }),
   VERIFIER_URL: z.string({ error: 'VERIFIER_URL is required' }),
   BUREAU_INDEX: z.string({ error: 'BUREAU_INDEX is required' }),
   EVIDENCE_URL: z.string().optional(),
+  NODE_URL: z.string().default(DEFAULT_NODE_URL),
 });
 
 /** Thrown for an unusable environment; the message names the variables but never their values. */
@@ -48,6 +58,7 @@ const RUNTIME_ENV_NAMES: Readonly<Record<keyof RuntimeConfig, string>> = {
   verifierUrl: 'VERIFIER_URL',
   bureauIndex: 'BUREAU_INDEX',
   evidenceUrl: 'EVIDENCE_URL',
+  nodeUrl: 'NODE_URL',
 };
 
 /** Reads and validates the environment. Empty strings count as unset. */
@@ -65,6 +76,7 @@ export function loadServerConfig(env: Readonly<Record<string, string | undefined
     verifierUrl: e.VERIFIER_URL.trim(),
     bureauIndex: e.BUREAU_INDEX.trim(),
     evidenceUrl: e.EVIDENCE_URL?.trim() ?? null,
+    nodeUrl: e.NODE_URL.trim(),
   });
   if (!runtime.success) {
     const names = runtime.error.issues.map((i) => {
@@ -73,12 +85,12 @@ export function loadServerConfig(env: Readonly<Record<string, string | undefined
     });
     throw new ConfigError(`invalid environment: ${names.join('; ')}`);
   }
-  return { port: e.PORT, host: e.HOST, distDir: e.DIST_DIR ?? DEFAULT_DIST_DIR, runtime: runtime.data };
+  return { port: e.PORT, host: e.HOST, distDir: e.DIST_DIR ?? DEFAULT_DIST_DIR, evidenceDir: e.EVIDENCE_DIR ?? DEFAULT_EVIDENCE_DIR, runtime: runtime.data };
 }
 
 /** The distinct origins the browser may call (CSP `connect-src`), from the runtime configuration. */
 export function connectOrigins(runtime: RuntimeConfig): string[] {
-  const urls = [runtime.indexerUrl, runtime.facilitatorUrl, runtime.verifierUrl, runtime.evidenceUrl];
+  const urls = [runtime.indexerUrl, runtime.facilitatorUrl, runtime.verifierUrl, runtime.evidenceUrl, runtime.nodeUrl];
   const origins = new Set<string>();
   for (const u of urls) {
     if (u === null || u.startsWith('/')) continue;

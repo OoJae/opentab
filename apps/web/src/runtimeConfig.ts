@@ -68,6 +68,11 @@ export const runtimeConfigSchema = z.strictObject({
   bureauIndex: u64Decimal,
   /** Where the published evidence bundle lives, or null when none is published. */
   evidenceUrl: evidenceLocation.nullable(),
+  /**
+   * The Concordium node the verify page reads over gRPC-web (with a port when it is not 443), for
+   * what the indexer does not report: reject codes, views at a block, RegisterData payloads.
+   */
+  nodeUrl: serviceUrl,
 });
 
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;

@@ -104,14 +104,34 @@ export function cis8Data(e: Cis8Event): EventData {
       return { owner: account(e.owner), ...keyFields('external', e.externalKey) };
     case 'UpdateMetadata':
       return { ...keyFields('external', e.externalKey), metadata: JSON.stringify(e.metadata.map((m) => [m.key, m.value])) };
+    case 'Upgraded':
+      // Logged by `upgrade` in the CIS-8 modules before the pinned one; it names no key.
+      return { newModule: toHex(e.newModule), upgradedAt: iso(e.upgradedAt) };
     case 'AdminTransferred':
       return { previous: optAccount(e.previous), next: optAccount(e.next), updatedAt: iso(e.updatedAt) };
   }
 }
 
-/** The ExternalKeyId a CIS-8 event is about, if any. */
+/**
+ * The ExternalKeyId a CIS-8 event is about, if any, in the form the registry stores it under: the
+ * live CIS-8 keeps a secp256k1 key compressed, so a key logged as `secp256k1-uncompressed`
+ * (`0x04 || X || Y`) is the `secp256k1-compressed` key `(0x02 | parity of Y) || X`. Its
+ * `ownerOfKey` and `view` answer that form, the keys registered uncompressed under earlier modules
+ * were converted to it by the migration at 46,650,578 (which logged no event), and the index keys
+ * its projections by it. The event's own data keeps the key as logged.
+ */
 export function cis8Key(e: Cis8Event): ExternalKeyId | null {
-  return 'externalKey' in e ? e.externalKey : null;
+  return 'externalKey' in e ? canonicalCis8Key(e.externalKey) : null;
+}
+
+/** `k` in the form the live CIS-8 stores it under (see {@link cis8Key}). */
+export function canonicalCis8Key(k: ExternalKeyId): ExternalKeyId {
+  const p = k.publicKey;
+  if (k.keyType !== 'secp256k1-uncompressed' || p.length !== 65 || p[0] !== 0x04) return k;
+  const compressed = new Uint8Array(33);
+  compressed[0] = 0x02 | ((p[64] as number) & 1);
+  compressed.set(p.subarray(1, 33), 1);
+  return { namespace: k.namespace, keyType: 'secp256k1-compressed', publicKey: compressed };
 }
 
 const WHAT_NAMES = new Map<number, string>(Object.entries(PARAMS_CHANGED_WHAT).map(([name, code]) => [code, name]));

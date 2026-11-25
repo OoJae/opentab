@@ -95,13 +95,15 @@ export function paymentKey(payload: PaymentPayload): PaymentKey {
   return { paymentId, requestHash, requestKey: paymentId === null ? `exact-tx:${requestHash}` : `exact:${paymentId}` };
 }
 
-/** Runs the policy; throws a `FacilitatorError` whose code becomes the x402 invalid reason. */
-export async function checkExactPolicy(
-  pipeline: Pipeline,
-  payload: PaymentPayload,
-  requirements: PaymentRequirements,
-): Promise<ExactCheck> {
-  const { policy, sponsor, chain } = pipeline.deps;
+/**
+ * The checks of the presented requirements that read no chain state: the scheme and network we
+ * serve, the buyer accepted exactly these requirements (network, asset, amount, payTo), our
+ * sponsor pays the fee, no facilitator account is paid, and `extra.sellerToken` is a u64.
+ * `/verify` runs them before it reports a recorded settlement, so a settlement is reported only to
+ * the requirements it paid.
+ */
+export function checkRequirements(pipeline: Pipeline, payload: PaymentPayload, requirements: PaymentRequirements): void {
+  const { policy, sponsor } = pipeline.deps;
   if (requirements.scheme !== 'exact' || payload.accepted.scheme !== 'exact') {
     throw badRequest('unsupported_scheme', 'only the exact scheme is served');
   }
@@ -122,6 +124,17 @@ export async function checkExactPolicy(
   if (typeof sellerToken !== 'string' || !/^\d{1,20}$/.test(sellerToken) || BigInt(sellerToken) >= 1n << 64n) {
     throw badRequest('invalid_seller_token', 'extra.sellerToken must be a u64 decimal string');
   }
+}
+
+/** Runs the policy; throws a `FacilitatorError` whose code becomes the x402 invalid reason. */
+export async function checkExactPolicy(
+  pipeline: Pipeline,
+  payload: PaymentPayload,
+  requirements: PaymentRequirements,
+): Promise<ExactCheck> {
+  const { policy, sponsor, chain } = pipeline.deps;
+  checkRequirements(pipeline, payload, requirements);
+  const sellerToken = requirements.extra['sellerToken'] as string;
   const { paymentId, requestKey, requestHash } = paymentKey(payload);
   if (paymentId === null && policy.requirePaymentId) {
     throw badRequest('missing_payment_identifier', `extensions["${PAYMENT_IDENTIFIER}"].info.id is required`);

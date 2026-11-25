@@ -1,7 +1,8 @@
+import { type ContractAddress, Energy, InitName, ModuleReference, ReturnValue } from '@concordium/web-sdk';
 import type { BadgeResult } from '@opentab/indexer-client';
-import { RateLimitedError } from '@opentab/registry';
+import { CIS8, CIS8004, RateLimitedError, ReadGate, type RegistryGrpcClient } from '@opentab/registry';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { registryBadgePort } from '../src/badges/registryPort.js';
+import { localBadgeReader, registryBadgePort } from '../src/badges/registryPort.js';
 import { BadgeBackoffError, type BadgePort, type BadgeSource, BadgeWorker } from '../src/badges/worker.js';
 import type { Sql } from '../src/db/sql.js';
 import { silentLogger } from '../src/log.js';
@@ -77,6 +78,27 @@ describe('BadgeWorker', () => {
     expect(await sql.query('SELECT 1 FROM badges')).toEqual([]);
   });
 
+  it('skips an agent whose check failed for a while, so the others are not held up', async () => {
+    const checked: string[] = [];
+    const logged: string[] = [];
+    const long = { ...opts, local: { ...opts.local, ttlMs: 100_000 } };
+    const w = new BadgeWorker({ sql, port: port({ 'local:1': new Error('agentOf failed') }, checked), log: (_l, msg) => void logged.push(msg), now: () => now }, long);
+    expect(await w.step('local')).toBe(10_000);
+    // Agent 1 rests (10 s, then 20 s after a second failure, at most the TTL); agent 2 goes next.
+    expect(await w.due('local')).toBe(2n);
+    expect(await w.step('local')).toBe(100);
+    expect(await w.due('local')).toBeNull();
+    now += 10_001;
+    expect(await w.due('local')).toBe(1n);
+    expect(await w.step('local')).toBe(10_000);
+    now += 10_001;
+    expect(await w.due('local')).toBeNull();
+    now += 10_000;
+    expect(await w.due('local')).toBe(1n);
+    expect(checked).toEqual(['local:1', 'local:2', 'local:1']);
+    expect(logged).toEqual(['badge check failed', 'badge check failed']);
+  });
+
   it('runs and stops its loops', async () => {
     const checked: string[] = [];
     const w = new BadgeWorker({ sql, port: port({}, checked), log: silentLogger, now: () => now }, { local: { enabled: true, ttlMs: 10_000, intervalMs: 1 }, hosted: { enabled: false, ttlMs: 1, intervalMs: 1 } });
@@ -118,5 +140,107 @@ describe('registryBadgePort', () => {
     expect(r.valid).toBe(false);
     expect(r.source).toBe('local');
     expect(r.reasons.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * A node client for local badge checks that rate-limits like the public node when it is busy with
+ * the follower's reads: a read less than `spacingMs` after the previous one answers HTTP 429. Every
+ * agent is unknown (agentOf answers None), the registries run their pinned modules.
+ */
+function busyNode(spacingMs: number): { client: RegistryGrpcClient; calls: () => number; refused: () => number } {
+  let last = -Infinity;
+  let calls = 0;
+  let refused = 0;
+  const read = async <T>(answer: T): Promise<T> => {
+    calls += 1;
+    const t = Date.now();
+    const early = t - last < spacingMs;
+    last = t;
+    if (early) {
+      refused += 1;
+      throw Object.assign(new Error('Received HTTP status code 429'), { code: 'UNAVAILABLE' });
+    }
+    return answer;
+  };
+  const client = {
+    invokeContract: () => read({ tag: 'success', usedEnergy: Energy.create(1n), returnValue: ReturnValue.fromHexString('00') }),
+    getInstanceInfo: (addr: ContractAddress.Type) => {
+      const c = addr.index === CIS8004.address.index ? CIS8004 : CIS8;
+      return read({ sourceModule: ModuleReference.fromHexString(c.moduleRef), name: InitName.fromString(`init_${c.contractName}`) });
+    },
+    getAccountInfo: () => read({}),
+    getConsensusStatus: () => read({}),
+  } as unknown as RegistryGrpcClient;
+  return { client, calls: () => calls, refused: () => refused };
+}
+
+describe('local badge checks against a node that rate-limits', () => {
+  const checkAll = async (gate: ReadGate, node: ReturnType<typeof busyNode>): Promise<BadgeResult[]> => {
+    const p = registryBadgePort(localBadgeReader(node.client, gate), null, () => now, { gate });
+    const results: BadgeResult[] = [];
+    for (const token of [1n, 2n, 3n, 4n, 5n]) results.push(await p.check('local', token));
+    return results;
+  };
+  const retry = { attempts: 6, baseDelayMs: 50, maxDelayMs: 400, budgetMs: 10_000 };
+
+  it('pace their reads below the node limit through the gate, so no read is refused', async () => {
+    // The node refuses reads closer than 40 ms; the gate starts at most 20 per second, one at a time.
+    const node = busyNode(40);
+    const results = await checkAll(new ReadGate({ concurrency: 1, ratePerSecond: 20, retry }), node);
+    expect(results.map((r) => r.valid)).toEqual([false, false, false, false, false]);
+    expect(results[0]?.reasons).toContain('agent not found on chain');
+    // One module check (2 reads, cached for BADGE_MODULE_CHECK_TTL_MS) and one agentOf per agent.
+    expect(node.calls()).toBe(7);
+    expect(node.refused()).toBe(0);
+  });
+
+  it('back off on 429 and retry, so every check still gets a result when the node is stricter than the gate', async () => {
+    // The node wants 100 ms between reads; the gate would start 1 000 per second.
+    const node = busyNode(100);
+    const gate = new ReadGate({ concurrency: 1, ratePerSecond: 1_000, burst: 10, retry: { attempts: 8, baseDelayMs: 50, maxDelayMs: 400, budgetMs: 20_000 } });
+    const results = await checkAll(gate, node);
+    expect(results).toHaveLength(5);
+    expect(node.refused()).toBeGreaterThan(0);
+    expect(node.calls() - node.refused()).toBe(7);
+    expect(gate.stats().rateLimited).toBe(node.refused());
+  });
+
+  it('take a turn of the shared node budget (the chain reads’ Backoff) before every read they send', async () => {
+    const node = busyNode(0);
+    let turns = 0;
+    // Reads already sent when each turn began and when it ended: a read waits for its turn to end.
+    const sentAtTurn: [number, number][] = [];
+    const gate = new ReadGate({ concurrency: 1, ratePerSecond: 1_000, burst: 10, retry });
+    const p = registryBadgePort(
+      localBadgeReader(node.client, gate, async () => {
+        turns += 1;
+        const before = node.calls();
+        await new Promise((r) => setTimeout(r, 5));
+        sentAtTurn.push([before, node.calls()]);
+      }),
+      null,
+      () => now,
+      { gate },
+    );
+    await p.check('local', 1n);
+    expect(node.calls()).toBe(3);
+    expect(turns).toBe(node.calls());
+    expect(sentAtTurn).toEqual([
+      [0, 0],
+      [1, 1],
+      [2, 2],
+    ]);
+  });
+
+  it('turns reads that stay rate limited into a backoff of the loop', async () => {
+    const node = busyNode(60_000);
+    const gate = new ReadGate({ concurrency: 1, ratePerSecond: 1_000, burst: 10, retry: { attempts: 2, baseDelayMs: 1, maxDelayMs: 2, budgetMs: 5_000 } });
+    const p = registryBadgePort(localBadgeReader(node.client, gate), null, () => now, { gate });
+    await p.check('local', 1n).catch(() => undefined);
+    const e = await p.check('local', 2n).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(BadgeBackoffError);
+    expect((e as BadgeBackoffError).waitMs).toBeGreaterThanOrEqual(60_000);
+    expect(gate.stats().rateLimited).toBeGreaterThan(0);
   });
 });

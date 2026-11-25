@@ -4,7 +4,7 @@ import { loadConfig } from '../src/config.js';
 import type { Logger } from '../src/log.js';
 import { type IndexerNodeClient, startIndexer } from '../src/server.js';
 import { shutdown } from '../src/shutdown.js';
-import { blockHash } from './helpers/chain.js';
+import { blockHash, fakeAncestors } from './helpers/chain.js';
 import { newDb } from './helpers/db.js';
 
 /**
@@ -17,6 +17,10 @@ function slowNode(): { client: IndexerNodeClient; streams: (AbortSignal | undefi
   const client = {
     getConsensusStatus: async () => ({ lastFinalizedBlockHeight: 5_000n }),
     getBlocksAtHeight: async (h: bigint) => [BlockHash.fromHexString(blockHash(h))],
+    getAncestors: (n: bigint, from: BlockHash.Type) =>
+      (async function* () {
+        for (const h of fakeAncestors(n, BlockHash.toHexString(from))) yield BlockHash.fromHexString(h);
+      })(),
     getBlockTransactionEvents: (_hash: unknown, signal?: AbortSignal) => {
       streams.push(signal);
       return (async function* () {

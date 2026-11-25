@@ -216,7 +216,8 @@
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
         "NOTARY_WALLET": "3hC6uLjLrh2SZ95XrjykJWdxAKpnAnbEGka8vbAgPcwbuCZDo1",
         "FOLLOW_CONCURRENCY": "6",
-        "EXPECTED_BUREAU_MODULE": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229"
+        "EXPECTED_BUREAU_MODULE": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229",
+        "ANCHOR_ACCOUNT": "3jdFXKP3cRiPKVJAgXW7Vi6DaV9Hmvryb9mQ93vSe16vsZQnH1"
       },
       "variablesAfterAgents": {
         "TAB_GATE_URLS": "http://${{tab-gate-meter.RAILWAY_PRIVATE_DOMAIN}}:8403,http://${{tab-gate-notary.RAILWAY_PRIVATE_DOMAIN}}:8403"
@@ -225,10 +226,10 @@
         {
           "name": "SECRET_FILE__ANCHOR_KEY_FILE",
           "required": false,
-          "purpose": "sends the daily OTSTD1 standing-root anchor, a RegisterData transaction from ANCHOR (4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo, the default of ANCHOR_ACCOUNT); unset, the roots are computed and served but not anchored",
+          "purpose": "turns on the daily OTSTD1 standing-root anchor, a RegisterData transaction a day from ANCHOR_INDEX (3jdFXKP3cRiPKVJAgXW7Vi6DaV9Hmvryb9mQ93vSe16vsZQnH1, ANCHOR_ACCOUNT); opt-in (railway-secrets.ts --opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE, then redeploy); unset, the roots are computed and served but not anchored",
           "source": {
             "kind": "keys-file",
-            "path": "ANCHOR.export"
+            "path": "ANCHOR_INDEX.export"
           }
         }
       ]
@@ -260,7 +261,7 @@
         "PORT": "8403",
         "PUBLIC_URL": "https://meter.${{shared.PUBLIC_DOMAIN}}",
         "UPSTREAM_URL": "http://${{meter.RAILWAY_PRIVATE_DOMAIN}}:8081",
-        "SELLER_TOKEN": "<set after register-agents>",
+        "SELLER_TOKEN": "<set after register-agents: meter tokenId>",
         "BUREAU": "${{shared.BUREAU}}",
         "PRICES": "{\"GET /v1/*\":\"1000000\",\"POST /v1/ask\":\"3000000\"}",
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
@@ -310,7 +311,7 @@
         "PORT": "8403",
         "PUBLIC_URL": "https://notary.${{shared.PUBLIC_DOMAIN}}",
         "UPSTREAM_URL": "http://${{notary.RAILWAY_PRIVATE_DOMAIN}}:8081",
-        "SELLER_TOKEN": "<set after register-agents>",
+        "SELLER_TOKEN": "<set after register-agents: notary tokenId>",
         "BUREAU": "${{shared.BUREAU}}",
         "PRICES": "{\"POST /v1/lint/bulk\":\"2000000\"}",
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
@@ -363,8 +364,10 @@
         "TAB_GATE_URL": "http://${{tab-gate-meter.RAILWAY_PRIVATE_DOMAIN}}:8403",
         "INDEXER_URL": "http://${{indexer.RAILWAY_PRIVATE_DOMAIN}}:8080",
         "BUREAU": "${{shared.BUREAU}}",
+        "ASK_LIMIT_PER_MINUTE": "6",
+        "ASK_BURST": "10",
         "CARDS_DIR": "/repo/infra/cards/meter",
-        "CARD_SHA256": "<set after register-agents>"
+        "CARD_SHA256": "<set after register-agents: meter cardSha256>"
       },
       "variablesAfterAgents": {},
       "secretVariables": [
@@ -410,10 +413,10 @@
         "TAB_GATE_URL": "http://${{tab-gate-notary.RAILWAY_PRIVATE_DOMAIN}}:8403",
         "BUREAU": "${{shared.BUREAU}}",
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
-        "SELLER_TOKEN": "<set after register-agents>",
+        "SELLER_TOKEN": "<set after register-agents: notary tokenId>",
         "PAY_TO": "3hC6uLjLrh2SZ95XrjykJWdxAKpnAnbEGka8vbAgPcwbuCZDo1",
         "CARDS_DIR": "/repo/infra/cards/notary",
-        "CARD_SHA256": "<set after register-agents>"
+        "CARD_SHA256": "<set after register-agents: notary cardSha256>"
       },
       "variablesAfterAgents": {},
       "secretVariables": [
@@ -458,17 +461,17 @@
         "KEYD_BUREAU": "${{shared.BUREAU}}",
         "KEYD_STATE_DIR": "/data/keyd-state",
         "KEYD_BUYER_KEY": "scout",
-        "SCOUT_TOKEN": "<set after register-agents>",
+        "SCOUT_TOKEN": "<set after register-agents: scout tokenId>",
         "SCOUT_OWNER": "4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X",
         "SCOUT_WALLET": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj",
         "LINE_ID": "<set after the owner opens the line>",
         "INDEXER_URL": "http://${{indexer.RAILWAY_PRIVATE_DOMAIN}}:8080",
         "NOTARY_URL": "https://notary.${{shared.PUBLIC_DOMAIN}}",
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
-        "SELLERS": "[{\"id\":\"meter\",\"origin\":\"https://meter.${{shared.PUBLIC_DOMAIN}}\",\"token\":\"<set after register-agents>\",\"probePath\":\"/v1/agents?limit=1\"}]",
+        "SELLERS": "[{\"id\":\"meter\",\"origin\":\"https://meter.${{shared.PUBLIC_DOMAIN}}\",\"token\":\"<set after register-agents: meter tokenId>\",\"probePath\":\"/v1/agents?limit=1\"}]",
         "SETTLE_EVERY_MS": "60000",
         "CARDS_DIR": "/repo/infra/cards/scout",
-        "CARD_SHA256": "<set after register-agents>"
+        "CARD_SHA256": "<set after register-agents: scout cardSha256>"
       },
       "variablesAfterAgents": {},
       "secretVariables": [
@@ -531,10 +534,20 @@
         "BUREAU": "${{shared.BUREAU}}",
         "LLM_DRAFTS": "off",
         "CARDS_DIR": "/repo/infra/cards/bureau",
-        "CARD_SHA256": "<set after register-agents>"
+        "CARD_SHA256": "<set after register-agents: bureau cardSha256>",
+        "DRP_ANCHOR_ACCOUNT": "3mJWFAQpYYMSQLoTwWmGwNhBGSdL5XAaJYVwv7NnMuZmRgjE49"
       },
       "variablesAfterAgents": {},
       "secretVariables": [
+        {
+          "name": "SECRET_FILE__DRP_ANCHOR_KEY_FILE",
+          "required": true,
+          "purpose": "ANCHOR_DRP (3mJWFAQpYYMSQLoTwWmGwNhBGSdL5XAaJYVwv7NnMuZmRgjE49, DRP_ANCHOR_ACCOUNT) anchors each DRP-1 pack root (\"OTDRP1\" ‖ root, RegisterData); without it packs are issued unanchored",
+          "source": {
+            "kind": "keys-file",
+            "path": "ANCHOR_DRP.export"
+          }
+        },
         {
           "name": "ANTHROPIC_API_KEY",
           "required": false,
@@ -588,13 +601,13 @@
         "STATE_FILE": "/data/lapse-state.json",
         "RUN_ON_START": "off",
         "METER_URL": "https://meter.${{shared.PUBLIC_DOMAIN}}",
-        "METER_SELLER_TOKEN": "<set after register-agents>",
-        "AGENT_TOKEN": "<set after register-agents>",
+        "METER_SELLER_TOKEN": "<set after register-agents: meter tokenId>",
+        "AGENT_TOKEN": "<set after register-agents: lapse-1 tokenId>",
         "LINE_ID": "<set after the owner opens the line>",
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
         "KEYD_BUYER_KEY": "lapse1",
         "CARDS_DIR": "/repo/infra/cards/lapse",
-        "CARD_SHA256": "<set after register-agents>"
+        "CARD_SHA256": "<set after register-agents: lapse-1 cardSha256>"
       },
       "variablesAfterAgents": {},
       "secretVariables": [

@@ -25,7 +25,7 @@ function Routes() {
     case 'standing':
       return <StandingPage standingKey={route.key} />;
     case 'verify':
-      return <VerifyPage />;
+      return <VerifyPage key={route.run ?? ''} run={route.run ?? null} />;
     case 'notFound':
       return <NotFound />;
   }

@@ -7,13 +7,24 @@ export { loadEnv, type TabGateEnv } from './config.js';
 export {
   DEFAULT_EXACT_MAX_RESPONSE_BYTES,
   type ExactLog,
+  exactNonceKey,
   type ExactOffer,
   exactPayload,
   exactPayment,
   ExactPaymentLog,
+  type ExactPaymentLogOptions,
+  exactPaymentBinding,
   exactPaymentId,
   exactRequirement,
+  NONCE_HOLD_MS,
 } from './exact.js';
+export {
+  type ExactDeliveryRecord,
+  type ExactDeliveryState,
+  type ExactDeliveryStore,
+  MemoryExactDeliveryStore,
+  SqliteExactDeliveryStore,
+} from './exactStore.js';
 export { Metrics } from './metrics.js';
 export { maxPrice, parsePrices, type PriceRule, priceOf } from './prices.js';
 export { forward, INTERNAL_PAID_HEADER, PAYMENT_HEADERS, type ProxyOptions, upstreamUrl } from './proxy.js';

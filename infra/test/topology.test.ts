@@ -4,7 +4,22 @@ import { describe, expect, it } from 'vitest';
 import { METER_PRICES, meterPricesJson } from '../../agents/meter/src/prices.js';
 import { NOTARY_PRICES, notaryPricesJson } from '../../agents/notary/src/prices.js';
 import { DOCKERIGNORE, renderAll, servicesJson } from '../railway/render.js';
-import { agentBaseUrl, FIRST_TIER, PUBLIC_ROLES, type RailwayService, SERVICES, UNASSIGNED_ROLES } from '../railway/topology.js';
+import {
+  ACCOUNTS,
+  AFTER_LINE,
+  afterRegistration,
+  AGENT_SLUGS,
+  type AgentSlug,
+  agentBaseUrl,
+  agentRole,
+  FIRST_TIER,
+  PUBLIC_ROLES,
+  type RailwayService,
+  type Registration,
+  resolveRegistrations,
+  SERVICES,
+  UNASSIGNED_ROLES,
+} from '../railway/topology.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const byName = new Map(SERVICES.map((s) => [s.name, s]));
@@ -202,6 +217,116 @@ describe('topology', () => {
   it('builds agent URLs on their subdomains (both Lapse agents on the lapse service)', () => {
     expect(agentBaseUrl('meter', 'opentab.example')).toBe('https://meter.opentab.example');
     expect(agentBaseUrl('lapse-2', 'opentab.example')).toBe('https://lapse.opentab.example');
+    expect(AGENT_SLUGS.map(agentRole)).toEqual(['scout', 'meter', 'notary', 'bureau', 'lapse', 'lapse']);
+  });
+});
+
+describe('accounts that send transactions', () => {
+  /** Every wallet export a service gets, with the services that get it. */
+  function exportUsers(): Map<string, string[]> {
+    const users = new Map<string, string[]>();
+    for (const s of SERVICES) {
+      for (const v of s.secrets) {
+        if (v.source.kind !== 'keys-file' || !v.source.path.endsWith('.export')) continue;
+        users.set(v.source.path, [...(users.get(v.source.path) ?? []), s.name]);
+      }
+    }
+    return users;
+  }
+
+  it('give each account exactly one sending service, so no two services race for its nonce', () => {
+    const users = exportUsers();
+    for (const [file, services] of users) expect(services, file).toHaveLength(1);
+    // ANCHOR: cvs's CCDVRA/CCDVAA anchors only; the indexer and the Bureau have accounts of their own.
+    expect(users.get('ANCHOR.export')).toEqual(['cvs']);
+    expect(users.get('ANCHOR_INDEX.export')).toEqual(['indexer']);
+    expect(users.get('ANCHOR_DRP.export')).toEqual(['bureau']);
+    expect(new Set([ACCOUNTS.ANCHOR, ACCOUNTS.ANCHOR_INDEX, ACCOUNTS.ANCHOR_DRP]).size).toBe(3);
+  });
+
+  it('name, next to each anchor key, the account it must be for (the code defaults name ANCHOR)', async () => {
+    const indexer = byName.get('indexer');
+    const bureau = byName.get('bureau');
+    expect(indexer?.env.ANCHOR_ACCOUNT).toBe(ACCOUNTS.ANCHOR_INDEX);
+    expect(bureau?.env.DRP_ANCHOR_ACCOUNT).toBe(ACCOUNTS.ANCHOR_DRP);
+    const { DEFAULT_DRP_ANCHOR_ACCOUNT } = await import('../../agents/bureau/src/drp.js');
+    expect(DEFAULT_DRP_ANCHOR_ACCOUNT).toBe(ACCOUNTS.ANCHOR);
+    // The verifier names the account cvs sends its anchors from.
+    expect(byName.get('verifier')?.env.ANCHOR_ACCOUNT).toBe(ACCOUNTS.ANCHOR);
+  });
+
+  it("keeps the indexer's daily anchor opt-in, and gives the Bureau its DRP-1 anchor key", () => {
+    const anchor = byName.get('indexer')?.secrets.find((v) => v.name === 'SECRET_FILE__ANCHOR_KEY_FILE');
+    expect(anchor).toMatchObject({ source: { kind: 'keys-file', path: 'ANCHOR_INDEX.export' }, required: false, optIn: true });
+    const drp = byName.get('bureau')?.secrets.find((v) => v.name === 'SECRET_FILE__DRP_ANCHOR_KEY_FILE');
+    expect(drp).toMatchObject({ source: { kind: 'keys-file', path: 'ANCHOR_DRP.export' }, required: true });
+    expect(SERVICES.flatMap((s) => s.secrets.filter((v) => v.optIn === true).map((v) => `${s.name}.${v.name}`))).toEqual(['indexer.SECRET_FILE__ANCHOR_KEY_FILE']);
+  });
+
+  it('match the team-controlled accounts of docs/provenance.md', async () => {
+    const text = await readFile(path.join(ROOT, 'docs/provenance.md'), 'utf8');
+    const table = text.slice(text.indexOf('## Team-controlled accounts'), text.indexOf('\n## ', text.indexOf('## Team-controlled accounts') + 5));
+    for (const [label, address] of Object.entries(ACCOUNTS)) expect(table, label).toContain(`| \`${label}\` | \`${address}\` |`);
+  });
+});
+
+describe('Meter', () => {
+  it("sets the per-buyer ask limit to Meter's code defaults", async () => {
+    const { loadMeterEnv } = await import('../../agents/meter/src/config.js');
+    const { DEFAULT_ASK_LIMIT } = await import('../../agents/meter/src/public.js');
+    const defaults = loadMeterEnv({ PUBLIC_BASE_URL: 'https://meter.opentab.example', INDEXER_URL: 'http://indexer:8080', BUREAU: '<13064,0>' });
+    const meter = byName.get('meter');
+    expect(Number(meter?.env.ASK_LIMIT_PER_MINUTE)).toBe(defaults.ASK_LIMIT_PER_MINUTE);
+    expect(Number(meter?.env.ASK_BURST)).toBe(defaults.ASK_BURST);
+    expect({ perMinute: Number(meter?.env.ASK_LIMIT_PER_MINUTE), burst: Number(meter?.env.ASK_BURST) }).toEqual(DEFAULT_ASK_LIMIT);
+  });
+});
+
+describe('values known after register-agents', () => {
+  const registrations = new Map<AgentSlug, Registration>(
+    AGENT_SLUGS.map((slug, i) => [slug, { tokenId: String(2000 + i), cardSha256: String(i).repeat(64) }]),
+  );
+
+  it('are placeholders that name their agent and field, or wait for a person (LINE_ID)', () => {
+    let seen = 0;
+    for (const s of SERVICES) {
+      for (const [k, v] of Object.entries(allEnv(s))) {
+        for (const m of v.matchAll(/<set after [^>]*>/g)) {
+          seen++;
+          const ok = m[0] === AFTER_LINE || AGENT_SLUGS.some((slug) => m[0] === afterRegistration(slug, 'tokenId') || m[0] === afterRegistration(slug, 'cardSha256'));
+          expect(ok, `${s.name}.${k}: ${m[0]}`).toBe(true);
+        }
+      }
+    }
+    expect(seen).toBe(14);
+  });
+
+  it('resolve from the agents’ registrations, leaving out only what a person sets', () => {
+    const resolved = new Map(SERVICES.map((s) => [s.name, resolveRegistrations(s.env, registrations)]));
+    for (const [name, r] of resolved) {
+      for (const [k, v] of Object.entries(r.env)) expect(v, `${name}.${k}`).not.toMatch(/<set after/);
+      expect(r.pending, name).toEqual(name === 'scout' || name === 'lapse' ? ['LINE_ID'] : []);
+    }
+    expect(resolved.get('tab-gate-meter')?.env.SELLER_TOKEN).toBe('2001');
+    expect(resolved.get('tab-gate-notary')?.env.SELLER_TOKEN).toBe('2002');
+    expect(resolved.get('notary')?.env).toMatchObject({ SELLER_TOKEN: '2002', CARD_SHA256: '2'.repeat(64) });
+    expect(resolved.get('meter')?.env.CARD_SHA256).toBe('1'.repeat(64));
+    expect(resolved.get('bureau')?.env.CARD_SHA256).toBe('3'.repeat(64));
+    expect(resolved.get('lapse')?.env).toMatchObject({ METER_SELLER_TOKEN: '2001', AGENT_TOKEN: '2004', CARD_SHA256: '4'.repeat(64) });
+    expect(resolved.get('scout')?.env).toMatchObject({ SCOUT_TOKEN: '2000', CARD_SHA256: '0'.repeat(64) });
+    expect(JSON.parse(resolved.get('scout')?.env.SELLERS ?? '')).toEqual([
+      { id: 'meter', origin: 'https://meter.${{shared.PUBLIC_DOMAIN}}', token: '2001', probePath: '/v1/agents?limit=1' },
+    ]);
+    expect(resolved.get('verifier')?.env).toEqual(byName.get('verifier')?.env);
+  });
+
+  it('refuse a missing or malformed registration instead of deploying a placeholder', () => {
+    const meter = byName.get('meter')?.env ?? {};
+    expect(() => resolveRegistrations(meter, new Map())).toThrow(/no registration for agent meter/);
+    const bad = new Map<AgentSlug, Registration>([['meter', { tokenId: '1', cardSha256: 'ABC' }]]);
+    expect(() => resolveRegistrations(meter, bad)).toThrow(/cardSha256 of meter is malformed/);
+    const notary = byName.get('notary')?.env ?? {};
+    expect(() => resolveRegistrations(notary, new Map([['notary', { tokenId: '-1', cardSha256: 'a'.repeat(64) }]]))).toThrow(/tokenId of notary/);
   });
 });
 

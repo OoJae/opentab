@@ -33,7 +33,7 @@ anywhere).
 | Scout | O2 | W_scout | buyer | `scout` |
 | Meter | O1 | W_meter | seller: max tab 500 CCD, T0, k 0, 20 new tabs/day | `meter` |
 | Notary | O1 | W_notary | seller: max tab 200 CCD, admit badge-invalid | `notary` |
-| Bureau | O4 | W_bureau | operator | `attestor` (must exist; must be the allow-listed attestor) |
+| Bureau | O4 | W_bureau | operator | `bureau-attestor` (must exist; must be the allow-listed attestor) |
 | Lapse-1 (STAGED) | O3 | W_lapse1 | buyer | `lapse1` |
 | Lapse-2 (STAGED) | O3p | W_lapse2 | buyer | `lapse2` |
 
@@ -50,6 +50,18 @@ pnpm exec tsx scripts/testnet/register-agents.ts --domain <domain> --execute [--
 #    to the pinned card and deploy: each agent serves them at https://<role>.<domain>/cards/<sha256>.json
 #    (override per agent with --agent-url meter=https://meter.<domain>).
 ```
+
+On Railway, `scripts/deploy/domain-day.ts` runs steps 2 and 3 in order (copying the cards, filling
+the token ids and `CARD_SHA256` from the plans, deploying the agents, running step 2 again); see
+`infra/railway/README.md`, "Domain day".
+
+The Bureau's session key is the attestor key allow-listed in `<13064,0>` (`config.attestors[0]` in
+`docs/deployments/testnet.json`, `4caeea7e…ca49`): the keyd key named `bureau-attestor`, in
+`~/.opentab/keyd/bureau-attestor.key.json`. keyd finds a key by the name inside its file, and the
+verifier on Railway loads the same key under the same name (`KEYD_ATTESTOR_KEY` in
+`infra/railway/topology.ts`). Before sending anything, `--execute` checks that this key is there and
+is the allow-listed one; it is never generated. A plan saved under another session key name is
+refused, so check the chain and move that plan aside first.
 
 Agents live on their Railway subdomains (`infra/railway/topology.ts`): `scout`, `meter`, `notary`,
 `bureau`, and `lapse` for both Lapse agents; the consent page is on `app.<domain>`. Plans are kept in

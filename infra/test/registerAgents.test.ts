@@ -1,0 +1,86 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { generateKeyFile } from '../../packages/keyd/src/index.js';
+
+const ROOT = path.resolve(import.meta.dirname, '..', '..');
+const SCRIPT = path.join(ROOT, 'scripts/testnet/register-agents.ts');
+
+/** Runs register-agents.ts; its dry run loads no key and touches no network. */
+function run(args: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const c = spawn(process.execPath, ['--import', 'tsx', SCRIPT, ...args], {
+      cwd: ROOT,
+      // Nowhere a key could be: the dry run must not need one.
+      env: { PATH: process.env.PATH ?? '', HOME: '/nonexistent', OPENTAB_KEYS_DIR: '/nonexistent/keys', KEYD_KEY_DIR: '/nonexistent/keyd', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    c.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
+    c.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    c.on('exit', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+describe('register-agents.ts', () => {
+  it("binds the Bureau to the allow-listed attestor key, keyd's `bureau-attestor` (dry run)", async () => {
+    // keyd finds a key by the name inside its file (`<KEYD_KEY_DIR>/<name>.key.json`); the key
+    // allow-listed in <13064,0> (docs/deployments/testnet.json attestors[0], 4caeea7e…ca49) is named
+    // `bureau-attestor`. With `attestor`, the Bureau's register and setAgentWallet transactions would
+    // be sent before the sessionKey step failed with "key attestor must already exist".
+    const out = await run(['--domain', 'opentab.example', '--only', 'bureau']);
+    expect(out.code, out.stderr).toBe(0);
+    expect(out.stdout).toContain('session key bureau-attestor (attestor, must exist)');
+    expect(out.stdout).not.toMatch(/session key attestor\b/);
+  });
+
+  it('refuses --execute for the Bureau before it saves a plan or reads the chain when keyd has no `bureau-attestor` key', async () => {
+    // Nothing can be sent here: HOME, OPENTAB_KEYS_DIR and KEYD_KEY_DIR do not exist. The check comes
+    // first, so the Bureau's register and setAgentWallet are never sent for an agent whose sessionKey
+    // step cannot finish. (example.com is reserved, and the script only refuses *.example hosts.)
+    const out = await run(['--domain', 'opentab.example.com', '--only', 'bureau', '--execute']);
+    expect(out.code, out.stderr).toBe(2);
+    expect(out.stderr).toMatch(/^refusing --execute: the Bureau's attestor key: .+ \(\/nonexistent\/keyd\/bureau-attestor\.key\.json\)\n$/);
+    expect(out.stdout).toBe('');
+  });
+
+  it('refuses --execute for the Bureau when keyd’s `bureau-attestor` is not the allow-listed key', async () => {
+    // A throwaway key under the right name in a temporary keyd directory, not the allow-listed one.
+    // The owner and wallet keys still do not exist, so nothing could be signed or sent.
+    const keyd = await mkdtemp(path.join(tmpdir(), 'register-agents-keyd-'));
+    try {
+      await generateKeyFile(keyd, 'bureau-attestor', 'attestor');
+      const out = await run(['--domain', 'opentab.example.com', '--only', 'bureau', '--execute'], { KEYD_KEY_DIR: keyd });
+      expect(out.code, out.stderr).toBe(2);
+      expect(out.stderr).toMatch(/^refusing --execute: the Bureau's attestor key: keyd key bureau-attestor is [0-9a-f]{8}…, not the allow-listed attestor 4caeea7e…/);
+      expect(out.stdout).toBe('');
+    } finally {
+      await rm(keyd, { recursive: true, force: true });
+    }
+  });
+
+  it('exports its agents without running, and names the same attestor key as the verifier on Railway', async () => {
+    const { AGENTS, ATTESTOR_PUBLIC_KEY } = await import('../../scripts/testnet/register-agents.js');
+    const { ATTESTOR_KEY_NAME, SERVICES } = await import('../railway/topology.js');
+    const bureau = AGENTS.find((a) => a.slug === 'bureau');
+    const spec = bureau?.spec('https://bureau.opentab.example', 'https://app.opentab.example');
+    expect(spec?.sessionKey).toEqual({ name: 'bureau-attestor', role: 'attestor', mustExist: true, expectedPublicKey: ATTESTOR_PUBLIC_KEY });
+    expect(ATTESTOR_KEY_NAME).toBe('bureau-attestor');
+    const verifier = SERVICES.find((s) => s.name === 'verifier');
+    expect(verifier?.env.KEYD_ATTESTOR_KEY).toBe(spec?.sessionKey.name);
+    const deployment = JSON.parse(await readFile(path.join(ROOT, 'docs/deployments/testnet.json'), 'utf8')) as { config: { attestors: string[] } };
+    expect(ATTESTOR_PUBLIC_KEY).toBe(deployment.config.attestors[0]);
+    expect(ATTESTOR_PUBLIC_KEY).toMatch(/^4caeea7e[0-9a-f]{56}$/);
+    expect(ATTESTOR_PUBLIC_KEY?.endsWith('ca49')).toBe(true);
+  });
+
+  it('gives every other agent a key of its own role, generated by keyd', async () => {
+    const { AGENTS } = await import('../../scripts/testnet/register-agents.js');
+    const keys = AGENTS.map((a) => a.spec(`https://x.opentab.example`, 'https://app.opentab.example').sessionKey);
+    expect(keys.map((k) => k.name)).toEqual(['scout', 'meter', 'notary', 'bureau-attestor', 'lapse1', 'lapse2']);
+    for (const k of keys) if (k.name !== 'bureau-attestor') expect(k.mustExist ?? false).toBe(false);
+  });
+});

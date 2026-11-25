@@ -29,6 +29,7 @@ export const INDEXER_TABLES: readonly string[] = [
   'tab_lanes',
   'tabs',
   'txs',
+  'undecodable_events',
 ];
 
 /** The user tables of the database, grouped by schema (system schemas left out). */

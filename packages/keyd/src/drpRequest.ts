@@ -16,8 +16,9 @@
  * 126 bytes, sent as `CCD-TAB-DRP: <hex(DrpRequestV1)>.<hex(signature)>`; the route checks the
  * signature against `sellerOf(seller_token).session_key`. services/drp (`src/request.ts`) defines
  * the message; this encoder must match it byte for byte (tested against it). No other ccd-tab/v1
- * domain tag is a prefix of `"CCD-TAB/v1/drp"` or has it as a prefix. Like TabStatusRequestV1, it
- * is a proposed addition to spec §2.
+ * domain tag is a prefix of `"CCD-TAB/v1/drp"` or has it as a prefix. Specified in spec §2.11
+ * (spec/ccd-tab-v1.md), with what keyd checks before it signs; golden vector
+ * spec/vectors/offchain/DrpRequestV1.json.
  */
 import { randomBytes } from 'node:crypto';
 import { ascii, type ContractAddress, sha256, toHex, Writer } from '@opentab/codec';
