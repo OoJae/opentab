@@ -1,0 +1,251 @@
+{
+  "drp": {
+    "anchorChecked": false,
+    "anchorTx": null,
+    "bureau": "<13064,0>",
+    "defaults": 3,
+    "fileSha256": "ef3ac800b6bf3187ef4422844fc976f8de9e3911abf0a491ba4f2b7fb00f2754",
+    "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "ownerAccounts": 2,
+    "readyForAuthority": true,
+    "root": "9c24df67249204cce0577a8731d481e8e90fb4c2a01bf044552cfddd3e63eb24",
+    "source": "sim/pg-offline/test/fixtures/drp-1.test-fixture.json",
+    "subjects": [
+      {
+        "credentials": 1,
+        "guardians": [
+          1,
+          2,
+          3
+        ],
+        "revocationThreshold": 2,
+        "type": "normal"
+      },
+      {
+        "credentials": 1,
+        "guardians": [
+          1,
+          2,
+          3
+        ],
+        "revocationThreshold": 2,
+        "type": "normal"
+      }
+    ]
+  },
+  "facts": {
+    "accounts": [
+      {
+        "address": "3QqRJey7XiRw3ovJWqycJbeTeQRMRBEK2RdY4qtEd1eMc19Q5h",
+        "counter": 0,
+        "credId": "ac99de94bfdc3189892a9741741421c3e2c48bb2d2e559197af30960399cb3488df84a5746eef4980990345845fbd8bd",
+        "decryptedShares": [
+          {
+            "guardian": 1,
+            "point": "ade7f1b2cdba808f6ac6566b10984d874e72db27463ffb28426665ab3a59e197cf12653be9a500af3957cfc1a138a7f5"
+          },
+          {
+            "guardian": 3,
+            "point": "87c498391182b6348cc106db05409254dcbdecc3cabc48549697e6528894c4315a325ab192d49fa87be9bc24cd1dc983"
+          }
+        ],
+        "name": "account 1",
+        "revealedIdCredPub": "95f68b7f96e68a7d3fad92913f9736490f1b46a6fdc5840a398265ef41f6b8d0a9c8fa4ed1f9e9351855138142437eff",
+        "standsInFor": "subjects[0]"
+      },
+      {
+        "address": "454GCCoEBHGXxgpQxrEAnJZ5xkHeEfuJkLfhvsReXVgm8wSi9w",
+        "counter": 1,
+        "credId": "a507a1c6fdb9900cc60a956dabd90f6d803f491b4eaddddee776a349d67581ac2143d700af8e2f0d9119f32f298dd242",
+        "decryptedShares": [
+          {
+            "guardian": 1,
+            "point": "af77e98d0e07672a6dbc09d1d0d4b9610311fc07e3688e58cae5378e9b424fe56dc5722307f61e725a022186c78203f5"
+          },
+          {
+            "guardian": 3,
+            "point": "ae04c216978ba15f467bc774e911444d8cd28d97d801968463b59acc74137833733db22186738f4f6ef0e5c2ffbb1dff"
+          }
+        ],
+        "name": "account 2",
+        "revealedIdCredPub": "95f68b7f96e68a7d3fad92913f9736490f1b46a6fdc5840a398265ef41f6b8d0a9c8fa4ed1f9e9351855138142437eff",
+        "standsInFor": "subjects[1]"
+      }
+    ],
+    "asked": [
+      1,
+      3
+    ],
+    "control": {
+      "address": "4omiyKhudpjo9owMkNpg5y2EivznJxXWFVrVWr5Kjy43vbhBrL",
+      "counter": 0,
+      "credId": "a6fd0c0c11fc892682e13c9a904ecf6b14767e97e479fe5f37a11866ae4f925f6e5813250c42b7c0b66094850e6c084e",
+      "decryptedShares": [
+        {
+          "guardian": 1,
+          "point": "9590c1378ac375d2379b28be8de0e3f02f4ed7e615f64ba7c1854ff60ca36ec8871f7d1184433ab8382ba283270cc768"
+        },
+        {
+          "guardian": 3,
+          "point": "99136849b9a803be956dfe92cd364e112784b8ca9c79b70da62ad1d63867ec2b38e61c24d7d69d42d967788be4d45998"
+        }
+      ],
+      "name": "control (PERSON-B)",
+      "revealedIdCredPub": "b3ee42f8f66d59291c28202589d3c49e305a41c93a0c6b52a0d8c334bda5912b65fa0f7f681e85ffeb06d3f5d6d939a7",
+      "standsInFor": null
+    },
+    "guardians": [
+      1,
+      2,
+      3
+    ],
+    "identityProvider": 0,
+    "linking": {
+      "computed": 26,
+      "found": [
+        {
+          "address": "3QqRJey7XiRw3ovJWqycJbeTeQRMRBEK2RdY4qtEd1eMc19Q5h",
+          "counter": 0,
+          "name": "account 1"
+        },
+        {
+          "address": "454GCCoEBHGXxgpQxrEAnJZ5xkHeEfuJkLfhvsReXVgm8wSi9w",
+          "counter": 1,
+          "name": "account 2"
+        }
+      ],
+      "secondsPerShare": [
+        0.6,
+        1.2
+      ],
+      "singleShareFinds": 0
+    },
+    "maxAccounts": 25,
+    "personA": {
+      "attributes": {
+        "countryOfResidence": "ZZ",
+        "firstName": "SIMULATED",
+        "idDocNo": "SIM-A-0001",
+        "idDocType": "0",
+        "lastName": "PERSON-A"
+      },
+      "idCredPub": "95f68b7f96e68a7d3fad92913f9736490f1b46a6fdc5840a398265ef41f6b8d0a9c8fa4ed1f9e9351855138142437eff"
+    },
+    "personB": {
+      "attributes": {
+        "countryOfResidence": "ZZ",
+        "firstName": "SIMULATED",
+        "idDocNo": "SIM-B-0001",
+        "idDocType": "0",
+        "lastName": "PERSON-B"
+      },
+      "idCredPub": "b3ee42f8f66d59291c28202589d3c49e305a41c93a0c6b52a0d8c334bda5912b65fa0f7f681e85ffeb06d3f5d6d939a7"
+    },
+    "singleShare": {
+      "guardian": 1,
+      "interpolated": "ade7f1b2cdba808f6ac6566b10984d874e72db27463ffb28426665ab3a59e197cf12653be9a500af3957cfc1a138a7f5",
+      "matchesARecord": false,
+      "refused": "1 share(s), the threshold is 2"
+    },
+    "threshold": 2
+  },
+  "format": "opentab/pg-offline-transcript/v1",
+  "generatedAt": "2026-11-25T23:05:26Z",
+  "generatedBy": "sim/pg-offline (cargo run --release); concordium_base 11.0.0",
+  "label": "LOCAL SIMULATION",
+  "notDone": [
+    "no real credential was decrypted and no real identity disclosed. A testnet credential's shares are encrypted to Concordium's own Privacy Guardians, and only they hold the keys",
+    "nothing was sent to or read from any chain"
+  ],
+  "outcome": {
+    "controlDiffers": true,
+    "linkingKeyFinds": [
+      0,
+      1
+    ],
+    "linkingKeyFindsControl": false,
+    "providerFindsPersonA": true,
+    "sameIdentity": true,
+    "singleLinkingShareFinds": 0,
+    "singleShareMatchesARecord": false,
+    "singleShareRefused": true
+  },
+  "real": [
+    "the cryptography: concordium_base 11.0.0's identity issuance, credential creation and checks, and the guardians' decryption and combination as Concordium's identity_disclosure tool performs them",
+    "nothing from the DRP-1 pack sim/pg-offline/test/fixtures/drp-1.test-fixture.json: it records no anchor (the default pack is a test fixture that services/drp builds from a fake chain)"
+  ],
+  "seed": "default",
+  "simulated": [
+    "every key: three Privacy Guardians (PG-1, PG-2, PG-3), the identity provider IP-0 and the global context, generated on this machine from seed \"default\"",
+    "the people: PERSON-A and the control PERSON-B have synthetic attributes (firstName SIMULATED, country ZZ, which no country has)",
+    "the identities and the accounts: issued and created with concordium_base, checked with its chain-side verify_cdi, never sent to any chain",
+    "the Authority and the court orders: none exists",
+    "the link between the DRP-1 pack's subjects and the local accounts: local stand-ins, chosen by this program"
+  ],
+  "transcript": [
+    "[LOCAL SIMULATION] == Privacy Guardian disclosure on this machine: what is simulated, what is real",
+    "[LOCAL SIMULATION]    generated 2026-11-25T23:05:26Z by sim/pg-offline",
+    "[LOCAL SIMULATION]    simulated: every key: three Privacy Guardians (PG-1, PG-2, PG-3), the identity provider IP-0 and the global context, generated on this machine from seed \"default\"",
+    "[LOCAL SIMULATION]    simulated: the people: PERSON-A and the control PERSON-B have synthetic attributes (firstName SIMULATED, country ZZ, which no country has)",
+    "[LOCAL SIMULATION]    simulated: the identities and the accounts: issued and created with concordium_base, checked with its chain-side verify_cdi, never sent to any chain",
+    "[LOCAL SIMULATION]    simulated: the Authority and the court orders: none exists",
+    "[LOCAL SIMULATION]    simulated: the link between the DRP-1 pack's subjects and the local accounts: local stand-ins, chosen by this program",
+    "[LOCAL SIMULATION]    real: the cryptography: concordium_base 11.0.0's identity issuance, credential creation and checks, and the guardians' decryption and combination as Concordium's identity_disclosure tool performs them",
+    "[LOCAL SIMULATION]    real: nothing from the DRP-1 pack sim/pg-offline/test/fixtures/drp-1.test-fixture.json: it records no anchor (the default pack is a test fixture that services/drp builds from a fake chain)",
+    "[LOCAL SIMULATION]    not done: no real credential was decrypted and no real identity disclosed. A testnet credential's shares are encrypted to Concordium's own Privacy Guardians, and only they hold the keys",
+    "[LOCAL SIMULATION]    not done: nothing was sent to or read from any chain",
+    "[LOCAL SIMULATION] == 1. Local parties",
+    "[LOCAL SIMULATION]    Privacy Guardians PG-1, PG-2, PG-3: ElGamal key pairs on BLS12-381 G1, generated here",
+    "[LOCAL SIMULATION]    identity provider IP-0: Pointcheval-Sanders signing key, generated here",
+    "[LOCAL SIMULATION] == 2. One identity, issued to a synthetic person",
+    "[LOCAL SIMULATION]    PERSON-A: firstName=SIMULATED lastName=PERSON-A countryOfResidence=ZZ idDocType=0 idDocNo=SIM-A-0001 (synthetic)",
+    "[LOCAL SIMULATION]    the wallet's request shares idCredPub's secret and the linking key among PG-1, PG-2 and PG-3, threshold 2",
+    "[LOCAL SIMULATION]    IP-0 checked the request's proofs, signed the identity and kept its identity record: idCredPub 95f68b7f96e6…, the linking key encrypted to the guardians, maxAccounts 25",
+    "[LOCAL SIMULATION] == 3. Two accounts from that identity, and a control",
+    "[LOCAL SIMULATION]    account 1 (credential counter 0): address 3QqRJey7XiRw3ovJWqycJbeTeQRMRBEK2RdY4qtEd1eMc19Q5h, credId ac99de94bfdc…; the chain-side check verify_cdi: accepted",
+    "[LOCAL SIMULATION]    account 2 (credential counter 1): address 454GCCoEBHGXxgpQxrEAnJZ5xkHeEfuJkLfhvsReXVgm8wSi9w, credId a507a1c6fdb9…; the chain-side check verify_cdi: accepted",
+    "[LOCAL SIMULATION]    control, PERSON-B's account (credential counter 0): address 4omiyKhudpjo9owMkNpg5y2EivznJxXWFVrVWr5Kjy43vbhBrL, credId a6fd0c0c11fc…; the chain-side check verify_cdi: accepted",
+    "[LOCAL SIMULATION]    on chain accounts 1 and 2 share nothing visible: different credIds, different addresses, and fresh encryptions of idCredPub's shares (PG-1 share: 956c6ff55430… and 964e4e5c64d5…)",
+    "[LOCAL SIMULATION] == 4. The Authority's request: a DRP-1 pack",
+    "[LOCAL SIMULATION]    pack sim/pg-offline/test/fixtures/drp-1.test-fixture.json: sha256 ef3ac800b6bf…, DRP-1 on testnet, bureau <13064,0>, root 9c24df672492…, readyForAuthority true",
+    "[LOCAL SIMULATION]    anchor: none recorded (a test fixture or an unsent pack)",
+    "[LOCAL SIMULATION]    pattern: 3 defaulted tab(s) across 2 owner accounts, 75000000 microCCD unpaid",
+    "[LOCAL SIMULATION]    subjects[0]: 1 credential(s); the first is normal, threshold 2, encrypted shares for guardians 1, 2, 3",
+    "[LOCAL SIMULATION]    subjects[1]: 1 credential(s); the first is normal, threshold 2, encrypted shares for guardians 1, 2, 3",
+    "[LOCAL SIMULATION]    a real pack's shares are encrypted to the network's own Privacy Guardians: nobody here holds their keys, so the scene continues on local stand-ins",
+    "[LOCAL SIMULATION]    stand-ins: subjects[0] is account 1, subjects[1] is account 2. The Authority's question: are they one person?",
+    "[LOCAL SIMULATION]    court order from the guardians' jurisdiction: SIMULATED (none exists)",
+    "[LOCAL SIMULATION] == 5. 2 of 3 guardians decrypt (legal scenario 1: account to person)",
+    "[LOCAL SIMULATION]    PG-1 decrypts its share of account 1's idCredPub: ade7f1b2cdba…",
+    "[LOCAL SIMULATION]    PG-3 decrypts its share of account 1's idCredPub: 87c498391182…",
+    "[LOCAL SIMULATION]    PG-1 decrypts its share of account 2's idCredPub: af77e98d0e07…",
+    "[LOCAL SIMULATION]    PG-3 decrypts its share of account 2's idCredPub: ae04c216978b…",
+    "[LOCAL SIMULATION]    PG-1 decrypts its share of the control account's idCredPub: 9590c1378ac3…",
+    "[LOCAL SIMULATION]    PG-3 decrypts its share of the control account's idCredPub: 99136849b9a8…",
+    "[LOCAL SIMULATION]    PG-2 is not asked: two of three is the threshold",
+    "[LOCAL SIMULATION]    PG-1's share alone: refused (1 share(s), the threshold is 2). Interpolated anyway it gives ade7f1b2cdba…, which matches no identity record",
+    "[LOCAL SIMULATION]    PG-1 + PG-3 combined, account 1: idCredPub 95f68b7f96e6…",
+    "[LOCAL SIMULATION]    PG-1 + PG-3 combined, account 2: idCredPub 95f68b7f96e6…: the same identity",
+    "[LOCAL SIMULATION]    PG-1 + PG-3 combined, control: idCredPub b3ee42f8f66d…: a different identity",
+    "[LOCAL SIMULATION] == 6. The identity provider looks up idCredPub",
+    "[LOCAL SIMULATION]    court order for the identity provider: SIMULATED (needed again if it sits in another jurisdiction)",
+    "[LOCAL SIMULATION]    IP-0 finds the identity record for 95f68b7f96e6…: firstName=SIMULATED lastName=PERSON-A countryOfResidence=ZZ idDocType=0 idDocNo=SIM-A-0001 (synthetic)",
+    "[LOCAL SIMULATION]    the record also holds the linking key, encrypted in shares to PG-1, PG-2 and PG-3",
+    "[LOCAL SIMULATION] == 7. The linking key finds every account of the identity",
+    "[LOCAL SIMULATION]    court order for the linking key: SIMULATED",
+    "[LOCAL SIMULATION]    baby-step giant-step table, 2^16 entries: 1.0 s",
+    "[LOCAL SIMULATION]    PG-1 decrypts its linking-key share: 8 chunks of 32 bits, each a discrete logarithm: 0.6 s",
+    "[LOCAL SIMULATION]    PG-3 decrypts its linking-key share: 8 chunks of 32 bits, each a discrete logarithm: 1.2 s",
+    "[LOCAL SIMULATION]    PG-1's linking-key share alone: refused (1 share(s), the threshold is 2). Interpolated anyway, its credIds find 0 of the accounts",
+    "[LOCAL SIMULATION]    PG-1 + PG-3 combined: the linking key (not printed)",
+    "[LOCAL SIMULATION]    credIds for counters 0 to 25: 26 computed and matched against the accounts",
+    "[LOCAL SIMULATION]    counter 0: credId ac99de94bfdc…, address 3QqRJey7XiRw3ovJWqycJbeTeQRMRBEK2RdY4qtEd1eMc19Q5h: account 1",
+    "[LOCAL SIMULATION]    counter 1: credId a507a1c6fdb9…, address 454GCCoEBHGXxgpQxrEAnJZ5xkHeEfuJkLfhvsReXVgm8wSi9w: account 2",
+    "[LOCAL SIMULATION]    the other 24 counters: credIds of accounts this identity has not opened",
+    "[LOCAL SIMULATION]    the control account: not among them",
+    "[LOCAL SIMULATION] == Result",
+    "[LOCAL SIMULATION]    subjects[0] and subjects[1] (stand-ins: accounts 1 and 2): one identity, idCredPub 95f68b7f96e6…, the synthetic PERSON-A",
+    "[LOCAL SIMULATION]    the linking key lists both accounts (counters [0, 1]) and not the control",
+    "[LOCAL SIMULATION]    one guardian alone could do neither"
+  ]
+}
