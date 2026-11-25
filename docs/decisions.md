@@ -451,3 +451,9 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     tokens read from cache), synthesis $0.07. Tab 33 settled on time (`56fa5ab3…a38e4d1`, 6.495 CCD,
     acked). Open: the model's summary says every call "settled" before the settlement was sent;
     the wording check should catch that.
+  - Both open items fixed (`4fe6eec`): a held tab whose per-call maximum differs from the seller's
+    current offer is re-priced to the offer, within the price cap, instead of refused (the tab's
+    terms fix no price; each voucher states its own `max_price`); closing and replacing it would leave
+    Scout unable to buy from that seller for a report window, since the per-seller cap counts the
+    closing tab. The synthesis prompt now says the report is written before its tab settles, and
+    the wording check replaces prose that says the calls settled.
