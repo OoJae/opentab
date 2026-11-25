@@ -44,12 +44,13 @@ tab-gate's `PRICES` to `meterPricesJson()`.
 `METER_EXACT_PRICE_MICROCCD` = 25 CCD (tab-gate has one exact price for all routes; the catalog's
 `exact`). Spec §4 asks for at least the €0.05 equivalent, which keeps the sponsored transfer's fee
 (about €0.013, paid by the facilitator's sponsor; the facilitator enforces no amount itself) a
-small share of the payment. At the testnet chain's `microGTUPerEuro` on 25 Nov 2026 (418.37 CCD per EUR) the floor is
-20.92 CCD; 25 CCD stays above it while the rate is under 500 CCD per EUR (it was 462 on 4 Nov), and
-tab-gate logs a warning at start when the price is under the floor at the current rate. 25 CCD is
-also the most an exact payment may cost by default in `@opentab/client` and in Scout, so default
-buyers can pay it. A tab call costs 0.005 CCD: exact is for a one-off call. Exact prices are not in
-the seller policy's `price_schedule_hash`, so a change needs no new `registerSeller`.
+small share of the payment. At the testnet chain's `microGTUPerEuro` on 25 Nov 2026 (418.37 CCD
+per EUR) the floor is 20.92 CCD; 25 CCD stays above it while the rate is under 500 CCD per EUR (it
+was 462 on 4 Nov), and tab-gate logs a warning at start when the price is under the floor at the
+current rate. 25 CCD is also the most an exact payment may cost by default in `@opentab/client` and
+in Scout, so default buyers can pay it. A tab call costs 0.005 CCD: exact is for a one-off call.
+Exact prices are not in the seller policy's `price_schedule_hash`, so a change needs no new
+`registerSeller`.
 
 Types are the indexer contract's (`@opentab/indexer-client`). Every input is parsed strictly
 (unknown query parameters are a 400). tab-gate charges an answer only when its status is below
