@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { commitmentId, contractAddress, encodeVoucherV1, receiptHash, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { BundleError, checkExpectedEvents, checkTransaction, MAX_BROWSER_SIGNATURES, MAX_BUNDLE_CHARS, needsNode, parseBundle, verifySignature } from '../src/lib/bundle.js';
+import { BundleError, BUREAU_EVENTS_OF, checkExpectedEvents, checkTransaction, MAX_BROWSER_SIGNATURES, MAX_BUNDLE_CHARS, needsNode, parseBundle, verifySignature } from '../src/lib/bundle.js';
 import { describeFields } from '../src/lib/fields.js';
 import { bundleJson, bundleWithCalls, OPEN_TAB_TX, receipt, SETTLE_TX, voucher } from './bundles.js';
 import { DRP_ANCHOR, DRP_ROOT, extendedBundle, FLAGGED, REJECTED_OPEN_LINE, SETTLE_ACKED } from './extended.js';
@@ -201,6 +201,66 @@ describe('checkExpectedEvents', () => {
     expect(checkExpectedEvents([], tx).matched).toBe(true);
     expect(checkExpectedEvents([{ contract: '<13064,0>', kind: 'TabOpened' }], tx)).toEqual({ matched: false, missing: ['<13064,0> TabOpened'] });
     expect(checkExpectedEvents([{ contract: 'CIS-8004', kind: 'TabSettled' }], tx).matched).toBe(false);
+  });
+
+  it('expects resolveDefault’s DefaultCured, then FlagCleared, in that order', () => {
+    const expected = [
+      { contract: '<13064,0>', kind: 'DefaultCured' },
+      { contract: '<13064,0>', kind: 'FlagCleared' },
+    ];
+    const logged = (...kinds: string[]) => ({ ...tx, events: kinds.map((kind) => ({ contract: '<13064,0>', kind, data: {} })) });
+    expect(checkExpectedEvents(expected, logged('DefaultCured', 'FlagCleared'))).toEqual({ matched: true, missing: [] });
+    expect(checkExpectedEvents(expected, logged('FlagCleared', 'DefaultCured'))).toEqual({ matched: false, missing: ['<13064,0> FlagCleared (out of order)'] });
+    expect(checkExpectedEvents(expected, logged('FlagCleared'))).toEqual({ matched: false, missing: ['<13064,0> DefaultCured'] });
+    expect(checkExpectedEvents(expected, logged('DefaultCured'))).toEqual({ matched: false, missing: ['<13064,0> FlagCleared'] });
+  });
+});
+
+describe('the bureau events of each kind', () => {
+  // Every kind the CLI verify kit re-derives from the chain logs these, in this order (contracts/tab_bureau/src/contract.rs).
+  it('expects FlagCleared of clearFlag and DefaultCured then FlagCleared of resolveDefault, as the CLI does', () => {
+    const b = {
+      ...bundleJson(),
+      transactions: [
+        { hash: 'c1'.repeat(32), kind: 'clearFlag', expect: { sender: OWNER } },
+        { hash: 'c2'.repeat(32), kind: 'resolveDefault', expect: { sender: OWNER, tabId: '9' } },
+        { hash: 'c3'.repeat(32), kind: 'raiseLimit' },
+        { hash: 'c4'.repeat(32), kind: 'pruneExpired' },
+      ],
+    };
+    const view = parseBundle(JSON.stringify(b));
+    expect(view.transactions.map((t) => [t.kind, t.expectEvents.map((e) => `${e.contract} ${e.kind}`)])).toEqual([
+      ['clearFlag', ['<13064,0> FlagCleared']],
+      ['resolveDefault', ['<13064,0> DefaultCured', '<13064,0> FlagCleared']],
+      ['raiseLimit', []],
+      ['pruneExpired', []],
+    ]);
+    // An admin call rejected on chain logs nothing, so nothing is expected of it.
+    const rejected = parseBundle(JSON.stringify({ ...bundleJson(), transactions: [{ hash: 'c5'.repeat(32), kind: 'resolveDefault', expect: { rejectCode: -7301 } }] }));
+    expect(rejected.transactions[0]?.expectEvents).toEqual([]);
+    expect(BUREAU_EVENTS_OF.clearFlag).toEqual(['FlagCleared']);
+    expect(BUREAU_EVENTS_OF.resolveDefault).toEqual(['DefaultCured', 'FlagCleared']);
+  });
+
+  it('passes a resolveDefault whose events the indexer decoded in log order, with its tab', () => {
+    const view = parseBundle(JSON.stringify({ ...bundleJson(), transactions: [{ hash: 'c2'.repeat(32), kind: 'resolveDefault', expect: { sender: OWNER, tabId: '9' } }] }));
+    const item = view.transactions[0]!;
+    const tx = {
+      hash: 'c2'.repeat(32),
+      blockHeight: '1',
+      at: '2026-11-26T10:00:00Z',
+      sender: OWNER,
+      sponsor: null,
+      costMicroCcd: '1',
+      costEurMicro: null,
+      events: [
+        { contract: '<13064,0>', kind: 'DefaultCured', data: { tabId: '9' } },
+        { contract: '<13064,0>', kind: 'FlagCleared', data: { evidenceHash: 'ab'.repeat(32) } },
+      ],
+      transfers: [],
+    };
+    expect(checkTransaction(item, tx)).toEqual({ matched: true, missing: [] });
+    expect(checkTransaction(item, { ...tx, events: [tx.events[0]!] })).toEqual({ matched: false, missing: ['<13064,0> FlagCleared'] });
   });
 });
 
