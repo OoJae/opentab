@@ -13,6 +13,7 @@ import type { StreamItem } from '../../src/db/rows.js';
 import type { Sql } from '../../src/db/sql.js';
 import type { Relevance } from '../../src/ingest/fetch.js';
 import { Follower } from '../../src/ingest/follower.js';
+import type { PinnedModules } from '../../src/ingest/undecodable.js';
 import { type Logger, silentLogger } from '../../src/log.js';
 import {
   accountBytes,
@@ -251,7 +252,7 @@ export async function worldFollower(
   sql: Sql,
   w: World,
   published: StreamItem[] = [],
-  opts: { concurrency?: number; window?: number; resume?: boolean; log?: Logger } = {},
+  opts: { concurrency?: number; window?: number; resume?: boolean; log?: Logger; pinned?: PinnedModules } = {},
 ): Promise<Follower> {
   if (opts.resume !== true) await setKv(sql, KV.followHeight, (START - 1n).toString());
   return new Follower(
@@ -262,6 +263,7 @@ export async function worldFollower(
       relevance: w.relevance,
       log: opts.log ?? silentLogger,
       publish: (items) => published.push(...items),
+      ...(opts.pinned === undefined ? {} : { pinned: opts.pinned }),
     },
     { concurrency: opts.concurrency ?? 3, window: opts.window ?? 100, pollMs: 1, errorDelayMs: 1 },
   );
