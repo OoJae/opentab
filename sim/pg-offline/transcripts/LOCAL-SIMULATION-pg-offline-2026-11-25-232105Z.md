@@ -1,10 +1,10 @@
 # LOCAL SIMULATION: Privacy Guardian identity disclosure (sim/pg-offline)
 
-> **LOCAL SIMULATION.** Generated 2026-11-25T23:05:26Z by `sim/pg-offline` on one machine, with keys it generated. No real identity was disclosed, no real credential was decrypted and nothing was sent to any chain.
+> **LOCAL SIMULATION.** Generated 2026-11-25T23:21:05Z by `sim/pg-offline` on one machine, with keys it generated. No real identity was disclosed, no real credential was decrypted and nothing was sent to any chain.
 
 ## LOCAL SIMULATION: Privacy Guardian disclosure on this machine: what is simulated, what is real
 
-- LOCAL SIMULATION: generated 2026-11-25T23:05:26Z by sim/pg-offline
+- LOCAL SIMULATION: generated 2026-11-25T23:21:05Z by sim/pg-offline
 - LOCAL SIMULATION: simulated: every key: three Privacy Guardians (PG-1, PG-2, PG-3), the identity provider IP-0 and the global context, generated on this machine from seed "default"
 - LOCAL SIMULATION: simulated: the people: PERSON-A and the control PERSON-B have synthetic attributes (firstName SIMULATED, country ZZ, which no country has)
 - LOCAL SIMULATION: simulated: the identities and the accounts: issued and created with concordium\_base, checked with its chain-side verify\_cdi, never sent to any chain
@@ -31,12 +31,12 @@
 - LOCAL SIMULATION: account 1 (credential counter 0): address 3QqRJey7XiRw3ovJWqycJbeTeQRMRBEK2RdY4qtEd1eMc19Q5h, credId ac99de94bfdc…; the chain-side check verify\_cdi: accepted
 - LOCAL SIMULATION: account 2 (credential counter 1): address 454GCCoEBHGXxgpQxrEAnJZ5xkHeEfuJkLfhvsReXVgm8wSi9w, credId a507a1c6fdb9…; the chain-side check verify\_cdi: accepted
 - LOCAL SIMULATION: control, PERSON-B's account (credential counter 0): address 4omiyKhudpjo9owMkNpg5y2EivznJxXWFVrVWr5Kjy43vbhBrL, credId a6fd0c0c11fc…; the chain-side check verify\_cdi: accepted
-- LOCAL SIMULATION: on chain accounts 1 and 2 share nothing visible: different credIds, different addresses, and fresh encryptions of idCredPub's shares (PG-1 share: 956c6ff55430… and 964e4e5c64d5…)
+- LOCAL SIMULATION: on chain accounts 1 and 2 share nothing visible: different credIds, different addresses, and fresh encryptions of idCredPub's shares (PG-1 share: 92c985c8d8cd… and 803c58246023…)
 
 ## LOCAL SIMULATION: 4. The Authority's request: a DRP-1 pack
 
-- LOCAL SIMULATION: pack sim/pg-offline/test/fixtures/drp-1.test-fixture.json: sha256 ef3ac800b6bf…, DRP-1 on testnet, bureau \<13064,0\>, root 9c24df672492…, readyForAuthority true
-- LOCAL SIMULATION: anchor: none recorded (a test fixture or an unsent pack)
+- LOCAL SIMULATION: pack sim/pg-offline/test/fixtures/drp-1.test-fixture.json: sha256 ef3ac800b6bf…, DRP-1, network field testnet, bureau \<13064,0\>, root 9c24df672492…, readyForAuthority true
+- LOCAL SIMULATION: anchor: none recorded, so the pack was never registered on a chain (a test fixture or an unsent pack)
 - LOCAL SIMULATION: pattern: 3 defaulted tab(s) across 2 owner accounts, 75000000 microCCD unpaid
 - LOCAL SIMULATION: subjects\[0\]: 1 credential(s); the first is normal, threshold 2, encrypted shares for guardians 1, 2, 3
 - LOCAL SIMULATION: subjects\[1\]: 1 credential(s); the first is normal, threshold 2, encrypted shares for guardians 1, 2, 3
@@ -46,14 +46,14 @@
 
 ## LOCAL SIMULATION: 5. 2 of 3 guardians decrypt (legal scenario 1: account to person)
 
-- LOCAL SIMULATION: PG-1 decrypts its share of account 1's idCredPub: ade7f1b2cdba…
-- LOCAL SIMULATION: PG-3 decrypts its share of account 1's idCredPub: 87c498391182…
-- LOCAL SIMULATION: PG-1 decrypts its share of account 2's idCredPub: af77e98d0e07…
-- LOCAL SIMULATION: PG-3 decrypts its share of account 2's idCredPub: ae04c216978b…
-- LOCAL SIMULATION: PG-1 decrypts its share of the control account's idCredPub: 9590c1378ac3…
-- LOCAL SIMULATION: PG-3 decrypts its share of the control account's idCredPub: 99136849b9a8…
+- LOCAL SIMULATION: PG-1 decrypts its share of account 1's idCredPub: 9714e2ed1f39…
+- LOCAL SIMULATION: PG-3 decrypts its share of account 1's idCredPub: a3d52d576bc5…
+- LOCAL SIMULATION: PG-1 decrypts its share of account 2's idCredPub: 90577a14c54b…
+- LOCAL SIMULATION: PG-3 decrypts its share of account 2's idCredPub: 94407c6ff8e9…
+- LOCAL SIMULATION: PG-1 decrypts its share of the control account's idCredPub: 8ab006153e35…
+- LOCAL SIMULATION: PG-3 decrypts its share of the control account's idCredPub: b321fb4d0f15…
 - LOCAL SIMULATION: PG-2 is not asked: two of three is the threshold
-- LOCAL SIMULATION: PG-1's share alone: refused (1 share(s), the threshold is 2). Interpolated anyway it gives ade7f1b2cdba…, which matches no identity record
+- LOCAL SIMULATION: PG-1's share alone: refused (1 share(s), the threshold is 2). Interpolated anyway it gives 9714e2ed1f39…, which matches no identity record
 - LOCAL SIMULATION: PG-1 + PG-3 combined, account 1: idCredPub 95f68b7f96e6…
 - LOCAL SIMULATION: PG-1 + PG-3 combined, account 2: idCredPub 95f68b7f96e6…: the same identity
 - LOCAL SIMULATION: PG-1 + PG-3 combined, control: idCredPub b3ee42f8f66d…: a different identity
@@ -67,9 +67,9 @@
 ## LOCAL SIMULATION: 7. The linking key finds every account of the identity
 
 - LOCAL SIMULATION: court order for the linking key: SIMULATED
-- LOCAL SIMULATION: baby-step giant-step table, 2^16 entries: 1.0 s
-- LOCAL SIMULATION: PG-1 decrypts its linking-key share: 8 chunks of 32 bits, each a discrete logarithm: 0.6 s
-- LOCAL SIMULATION: PG-3 decrypts its linking-key share: 8 chunks of 32 bits, each a discrete logarithm: 1.2 s
+- LOCAL SIMULATION: baby-step giant-step table, 2^16 entries: 0.8 s
+- LOCAL SIMULATION: PG-1 decrypts its linking-key share: 8 chunks of 32 bits, each a discrete logarithm: 0.5 s
+- LOCAL SIMULATION: PG-3 decrypts its linking-key share: 8 chunks of 32 bits, each a discrete logarithm: 0.7 s
 - LOCAL SIMULATION: PG-1's linking-key share alone: refused (1 share(s), the threshold is 2). Interpolated anyway, its credIds find 0 of the accounts
 - LOCAL SIMULATION: PG-1 + PG-3 combined: the linking key (not printed)
 - LOCAL SIMULATION: credIds for counters 0 to 25: 26 computed and matched against the accounts

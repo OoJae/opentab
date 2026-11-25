@@ -136,6 +136,11 @@ fn the_command_runs_the_scene_labels_everything_and_writes_both_files() {
     assert!(stdout.contains("PG-1 + PG-3 combined, account 2: idCredPub"));
     assert!(stdout.contains("the same identity"));
     assert!(stdout.contains("a different identity"));
+    // The fixture names testnet but was built from a fake chain: the output reports the field,
+    // and that the pack has no anchor, without saying it is on testnet.
+    assert!(stdout.contains("DRP-1, network field testnet,"), "{stdout}");
+    assert!(stdout.contains("anchor: none recorded"), "{stdout}");
+    assert!(!stdout.contains("on testnet"), "{stdout}");
 
     let mut files: Vec<_> = std::fs::read_dir(&out)
         .unwrap()

@@ -264,8 +264,10 @@ pub fn run(opts: &SceneOptions, emit: impl FnMut(&str)) -> anyhow::Result<Scene>
     ));
 
     rec.section("4. The Authority's request: a DRP-1 pack");
+    // "network field", not "on testnet": the test fixture names testnet too, though services/drp
+    // built it from a fake chain. Only the anchor line below says whether the pack was registered.
     rec.line(format!(
-        "pack {}: sha256 {}, DRP-1 on {}, bureau {}, root {}, readyForAuthority {}",
+        "pack {}: sha256 {}, DRP-1, network field {}, bureau {}, root {}, readyForAuthority {}",
         opts.drp_source,
         short_hex(&drp.file_sha256),
         if drp.is_testnet() {
@@ -281,7 +283,9 @@ pub fn run(opts: &SceneOptions, emit: impl FnMut(&str)) -> anyhow::Result<Scene>
         Some(tx) => rec.line(format!(
             "anchor: RegisterData transaction {tx} (real, recorded in the pack; not checked offline)"
         )),
-        None => rec.line("anchor: none recorded (a test fixture or an unsent pack)"),
+        None => rec.line(
+            "anchor: none recorded, so the pack was never registered on a chain (a test fixture or an unsent pack)",
+        ),
     }
     rec.line(format!(
         "pattern: {} defaulted tab(s) across {} owner accounts, {} microCCD unpaid",
