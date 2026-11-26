@@ -4,6 +4,7 @@ import { ed25519PublicKey, fromHex, toHex, utf8 } from '@opentab/codec';
 import { buildAgentCard, KeyFileOwnerSigner, localBadge, OnboardError, sha256Hex } from '@opentab/onboard';
 import { agentBadge } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
+import { parsePrices } from '../../../services/tab-gate/src/prices.js';
 import { accountFor, bytes32, FakeChain, tempDir, walletExportFile } from '../../onboard/test/fakes.js';
 import { runCli } from '../src/cli.js';
 import type { CommandEnv, VerifyChainOptions } from '../src/commands/env.js';
@@ -400,7 +401,14 @@ describe('line, tab, gate and notary commands', () => {
     const out = text(c);
     expect(out).toContain('SELLER_TOKEN=77');
     expect(out).toContain('BUREAU=13064,0');
-    expect(out).toContain(`PRICES='{"GET /v1/*":"1000000"}'`);
+    // Unquoted: docker's --env-file keeps quotes as part of the value, and tab-gate would refuse it.
+    expect(out).toContain(`\nPRICES={"GET /v1/*":"1000000"}\n`);
+    expect(out).not.toMatch(/PRICES='/);
+    // The value as docker hands it over (everything after the first `=`) is what tab-gate parses at start.
+    const pricesLine = out.split('\n').find((l) => l.startsWith('PRICES='));
+    expect(parsePrices(pricesLine!.slice('PRICES='.length))).toEqual([{ method: 'GET', path: '/v1/', prefix: true, price: 1_000_000n }]);
+    // Where the socket and the secret file must come from: tab-gate runs as uid 1000 in the image.
+    expect(out).toContain('uid 1000');
     expect(out).toContain('PASSTHROUGH_SECRET_FILE=/run/secrets/tab-gate-upstream');
     expect(out).toContain('docker run -d --name tab-gate');
     for (const bad of [
@@ -526,7 +534,23 @@ describe('init', () => {
     expect(text(c)).toMatch(/PASS onboard Acme Bot \(seller\)/);
     const seller = [...s.chain.sellers.values()][0];
     expect(seller?.policy.maxTabLimit).toBe(50_000_000n);
-    expect(text(c)).toMatch(/next: put your API behind tab-gate: opentab gate up --seller-token \d+ --key acme-bot --upstream <your API> --public-url https:\/\/api\.acme\.example /);
+    // The line runs as printed: it names the facilitator, and the price table registered on the first run.
+    expect(text(c)).toMatch(
+      /next: put your API behind tab-gate: FACILITATOR_URL=https:\/\/pay\.useopentab\.com opentab gate up --seller-token \d+ --key acme-bot --upstream <your API> --public-url https:\/\/api\.acme\.example --prices <the --prices table you registered> /,
+    );
+    const again = captureIo({ ...s.env, FACILITATOR_URL: 'https://facilitator.opentab.example' });
+    expect(await runCli([...s.args('seller'), '--yes', '--prices', '{"GET /v1/*": "2000000"}'], again.io, envFactory({ onboardChain: s.chain, cardDir: s.cards }))).toBe(0);
+    expect(text(again)).toContain(`FACILITATOR_URL=https://facilitator.opentab.example opentab gate up --seller-token `);
+    expect(text(again)).toContain(`--prices '{"GET /v1/*":"2000000"}' (keyd must serve the key acme-bot)`);
+  });
+
+  it('names no --prices for a seller registered with the default table, which gate up also uses', async () => {
+    const s = await setup();
+    s.chain.balances.set(s.owner, 50_000_000n);
+    await runCli([...s.args('seller'), '--yes'], captureIo(s.env).io, envFactory({ onboardChain: s.chain }));
+    const c = captureIo(s.env);
+    expect(await runCli([...s.args('seller'), '--yes'], c.io, envFactory({ onboardChain: s.chain, cardDir: s.cards }))).toBe(0);
+    expect(text(c)).toMatch(/--public-url https:\/\/api\.acme\.example \(keyd must serve the key acme-bot\)/);
   });
 
   it('prompts for the faucet before any transaction and stops when unfunded', async () => {

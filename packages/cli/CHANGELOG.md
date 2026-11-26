@@ -42,7 +42,12 @@ reads Concordium testnet only.
   <transaction hash>` to run again with. 0.1.0 printed the bare payload, which no page took.
 - `init` waiting for the agent wallet's proof says how to make it (raw ed25519 with the wallet's own
   key; a wallet's message signing does not fit) and links the agentWallet guide. A finished seller
-  is shown the `gate up` command for its token and its keyd key, and `gate up`'s usage lists `--key`.
+  is shown the `gate up` command for its token and its keyd key, with `FACILITATOR_URL` and the
+  price table it registered (or a placeholder for it when this run was not given the same
+  `--prices`), so the line runs as printed; `gate up`'s usage lists `--key`.
+- `gate up` says what the host must provide: the image runs tab-gate as uid 1000, so keyd's socket
+  (0600) and, in passthrough mode, the secret file must belong to uid 1000 on a Linux host. Docker
+  Desktop on macOS generally cannot pass a host Unix socket into a container.
 
 ### Changed
 
@@ -83,6 +88,9 @@ reads Concordium testnet only.
 
 ### Fixed
 
+- `gate up` writes `PRICES` in `tab-gate.env` without quotes. 0.1.0 wrote `PRICES='<json>'`, and
+  `docker run --env-file` keeps the quotes as part of the value, so tab-gate stopped at start with
+  `PRICES is not JSON`. With 0.1.0, delete the two single quotes on that line before `docker run`.
 - A bundle download that fails in transit (offline, a name that does not resolve, a refused
   connection, no answer in time) fails with `bundle_unavailable`, the cause and what to do, for
   example `cannot download https://app.useopentab.com/evidence/latest.json: fetch failed (getaddrinfo

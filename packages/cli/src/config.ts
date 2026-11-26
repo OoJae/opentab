@@ -31,6 +31,13 @@ export const DEFAULT_EVIDENCE_URL = 'https://app.useopentab.com/evidence/latest.
  */
 export const DEFAULT_WEB_URL = 'https://app.useopentab.com';
 
+/**
+ * OpenTab's hosted testnet facilitator, which the commands `init` prints name when FACILITATOR_URL
+ * is unset. It is only a suggestion in printed text: no command talks to a facilitator unless
+ * FACILITATOR_URL names one.
+ */
+export const DEFAULT_FACILITATOR_URL = 'https://pay.useopentab.com';
+
 export interface CliConfig {
   readonly grpcHost: string;
   readonly grpcPort: number;

@@ -36,7 +36,9 @@ import {
 import { agentBadge } from '@opentab/registry';
 import { CliError } from '../errors.js';
 import { type Report, ReportBuilder } from '../report.js';
+import { DEFAULT_FACILITATOR_URL } from '../config.js';
 import type { CommandEnv } from './env.js';
+import { DEFAULT_PRICES } from './gate.js';
 import { companionLabel, companionUrl } from './initLink.js';
 
 export interface InitArgs {
@@ -134,7 +136,7 @@ function specOf(env: CommandEnv, a: InitArgs, key: string): AgentSpecInput {
   if (a.role === 'buyer') return spec;
   let prices: Record<string, string>;
   try {
-    prices = JSON.parse(a.prices ?? '{"GET /*":"1000000"}') as Record<string, string>;
+    prices = JSON.parse(a.prices ?? DEFAULT_PRICES) as Record<string, string>;
   } catch {
     throw new CliError('usage', '--prices must be JSON, e.g. {"GET /v1/*":"1000000"}');
   }
@@ -228,7 +230,29 @@ async function ensureFunded(env: CommandEnv, plan: Plan, a: InitArgs, sends: boo
   }
 }
 
-function describe(env: CommandEnv, r: RunResult, plan: Plan, rb: ReportBuilder): number {
+/** One shell word: single-quoted, with any single quote closed, escaped and reopened. */
+const shellWord = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The `--prices` that makes `gate up` serve the table the seller registered. The plan keeps only
+ * its hash: nothing for the default table (gate up's default too), the table given to this run when
+ * it hashes to the registered one, else a placeholder.
+ */
+function gatePricesOption(plan: Plan, given: string | undefined): string {
+  const registered = plan.spec.seller?.policy.priceScheduleHash;
+  const hashOf = (json: string): string | null => {
+    try {
+      return priceScheduleHash(JSON.parse(json) as Record<string, string>);
+    } catch {
+      return null;
+    }
+  };
+  if (hashOf(DEFAULT_PRICES) === registered) return '';
+  if (given !== undefined && hashOf(given) === registered) return ` --prices ${shellWord(JSON.stringify(JSON.parse(given)))}`;
+  return ' --prices <the --prices table you registered>';
+}
+
+function describe(env: CommandEnv, a: InitArgs, r: RunResult, plan: Plan, rb: ReportBuilder): number {
   if (plan.tokenId !== null) rb.fact('token', `${plan.tokenId} (badge ${agentBadge(BigInt(plan.tokenId))})`);
   for (const name of STEP_NAMES) {
     const rec = plan.steps[name];
@@ -241,7 +265,8 @@ function describe(env: CommandEnv, r: RunResult, plan: Plan, rb: ReportBuilder):
       if (role === 'seller' && plan.tokenId !== null) {
         rb.fact(
           'next',
-          `put your API behind tab-gate: opentab gate up --seller-token ${plan.tokenId} --key ${plan.spec.sessionKey.name} --upstream <your API> --public-url ${plan.spec.publicBaseUrl} (keyd must serve the key ${plan.spec.sessionKey.name})`,
+          // gate up needs the facilitator and the registered price table: as printed, the line runs.
+          `put your API behind tab-gate: FACILITATOR_URL=${env.config.facilitatorUrl ?? DEFAULT_FACILITATOR_URL} opentab gate up --seller-token ${plan.tokenId} --key ${plan.spec.sessionKey.name} --upstream <your API> --public-url ${plan.spec.publicBaseUrl}${gatePricesOption(plan, a.prices)} (keyd must serve the key ${plan.spec.sessionKey.name})`,
         );
       }
       return 0;
@@ -323,7 +348,7 @@ export async function init(env: CommandEnv, a: InitArgs): Promise<{ report: Repo
     const ext = external(a);
     const r = await onboarder.run((await store.load()) ?? plan, ext === undefined ? {} : { external: ext });
     const rb = new ReportBuilder(`onboard ${r.plan.spec.name} (${r.plan.spec.role})`);
-    const exitCode = describe(env, r, r.plan, rb);
+    const exitCode = describe(env, a, r, r.plan, rb);
     return { report: rb.build(), exitCode };
   } finally {
     signer?.destroy();

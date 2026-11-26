@@ -211,13 +211,13 @@ async function dispatch(env: CommandEnv, positionals: string[], v: Values): Prom
     }
     case 'gate': {
       if (sub !== 'up') throw new CliError('usage', 'gate up');
-      const { gateUp } = await import('./commands/gate.js');
+      const { DEFAULT_PRICES, gateUp } = await import('./commands/gate.js');
       return {
         report: gateUp(env, {
           sellerToken: v['seller-token'],
           upstream: v.upstream,
           publicUrl: v['public-url'],
-          prices: v.prices ?? '{"GET /*":"1000000"}',
+          prices: v.prices ?? DEFAULT_PRICES,
           mode: v.mode,
           keydKey: v.key ?? 'seller',
           exactPrice: v['exact-price'],
