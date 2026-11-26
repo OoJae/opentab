@@ -11,7 +11,10 @@
  *  5. one x402 exact CCD payment to seller 2, payTo = its registry agentWallet;
  *  6. tab D with seller 1 on a one-minute cycle: calls, no payment, 403 past_due after grace, the
  *     gate's reporter relays reportDefault once the window opens, check_spend NoGo, seller 2 refuses
- *     a fresh handshake with 403 owner_defaulted (timed, recorded as curl);
+ *     a fresh handshake with 403 owner_defaulted (timed, recorded as curl). While tab D waits for its
+ *     report window, tab B: seller 1 through its local agent front (TEST ONLY card), the handshake
+ *     over A2A, calls over HTTP through the agent's edge and over MCP (@opentab/mcp's buyer proxy in
+ *     process), settled (OnTime, acked) and closed;
  *  7. cure: settleTab of the defaulted amount, DefaultCured, check_spend Go;
  *  8. both tabs closed by seller 1's wallet, so the line starts the next run clean;
  *  9. the evidence bundle (e2e/runs/<id>.json) and its Markdown companion, then `verify demo`.
@@ -51,15 +54,16 @@ import {
   fromHex,
   helloSigningBytes,
   isFlagged,
+  sha256,
   TabAgreementV1Codec,
   testnetGenesis,
   toHex,
 } from '@opentab/codec';
 import { type ClaimantPack, DrpClaimantError, requestDrpPack } from '@opentab/drp';
-import { type BadgeVerifier, HandshakeError, registryAdapters } from '@opentab/handshake';
+import { type BadgeVerifier, HandshakeError, type HandshakeOutcome, registryAdapters } from '@opentab/handshake';
 import { DEFAULT_HANDSHAKE, type HandshakeChecks, type HandshakeLimits, handshakeLimits } from '@opentab/tab-gate';
-import { KeydError, KeyFileAccountSigner, type KeyInfo } from '@opentab/keyd';
-import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, type TxKind, verifyDemo } from '@useopentab/cli';
+import { KeyFileAccountSigner, type KeyInfo } from '@opentab/keyd';
+import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, type TxKind, verifyDemo, verifyReceipts } from '@useopentab/cli';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { Chain, type TxFacts } from './chain.js';
 import type { Leg } from './cli.js';
@@ -86,9 +90,11 @@ import {
   PRICE,
   PROBE2,
   PROBE3,
+  QUOTE_TOOL,
   type SellerDef,
   SELLER3,
   SELLERS,
+  TAB_B,
 } from './config.js';
 import {
   ccd,
@@ -97,9 +103,11 @@ import {
   explorerAccount,
   explorerInstance,
   explorerTx,
+  mcpCallsOf,
   receiptLog,
   runIdFor,
   runLabel,
+  runPrefix,
   type RunMeasurements,
   type TxMeasure,
   type WireRecord,
@@ -107,8 +115,10 @@ import {
 import type { DryRunResult } from './cli.js';
 import { expectEqual, expectThat, log, sleep, step, until } from './expect.js';
 import { assertTestnetGenesis, testnetNode } from './grpc.js';
-import { existingKeyd, findKey, type KeydDaemon, keysOf, privateDir, startKeyd } from './keyd.js';
+import { autoTargetOf, startFront } from './front.js';
+import { againWhileKeydUnavailable, existingKeyd, findKey, type KeydDaemon, keysOf, privateDir, startKeyd } from './keyd.js';
 import { drpCase, runDrpVerify, savePack, sendRefusedOpenLine, startBureau } from './legs.js';
+import { startMcpBuyer, toolReceiptProblem } from './mcpBuyer.js';
 import { decideP1, type ObservedBadge, observedLine, type P1Decision } from './p1.js';
 import {
   type BuyerRecord,
@@ -138,6 +148,7 @@ import {
   sellerProblem,
   sponsoredRegisterSeller,
 } from './setup.js';
+import { type TabTransport, tabBPlan, transportsMarkdown, withTransports } from './transports.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const RECORD_FILE = path.join(REPO_ROOT, 'docs', 'deployments', 'testnet-ci.json');
@@ -183,19 +194,12 @@ function measure(ctx: RunContext, facts: TxFacts, kind: TxKind, what: string, ex
  * the node (a transient node failure); such a call is simply made again. A client-side keyd timeout
  * is not retried: keyd may still sign that voucher.
  */
-async function paidCall(tab: Tab, url: string): Promise<number> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const res = await tab.fetch(url);
-      await res.arrayBuffer();
-      return res.status;
-    } catch (e) {
-      const refusedUnavailable = e instanceof KeydError && e.code === 'unavailable' && !e.message.includes('did not answer');
-      if (!refusedUnavailable || attempt >= 4) throw e;
-      log('keyd unavailable, calling again', { attempt, error: e.message });
-      await sleep(3_000 * attempt);
-    }
-  }
+function paidCall(tab: Tab, url: string): Promise<number> {
+  return againWhileKeydUnavailable(async () => {
+    const res = await tab.fetch(url);
+    await res.arrayBuffer();
+    return res.status;
+  });
 }
 
 /**
@@ -447,6 +451,18 @@ async function checkBuyer(chain: Chain): Promise<void> {
 }
 
 /**
+ * The handshake of `tab` is what both sides signed: the hello by the line key, the accept by the
+ * seller's key, the agreement by both, and the agreement binds the transcript.
+ */
+function checkHandshake(h: HandshakeOutcome, buyerPub: Uint8Array, sellerPub: Uint8Array, tab: string, seller: string): void {
+  expectThat(ed25519Verify(h.helloSig, helloSigningBytes(h.hello), buyerPub, { strict: true }), `${tab}: hello not signed by the line key`);
+  expectThat(ed25519Verify(h.acceptSig, acceptSigningBytes(h.accept), sellerPub, { strict: true }), `${tab}: accept not signed by ${seller} key`);
+  expectThat(TabAgreementV1Codec.verify(h.agreement, h.openTab.buyerSig, buyerPub, { strict: true }), `${tab}: agreement not signed by the line key`);
+  expectThat(TabAgreementV1Codec.verify(h.agreement, h.openTab.sellerSig, sellerPub, { strict: true }), `${tab}: agreement not signed by ${seller} key`);
+  expectThat(bytesEqual(h.agreement.handshakeHash, h.handshakeHash), `${tab}: agreement does not bind the handshake transcript`);
+}
+
+/**
  * The dry run (golden-path.ts without `--execute`): the read-only half of {@link runGoldenPath}.
  * It checks that the node is testnet and the buyer agent and its key are as recorded, and reports
  * which setup a run would reuse and what it would create or clean up first. It sends nothing,
@@ -494,6 +510,8 @@ export async function dryRunGoldenPath(env: NodeJS.ProcessEnv = process.env, leg
   // What the run's tab-gates would do: P1 checks on once the CI buyer's badge is valid (never blocks).
   const p1 = await p1ForRun(grpc, chain, usable === undefined ? [] : [usable.lineId], reusedSellers);
   notes.push(`handshake P1 checks would be ${p1.gateFor === null ? 'OFF' : 'ON'} at the CI tab-gates: ${p1.decision.reason}`);
+  // Checked here without a service: the front's card picks A2A, and the MCP tool is priced (transports.ts).
+  notes.push(tabBPlan());
   if (legs.length > 0) {
     if (ci) {
       notes.push('the optional legs run locally only: CI holds none of their keys');
@@ -698,6 +716,10 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     ctx.closers.push(() => facilitator.close());
     const upstream = await startUpstream();
     ctx.closers.push(() => upstream.close());
+    // Seller 1's agent (TEST ONLY front, front.ts) on an origin of its own: it listens first, since
+    // gate 1 answers the A2A hellos it relays. Tab B goes through it; tabs A and D dial gate 1.
+    const front1 = await startFront({ sellerToken: BigInt(sellerRecs[0].tokenId) });
+    ctx.closers.push(() => front1.close());
     const gates: GateHandle[] = [];
     for (const [i, s] of sellerRecs.entries()) {
       const g = await startGate({
@@ -711,12 +733,15 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
         upstreamUrl: upstream.url,
         facilitatorUrl: facilitator.url,
         ...gateP1(`seller ${i + 1}`),
+        // HANDSHAKE_A2A_URL and MCP_TOOLS, as the hosted Meter's gate runs.
+        ...(i === 0 ? { handshakeA2aUrl: front1.a2aUrl, mcp: { tools: [QUOTE_TOOL] } } : {}),
       });
       ctx.closers.push(() => g.close());
       gates.push(g);
     }
     const [gate1, gate2] = gates as [GateHandle, GateHandle];
     const [seller1, seller2] = sellerRecs;
+    front1.attach(gate1.url);
     let gate3: GateHandle | null = null;
     if (seller3 !== null && seller3Key !== null) {
       const g = await startGate({
@@ -874,11 +899,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     const h = openedA.handshake;
     const buyerPub = fromHex(BUYER.sessionPublicKey, 32);
     const seller1Pub = fromHex(seller1.sessionKey.publicKey, 32);
-    expectThat(ed25519Verify(h.helloSig, helloSigningBytes(h.hello), buyerPub, { strict: true }), 'hello not signed by the line key');
-    expectThat(ed25519Verify(h.acceptSig, acceptSigningBytes(h.accept), seller1Pub, { strict: true }), 'accept not signed by seller 1 key');
-    expectThat(TabAgreementV1Codec.verify(h.agreement, h.openTab.buyerSig, buyerPub, { strict: true }), 'agreement not signed by the line key');
-    expectThat(TabAgreementV1Codec.verify(h.agreement, h.openTab.sellerSig, seller1Pub, { strict: true }), 'agreement not signed by seller 1 key');
-    expectThat(bytesEqual(h.agreement.handshakeHash, h.handshakeHash), 'agreement does not bind the handshake transcript');
+    checkHandshake(h, buyerPub, seller1Pub, 'tab A', 'seller 1');
     const openAFacts = await chain.tx(openedA.openTx.txHash);
     expectEqual(openAFacts.sender, BUYER.wallet, 'openTab A sender');
     expectEqual(openAFacts.sponsor, ACCOUNTS.SPONSOR, 'openTab A sponsor');
@@ -1112,13 +1133,121 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     expectEqual(pastDueBody.error, 'past_due', 'refusal after the grace period');
     const pastDueAfterGraceMs = pastDueAt - Number(graceEnd);
 
+    // Tab B: the A2A binding and MCP --------------------------------------------------------------
+    // Seller 1 through its agent (front.ts): the handshake over A2A, calls over HTTP through the
+    // agent's edge, then over MCP. It runs while tab D waits for its report window (about ten
+    // minutes), so it adds next to no time. Seller 1's reporter starts only after it, so CI_OWNER is
+    // not flagged until tab B is settled and closed; past_due is a rule of tab D alone.
+    step("tab B: open over A2A through seller 1's agent");
+    const auto = autoTargetOf(await front1.servedCard(), front1.url);
+    expectThat(auto.binding === 'a2a' && auto.url === front1.a2aUrl, `from the agent's card, auto would dial ${auto.binding} at ${auto.url}, not A2A at ${front1.a2aUrl}`);
+    const relayedBefore = front1.relayed.length;
+    const openedB = await buyer.a2aClient.openTab({
+      url: front1.url,
+      sellerToken: BigInt(seller1.tokenId),
+      payTo: seller1.agentWallet,
+      limit: TAB_B.limit,
+      cycleMs: TAB_B.cycleMs,
+      maxLanes: TAB_B.maxLanes,
+      maxPricePerCall: PRICE,
+    });
+    const tabB = openedB.tab;
+    expectEqual(openedB.handshakeBinding, 'a2a', 'tab B handshake binding');
+    expectEqual(openedB.handshake.url, front1.a2aUrl, "tab B handshake URL (the agent's A2A endpoint)");
+    expectEqual(openedB.handshake.hello.aud.url, front1.a2aUrl, 'tab B hello aud.url');
+    const relays = front1.relayed.slice(relayedBefore);
+    expectThat(
+      relays.length === 1 && relays[0]?.status === 200,
+      `the agent relayed ${relays.length} hello(s) to gate 1 (answers ${relays.map((r) => r.status).join(',') || 'none'}), expected one accepted`,
+    );
+    checkHandshake(openedB.handshake, buyerPub, seller1Pub, 'tab B', 'seller 1');
+    const openBFacts = await chain.tx(openedB.openTx.txHash);
+    expectEqual(openBFacts.sender, BUYER.wallet, 'openTab B sender');
+    expectEqual(openBFacts.sponsor, ACCOUNTS.SPONSOR, 'openTab B sponsor');
+    expectThat(
+      openBFacts.bureauEvents.some((e) => e.type === 'TabOpened' && e.tabId === tabB.tabId && e.lineId === lineId && e.sellerToken === BigInt(seller1.tokenId)),
+      'openTab B logged no TabOpened for this tab, line and seller',
+    );
+    const viewB = await chain.tabOf(tabB.tabId);
+    expectThat(viewB !== null && bytesEqual(viewB.agreementHash, agreementHash(openedB.handshake.agreement)), 'tab B agreement hash');
+    measure(ctx, openBFacts, 'openTab', `openTab ${tabB.tabId} (tab B, seller 1's agent), sponsored, sent by CI_WALLET`, { sender: BUYER.wallet, tabId: tabB.tabId.toString() });
+    log('tab B: handshake over A2A', { a2a: front1.a2aUrl, relayMs: relays[0]?.ms ?? null, tabId: tabB.tabId });
+
+    step("tab B: calls over HTTP through the agent's edge");
+    const servedBeforeB = upstream.served();
+    for (let i = 0; i < TAB_B.httpCalls; i++) expectEqual(await paidCall(tabB, `${front1.url}/v1/quote?i=b-${i}`), 200, `tab B HTTP call ${i + 1} status`);
+
+    step('tab B: calls over MCP');
+    const mcpPaid = (): bigint => gate1.gate.metrics.get('tabgate_mcp_calls_total', { outcome: 'paid' });
+    const mcpPaidBefore = mcpPaid();
+    const mcp = await startMcpBuyer({ origin: front1.url, tab: tabB, maxPricePerCall: PRICE, route: buyer.routeMcp });
+    ctx.closers.push(() => mcp.close());
+    const listed = await mcp.listTools();
+    expectThat(
+      listed.some((t) => t.name === QUOTE_TOOL.name && t.priceMicroCcd === PRICE),
+      `the MCP host lists ${listed.map((t) => `${t.name} at ${t.priceMicroCcd}`).join(', ')}, not ${QUOTE_TOOL.name} at ${PRICE} microCCD`,
+    );
+    for (let i = 0; i < TAB_B.mcpCalls; i++) {
+      const r = await mcp.call(QUOTE_TOOL.name, { i: `b-mcp-${i}` });
+      const meta = r._meta?.['ccd-tab/v1'] as { status?: unknown; chargedMicroCcd?: unknown } | undefined;
+      expectThat(r.isError !== true && meta?.status === 200 && meta.chargedMicroCcd === PRICE.toString(), `MCP call ${i + 1} on tab B was not paid: ${JSON.stringify(r).slice(0, 400)}`);
+    }
+    expectEqual(mcp.paid.length, TAB_B.mcpCalls, "seller 1's paid MCP answers");
+    for (const [i, r] of mcp.paid.entries()) {
+      const problem = toolReceiptProblem(r, { genesis, bureau: BUREAU, tabId: tabB.tabId, sellerKey: seller1Pub, price: PRICE });
+      expectThat(problem === null, `MCP call ${i + 1} on tab B: ${problem}`);
+    }
+    expectEqual(mcpPaid() - mcpPaidBefore, BigInt(TAB_B.mcpCalls), "paid MCP calls counted by seller 1's gate");
+    await mcp.close();
+    const callsB = TAB_B.httpCalls + TAB_B.mcpCalls;
+    const dueB = BigInt(callsB) * PRICE;
+    expectEqual(upstream.served() - servedBeforeB, callsB, 'upstream calls served for tab B');
+    expectEqual(tabB.status().receiptedTotal, dueB, 'receipted total of tab B (buyer)');
+    expectEqual((await gate1.gate.engine.tabStatus(tabB.tabId))?.receiptedTotal, dueB, 'receipted total of tab B (seller 1)');
+
+    step('tab B: settleTab');
+    const settledB = await tabB.settle({ through: 'current' });
+    expectThat(settledB !== null, 'nothing settled on tab B');
+    expectEqual(settledB.cycle, 0, 'tab B settled cycle');
+    // The settlement pays every call of the tab: those over HTTP and those over MCP.
+    expectEqual(settledB.amount, dueB, 'tab B settled amount (its HTTP and MCP calls)');
+    expectThat(settledB.acked && settledB.ackSig !== null, 'tab B settlement has no CloseAck');
+    expectThat(CloseAckV1Codec.verify(closeAckFor(settledB.close), settledB.ackSig, seller1Pub, { strict: true }), 'tab B CloseAck not signed by seller 1 key');
+    const settleBFacts = await chain.tx(settledB.txHash);
+    expectEqual(settleBFacts.sender, BUYER.wallet, 'settleTab B sender');
+    expectEqual(settleBFacts.sponsor, ACCOUNTS.SPONSOR, 'settleTab B sponsor');
+    expectThat(
+      settleBFacts.bureauEvents.some((e) => e.type === 'TabSettled' && e.tabId === tabB.tabId && e.cycle === 0 && e.onTime && e.acked),
+      'settleTab B logged no TabSettled OnTime and acked',
+    );
+    expectThat(
+      settleBFacts.transfers.length === 1 && settleBFacts.transfers[0]!.to === seller1.agentWallet && settleBFacts.transfers[0]!.amount === dueB,
+      `settleTab B did not forward exactly ${ccd(dueB)} CCD to seller 1's wallet in the same transaction`,
+    );
+    expectEqual(await chain.bureauBalance(settleBFacts.blockHash), 0n, 'tab_bureau balance after settleTab B');
+    measure(ctx, settleBFacts, 'settleTab', `settleTab ${tabB.tabId} cycle 0: ${ccd(dueB)} CCD to seller 1 wallet, OnTime, acked`, {
+      sender: BUYER.wallet,
+      tabId: tabB.tabId.toString(),
+      amountMicroCcd: dueB.toString(),
+    });
+    await closeBySeller(tabB.tabId, 'tab B settled');
+    log('tab B done', {
+      tabId: tabB.tabId,
+      binding: openedB.handshakeBinding,
+      httpCalls: TAB_B.httpCalls,
+      mcpCalls: TAB_B.mcpCalls,
+      settled: ccd(dueB),
+      reportWindowOpensInSeconds: Math.round((Number(reportOpens) - Date.now()) / 1000),
+    });
+
     step('tab D: reportDefault relayed by the gate');
     gate1.gate.start(5_000, (e) => log('reporter error', { error: e instanceof Error ? e.message : String(e) }));
     log('waiting for the report window', { opensAt: new Date(Number(reportOpens)).toISOString(), inSeconds: Math.round((Number(reportOpens) - Date.now()) / 1000) });
+    // At least five minutes from now: a slow tab B may have used up the wait before the window.
     const report = await until(
       'the relayed reportDefault',
       async () => gate1.reports.find((r) => r.tabId === tabD.tabId && r.kind === 'submitted'),
-      Number(reportOpens) - Date.now() + 5 * 60_000,
+      Math.max(0, Number(reportOpens) - Date.now()) + 5 * 60_000,
       2_000,
     );
     expectThat(report.kind === 'submitted', 'no submitted report');
@@ -1146,7 +1275,13 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     if (tabD2 !== null) {
       step('tab D2: reportDefault relayed by the gate');
       const d2 = tabD2.tabId;
-      const r = await until('the relayed reportDefault of tab D2', async () => gate1.reports.find((x) => x.tabId === d2 && x.kind === 'submitted'), Number(reportOpensD2) - Date.now() + 5 * 60_000, 2_000);
+      // As for tab D: the reporter starts only after tab B, so a slow tab B must not cut this wait short.
+      const r = await until(
+        'the relayed reportDefault of tab D2',
+        async () => gate1.reports.find((x) => x.tabId === d2 && x.kind === 'submitted'),
+        Math.max(0, Number(reportOpensD2) - Date.now()) + 5 * 60_000,
+        2_000,
+      );
       expectThat(r.kind === 'submitted', 'no submitted report for tab D2');
       const facts = await chain.tx(r.txHash);
       expectEqual(facts.sender, ACCOUNTS.SPONSOR2, 'reportDefault D2 sender (the relay)');
@@ -1286,7 +1421,8 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
       'the cure did not forward exactly the defaulted amount to seller 1 wallet',
     );
     expectEqual(await chain.bureauBalance(cureFacts.blockHash), 0n, 'tab_bureau balance after the cure');
-    measure(ctx, cureFacts, 'settleTab', `settleTab ${tabD.tabId} cycle ${cure.cycle}: cure, ${ccd(owedD)} CCD to seller 1 wallet, DefaultCured${cure.acked ? ', acked' : ''}`, {
+    // (DefaultCured names the cure; the label keeps room for the calls the evidence step adds.)
+    measure(ctx, cureFacts, 'settleTab', `settleTab ${tabD.tabId} cycle ${cure.cycle}: ${ccd(owedD)} CCD to seller 1 wallet, DefaultCured${cure.acked ? ', acked' : ''}`, {
       sender: BUYER.wallet,
       tabId: tabD.tabId.toString(),
       amountMicroCcd: owedD.toString(),
@@ -1320,7 +1456,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     const closeD = await closeBySeller(tabD.tabId, 'tab D cured, end of run');
     if (tabD2 !== null) await closeBySeller(tabD2.tabId, 'tab D2 cured, end of run');
     const lineAfter = await chain.lineOf(lineId);
-    expectThat(lineAfter !== null && !lineAfter.openTabs.includes(tabA.tabId) && !lineAfter.openTabs.includes(tabD.tabId), 'the line still lists the closed tabs');
+    expectThat(lineAfter !== null && [tabA, tabD, tabB].every((t) => !lineAfter.openTabs.includes(t.tabId)), 'the line still lists the closed tabs');
 
     // 9. Evidence ------------------------------------------------------------------------------------
     step('evidence');
@@ -1341,10 +1477,24 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     ];
     expectEqual(receipts[0]!.calls.length, HAPPY_TAB.calls, 'receipts of tab A in the log');
     expectEqual(receipts[1]!.calls.length, DEFAULT_TAB.calls, 'receipts of tab D in the log');
+    // Tab B's log holds its HTTP and MCP calls; an MCP call's entry is the request its voucher binds.
+    const logB = receiptLog({ wire: buyer.wire, genesis, bureau: BUREAU, tabId: tabB.tabId, buyerKey: buyerPub, sellerKey: seller1Pub });
+    expectEqual(logB.calls.length, callsB, 'receipts of tab B in the log');
+    expectEqual(mcpCallsOf(logB), TAB_B.mcpCalls, 'MCP calls in the receipt log of tab B (POST /mcp/tools/…)');
+    const offlineB = await verifyReceipts(logB, null, genesis);
+    if (!offlineB.ok) process.stdout.write(`${renderReport(offlineB)}\n`);
+    expectThat(offlineB.ok, "tab B's receipt log does not pass the verify kit's offline rules");
+    receipts.push(logB);
+    const transports: TabTransport[] = [
+      { name: 'A', tabId: tabA.tabId, dialled: "seller 1's tab-gate", binding: openedA.handshakeBinding, handshakeUrl: openedA.handshake.url, openTx: openAFacts.hash, settlement: settleAFacts.hash, settledMicroCcd: dueA, calls: receipts[0]!.calls.length, mcpCalls: mcpCallsOf(receipts[0]!) },
+      { name: 'D', tabId: tabD.tabId, dialled: "seller 1's tab-gate", binding: openedD.handshakeBinding, handshakeUrl: openedD.handshake.url, openTx: openDFacts.hash, settlement: cureFacts.hash, settledMicroCcd: owedD, calls: receipts[1]!.calls.length, mcpCalls: mcpCallsOf(receipts[1]!) },
+      { name: 'B', tabId: tabB.tabId, dialled: "seller 1's agent (TEST ONLY front)", binding: openedB.handshakeBinding, handshakeUrl: openedB.handshake.url, openTx: openBFacts.hash, settlement: settleBFacts.hash, settledMicroCcd: dueB, calls: logB.calls.length, mcpCalls: mcpCallsOf(logB) },
+    ];
     const bundleLines = [{ lineId, openTx: lineRec.openLine.hash }];
     const tabs = [
       { tabId: tabA.tabId, openTx: openAFacts.hash, settlements: [settleAFacts.hash] },
       { tabId: tabD.tabId, openTx: openDFacts.hash, settlements: [cureFacts.hash] },
+      { tabId: tabB.tabId, openTx: openBFacts.hash, settlements: [settleBFacts.hash] },
     ];
     if (capLine !== null && probe2 !== null && seller3 !== null && capBuyer !== null) {
       bundleLines.push({ lineId: capLine.lineId, openTx: capLine.rec.openLine.hash });
@@ -1362,17 +1512,15 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
       expectEqual(log3.calls.length, DEFAULT_TAB.calls, 'receipts of tab D2 in the log');
       receipts.push(log3);
     }
-    const p1Tag = p1.gateFor === null ? '' : '; handshake P1 checks on';
+    // The default path's openTab labels name the handshake binding, and its settlements' the calls over MCP.
+    const txs = withTransports(ctx.txs, transports);
     const bundle = evidenceBundle({
       runId,
-      label: runLabel(
-        legs.length === 0 ? `CI golden path on testnet (CI-flagged line and agents${p1Tag})` : `CI golden path with optional legs ${legs.join(', ')} on testnet (CI-flagged lines and agents${p1Tag})`,
-        measurements,
-      ),
+      label: runLabel(runPrefix({ legs, p1: p1.gateFor !== null, tabB: { binding: openedB.handshakeBinding, mcpCalls: mcpCallsOf(logB) } }), measurements),
       genesis,
       bureau: BUREAU,
       generatedAt: new Date().toISOString(),
-      transactions: ctx.txs,
+      transactions: txs,
       lines: bundleLines,
       tabs,
       receipts,
@@ -1390,8 +1538,16 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
         lineId,
         tabA: tabA.tabId,
         tabD: tabD.tabId,
+        tabB: { tabId: tabB.tabId, httpCalls: TAB_B.httpCalls, mcpCalls: TAB_B.mcpCalls },
+        transports: transportsMarkdown({
+          rows: transports,
+          front: { url: front1.url, a2aUrl: front1.a2aUrl, cardSha256: toHex(sha256(front1.card)) },
+          relayMs: relays[0]?.ms ?? null,
+          tool: QUOTE_TOOL.name,
+          legTabs: tabs.filter((t) => !transports.some((r) => r.tabId === t.tabId)).map((t) => t.tabId),
+        }),
         sellers: sellerRecs,
-        txs: ctx.txs,
+        txs,
         m: measurements,
         report: { cycle: report.cycle, proven: report.proven },
         refusal: { curl, status: exchange.status, response: exchange.responseBody, url: exchange.url },
@@ -1451,6 +1607,9 @@ function summaryMarkdown(o: {
   readonly lineId: bigint;
   readonly tabA: bigint;
   readonly tabD: bigint;
+  readonly tabB: { readonly tabId: bigint; readonly httpCalls: number; readonly mcpCalls: number };
+  /** The section on handshake bindings and MCP (transports.ts). */
+  readonly transports: string;
   readonly sellers: readonly SellerRecord[];
   readonly txs: readonly TxMeasure[];
   readonly m: RunMeasurements;
@@ -1477,6 +1636,7 @@ Machine-readable record: \`${o.runId}.json\` (\`opentab-evidence/v1\`; \`opentab
 - Setup: ${o.setupCreated.length === 0 ? 'both CI sellers reused' : `created ${o.setupCreated.join(', ')}`}; line ${o.lineId} ${o.lineReused ? 'reused' : 'opened in this run'}
 - Sellers: ${o.sellers.map((s) => `${s.slug} token ${s.tokenId} (wallet [${s.agentWallet.slice(0, 8)}…](${explorerAccount(s.agentWallet)}))`).join('; ')}
 - Tab A ${o.tabA}: ${o.m.calls} paid calls on ${o.m.lanes} lanes, settled on time with a CloseAck. Tab D ${o.tabD}: the default leg.
+- Tab B ${o.tabB.tabId}: seller 1 through its local agent (TEST ONLY), the handshake over A2A, ${o.tabB.httpCalls} calls over HTTP and ${o.tabB.mcpCalls} over MCP, settled on time with a CloseAck (while tab D waited for its report window).
 - Handshake P1 checks at the CI tab-gates: ${o.p1}
 
 ## Measurements
@@ -1490,6 +1650,7 @@ Machine-readable record: \`${o.runId}.json\` (\`opentab-evidence/v1\`; \`opentab
 | Default reported | cycle ${o.report.cycle}, ${ccd(o.report.proven)} CCD proven by the buyer's own vouchers |
 | 403 owner_defaulted at seller 2, after DefaultReported finalized | ${o.m.timeTo403Ms === null ? 'n/a' : `${(o.m.timeTo403Ms / 1000).toFixed(1)} s`} |
 
+${o.transports}
 ## Transactions
 
 | Kind | What | Transaction | Energy (NRG) | Fee (CCD) | Fee paid by |

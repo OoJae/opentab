@@ -1,7 +1,7 @@
 {
   "name": "@opentab/e2e-testnet",
   "version": "0.0.0",
-  "description": "The P0 golden path on Concordium testnet: CI sellers, a CI line, handshake, openTab, 400 paid calls, settleTab, an exact payment, a default, its report, refusal and cure, and the evidence bundle",
+  "description": "The P0 golden path on Concordium testnet: CI sellers, a CI line, handshake, openTab, 400 paid calls, settleTab, a tab over the A2A handshake with paid MCP calls, an exact payment, a default, its report, refusal and cure, and the evidence bundle",
   "type": "module",
   "license": "Apache-2.0",
   "private": true,
@@ -17,12 +17,15 @@
     "@concordium/web-sdk": "12.0.2",
     "@electric-sql/pglite": "0.5.16",
     "@hono/node-server": "2.1.9",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@opentab/agent-kit": "workspace:*",
     "@opentab/client": "workspace:*",
     "@opentab/codec": "workspace:*",
     "@opentab/drp": "workspace:*",
     "@opentab/facilitator": "workspace:*",
     "@opentab/handshake": "workspace:*",
     "@opentab/keyd": "workspace:*",
+    "@opentab/mcp": "workspace:*",
     "@opentab/onboard": "workspace:*",
     "@opentab/registry": "workspace:*",
     "@opentab/seller": "workspace:*",
@@ -32,6 +35,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@opentab/e2e-local": "workspace:*",
     "@types/node": "26.6.6",
     "tsx": "4.23.15",
     "typescript": "7.0.2",

@@ -23,7 +23,9 @@
 # the local agents run, the golden-path runner (e2e/testnet/golden-path.ts --execute; it writes
 # e2e/runs/<UTC date>-golden-path-<HHMMSS>Z.json and a .md companion), `opentab verify demo` on the
 # newest default-path run record, and the online link check of every CCDExplorer URL in
-# e2e/runs/*.json.
+# e2e/runs/*.json. The runner's default path includes tab B: the handshake over its A2A binding
+# through a local seller agent, and paid MCP tool calls through @opentab/mcp's buyer proxy, with
+# no secret beyond the eight below (e2e/testnet/README.md, "A2A and MCP on the default path").
 #
 # The runner's optional legs (--legs, --extended: rejected openLine, cap step, DRP-1) are not run
 # here. They need owner, keyd and anchor keys this environment does not hold, the runner refuses

@@ -481,6 +481,12 @@ importers:
       '@hono/node-server':
         specifier: 2.1.9
         version: 2.1.9(hono@4.13.19)
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
+      '@opentab/agent-kit':
+        specifier: workspace:*
+        version: link:../../packages/agent-kit
       '@opentab/client':
         specifier: workspace:*
         version: link:../../packages/client
@@ -499,6 +505,9 @@ importers:
       '@opentab/keyd':
         specifier: workspace:*
         version: link:../../packages/keyd
+      '@opentab/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
       '@opentab/onboard':
         specifier: workspace:*
         version: link:../../packages/onboard
@@ -521,6 +530,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@opentab/e2e-local':
+        specifier: workspace:*
+        version: link:../local
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
