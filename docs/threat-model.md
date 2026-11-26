@@ -392,8 +392,8 @@ seller origin (mode 600 in a 700 directory). What a call can spend:
 - keyd's lane policy: the worst-case exposure over the tab's lanes stays within the tab's limit
   above what is settled, clamped to the on-chain `settled_total + limit`, plus `KEYD_MAX_PRICE` and
   an optional cycle budget;
-- a tab is opened only with `--open-limit`, at that limit and within the room the line leaves
-  (`no_room` otherwise), after checking the seller's own 402 offer (network, bureau, terms on the
+- a tab is opened only with `--open-limit`, at that limit or the smaller room the line leaves
+  (`no_room` when the room is under one call), after checking the seller's own 402 offer (network, bureau, terms on the
   seller's origin) and the handshake with the seller's badge and card checks unless
   `--no-seller-checks`; finished cycles are settled at start, every `--settle-every` (60 s) and at
   exit.
