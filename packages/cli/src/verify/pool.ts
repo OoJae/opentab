@@ -52,12 +52,14 @@ function ranOutOfTime(err: unknown): boolean {
 
 /**
  * The detail of a command's "checked in under N s" check: the time it took and, when items were not
- * checked in time, how many and what to do (`what` names an item: `item`, `agent`).
+ * checked in time, how many and what to do (`what` names an item: `item`, `agent`): run it again, or
+ * double the time limit (the CLI takes up to 3600 s).
  */
-export function timeDetail(elapsedMs: number, timedOut: number, what: string): string {
+export function timeDetail(elapsedMs: number, timedOut: number, what: string, deadlineMs: number): string {
   const took = `${(elapsedMs / 1000).toFixed(1)} s`;
   if (timedOut === 0) return took;
-  return `${took}; ${timedOut} ${what}${timedOut === 1 ? '' : 's'} not checked in time: the node or a host was slow, run it again (or allow more time with --timeout)`;
+  const more = Math.min(3600, Math.ceil((2 * deadlineMs) / 1000));
+  return `${took}; ${timedOut} ${what}${timedOut === 1 ? '' : 's'} not checked in time: the node or a host was slow; run it again, or allow more time with --timeout ${more}`;
 }
 
 export async function runPool(tasks: readonly PoolTask[], opts: PoolOptions): Promise<PoolResult> {

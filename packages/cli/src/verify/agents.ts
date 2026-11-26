@@ -208,7 +208,7 @@ export async function verifyAgents(ports: AgentCheckPorts, agents: readonly List
   rb.check('agents to check', tasks.length > 0, `${tasks.length} agents`);
   // Under, not at (as for `verify demo`): every read and fetch shares the deadline, so a run that
   // reached it had one cut there.
-  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, timeDetail(elapsed, timedOut, 'agent'));
+  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, timeDetail(elapsed, timedOut, 'agent', deadlineMs));
   rb.fact('passed', `${results.filter((r) => r.ok).length} of ${results.length}`);
   if (timedOut > 0) rb.fact('not checked in time', `${timedOut} of ${results.length}`);
   const retries = ports.registry.retries?.() ?? 0;

@@ -201,7 +201,7 @@ By default the kit reads the public testnet node, which rate-limits (HTTP 429, w
   command fails with `opentab: timeout: no result within the 60 s limit while <step>`. Items not
   started, items whose reads ran out of time, and items abandoned are reported "not checked", never
   as a failed check: the report counts them (`not checked in time: 3 of 26`) and its `checked in
-  under 60 s` line says to run it again or allow more time (`--timeout 120` on a busy node).
+  under 60 s` line says to run it again, or to allow twice the time (`--timeout 120`).
 - **A machine that sleeps mid-run** (a laptop's lid closed) runs nothing until it wakes, and the
   reads in flight then fail as out of time minutes later. The report says so (`process paused: this
   process did not run for 1054 s during the check (the machine slept, or the process was

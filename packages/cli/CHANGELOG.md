@@ -118,7 +118,8 @@ reads Concordium testnet only.
   the card of a pinned badge (`expect.badgeValid`) is fetched within the deadline too.
 - An item whose node reads ran out of time is reported "not checked", like an item not started in
   time, instead of failing with the read's error. The report counts them (`not checked in time: 3 of
-  26`) and its `checked in under 60 s` line says to run it again or allow more time with `--timeout`.
+  26`) and its `checked in under 60 s` line says to run it again, or to allow twice the time
+  (`--timeout 120`).
 - When the machine sleeps during a run (a laptop's lid closed), the reads in flight fail as out of
   time once it wakes, minutes later. The report, or the error, now says that the process did not
   run for that long (`process paused: …`).

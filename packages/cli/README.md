@@ -146,8 +146,7 @@ limit while <step>`; an item still running is reported `not checked: still runni
 abandoned`. Items not started, and items whose reads ran out of time, are "not checked" too, never a
 failed check: the report counts them (`not checked in time: 3 of 26`), and its `checked in under 60 s`
 line fails with what to do, for example `61.0 s; 3 items not checked in time: the node or a host was
-slow, run it again (or allow more time with --timeout)`. On a busy node, `--timeout 120` gives the
-retries more room.
+slow; run it again, or allow more time with --timeout 120` (twice the limit it had).
 
 If the machine sleeps during a run (a laptop's lid closed), nothing runs until it wakes, and the reads
 in flight then fail as out of time minutes later. The report says so, with `process paused: this

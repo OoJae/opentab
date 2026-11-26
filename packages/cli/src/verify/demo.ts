@@ -50,7 +50,7 @@ export async function verifyDemo(ctx: VerifyContext, bundle: EvidenceBundle, opt
   const elapsed = now() - started;
   rb.check('bundle has something to check', tasks.length > 0, `${tasks.length} items`);
   // Under, not at: the node reads share the deadline, so a run that reached it had reads cut there.
-  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, timeDetail(elapsed, timedOut, 'item'));
+  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, timeDetail(elapsed, timedOut, 'item', deadlineMs));
   rb.fact('passed', `${results.filter((r) => r.ok).length} of ${results.length}`);
   if (timedOut > 0) rb.fact('not checked in time', `${timedOut} of ${results.length}`);
   const retries = ctx.chain.retries?.() ?? 0;

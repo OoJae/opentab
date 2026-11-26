@@ -207,7 +207,7 @@ describe('the verify kit over a real gRPC transport, against a node that does no
     expect(r.children.length).toBeGreaterThan(0);
     for (const child of r.children) expect(detailOf(child)).toMatch(/^not checked: (over the 1\.5 s limit$|.*(out of time|no time left))/);
     expect(r.facts['not checked in time']).toBe(`${r.children.length} of ${r.children.length}`);
-    expect(r.checks.find((c) => c.name === 'checked in under 1.5 s')?.detail).toMatch(/^\d+\.\d s; \d+ items not checked in time: the node or a host was slow, run it again \(or allow more time with --timeout\)$/);
+    expect(r.checks.find((c) => c.name === 'checked in under 1.5 s')?.detail).toMatch(/^\d+\.\d s; \d+ items not checked in time: the node or a host was slow; run it again, or allow more time with --timeout 3$/);
     // Every call the node took was reset by the client when its read was given up, not left open
     // until the client's 30 s deadline (or, for `late`, until the node's answer 3 s in).
     await waitFor(() => node.streams.every((s) => s.closedAt !== undefined), 2_000);
