@@ -219,12 +219,16 @@ function useLineChecks(bundle: EvidenceBundle): ReadonlyMap<BundleLine, LineStat
 /** What the page says of the lines as a whole. */
 function linesSummary(states: readonly (LineState | undefined)[]): NodeSummary {
   const n = states.length;
+  const lines = n === 1 ? 'line' : 'lines';
   const bad = states.filter((s) => s?.status === 'checked' && s.verdict.kind === 'bad').length;
-  if (bad > 0) return { kind: 'bad', text: `✗ ${bad} of ${n} lines fail their checks on the node.` };
-  if (states.some((s) => s === undefined || s.status === 'loading')) return { kind: 'pending', text: `Checking ${n} lines and their attestations on the node…` };
+  if (bad > 0) return { kind: 'bad', text: `✗ ${bad} of ${n} ${lines} ${bad === 1 ? 'fails its' : 'fail their'} checks on the node.` };
+  if (states.some((s) => s === undefined || s.status === 'loading')) return { kind: 'pending', text: `Checking ${n} ${lines} and their attestations on the node…` };
   const unchecked = states.filter((s) => s?.status === 'unchecked').length;
-  if (unchecked > 0) return { kind: 'unchecked', text: `! ${unchecked} of ${n} lines could not be checked on the node.` };
-  return { kind: 'ok', text: `✓ All ${n} lines pass on the node: each attestation’s signature verifies and its attestor is allow-listed.` };
+  if (unchecked > 0) return { kind: 'unchecked', text: `! ${unchecked} of ${n} ${lines} could not be checked on the node.` };
+  return {
+    kind: 'ok',
+    text: n === 1 ? '✓ The line passes on the node: its attestation’s signature verifies and its attestor is allow-listed.' : `✓ All ${n} lines pass on the node: each attestation’s signature verifies and its attestor is allow-listed.`,
+  };
 }
 
 /** One line's verdict and, once checked, every check `verifyLine` ran and the facts it decoded. */

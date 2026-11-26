@@ -39,7 +39,7 @@ describe('/verify: the lines a record lists', () => {
       '✓ the attestation’s signature verifies, by a production attestor allow-listed at the block before; its CCDVRA and CCDVAA anchors come from the verifier’s anchor account, before the line; the stored line matches its terms',
     );
     expect(screen.getByTestId('line-node-3').className).toBe('status-ok');
-    expect(screen.getByTestId('lines-summary').textContent).toBe('✓ All 1 lines pass on the node: each attestation’s signature verifies and its attestor is allow-listed.');
+    expect(screen.getByTestId('lines-summary').textContent).toBe('✓ The line passes on the node: its attestation’s signature verifies and its attestor is allow-listed.');
     const details = within(screen.getByTestId('line-node-checks-3'));
     for (const check of ['attestation signature verifies', 'attestor is allow-listed in the bureau config', 'commitment = H(terms_hash ‖ H(attestation))', 'CCDVRA sent by the verifier’s anchor account', 'stored line matches the terms']) {
       expect(details.getByText(new RegExp(`✓ ${check.replace(/[()‖]/g, '.')}`)), check).toBeTruthy();
@@ -63,7 +63,7 @@ describe('/verify: the lines a record lists', () => {
     await settled();
     expect(lineText()).toMatch(/^✗ attestor is allow-listed in the bureau config: [0-9a-f]{64}$/);
     expect(screen.getByTestId('line-node-3').className).toBe('status-bad');
-    expect(screen.getByTestId('lines-summary').textContent).toBe('✗ 1 of 1 lines fail their checks on the node.');
+    expect(screen.getByTestId('lines-summary').textContent).toBe('✗ 1 of 1 line fails its checks on the node.');
   });
 
   it('leaves a line unchecked, never failed, when the node cannot be read', async () => {
@@ -72,7 +72,7 @@ describe('/verify: the lines a record lists', () => {
     renderAt('/verify', s);
     await settled();
     expect(lineText()).toBe('! not checked on the node: UNAVAILABLE: Received HTTP status code 429');
-    expect(screen.getByTestId('lines-summary').textContent).toBe('! 1 of 1 lines could not be checked on the node.');
+    expect(screen.getByTestId('lines-summary').textContent).toBe('! 1 of 1 line could not be checked on the node.');
   });
 
   it('reads nothing from the node for a record that lists no line', async () => {
