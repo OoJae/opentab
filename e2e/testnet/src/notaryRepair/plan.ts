@@ -278,9 +278,9 @@ export function setAgentUriParameter(uri: string, sha: string): string {
 
 /**
  * The sender nonce and expiry (Unix seconds) of a signed exact payment's transaction, from the
- * payload the run kept before sending it; null when they cannot be read. A run that lost the answer
- * to its payment pays again only once that transaction can no longer execute: its nonce is unused
- * and it has expired.
+ * payload the run kept before sending it; null when they cannot be read. A run that does not know
+ * whether its payment executed pays again only once that transaction can no longer execute: its
+ * nonce is unused and it has expired ({@link lostPaymentNext}).
  */
 export function paymentNonceAndExpiry(payload: Readonly<Record<string, unknown>>): { readonly nonce: bigint; readonly expiry: bigint } | null {
   const tx = (payload['payload'] as { signedTransaction?: { header?: { nonce?: unknown; expiry?: unknown } } } | undefined)?.signedTransaction;
@@ -288,6 +288,22 @@ export function paymentNonceAndExpiry(payload: Readonly<Record<string, unknown>>
   const nonce = read(tx?.header?.nonce);
   const expiry = read(tx?.header?.expiry);
   return nonce === null || expiry === null ? null : { nonce, expiry };
+}
+
+/**
+ * The transaction a `PAYMENT-RESPONSE` header names for a successful settlement (base64 JSON, x402
+ * v2 SettleResponse); null when the header is absent, too large, unreadable or not a success.
+ */
+export function settledTransaction(header: string | null): string | null {
+  if (header === null || header.length > 16_384) return null;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(Buffer.from(header, 'base64').toString('utf8')) as unknown;
+  } catch {
+    return null;
+  }
+  const s = z.object({ success: z.literal(true), transaction: hex32 }).loose().safeParse(decoded);
+  return s.success ? s.data.transaction : null;
 }
 
 /** The CIS-8004 setAgentURI the owner sends. */
@@ -341,11 +357,16 @@ const decimal = z.string().regex(/^[0-9]{1,20}$/);
 
 export const REPAIR_STATE_FORMAT = 'opentab-notary-repair-state/v1';
 
+/** The most of Notary's answer a state keeps (its schema bounds the answer well below this). */
+const MAX_ANSWER_CHARS = 1_048_576;
+
 /**
  * What a run keeps between its phases, outside the repository (`<GP_STATE_DIR>/notary-repair/`):
  * public values only. The payment is written before it is sent, with the signed payload that names
  * it, so a run that stops after paying can ask the facilitator for the settlement (a settled
- * payment presented again answers with its transaction).
+ * payment presented again answers with its transaction). Notary's answer (`answer`, its body as
+ * sent) is written as soon as it is read, before it is checked: a run that fails after that resumes
+ * from the kept answer, because Notary delivers one repair per payment.
  */
 export const repairStateSchema = z
   .object({
@@ -361,6 +382,7 @@ export const repairStateSchema = z
       .object({ paymentId: z.string().max(128), payload: z.record(z.string(), z.unknown()), requirements: z.record(z.string(), z.unknown()), txHash: hex32.nullable() })
       .strict()
       .nullable(),
+    answer: z.string().max(MAX_ANSWER_CHARS).nullable().default(null),
     repair: z
       .object({
         sha256: hex32,
@@ -392,6 +414,59 @@ export function phaseOf(s: RepairState): 'repair' | 'host' | 'pin' | 'done' {
   return 'pin';
 }
 
+/**
+ * What a run in the repair phase does next, from its state alone. A payment known to have settled
+ * is never paid again: with Notary's answer kept, the run checks that answer and keeps the card;
+ * without it (lost in transit, or the run stopped while reading it), the run stops, and only
+ * `--new` buys another repair. A payment whose outcome is unknown is settled first
+ * ({@link lostPaymentNext}); only one that can no longer execute leads back to `pay`.
+ */
+export type RepairNext =
+  | { readonly kind: 'pay' }
+  | { readonly kind: 'settle' }
+  | { readonly kind: 'keep'; readonly txHash: string; readonly answer: string }
+  | { readonly kind: 'stop'; readonly reason: string }
+  | { readonly kind: 'repaired' };
+
+export function repairNext(s: RepairState): RepairNext {
+  if (s.done || s.repair !== null) return { kind: 'repaired' };
+  const p = s.payment;
+  if (p === null) {
+    return s.answer === null ? { kind: 'pay' } : { kind: 'stop', reason: "the run keeps an answer from Notary but no payment: it will not pay again; check CI_WALLET on the explorer, then --new" };
+  }
+  if (p.txHash === null) return { kind: 'settle' };
+  if (s.answer !== null) return { kind: 'keep', txHash: p.txHash, answer: s.answer };
+  return {
+    kind: 'stop',
+    reason: `the payment ${p.txHash} settled, but Notary's answer to it was not kept: Notary delivers one repair per payment, so the run will not pay again; --new buys another repair (another ${REPAIR.priceMicroCcd / CCD} CCD)`,
+  };
+}
+
+/** What to do about a payment the run sent without learning its outcome. */
+export type LostPaymentNext = { readonly kind: 'settled'; readonly txHash: string } | { readonly kind: 'repay' } | { readonly kind: 'stop'; readonly reason: string };
+
+/**
+ * Decides a payment whose outcome the run did not learn: settled when the facilitator names its
+ * transaction (`recovered`); otherwise paid again only when no answer from Notary was kept, the
+ * transaction's nonce is still unused and it has expired, so it can never execute. Anything else
+ * stops the run without paying.
+ */
+export function lostPaymentNext(o: {
+  readonly recovered: string | null;
+  readonly answerKept: boolean;
+  readonly sent: { readonly nonce: bigint; readonly expiry: bigint } | null;
+  readonly nextNonce: bigint;
+  readonly nowSec: bigint;
+}): LostPaymentNext {
+  if (o.recovered !== null) return { kind: 'settled', txHash: o.recovered };
+  const stop = (reason: string): LostPaymentNext => ({ kind: 'stop', reason });
+  if (o.answerKept) return stop('Notary answered the earlier payment, but the facilitator names no settlement for it: check CI_WALLET on the explorer; the run will not pay again (--new buys another repair)');
+  if (o.sent === null) return stop('the earlier payment names no readable nonce and expiry: check CI_WALLET on the explorer, then --new');
+  if (o.nextNonce > o.sent.nonce) return stop(`CI_WALLET's nonce ${o.sent.nonce} was used since the earlier payment: check its transactions on the explorer, then --new`);
+  if (o.sent.expiry >= o.nowSec) return stop(`the earlier payment can execute until ${new Date(Number(o.sent.expiry) * 1000).toISOString()}: run again after that`);
+  return { kind: 'repay' };
+}
+
 /** An empty state for a new run. */
 export function newRepairState(o: { readonly runId: string; readonly startedAt: Date; readonly hostAt: string; readonly countsBefore: RepairCounts }): RepairState {
   return {
@@ -404,8 +479,14 @@ export function newRepairState(o: { readonly runId: string; readonly startedAt: 
     countsBefore: { paid: o.countsBefore.paid.toString(), done: o.countsBefore.done.toString() },
     lint: { registered: null, draft: null },
     payment: null,
+    answer: null,
     repair: null,
     setAgentUri: null,
     done: false,
   };
+}
+
+/** Where a run's state is kept once `--new` starts another: `agent-<token>-<runId>.json` beside the current one. */
+export function archivedStateName(token: bigint, runId: string): string {
+  return `agent-${token}-${runId}.json`;
 }

@@ -23,6 +23,9 @@
  * payment is sent by the facilitator, so its hash is known only from the answer: the signed payment
  * is written to the run's state (outside the repository) before it is sent, and a run that lost the
  * answer asks the facilitator, which answers a settled payment presented again with its transaction.
+ * Notary's answer is written there too, as soon as it is read and before it is checked, so a resumed
+ * run never pays twice for one repair: it goes on from the kept answer, or stops when a settled
+ * payment's answer was not kept (plan.ts `repairNext`; only `--new` buys another repair).
  *
  * The dry run reads only: the chain, the free lint, Notary's 402 offer, the facilitator's
  * `/supported` and its `/verify` of the real payment with a placeholder sender signature (which
@@ -55,10 +58,12 @@ import {
   checkRepair,
   draftCard,
   type ExactAccept,
+  archivedStateName,
   hostingUrl,
   type IndexedAgent,
   indexedAgentSchema,
   indexerMissing,
+  lostPaymentNext,
   newRepairState,
   offerProblems,
   paymentNonceAndExpiry,
@@ -71,11 +76,13 @@ import {
   repairCounts,
   type RepairEndpoints,
   repairEndpoints,
+  repairNext,
   repairRunIdFor,
   type RepairState,
   repairStateSchema,
   setAgentUriParameter,
   setAgentUriUpdate,
+  settledTransaction,
   sha256Hex,
   TESTNET_NETWORK,
 } from './plan.js';
@@ -176,16 +183,21 @@ async function freeLint(ctx: Ctx): Promise<RepairState['lint']> {
 /** The repair request: the owner's draft card inline, hosted where the run will serve it. */
 const repairBody = (hostAt: string) => ({ token: REPAIR.token.toString(), card: draftCard().card, hostAt });
 
-/** Notary's 402 for the repair, with its exact accept checked against the chain. */
+/**
+ * Notary's 402 for the repair, with its exact accept checked against the chain. `offer` carries
+ * only that accept: the x402 client chooses among every accept it is given, so the one it pays is
+ * the one checked here.
+ */
 async function repairOffer(ctx: Ctx, hostAt: string, notaryWallet: string | null) {
   const res = await postJson(ctx, `${ctx.endpoints.notary}/v1/repair`, repairBody(hostAt));
   await res.body?.cancel().catch(() => undefined);
   const header = res.headers.get('PAYMENT-REQUIRED');
   if (res.status !== 402 || header === null) throw new Error(`an unpaid repair answered ${res.status}${header === null ? ' without PAYMENT-REQUIRED' : ''}, not 402`);
-  const offer = exactOffer(header, TESTNET_NETWORK);
-  if (offer === null) throw new Error('Notary offers no x402 exact payment on testnet');
-  const accept = offer.accepts[0] as unknown as ExactAccept;
-  return { offer, accept, problems: offerProblems(accept, { notaryWallet, sponsors: TEAM_SPONSORS }) };
+  const offered = exactOffer(header, TESTNET_NETWORK);
+  const first = offered?.accepts[0];
+  if (offered === null || first === undefined) throw new Error('Notary offers no x402 exact payment on testnet');
+  const accept = first as unknown as ExactAccept;
+  return { offer: { ...offered, accepts: [first] }, accept, problems: offerProblems(accept, { notaryWallet, sponsors: TEAM_SPONSORS }) };
 }
 
 async function indexerCounts(ctx: Ctx): Promise<RepairCounts> {
@@ -261,7 +273,11 @@ export async function dryRunNotaryRepair(env: NodeJS.ProcessEnv): Promise<DryRun
   const s = await survey(ctx);
   const state = await readState(ctx.paths);
   const phase = state === null ? null : phaseOf(state);
-  if (state !== null && phase !== 'done') notes.push(`a run is paused in phase ${phase} (${state.runId}): --execute resumes it`);
+  if (state !== null && phase !== 'done') {
+    const next = repairNext(state);
+    if (next.kind === 'stop') blockers.push(`the paused run ${state.runId} would stop without paying: ${next.reason}`);
+    else notes.push(`a run is paused in phase ${phase} (${state.runId}): --execute resumes it${next.kind === 'keep' ? ` from the answer Notary gave for the settled payment ${next.txHash}` : next.kind === 'settle' ? ', after settling the payment it sent without learning the outcome' : ''}`);
+  }
   notes.push(`agent ${REPAIR.token}: owner ${REPAIR.owner}, agentWallet ${REPAIR.payer}, agent_uri ${s.agent.agentUri ?? 'none'}, metadata_hash ${s.agent.metadataHash ?? 'none'}; badge ${s.badgeValid ? 'valid' : 'not valid'} (local recomputation)`);
   if (s.badgeValid && (state === null || phase === 'done')) blockers.push(`agent ${REPAIR.token}'s badge is already valid: --execute would refuse (--new buys another repair)`);
 
@@ -362,7 +378,13 @@ async function measurePin(ctx: Ctx, txs: TxMeasure[], hash: string, state: Repai
   return facts;
 }
 
-/** Phase 1: buy the repair, check it, keep the card. */
+/**
+ * Phase 1: buy the repair, then check and keep it ({@link keepRepair}). What a resumed run needs is
+ * saved as soon as it is known: the signed payment before it is sent, its settlement hash from
+ * `PAYMENT-RESPONSE`, and Notary's answer as soon as it is read, before any check or node read that
+ * could fail. A run that fails after the payment settled therefore never comes back here
+ * ({@link repairNext}).
+ */
 async function buyRepair(ctx: Ctx, state: RepairState, s: Survey, journal: RunJournal<RepairRecord>, txs: TxMeasure[]): Promise<void> {
   step('lint (free)');
   state.lint = await freeLint(ctx);
@@ -370,7 +392,7 @@ async function buyRepair(ctx: Ctx, state: RepairState, s: Survey, journal: RunJo
   await saveState(ctx.paths, state);
 
   step('repair: offer');
-  const { offer, problems } = await repairOffer(ctx, state.hostAt, s.notaryWallet);
+  const { offer, accept, problems } = await repairOffer(ctx, state.hostAt, s.notaryWallet);
   expectThat(problems.length === 0, `Notary's offer: ${problems.join('; ')}`);
 
   step('repair: pay');
@@ -379,6 +401,10 @@ async function buyRepair(ctx: Ctx, state: RepairState, s: Survey, journal: RunJo
   try {
     expectEqual(wallet.address, ACCOUNTS[REPAIR.payer], `the key file of ${REPAIR.payer}`);
     const payment = await payerFor(ctx, wallet).pay(offer);
+    // The signed payment pays exactly the accept that was checked.
+    const signed = payment.requirements as unknown as ExactAccept;
+    const drift = offerProblems(signed, { notaryWallet: s.notaryWallet, sponsors: TEAM_SPONSORS });
+    expectThat(drift.length === 0 && signed.payTo === accept.payTo && signed.amount === accept.amount, `the signed payment is not the checked offer: ${drift.join('; ') || 'payTo or amount changed'}`);
     // Kept before it is sent: a run that loses the answer asks the facilitator for its transaction.
     state.payment = { paymentId: payment.paymentId, payload: payment.payload as unknown as Record<string, unknown>, requirements: payment.requirements as unknown as Record<string, unknown>, txHash: null };
     await saveState(ctx.paths, state);
@@ -387,18 +413,32 @@ async function buyRepair(ctx: Ctx, state: RepairState, s: Survey, journal: RunJo
   } finally {
     wallet.destroy();
   }
-  const settlement = z.object({ success: z.boolean(), transaction: z.string() }).loose().safeParse(decodeHeader(res.headers.get('PAYMENT-RESPONSE')));
-  const txHash = settlement.success && settlement.data.success && /^[0-9a-f]{64}$/.test(settlement.data.transaction) ? settlement.data.transaction : null;
-  if (txHash !== null) {
+  const txHash = settledTransaction(res.headers.get('PAYMENT-RESPONSE'));
+  if (txHash !== null && state.payment !== null) {
     state.payment = { ...state.payment, txHash };
     await saveState(ctx.paths, state);
     await journal.note({ hash: txHash, kind: 'exactPayment', sender: REPAIR.payer, what: paymentWhat });
   }
   const text = await res.text();
-  expectThat(res.status === 200, `the paid repair answered ${res.status}${txHash === null ? ' and nothing was paid' : ` after the payment ${txHash} settled`}: ${text.slice(0, 300)}`);
+  // Kept before it is checked: Notary delivers one repair per payment, so this is the only copy.
+  if (res.status === 200) {
+    state.answer = text;
+    await saveState(ctx.paths, state);
+  }
+  // Notary can answer 402 settlement_unavailable after the facilitator submitted the transfer: the
+  // catch in runNotaryRepair asks the facilitator, so "no settlement was reported" is all that is known.
+  expectThat(res.status === 200, `the paid repair answered ${res.status}${txHash === null ? ' and no settlement was reported' : ` after the payment ${txHash} settled`}: ${text.slice(0, 300)}`);
   expectThat(txHash !== null, 'the repair was delivered without a settled payment (no PAYMENT-RESPONSE transaction)');
   await measurePayment(ctx, txs, txHash);
+  await keepRepair(ctx, state, s, journal, txHash, text);
+}
 
+/**
+ * Checks Notary's answer to the settled payment `txHash`, then keeps it: the card's bytes in
+ * e2e/testnet/cards, the repair in the run's state and the CI record's `buyerCard`. Runs right after
+ * the payment, or on a resumed run from the answer the state kept, without paying again.
+ */
+async function keepRepair(ctx: Ctx, state: RepairState, s: Survey, journal: RunJournal<RepairRecord>, txHash: string, text: string): Promise<void> {
   step('repair: check');
   const answer = repairAnswerSchema.parse(JSON.parse(text));
   const checked: CheckedRepair = checkRepair(answer, { hostAt: state.hostAt, agent: s.agent });
@@ -435,15 +475,6 @@ async function buyRepair(ctx: Ctx, state: RepairState, s: Survey, journal: RunJo
   await writeCiRecord(RECORD_FILE, record);
   log('repaired card kept', { file: state.cardFile, sha256: checked.sha256, size: checked.bytes.length, hostAt: state.hostAt, after: answer.after });
   await journal.persist();
-}
-
-function decodeHeader(header: string | null): unknown {
-  if (header === null || header.length > 16_384) return null;
-  try {
-    return JSON.parse(Buffer.from(header, 'base64').toString('utf8')) as unknown;
-  } catch {
-    return null;
-  }
 }
 
 /** Whether the hosted URL serves the pinned bytes; the hash it served, or why not. */
@@ -544,30 +575,39 @@ async function pinAndCheck(ctx: Ctx, state: RepairState, journal: RunJournal<Rep
 }
 
 /**
- * The earlier run sent a payment and stopped before it learned the outcome. If the facilitator
- * settled it, the repair was paid for and its answer is lost: Notary serves one repair per payment,
- * so the run stops (the record keeps the hash; `--new` buys another). Otherwise the run pays again
- * only once the earlier transaction can no longer execute: its nonce is still unused and it has
- * expired.
+ * The earlier run sent a payment and stopped before it learned the outcome ({@link lostPaymentNext}).
+ * If the facilitator names its settlement, the hash is kept and the run goes on as for any settled
+ * payment ({@link repairNext}: from Notary's kept answer, or it stops). Otherwise the run pays again
+ * only when no answer was kept and the earlier transaction can no longer execute: its nonce is still
+ * unused and it has expired.
  */
 async function settleLostPayment(ctx: Ctx, st: RepairState): Promise<void> {
   const payment = st.payment;
-  if (payment === null) return;
-  const recovered = await recoverPaymentHash(ctx, payment);
-  if (recovered !== null) {
-    st.payment = { ...payment, txHash: recovered };
+  if (payment === null || payment.txHash !== null) return;
+  const next = lostPaymentNext({
+    recovered: await recoverPaymentHash(ctx, payment),
+    answerKept: st.answer !== null,
+    sent: paymentNonceAndExpiry(payment.payload),
+    nextNonce: await ctx.chain.nextNonce(ACCOUNTS[REPAIR.payer]),
+    nowSec: BigInt(Math.floor(Date.now() / 1000)),
+  });
+  if (next.kind === 'stop') throw new ExpectationError(stepName(), next.reason);
+  if (next.kind === 'settled') {
+    st.payment = { ...payment, txHash: next.txHash };
     await saveState(ctx.paths, st);
-    throw new ExpectationError(stepName(), `the earlier run paid (${recovered}) but lost Notary's answer: Notary delivers one repair per payment; --new buys another`);
+    log('the earlier payment settled', { paymentId: payment.paymentId, txHash: next.txHash, answerKept: st.answer !== null });
+    return;
   }
-  const sent = paymentNonceAndExpiry(payment.payload);
-  expectThat(sent !== null, 'the earlier payment names no readable nonce and expiry: check CI_WALLET on the explorer, then --new');
-  const next = await ctx.chain.nextNonce(ACCOUNTS[REPAIR.payer]);
-  expectThat(next <= sent.nonce, `CI_WALLET's nonce ${sent.nonce} was used since the earlier payment: check its transactions on the explorer, then --new`);
-  const now = BigInt(Math.floor(Date.now() / 1000));
-  expectThat(sent.expiry < now, `the earlier payment can execute until ${new Date(Number(sent.expiry) * 1000).toISOString()}: run again after that`);
-  log('the earlier payment never executed; paying again', { paymentId: payment.paymentId, nonce: sent.nonce });
+  log('the earlier payment never executed; paying again', { paymentId: payment.paymentId });
   st.payment = null;
   await saveState(ctx.paths, st);
+}
+
+/** Moves a run's state aside before `--new` starts another, so a paid repair's payload and hash stay on disk. */
+async function archiveState(paths: Paths, s: RepairState): Promise<string> {
+  const to = path.join(path.dirname(stateFile(paths)), archivedStateName(REPAIR.token, s.runId));
+  await fsp.rename(stateFile(paths), to);
+  return to;
 }
 
 export async function runNotaryRepair(env: NodeJS.ProcessEnv, args: RepairArgs): Promise<RepairRunResult> {
@@ -581,7 +621,18 @@ export async function runNotaryRepair(env: NodeJS.ProcessEnv, args: RepairArgs):
   const resuming = state !== null && phaseOf(state) !== 'done' && !args.fresh;
   if (!resuming) {
     expectThat(!s.badgeValid || args.fresh, `agent ${REPAIR.token}'s badge is already valid; --new buys another repair`);
-    if (state !== null && phaseOf(state) !== 'done') log('a paused run is left behind (--new)', { runId: state.runId, phase: phaseOf(state) });
+    if (state !== null) {
+      const keptAt = await archiveState(ctx.paths, state);
+      if (phaseOf(state) !== 'done') {
+        log('WARNING: --new leaves a paused run behind; its state is kept', {
+          runId: state.runId,
+          phase: phaseOf(state),
+          payment: state.payment?.txHash ?? (state.payment === null ? 'none' : 'sent, outcome unknown'),
+          paidRepairUnpinned: state.repair !== null && state.setAgentUri === null,
+          keptAt,
+        });
+      }
+    }
     const startedAt = new Date();
     const runId = repairRunIdFor(startedAt);
     state = newRepairState({ runId, startedAt, hostAt: hostingUrl(ctx.endpoints, REPAIR.token, runId), countsBefore: s.counts });
@@ -609,7 +660,7 @@ export async function runNotaryRepair(env: NodeJS.ProcessEnv, args: RepairArgs):
   const journal = new RunJournal<RepairRecord>({ write, remove }, stepName);
   try {
     // A payment the earlier run sent without learning its outcome: never pay twice for one repair.
-    if (st.payment !== null && st.payment.txHash === null && st.repair === null) await settleLostPayment(ctx, st);
+    if (phaseOf(st) === 'repair') await settleLostPayment(ctx, st);
     // A resumed run lists what its earlier phase sent, measured again from the chain.
     if (st.payment?.txHash) {
       await journal.note({ hash: st.payment.txHash, kind: 'exactPayment', sender: REPAIR.payer, what: paymentWhat });
@@ -617,7 +668,14 @@ export async function runNotaryRepair(env: NodeJS.ProcessEnv, args: RepairArgs):
     }
     if (st.setAgentUri !== null) await journal.note({ hash: st.setAgentUri.txHash, kind: 'setAgentURI', sender: REPAIR.owner, what: `setAgentURI of agent ${REPAIR.token} by ${REPAIR.owner}` });
 
-    if (phaseOf(st) === 'repair') await buyRepair(ctx, st, s, journal, txs);
+    if (phaseOf(st) === 'repair') {
+      const next = repairNext(st);
+      if (next.kind === 'pay') await buyRepair(ctx, st, s, journal, txs);
+      else if (next.kind === 'keep') {
+        log("resuming from Notary's kept answer: nothing is paid again", { payment: next.txHash });
+        await keepRepair(ctx, st, s, journal, next.txHash, next.answer);
+      } else throw new ExpectationError(stepName(), next.kind === 'stop' ? next.reason : `the run cannot go on from its state (${next.kind})`);
+    }
     await pinAndCheck(ctx, st, journal, txs, checks, args);
 
     step('evidence');

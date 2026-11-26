@@ -5,7 +5,7 @@
  */
 import type { ContractAddress } from '@opentab/codec';
 import type { EvidenceBundle } from '@useopentab/cli/bundle';
-import { ACCOUNTS } from '../config.js';
+import { ACCOUNTS, CCD } from '../config.js';
 import { opsBundle, type PartialRun, recordFiles, type SentTx } from '../contractOps/record.js';
 import { ccd, explorerAccount, explorerTx, type TxMeasure } from '../evidence.js';
 import { REPAIR, type RepairState } from './plan.js';
@@ -54,8 +54,10 @@ export function repairMarkdown(o: {
     out.push(
       `**Partial record.** The run stopped in \`${o.partial.stoppedIn}\`: ${o.partial.reason}`,
       '',
-      'It lists every transaction that went out before it stopped, so none is lost: the payment cannot be made again',
-      'without buying another repair. `notary-repair.ts --execute` resumes the run from where it stopped.',
+      'It lists every transaction that went out before it stopped, so none is lost. `notary-repair.ts --execute` resumes the',
+      "run from where it stopped and never pays for this repair again: a settled payment goes on from Notary's answer, which",
+      "the run kept before checking it. If that answer was not kept, the run stops each time with the payment's hash: Notary",
+      `delivers one repair per payment, so only \`--new\` buys another (another ${REPAIR.priceMicroCcd / CCD} CCD).`,
       '',
     );
   }

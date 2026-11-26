@@ -246,10 +246,20 @@ it: the partial record (`-partial.json`) is rewritten when a transaction goes ou
 pauses and when it fails, and setAgentURI is noted after it is signed and before it is sent. The
 facilitator, not the run, submits the payment, so its hash is known only from the answer: the signed
 payment is written to the run's state before it is sent, and a run that lost the answer asks the
-facilitator, which answers a settled payment presented again with its transaction. A paid repair
-whose answer was lost cannot be delivered again (Notary serves one repair per payment); the run then
-stops and `--new` buys another. It never pays twice for one repair: a payment it cannot account for is
-paid again only once its nonce is unused and it has expired.
+facilitator, which answers a settled payment presented again with its transaction.
+
+It never pays twice for one repair (`repairNext` and `lostPaymentNext` in `src/notaryRepair/plan.ts`).
+Each value a resumed run needs is saved the moment it is known: the signed payment before it is sent,
+the settlement hash from `PAYMENT-RESPONSE`, and Notary's answer as soon as its body is read, before
+the run checks it or reads the node. A run that fails after that, in the payment's on-chain check, in
+the answer's checks or while writing the card, resumes on the next `--execute` from the kept answer
+without paying again. A settled payment whose answer was not kept (lost in transit, cut off while
+being read, or a run killed in between) cannot be delivered again, because Notary delivers one repair
+per payment: every later `--execute` stops with the payment's hash, and only `--new` buys another
+repair (another 25 CCD). A payment whose outcome is unknown is asked of the facilitator first; it is
+paid again only when no answer was kept, its nonce is still unused and it has expired, so it can never
+execute. `--new` moves the state it replaces aside (`<GP_STATE_DIR>/notary-repair/agent-1307-<run>.json`)
+and warns when that run had paid for a repair it never pinned.
 
 ```sh
 pnpm exec tsx e2e/testnet/notary-repair.ts                # dry run: reads only, signs and sends nothing
@@ -266,7 +276,7 @@ sellerToken, our sponsor, CCD, the energy cap, the budgets) and must stop only a
 the balances of `CI_WALLET`, `CI_OWNER` and the fee payer; checks that both key files exist without
 opening them; dry-runs setAgentURI as `CI_OWNER`; and reads the indexer's counts and the hosted
 check-badge. It exits 1 with `BLOCKER` notes when a run could not go ahead, for example when the
-badge is already valid (`--new` buys another repair).
+badge is already valid, or when a paused run would stop without paying (`--new` buys another repair).
 
 What `--execute` reads by path at runtime: the `CI_WALLET` and `CI_OWNER` exports (the golden path's
 locations and overrides). It keeps its state (public values only) in `<GP_STATE_DIR>/notary-repair/`.
@@ -388,7 +398,8 @@ rtk proxy pnpm --dir e2e/testnet typecheck
 
 `test/notaryRepair.test.ts` covers the badge repair run's pure parts: its arguments and endpoints,
 the card's file and URL, the offer and answer checks, the facilitator's answer to a placeholder
-signature, the lost-payment rule, the indexer's count, the state between phases and the record.
+signature, the lost-payment rule, what a resumed run does next (it never pays twice for one repair),
+the indexer's count, the state between phases and the record.
 `test/ciCards.test.ts` checks every committed CI card against the CI record's `buyerCard`, byte for
 byte. `test/p1.test.ts` covers the P1 decision.
 

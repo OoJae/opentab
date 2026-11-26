@@ -1,8 +1,9 @@
 /**
  * The badge repair run's pure parts (src/notaryRepair): its arguments and endpoints, the hosting
  * URL and file of a repaired card, the checks of Notary's offer and answer, the facilitator's
- * answer to a placeholder-signed payment, the lost-payment rule, the indexer's count, the state
- * between phases, and the record. Nothing here talks to a chain or a service.
+ * answer to a placeholder-signed payment, the lost-payment rule, what a resumed run does (it never
+ * pays twice for one repair), the indexer's count, the state between phases, and the record.
+ * Nothing here talks to a chain or a service.
  */
 import { contractAddress, testnetGenesis } from '@opentab/codec';
 import { buildAgentCard, localBadge } from '@opentab/onboard';
@@ -11,6 +12,7 @@ import { parseEvidenceBundle } from '@useopentab/cli/bundle';
 import { describe, expect, it } from 'vitest';
 import { ACCOUNTS } from '../src/config.js';
 import {
+  archivedStateName,
   cardFileFor,
   cardNameFor,
   checkRepair,
@@ -19,6 +21,7 @@ import {
   hostingUrl,
   type IndexedAgent,
   indexerMissing,
+  lostPaymentNext,
   newRepairState,
   offerProblems,
   parseRepairArgs,
@@ -29,9 +32,11 @@ import {
   type RepairAnswer,
   repairCounts,
   repairEndpoints,
+  repairNext,
   repairRunIdFor,
   repairStateSchema,
   setAgentUriParameter,
+  settledTransaction,
   sha256Hex,
   TESTNET_NETWORK,
 } from '../src/notaryRepair/plan.js';
@@ -195,6 +200,83 @@ describe('a payment whose answer was lost', () => {
     expect(paymentNonceAndExpiry({ payload: { signedTransaction: { header: { nonce: -1, expiry: 1 } } } })).toBeNull();
     expect(paymentNonceAndExpiry({})).toBeNull();
   });
+
+  it('reads the settled transaction from PAYMENT-RESPONSE, and nothing else', () => {
+    const header = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64');
+    expect(settledTransaction(header({ success: true, transaction: hash('a'), network: TESTNET_NETWORK }))).toBe(hash('a'));
+    expect(settledTransaction(header({ success: false, transaction: hash('a'), errorReason: 'settlement_unavailable' }))).toBeNull();
+    expect(settledTransaction(header({ success: true, transaction: 'A'.repeat(64) }))).toBeNull();
+    expect(settledTransaction(header({ success: true }))).toBeNull();
+    expect(settledTransaction('not base64 json')).toBeNull();
+    expect(settledTransaction('A'.repeat(16_385))).toBeNull();
+    expect(settledTransaction(null)).toBeNull();
+  });
+
+  const sent = { nonce: 41n, expiry: 1_795_000_000n };
+  const unknown = { recovered: null, answerKept: false, sent, nextNonce: 41n, nowSec: 1_795_000_001n };
+
+  it('keeps a payment the facilitator names as settled, and never pays it again', () => {
+    expect(lostPaymentNext({ ...unknown, recovered: hash('a') })).toEqual({ kind: 'settled', txHash: hash('a') });
+    expect(lostPaymentNext({ ...unknown, recovered: hash('a'), answerKept: true })).toEqual({ kind: 'settled', txHash: hash('a') });
+  });
+
+  it('pays again only when no answer was kept and the transaction can never execute', () => {
+    expect(lostPaymentNext(unknown)).toEqual({ kind: 'repay' });
+    const stops: [string, Parameters<typeof lostPaymentNext>[0], RegExp][] = [
+      ['Notary answered it', { ...unknown, answerKept: true }, /Notary answered the earlier payment.*will not pay again/],
+      ['its nonce and expiry cannot be read', { ...unknown, sent: null }, /no readable nonce/],
+      ['its nonce was used', { ...unknown, nextNonce: 42n }, /nonce 41 was used/],
+      ['it can still execute', { ...unknown, nowSec: sent.expiry }, /can execute until 2026-/],
+    ];
+    for (const [name, o, reason] of stops) {
+      const next = lostPaymentNext(o);
+      expect(next.kind, name).toBe('stop');
+      expect(next.kind === 'stop' ? next.reason : '', name).toMatch(reason);
+    }
+  });
+});
+
+describe('what a resumed run does in the repair phase', () => {
+  const fresh = newRepairState({ runId: RUN, startedAt: new Date('2026-11-26T12:00:00Z'), hostAt: HOST, countsBefore: { paid: 0n, done: 0n } });
+  const signed = { paymentId: 'pay_0123456789abcdef', payload: {}, requirements: {} };
+  const settled = { ...fresh, payment: { ...signed, txHash: hash('a') } };
+
+  it('pays only when nothing was paid', () => {
+    expect(repairNext(fresh)).toEqual({ kind: 'pay' });
+    expect(repairNext({ ...fresh, payment: { ...signed, txHash: null } })).toEqual({ kind: 'settle' });
+  });
+
+  it('resumes a settled payment from Notary’s kept answer without paying again', () => {
+    // A check or node read failed after the answer was read (measurePayment, the schema, checkRepair, the card write).
+    expect(repairNext({ ...settled, answer: '{"token":"1307"}' })).toEqual({ kind: 'keep', txHash: hash('a'), answer: '{"token":"1307"}' });
+  });
+
+  it('stops, without paying, on a settled payment whose answer was not kept', () => {
+    // The hash came from the catch path's recovery, from a resumed run's settlement, from
+    // PAYMENT-RESPONSE before the body was read, or the process was killed in between: all the same state.
+    const next = repairNext(settled);
+    expect(next.kind).toBe('stop');
+    expect(next.kind === 'stop' ? next.reason : '').toMatch(new RegExp(`payment ${hash('a')} settled.*will not pay again; --new buys another repair \\(another 25 CCD\\)`));
+    // It stays stopped on every later --execute: nothing in the state changes.
+    expect(repairNext(settled)).toEqual(next);
+    expect(repairNext({ ...fresh, answer: '{}' }).kind).toBe('stop');
+  });
+
+  it('is done with the repair phase once the repair is kept', () => {
+    const c = repaired();
+    const r = { sha256: c.sha256, size: c.bytes.length, parameterHex: setAgentUriParameter(HOST, c.sha256), before: answer().before, after: answer().after, notes: [], unfixable: [], prose: 'edited', explanationsBy: 'llm', badgeSource: 'mcp', paramSource: 'mcp', sender: ACCOUNTS.CI_OWNER };
+    expect(repairNext({ ...settled, answer: '{}', repair: r })).toEqual({ kind: 'repaired' });
+  });
+
+  it('reads a state written before answers were kept, and bounds the answer', () => {
+    const { answer: _kept, ...older } = JSON.parse(JSON.stringify(settled)) as Record<string, unknown>;
+    expect(repairStateSchema.parse(older).answer).toBeNull();
+    expect(() => repairStateSchema.parse({ ...settled, answer: 'x'.repeat(1_048_577) })).toThrow();
+  });
+
+  it('moves a replaced state aside under its run id', () => {
+    expect(archivedStateName(1307n, RUN)).toBe(`agent-1307-${RUN}.json`);
+  });
 });
 
 describe('the indexer’s count', () => {
@@ -259,6 +341,7 @@ describe('the record', () => {
     const md = repairMarkdown({ runId: RUN, state, notaryWallet: NOTARY_WALLET, txs: [], checks: { served: null, localBadge: null, hostedBadge: null, indexer: null }, partial: { stoppedIn: 'hosting', reason: 'waiting', sent } });
     expect(md).toMatch(/^# 2026-11-26-notary-repair-120000Z: CI badge repair on testnet \(PARTIAL RECORD\)/);
     expect(md).toContain('### Sent, outcome not recorded');
+    expect(md).toContain('never pays for this repair again');
     expect(md).toContain(`verify demo --bundle "$PWD/e2e/runs/${RUN}-partial.json"`);
   });
 
