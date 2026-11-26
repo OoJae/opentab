@@ -31,6 +31,8 @@ export interface WireRecord {
   readonly status: number;
   readonly paymentResponse: string | null;
   readonly body: Uint8Array;
+  /** The request's body, when it had one (an MCP tool call: the JCS of its arguments). */
+  readonly requestBody?: Uint8Array;
 }
 
 interface PaymentSignature {
@@ -87,7 +89,7 @@ export function receiptLog(o: {
       voucherSig,
       receipt,
       receiptSig,
-      request: { method: r.method, pathAndQuery: `${url.pathname}${url.search}`, bodyHex: '' },
+      request: { method: r.method, pathAndQuery: `${url.pathname}${url.search}`, bodyHex: r.requestBody === undefined ? '' : toHex(r.requestBody) },
       responseSha256: toHex(sha256(r.body)),
     });
   }
@@ -100,6 +102,18 @@ export function receiptLog(o: {
     sellerKey: toHex(o.sellerKey),
     calls,
   };
+}
+
+/** The path a tool call's voucher binds (`POST /mcp/tools/<name>`, @opentab/mcp's `TOOL_REQUEST_PREFIX`). */
+const MCP_TOOL_PATH = /^\/mcp\/tools\/[A-Za-z0-9_.-]{1,128}$/;
+
+/**
+ * The calls of a receipt log made over MCP: those whose request is `POST /mcp/tools/<name>`, the
+ * request an MCP tool call's voucher binds (spec §4.1). No HTTP route serves that path, so the
+ * verify kit's `request_hash` check of each call is what shows the record's count.
+ */
+export function mcpCallsOf(log: ReceiptLog): number {
+  return log.calls.filter((c) => c.request?.method === 'POST' && MCP_TOOL_PATH.test(c.request.pathAndQuery)).length;
 }
 
 /** `microCCD` as a CCD decimal with six places. */
@@ -170,6 +184,22 @@ export interface RunMeasurements {
   readonly timeTo403Ms: number | null;
   /** From the end of the default tab's grace period to its first 403 past_due. */
   readonly pastDueAfterGraceMs: number | null;
+}
+
+/**
+ * The start of a golden path's `run.label`: which run, CI-flagged, whether the gates ran the
+ * handshake's P1 checks, and tab B's handshake binding and MCP calls. Short, so the headline
+ * measurements {@link runLabel} adds still fit the bundle's 256 characters.
+ */
+export function runPrefix(o: {
+  readonly legs: readonly string[];
+  readonly p1: boolean;
+  readonly tabB: { readonly binding: string; readonly mcpCalls: number } | null;
+}): string {
+  const run = o.legs.length === 0 ? 'CI golden path on testnet' : `CI golden path with optional legs ${o.legs.join(', ')} on testnet`;
+  const p1 = o.p1 ? '; handshake P1 checks on' : '';
+  const tabB = o.tabB === null ? '' : `; tab B: ${o.tabB.binding.toUpperCase()}, ${o.tabB.mcpCalls} MCP calls`;
+  return `${run} (CI-flagged${p1}${tabB})`;
 }
 
 /** The run's headline measurements, for `run.label`. */

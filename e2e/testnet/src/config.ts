@@ -7,6 +7,7 @@
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { type ContractAddress, contractAddress } from '@opentab/codec';
+import type { PaidTool } from '@opentab/mcp/wire';
 
 export const CCD = 1_000_000n;
 
@@ -197,6 +198,25 @@ export const REFUSED_OPEN_LINE_ENERGY = 10_000n;
 export const HAPPY_TAB = { limit: 2n * CCD, cycleMs: 3_600_000n, maxLanes: 16, calls: 400 } as const;
 /** Tab D: the default leg, on the shortest cycle. */
 export const DEFAULT_TAB = { limit: 1n * CCD, cycleMs: 60_000n, maxLanes: 4, calls: 8 } as const;
+
+/**
+ * Tab B: seller 1 through its local agent front (front.ts), opened over the handshake's A2A
+ * binding; a few calls over HTTP through the agent's edge, then a few over MCP (the gate's `quote`
+ * tool), settled in cycle 0 with a CloseAck. One-hour cycle, so it is always settled on time.
+ */
+export const TAB_B = { limit: 1n * CCD, cycleMs: 3_600_000n, maxLanes: 2, httpCalls: 4, mcpCalls: 4 } as const;
+
+/**
+ * The MCP tool seller 1's gate serves (tab-gate `mcp`, spec §4.1): the upstream's quote over the CI
+ * price table's `GET /v1/*` route, so the seller's on-chain price_schedule_hash is unchanged. TEST ONLY.
+ */
+export const QUOTE_TOOL: PaidTool = {
+  name: 'quote',
+  title: 'Quote (CI)',
+  description: 'TEST ONLY: the OpenTab CI upstream quote for i, on a ccd-tab/v1 tab (testnet golden path).',
+  inputSchema: { type: 'object', properties: { i: { type: 'string' } }, required: ['i'] },
+  route: { method: 'GET', path: '/v1/quote', query: ['i'] },
+};
 
 /** Where the runner reads keys and keeps state. Every path is outside the repository. */
 export interface Paths {

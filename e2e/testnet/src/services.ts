@@ -8,8 +8,11 @@
  * - one tab-gate per CI seller (services/tab-gate, full mode, x402 `exact` offered too), each with
  *   its own SQLite receipt store, its seller key in keyd, the finalized-block watcher on the public
  *   node, and the default reporter relaying through the facilitator; with the handshake's P1 checks
- *   when the run turns them on (p1.ts);
- * - the buyer client (@opentab/client) of the CI line, signing through keyd and paying from CI_WALLET.
+ *   when the run turns them on (p1.ts). Seller 1's also answers the handshake's A2A binding relayed
+ *   by its agent front (front.ts) and serves the `quote` MCP tool at `POST /mcp`;
+ * - the buyer clients (@opentab/client) of the CI line, signing through keyd and paying from
+ *   CI_WALLET: one dials the handshake's HTTP binding, the other its A2A binding (tab B), and both
+ *   send a tool call to an origin with an MCP connection (`routeMcp`) as an MCP `tools/call`.
  */
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -18,11 +21,12 @@ import type { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
 import { GrpcClientChain, HttpFacilitator, OpenTabClient, SponsoredSender } from '@opentab/client';
 import { TESTNET_CIS8, TESTNET_CIS8004, testnetGenesis } from '@opentab/codec';
 import { createFacilitator, defaultPolicy, GrpcChain, Ledger, loadKeyFileSigner, migrate, type SqlClient } from '@opentab/facilitator';
-import { fetchTransport, type HandshakeTransport, registryChain } from '@opentab/handshake';
+import { a2aTransport, fetchTransport, type HandshakeTransport, registryChain } from '@opentab/handshake';
 import { type KeydBuyerSigner, KeyFileAccountSigner, type SellerSigner } from '@opentab/keyd';
+import { type SellerTools, toolCallFetch } from '@opentab/mcp';
 import { RegistryReader } from '@opentab/registry';
 import { FinalizedBlockWatcher, GrpcBureauReader, HttpRelayClient, type ReportOutcome, SqliteSellerStore } from '@opentab/seller';
-import { createTabGate, type HandshakeChecks, type HandshakeLimits, parsePrices, type TabGate } from '@opentab/tab-gate';
+import { createTabGate, type HandshakeChecks, type HandshakeLimits, type McpConfig, parsePrices, type TabGate } from '@opentab/tab-gate';
 import { Hono } from 'hono';
 import { ACCOUNTS, BUREAU, BUYER, EXACT_PRICE, PRICES } from './config.js';
 import type { WireRecord } from './evidence.js';
@@ -135,6 +139,10 @@ export async function startGate(o: {
   readonly facilitatorUrl: string;
   /** The handshake's P1 checks and rate limits (p1.ts); absent: the P0 handshake only. */
   readonly p1?: { readonly checks: HandshakeChecks; readonly limits: HandshakeLimits };
+  /** The seller agent's A2A endpoint (front.ts) whose hellos this gate answers too (`HANDSHAKE_A2A_URL`). */
+  readonly handshakeA2aUrl?: string;
+  /** Priced routes served as MCP tools at `POST /mcp` (`MCP_TOOLS`). */
+  readonly mcp?: McpConfig;
 }): Promise<GateHandle> {
   const server = await listen();
   const store = new SqliteSellerStore(o.storePath);
@@ -150,6 +158,8 @@ export async function startGate(o: {
       prices: parsePrices(JSON.stringify(o.prices ?? PRICES)),
       mode: 'full',
       ...(o.p1 === undefined ? {} : { handshake: o.p1.limits }),
+      ...(o.handshakeA2aUrl === undefined ? {} : { handshakeA2aUrl: o.handshakeA2aUrl }),
+      ...(o.mcp === undefined ? {} : { mcp: o.mcp }),
     },
     signer: o.signer,
     bureau: new GrpcBureauReader(o.grpc, BUREAU),
@@ -168,7 +178,13 @@ export async function startGate(o: {
   });
   gate.watch();
   server.setHandler((req, env) => gate.app.fetch(req, env as never));
-  log('tab-gate listening', { seller: o.sellerToken, url: server.url, store: path.basename(o.storePath) });
+  log('tab-gate listening', {
+    seller: o.sellerToken,
+    url: server.url,
+    store: path.basename(o.storePath),
+    ...(o.handshakeA2aUrl === undefined ? {} : { handshakeA2aUrl: o.handshakeA2aUrl }),
+    ...(o.mcp === undefined ? {} : { mcpTools: o.mcp.tools.map((t) => t.name) }),
+  });
   return {
     gate,
     url: server.url,
@@ -199,11 +215,16 @@ export function withholdingFetch(inner: typeof fetch, withhold: () => boolean): 
   };
 }
 
-/** A fetch that records every request and answer (the evidence is rebuilt from it). */
-export function recordingFetch(wire: WireRecord[]): typeof fetch {
+/**
+ * A fetch that records every request and answer (the evidence is rebuilt from it), sending through
+ * `inner`. A request with a body (an MCP tool call's JCS arguments) is recorded with it, so the
+ * receipt log can recompute the voucher's `request_hash`.
+ */
+export function recordingFetch(wire: WireRecord[], inner: typeof fetch = fetch): typeof fetch {
   return async (input, init) => {
     const req = new Request(input, init);
-    const res = await fetch(req);
+    const requestBody = req.method === 'GET' || req.method === 'HEAD' ? null : new Uint8Array(await req.clone().arrayBuffer());
+    const res = await inner(req);
     const copy = res.clone();
     wire.push({
       url: req.url,
@@ -212,8 +233,24 @@ export function recordingFetch(wire: WireRecord[]): typeof fetch {
       status: res.status,
       paymentResponse: res.headers.get('PAYMENT-RESPONSE'),
       body: new Uint8Array(await copy.arrayBuffer()),
+      ...(requestBody === null ? {} : { requestBody }),
     });
     return res;
+  };
+}
+
+/**
+ * A fetch that sends a request to an origin with an MCP connection in `routes` through @opentab/mcp's
+ * `toolCallFetch` (a `<origin>/mcp/tools/<name>` request becomes a `tools/call` on that connection,
+ * its voucher in `_meta["x402/payment"]`, and the tool result comes back as tab-gate's HTTP answer),
+ * and everything else to `base`.
+ */
+export function mcpRoutingFetch(routes: ReadonlyMap<string, SellerTools>, base: typeof fetch = fetch): typeof fetch {
+  return (input, init) => {
+    const req = new Request(input, init);
+    const origin = new URL(req.url).origin;
+    const seller = routes.get(origin);
+    return seller === undefined ? base(req) : toolCallFetch(origin, seller, base)(req);
   };
 }
 
@@ -238,12 +275,22 @@ export function recordingTransport(inner: HandshakeTransport, out: HandshakeExch
 }
 
 export interface BuyerHandle {
+  /** The buyer over the handshake's HTTP binding (the default; tabs A and D, the refusal at seller 2). */
   readonly client: OpenTabClient;
+  /**
+   * The same buyer (keys, wallet, chain, facilitator and wire) over the handshake's A2A binding: it
+   * dials `<origin>/a2a/v1` (tab B, through seller 1's agent front).
+   */
+  readonly a2aClient: OpenTabClient;
   readonly wallet: KeyFileAccountSigner;
   readonly wire: WireRecord[];
   readonly handshakes: HandshakeExchange[];
+  /** The A2A client's handshakes (the envelope sent, and the answer its transport read from the JSON-RPC reply). */
+  readonly a2aHandshakes: HandshakeExchange[];
   /** While set, the client's close requests are withheld, so its settlements carry no CloseAck. */
   withholdCloseAck: boolean;
+  /** Sends both clients' `<origin>/mcp/tools/<name>` requests as `tools/call`s on `seller` (recorded on the wire like any paid call). */
+  routeMcp(origin: string, seller: SellerTools): void;
 }
 
 /**
@@ -266,8 +313,10 @@ export async function startBuyer(o: {
   }
   const wire: WireRecord[] = [];
   const handshakes: HandshakeExchange[] = [];
+  const a2aHandshakes: HandshakeExchange[] = [];
+  const mcpRoutes = new Map<string, SellerTools>();
   const handle: { withholdCloseAck: boolean } = { withholdCloseAck: false };
-  const client = new OpenTabClient({
+  const common = {
     genesis: testnetGenesis(),
     bureau: BUREAU,
     buyerToken: buyer.token,
@@ -278,10 +327,28 @@ export async function startBuyer(o: {
     facilitator: new HttpFacilitator({ baseUrl: o.facilitatorUrl, timeoutMs: 180_000 }),
     handshakeChain: registryChain({ client: o.grpc, bureau: BUREAU }),
     handshakeTransport: recordingTransport(fetchTransport({ allowPrivateHosts: true }), handshakes),
-    fetch: withholdingFetch(recordingFetch(wire), () => handle.withholdCloseAck),
+    fetch: withholdingFetch(recordingFetch(wire, mcpRoutingFetch(mcpRoutes)), () => handle.withholdCloseAck),
     maxExactAmount: EXACT_PRICE,
+  };
+  const client = new OpenTabClient(common);
+  // The binding is a client option. `auto` would read the seller's card only through `cards` (the
+  // registry's agent_uri and metadata hash), and the CI sellers' registered cards are placeholders,
+  // so this client is told `a2a`. Each client has its own sponsored sender for the one wallet; the
+  // run never has both send at once (each reads the wallet's next nonce before it signs).
+  const a2aClient = new OpenTabClient({
+    ...common,
+    handshakeBinding: 'a2a',
+    a2aHandshakeTransport: recordingTransport(a2aTransport({ allowPrivateHosts: true }), a2aHandshakes),
   });
-  return Object.assign(handle, { client, wallet, wire, handshakes });
+  return Object.assign(handle, {
+    client,
+    a2aClient,
+    wallet,
+    wire,
+    handshakes,
+    a2aHandshakes,
+    routeMcp: (origin: string, seller: SellerTools) => void mcpRoutes.set(new URL(origin).origin, seller),
+  });
 }
 
 /** A sender of sponsored bureau updates for another wallet (the seller wallet's closeTab). */
