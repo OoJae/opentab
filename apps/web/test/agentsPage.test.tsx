@@ -49,6 +49,8 @@ describe('/agents', () => {
     const sources = screen.getByTestId('agents-sources').textContent ?? '';
     expect(sources).toContain(`Registry records read from the node in this browser (${runtimeConfig.nodeUrl})`);
     expect(sources).toContain('read by this site’s server at');
+    // The page says what it takes on the server's word, not only what it checks itself.
+    expect(sources).toContain('taking both on the server’s word');
   });
 
   it('labels the staged agents', async () => {

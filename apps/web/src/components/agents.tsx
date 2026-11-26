@@ -58,7 +58,9 @@ export function AgentSources({ report }: { report: AgentsReport }) {
         {report.server.ok ? (
           <>
             Cards, CIS-8 registrations and the hosted check-badge read by this site’s server at {formatUtc(report.server.readAt)}: a browser
-            cannot read them across origins. This browser hashes the card bytes and checks the signature and its binding itself.
+            cannot read them across origins. This browser hashes the card bytes against its own registry read and verifies the
+            signature itself; it applies the binding rules to the server’s CIS-8 registrations and shows the server’s hosted verdict,
+            taking both on the server’s word.
           </>
         ) : (
           <span className="status-warn">! This site’s server did not answer ({report.server.reason}): the card, its signature and the hosted check-badge are not checked.</span>

@@ -214,6 +214,13 @@ card members the signature does not cover (`services`, `registrations`: only the
 pins them). The A2A endpoint and the bindings are read with `@opentab/handshake/card`, as a buyer
 reads them.
 
+What the page takes on the server's word: the CIS-8 registrations it applies the binding rules to,
+and the hosted check-badge's verdict (as the CLI takes the hosted service's). A server that lied
+about CIS-8 could make a signature by a key the owner never bound pass the binding rules; it cannot
+make other card bytes pass, because the browser hashes them against its own `agentOf`. The page
+says so next to its sources. The browser could read `ownerOfKey` itself over gRPC-web; it does not
+yet.
+
 ### `GET /agents.json`
 
 What the server reads for those pages (`server/agents.ts`, format `opentab-agent-reads/v1`, schema
