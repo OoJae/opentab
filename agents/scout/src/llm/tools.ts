@@ -62,7 +62,7 @@ export function plannerTools(session: RunSession): BetaRunnableTool[] {
     ),
     strictTool(
       'choose_payment',
-      'Chooses how to pay one seller: "tab", "exact" or "refuse", with a one-sentence reason. Deterministic code checks the choice against hard limits and answers accepted or refused with the rule that decided. Choosing tab opens a tab when none is held.',
+      'Chooses how to pay one seller: "tab", "exact" or "refuse", with a one-sentence reason. Deterministic code checks the choice against hard limits and answers accepted or refused with the rule that decided. Choosing tab opens a tab when none is held; the tab can open with a smaller limit than configured when the line has less room for this seller (sellers with the same owner share it). The answer gives the tab\'s limit and the microCCD left to spend with the seller.',
       ChoosePaymentInput,
       (input) => session.choosePayment(input),
     ),

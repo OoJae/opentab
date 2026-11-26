@@ -33,8 +33,9 @@ const client = new OpenTabClient({
 });
 
 const offer = await client.discover('https://api.seller.example/v1/quote');
-const { tab } = await client.openTab({ url: 'https://api.seller.example', sellerToken: offer.sellerToken,
+const { tab, limit } = await client.openTab({ url: 'https://api.seller.example', sellerToken: offer.sellerToken,
   payTo: offer.payTo, limit: 50_000_000n, cycleMs: 86_400_000n, maxLanes: 16, maxPricePerCall: offer.maxPricePerCall });
+// `limit` is what the tab got: at most 50 CCD, at most the room the line leaves for this seller.
 
 const res = await tab.fetch('https://api.seller.example/v1/quote?i=1');   // pays with a voucher
 const settled = await tab.settle();                                        // the previous cycle; null when nothing is due
@@ -44,6 +45,30 @@ await tab.resync();                                                        // GE
 const resumed = await client.attach(tabId, { url, maxPricePerCall });      // after a restart
 ```
 
+- **`openTab`'s `limit` is a maximum.** Before it contacts the seller, `openTab` reads the line
+  (`lineOf`), the seller record (`sellerOf`), the line's standing and each of the line's open tabs
+  (`tabOf`), and computes the room `tab_bureau.openTab` leaves (`planOpenTab`, the contract's
+  arithmetic through codec's `tabLimitBounds`): at most the seller policy's `max_tab_limit`, the
+  line's `per_seller_max` and its headroom (`line_limit` less `open_total`), and `per_seller_max`
+  less the limits of the line's open tabs **with the same seller owner or the same seller token**.
+  Sellers with the same owner (two agents registered by one account) therefore share a line's
+  per-seller room: with 20 CCD open with one of them and `per_seller_max` 25 CCD, a tab with the
+  other gets at most 5 CCD. The tab opens at the smaller of `limit` and the room, and
+  `OpenedTab.limit` (and `tab.view.limit`) says what it got, `OpenedTab.bounds` how it was bounded.
+  When the room is under `minLimit` (default `maxPricePerCall`, room for one call; pass `limit` to
+  require all of it) it throws `ClientError` `no_room` before the handshake; the message and
+  `details` name the room, each bound and every open tab counted against the seller. The same reads
+  refuse, before the handshake too, what the dry run would reject anyway: `line_full` (32 open
+  tabs), `cycle_out_of_range` (the contract's, the seller policy's and the line's cycle bounds),
+  `daily_budget_exhausted` (the seller's `max_new_tabs_per_day`), `lanes_out_of_range` (1 to 16;
+  the bureau's `Config.max_lanes` is not read, so a lower one still fails at the dry run,
+  `LaneOutOfRange`), `tier_too_low` and `standing_too_low` (the handshake's `checkTerms`). These
+  codes come from the buyer's own reads, not from the seller: a `ClientError` with no `remote`
+  answer. A read that fails is
+  `chain_unavailable`; a missing line or seller record `line_not_found` or `seller_not_registered`.
+  The room is read seconds before `openTab` is sent, so a tab opened in between can still make the
+  dry run fail `dry_run_failed`, whose message and `details.bureauError` carry the bureau error name
+  (`OverLimit`, `DailyBudget`, ...).
 - **`Tab.fetch`** takes the lowest free lane, asks keyd to sign the voucher that continues the lane's
   last verified receipt (keyd enforces `seq = last + 1`, the on-chain limit above `settled_total`
   and the cycle budget, and persists the lane first), sends it in `PAYMENT-SIGNATURE`, and checks

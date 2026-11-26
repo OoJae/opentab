@@ -2,7 +2,9 @@
  * A full local world for Scout, TEST ONLY: the real buyer client and keyd core (in-process
  * signers), the real facilitator (PGlite ledger), and a fake Meter seller that is the real tab-gate
  * (full mode, both accepts) over real HTTP in front of a Meter-like upstream. With `notary`, a second
- * seller: another real tab-gate (tabs only, 2 CCD a call) in front of a Notary-like detailed lint.
+ * seller: another real tab-gate (tabs only, 2 CCD a call) in front of a Notary-like detailed lint;
+ * with `sameOwner`, Notary is registered by Meter's owner, so the two share Scout's line's per-seller
+ * room (as Meter 1494 and Notary 1495 do on testnet).
  * The chain is e2e/local's FakeBureau and FakeNode, which verify every signature and nonce and
  * record every transaction. Report subjects come from a fake indexer and fake chain reads.
  */
@@ -58,16 +60,16 @@ interface Party {
   readonly keyId: ExternalKeyId;
 }
 
-function party(label: string, token: bigint): Party {
+function party(label: string, token: bigint, owner?: TestAccount): Party {
   const seed = testSeed(`scout world session key ${label}`);
-  return { token, owner: testAccount(`scout world ${label} owner`), wallet: testAccount(`scout world ${label} wallet`), seed, keyId: ed25519KeyId(ed25519PublicKey(seed)) };
+  return { token, owner: owner ?? testAccount(`scout world ${label} owner`), wallet: testAccount(`scout world ${label} wallet`), seed, keyId: ed25519KeyId(ed25519PublicKey(seed)) };
 }
 
 function agentView(p: Party, now: bigint): AgentView {
   return { tokenId: p.token, ownerAccount: p.owner.raw, agentUri: null, metadataHash: null, externalReference: null, agentWallet: p.wallet.raw, status: 'Active', registeredAt: now, revokedAt: null, revocationReason: null, onChainMetadata: [] };
 }
 
-function lineView(p: Party, now: bigint): LineView {
+function lineView(p: Party, now: bigint, perSellerMax: bigint): LineView {
   return {
     buyerToken: p.token,
     owner: p.owner.raw,
@@ -76,7 +78,7 @@ function lineView(p: Party, now: bigint): LineView {
     tier: 0,
     standingKey: { kind: 'account', account: p.owner.raw },
     lineLimit: 1_000n * CCD,
-    perSellerMax: 500n * CCD,
+    perSellerMax,
     maxCycleMs: 86_400_000n,
     validUntil: now + 30n * 86_400_000n,
     openTotal: 0n,
@@ -166,7 +168,18 @@ export interface ScoutWorld {
   close(): Promise<void>;
 }
 
-export async function startScoutWorld(opts: { readonly notary?: boolean } = {}): Promise<ScoutWorld> {
+export interface ScoutWorldOptions {
+  /** Also run a Notary seller. */
+  readonly notary?: boolean;
+  /** Notary is registered by Meter's owner. */
+  readonly sameOwner?: boolean;
+  /** Scout's line's `per_seller_max` (default 500 CCD). */
+  readonly perSellerMax?: bigint;
+  /** The tab limit Scout asks for (`TAB_LIMIT_MICROCCD`; default runConfig's 100 CCD). */
+  readonly tabLimit?: bigint;
+}
+
+export async function startScoutWorld(opts: ScoutWorldOptions = {}): Promise<ScoutWorld> {
   const clock = new Clock();
   const now = BigInt(T0);
   const tmp = await mkdtemp(path.join(tmpdir(), 'scout-world-'));
@@ -178,7 +191,7 @@ export async function startScoutWorld(opts: { readonly notary?: boolean } = {}):
   const relay = testAccount('scout world relay');
   const scout = party('scout', 101n);
   const meter = party('meter', 201n);
-  const notary = opts.notary === true ? party('notary', 202n) : null;
+  const notary = opts.notary === true ? party('notary', 202n, opts.sameOwner === true ? meter.owner : undefined) : null;
   node.addAccount(sponsor, 1_000n * CCD);
   node.addAccount(relay, 1_000n * CCD);
   for (const p of notary === null ? [scout, meter] : [scout, meter, notary]) {
@@ -189,7 +202,7 @@ export async function startScoutWorld(opts: { readonly notary?: boolean } = {}):
   }
   bureau.setSeller(meter.token, sellerView(meter, now));
   if (notary !== null) bureau.setSeller(notary.token, sellerView(notary, now));
-  bureau.setLine(1n, lineView(scout, now));
+  bureau.setLine(1n, lineView(scout, now, opts.perSellerMax ?? 500n * CCD));
 
   const buyerKeys = await LocalKeyring.open({ keys: [{ name: 'scout', role: 'buyer', seed: scout.seed }], bureau: BUREAU, genesis: GENESIS, tabs: node.tabDirectory(), now: clock.now });
   const sellerKeys = await LocalKeyring.open({
@@ -345,7 +358,8 @@ export async function startScoutWorld(opts: { readonly notary?: boolean } = {}):
         maxExactAmount: 25n * CCD,
       });
       const payments = new ClientPayments({ client, guard, fetch, network, state: new TabStateFile(outputDir) });
-      const config = runConfig(notaryWorld === null ? [seller] : [seller, notaryWorld.seller]);
+      const base = runConfig(notaryWorld === null ? [seller] : [seller, notaryWorld.seller]);
+      const config = opts.tabLimit === undefined ? base : { ...base, policy: { ...base.policy, tab: { ...base.policy.tab, limit: opts.tabLimit } } };
       await payments.restore(config.sellers);
       return {
         config,

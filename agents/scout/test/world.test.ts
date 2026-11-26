@@ -3,7 +3,8 @@
  * reads both accepts of the real tab-gate's 402, opens one tab with one agent-sent openTab, makes
  * every paid call with vouchers (zero chain transactions, the wallet nonce unchanged), and settles
  * the tab with exactly one settleTab that forwards the charged CCD to the seller's wallet. With a
- * Notary seller too, each seller gets its own tab and its own settleTab.
+ * Notary seller too, each seller gets its own tab and its own settleTab; a Notary with Meter's owner
+ * gets the per-seller room Meter's tab left on the line.
  */
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -12,7 +13,7 @@ import { sha256, toHex } from '@opentab/codec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../src/cli.js';
 import { runReport, settleTabs } from '../src/run.js';
-import { PROSE, riskRecordFor, type FixtureAgent } from './support/fixtures.js';
+import { CCD, PROSE, riskRecordFor, type FixtureAgent } from './support/fixtures.js';
 import { toolTurn } from './support/fakes.js';
 import { startScoutWorld, type ScoutWorld } from './support/world.js';
 import type { FakeRequest } from '@opentab/agent-kit/testing';
@@ -157,6 +158,61 @@ describe('Scout over the local world', () => {
     ]);
     expect(w.node.balanceOf(w.meter.wallet.address) - meterBefore).toBe(BigInt(tokens.length) * 1_000_000n);
     expect(w.node.balanceOf(notary.party.wallet.address) - notaryBefore).toBe(6_000_000n);
+  }, 60_000);
+
+  it('opens the second of two same-owner sellers at the room the first left on the line, and budgets with it', async () => {
+    // Testnet line 3 on 26 Nov 2026 (Scout run 20261125T235215Z-e97322): per_seller_max 25 CCD,
+    // Meter's tab holds 20 CCD, Notary has Meter's owner. A 20 CCD Notary tab failed the dry run
+    // (OverLimit); it now opens at the 5 CCD left.
+    w = await startScoutWorld({ notary: true, sameOwner: true, perSellerMax: 25n * CCD, tabLimit: 20n * CCD });
+    const notary = w.notary;
+    if (notary === null) throw new Error('the world has no Notary');
+    const deps = await w.scoutDeps();
+    const tokens = w.agents.map((a) => a.token.toString());
+    w.fake.script(
+      'scout.plan',
+      toolTurn({ name: 'meter_catalog', input: {} }),
+      toolTurn({ name: 'choose_payment', input: { seller: 'meter', method: 'tab', reason: 'Meter offers a tab.' } }),
+      toolTurn({ name: 'choose_payment', input: { seller: 'notary', method: 'tab', reason: 'Notary sells detailed lints on a tab.' } }),
+      toolTurn({ name: 'meter_query', input: { seller: 'meter', queries: tokens.map((token) => ({ kind: 'agent_detail', token })) } }),
+      toolTurn({ name: 'notary_bulk_lint', input: { seller: 'notary', tokens: tokens.slice(0, 3) } }),
+      toolTurn({ name: 'write_report', input: { highlights: ['Half of the cards lack the badge.'], scopeNote: 'Every Active testnet agent.' } }),
+      fakeMessage.text('Research done.'),
+    );
+    scriptAfterPlanner(w);
+
+    const r = await runReport(deps, { dryRun: false });
+
+    // Two openTabs, both accepted: Meter's at the 20 CCD asked, Notary's at the 5 CCD left.
+    expect(w.node.sent.map((t) => [t.receiveName, t.ok])).toEqual([
+      ['tab_bureau.openTab', true],
+      ['tab_bureau.openTab', true],
+    ]);
+    const line = w.bureau.lineOf(1n);
+    expect(line?.openTabs.map((id) => [w?.bureau.tabOf(id)?.sellerToken, w?.bureau.tabOf(id)?.limit])).toEqual([
+      [w.meter.token, 20n * CCD],
+      [notary.party.token, 5n * CCD],
+    ]);
+    expect(line?.openTotal).toBe(25n * CCD);
+    expect(r.report.payments.decisions.map((d) => [d.sellerId, d.outcome, d.action, d.tabLimit])).toEqual([
+      ['meter', 'accepted', 'open_tab', String(20n * CCD)],
+      ['notary', 'accepted', 'open_tab', String(5n * CCD)],
+    ]);
+    expect(r.report.payments.decisions[1]?.policy).toBe(`open a tab: limit ${5n * CCD} of the ${20n * CCD} microCCD asked, the room the line leaves for this seller`);
+    // The planner was told the limit the tab got and what is left to spend with Notary.
+    const chosen = JSON.stringify(w.fake.requestsFor('scout.plan')[3]?.params);
+    expect(chosen).toContain(`\\"tabLimitMicroCcd\\":\\"${5n * CCD}\\"`);
+
+    // Scout budgets with the 5 CCD: two lints at 2 CCD fit, the third is not attempted.
+    expect(notary.served()).toBe(2);
+    expect(r.report.payments.sellers).toEqual([
+      { seller: 'meter', calls: tokens.length, failedCalls: 0, failedBy: {}, reservedMicroCcd: String(BigInt(tokens.length) * CCD), chargedMicroCcd: String(BigInt(tokens.length) * CCD), byMethod: { tab: tokens.length, exact: 0 } },
+      { seller: 'notary', calls: 2, failedCalls: 0, failedBy: {}, reservedMicroCcd: String(4n * CCD), chargedMicroCcd: String(4n * CCD), byMethod: { tab: 2, exact: 0 } },
+    ]);
+    const lintAnswer = JSON.stringify(w.fake.requestsFor('scout.plan')[5]?.params);
+    expect(lintAnswer).toContain('tab_limit_reached');
+    // The public report shows the limit each tab got.
+    expect(await readFile(r.saved.publicMarkdown, 'utf8')).toContain('| open a tab: limit 5000000 of the 20000000 microCCD asked, the room the line leaves for this seller | 5 CCD |');
   }, 60_000);
 
   it('re-attaches the saved tab after a restart instead of opening another', async () => {

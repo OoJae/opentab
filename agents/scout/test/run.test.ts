@@ -182,7 +182,7 @@ describe('runReport', () => {
 describe('settleTabs', () => {
   it('settles held tabs and logs failures', async () => {
     const b = await build();
-    b.payments.hold('meter', { tabId: 4n, maxPricePerCall: 1n });
+    b.payments.hold('meter', { tabId: 4n, maxPricePerCall: 1n, limit: 100n, outstanding: 0n });
     const log = memoryLog();
     expect(await settleTabs({ ...b.deps, log }, 'current')).toEqual([{ sellerId: 'meter', tabId: 4n, cycle: 0, amount: 0n, acked: true, txHash: 'cd'.repeat(32) }]);
     const failing = { ...b.deps.payments, settle: () => Promise.reject(Object.assign(new Error('x'), { code: 'nonce_mismatch' })) };

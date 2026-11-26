@@ -31,6 +31,7 @@ import {
   type SellerView,
   type Standing,
   type StandingKey,
+  tabLimitBounds,
   type TabView,
 } from '@opentab/codec';
 import { type KeyIdentity, type LimitSigner, MAX_LIMIT_TTL_MS } from '@opentab/keyd';
@@ -99,18 +100,17 @@ export type RaisePlan =
   | { readonly ok: true; readonly tabId: bigint; readonly current: bigint; readonly newLimit: bigint; readonly bounds: RaiseCeiling }
   | { readonly ok: false; readonly tabId: bigint; readonly refusal: RaiseRefusal; readonly message: string };
 
-const sub = (a: bigint, b: bigint): bigint => (a > b ? a - b : 0n);
-const min = (...xs: bigint[]): bigint => xs.reduce((m, x) => (x < m ? x : m));
-
 /** The highest limit the contract accepts for `tab` (spec §3.8 raiseLimit; `seller_exposure`). */
 export function raiseCeiling(tab: TabView, line: LineView, seller: SellerView, otherTabs: readonly TabView[]): RaiseCeiling {
-  const exposure = otherTabs
-    .filter((t) => bytesEqual(t.sellerOwner, tab.sellerOwner) || t.sellerToken === tab.sellerToken)
-    .reduce((sum, t) => sum + t.limit, 0n);
-  const policyMax = seller.policy.maxTabLimit;
-  const lineHeadroom = sub(line.lineLimit, sub(line.openTotal, tab.limit));
-  const perSellerRoom = sub(line.perSellerMax, exposure);
-  return { policyMax, lineHeadroom, perSellerRoom, ceiling: min(policyMax, line.perSellerMax, lineHeadroom, perSellerRoom) };
+  const { policyMax, lineHeadroom, perSellerRoom, ceiling } = tabLimitBounds({
+    line,
+    policyMax: seller.policy.maxTabLimit,
+    sellerOwner: tab.sellerOwner,
+    sellerToken: tab.sellerToken,
+    otherTabs,
+    currentLimit: tab.limit,
+  });
+  return { policyMax, lineHeadroom, perSellerRoom, ceiling };
 }
 
 /**

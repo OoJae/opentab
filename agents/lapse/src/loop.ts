@@ -69,7 +69,8 @@ async function openOrAttach(o: RunOptions, sw: PaymentSwitch, log: Logger): Prom
   }
   const tab = await o.tabs.openTab();
   await sw.update({ tabId: tab.tabId.toString() });
-  log('info', 'tab opened with Meter', { tabId: tab.tabId.toString() });
+  // The client opens at most at the room the line leaves for Meter: the limit can be under TAB_LIMIT_MICROCCD.
+  log('info', 'tab opened with Meter', { tabId: tab.tabId.toString(), limitMicroCcd: tab.view.limit.toString() });
   return tab;
 }
 
