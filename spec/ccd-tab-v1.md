@@ -309,6 +309,95 @@ within 60 s of its own clock (or its smaller `KEYD_MAX_SKEW_MS`), and with a non
 verify against that seller's key, so it is useless. The golden vector is
 `spec/vectors/offchain/DrpRequestV1.json` (§6).
 
+### 2.12 `AgentCardSignatureV1`: an agent signs its A2A card
+
+An OpenTab agent's A2A v1.0 Agent Card MAY carry an `AgentCardSignature` (A2A v1.0.1 §4.4.7, §8.4)
+made by the agent's own CIS-8 key: the session key of a buyer or seller agent, the attestor key of
+the operator (Bureau) agent. It is a JWS (RFC 7515) in the card's `signatures` list, with a detached
+payload: `{ "protected": BASE64URL(header), "signature": BASE64URL(64-byte ed25519 signature) }`,
+no unprotected `header`. It is not a byte layout of this section's kind: it has no domain tag, and
+the contract never sees it. `spec/cis8-namespace-ccdtab.md` §9 says how its key is found and checked.
+
+```
+payload        = JCS(A2A(card))                          RFC 8785, UTF-8
+header         = JCS({ "alg": "EdDSA", "kid": kid, "typ": "JOSE" })
+kid            = "urn:ccd-tab:cis8:" chain ":" index "." subindex ":" hex(ExternalKeyId)
+signing input  = ASCII(BASE64URL(header) "." BASE64URL(payload))
+signature      = ed25519(signing input)                   RFC 8032, the key the kid names
+```
+
+- `BASE64URL` is RFC 4648 §5 without padding.
+- `A2A(card)` is the card as A2A v1.0 §8.4.1 canonicalizes it, read the way both first-party SDKs
+  read it (a2a-js 1.3.0 `canonicalizeAgentCard`, a2a-python 1.3.1 `_canonicalize_agent_card`):
+  the card is read as the protobuf `AgentCard` of `specification/a2a.proto` at A2A v1.0.1, in
+  ProtoJSON form. So members outside the v1.0 schema are dropped (OpenTab cards carry
+  `registrations` and `services`), proto3 fields without presence are omitted at their default (an
+  extension's `required: false`), `optional` fields keep an explicit default (`streaming: false`),
+  `signatures` is removed, and then empty strings, `null`, empty lists and empty objects are removed
+  at every depth, including inside an extension's `params`. A card with a known member of the wrong
+  JSON type, or two members of one `oneof`, has no canonical form. `@opentab/codec`'s
+  `a2aCardPayload` computes it; its tests verify signatures that a2a-python and @a2a-js/sdk made over
+  the same card (the a2a-python interop corpus), so a stock A2A client verifies our signatures with
+  nothing but a key for the kid.
+- Members outside the v1.0 schema are therefore not signed. A pinned card is covered whole by its
+  on-chain `metadata_hash`; the signature adds who wrote the A2A members, also where the card is
+  read without its pin (`/.well-known/agent-card.json`).
+- `chain` is the CAIP-2 id of the network (`ccd:` + the first 16 bytes of the genesis hash, hex),
+  `index.subindex` the CIS-8 instance (testnet `12801.0`), and `hex(ExternalKeyId)` the lowercase hex
+  of the key's serialized CIS-8 `ExternalKeyId` (§1), exactly the parameter of `ownerOfKey`. On
+  testnet a session key's kid is
+  `urn:ccd-tab:cis8:ccd:4221332d34e1694168c2a0c0b3fd0f27:12801.0:11000000…` (68 bytes of key id).
+- `alg` is `EdDSA` (RFC 8037). A verifier also accepts `Ed25519`, its fully specified name (RFC
+  9864). `typ`, when present, is `JOSE`.
+
+**Signing.** keyd signs (`signCard`, buyer, seller and attestor keys; never the CI attestor). It
+takes the card, never bytes; it builds the payload, the fixed header with its own key's kid, and the
+signing input itself. It signs only a complete A2A v1.0 card (every REQUIRED member present and
+non-empty, so every reading of §8.4.1 gives the same payload) of at most 60 KiB that declares the
+ccd-tab/v1 extension once, for keyd's network (`wrong_network`) and bureau (`wrong_bureau`), with the
+agent role its key serves: a buyer key a `buyer`'s card, a seller key a `seller`'s, the attestor key
+the `operator`'s (`role_forbidden`). Each signature is audited with SHA-256 of the signing input.
+Every signing input starts with `eyJ` (the base64url of `{"`), so it never equals a domain-tagged
+message of this section or the CIS-8 canonical message (`CIS-8/v1/canonical`).
+
+**Verifying.** A card is `unsigned` (no `signatures`, or an empty list), `valid` when one entry
+passes every check below (A2A §8.4.3: one valid signature suffices; several allow key rotation), and
+`invalid` otherwise. Per entry, in order, with the code a verifier reports:
+
+1. `protected` and `signature` are strings, `header` is absent or an object
+   (`signatures_malformed`); the list has at most 16 entries;
+2. the protected header is base64url JSON, has no `crit`, and shares no member with `header`
+   (`header_malformed`);
+3. `alg` is `EdDSA` or `Ed25519` (`alg_unsupported`); `typ` is absent or `JOSE` (`typ_unsupported`);
+4. `kid` parses as above (`kid_malformed`) and names the verifier's chain and CIS-8 instance
+   (`kid_other_registry`); its key is an `ed25519` key of 32 bytes under `ccdtab:session-v1` or
+   `ccdtab:attestor-v1` (`key_not_opentab`);
+5. the signature is 64 bytes (`signature_malformed`) and verifies under strict RFC 8032 over the
+   signing input rebuilt from the card as received (`bad_signature`; `card_not_a2a` when the card has
+   no canonical form);
+6. the key is bound to the agent's owner: `spec/cis8-namespace-ccdtab.md` §6's displacement check on
+   `ownerOfKey(kid's ExternalKeyId)`, with the agent's on-chain owner from `agentOf`
+   (`key_not_registered`, `key_revoked`, `key_other_owner`, `key_displaced`).
+
+The key always comes from CIS-8 through the kid; `jwk`, `jku` and `x5c` are never used. A CIS-8
+read that fails leaves the card unchecked (unavailable), never `invalid`. `@opentab/registry`'s
+`verifyCardSignature` implements this. Where OpenTab checks it:
+
+- `opentab verify agents`: the sixth check; `unsigned` passes unless the agent is listed with
+  `cardSigned: true` in `docs/deployments/testnet.json`;
+- Notary's lint: rule `card.signature` (signed, unsigned, invalid);
+- the handshake (§5): a signature is not required, but a card that carries one must be `valid`: the
+  buyer refuses the seller (`seller_card_signature_invalid`), and the seller refuses while its own
+  pinned card's does not stand (`503 card_signature_invalid`).
+
+The golden vector is `spec/vectors/offchain/AgentCardSignatureV1.json`, TS-generated by keyd's test
+(`packages/keyd/test/cardVector.ts`): a seller's card signed by a `ccdtab:session-v1` key and the
+operator's signed by a `ccdtab:attestor-v1` key, with the payload, header, signing input hash,
+signature and signed card. `packages/codec` rebuilds every part and verifies the signatures with
+two ed25519 implementations; `packages/registry` verifies them through a CIS-8 fake. Its layout was
+also checked outside TypeScript (LOCAL, a Python rebuild of payload, header, signing input hash and
+signed card, 26 Nov 2026).
+
 ## 3. `tab_bureau` contract
 
 Rust, concordium-std 11, `#![no_std]`, target `wasm32v1-none`. Contract name `tab_bureau`.
@@ -907,3 +996,12 @@ additions come from that work; the contract and every existing byte layout are u
   first, when the seller sets an exact price. A tabs-only 402 lists `batch-settlement` alone and
   refuses other schemes with `402 unsupported_scheme`. Draft 0.4 said every 402 carries both, which
   no gate without an exact price did. Wire formats and the contract are unchanged.
+
+### From draft 0.5 to 0.6
+
+- **Agent card signatures** (§2.12, `spec/cis8-namespace-ccdtab.md` §9): an agent MAY sign its A2A
+  card with its CIS-8 key (EdDSA JWS over the card's A2A v1.0 payload as the A2A SDKs canonicalize
+  it, `kid` = `urn:ccd-tab:cis8:<chain>:<cis8>:<hex ExternalKeyId>`); keyd signs through
+  `signCard`; verifiers resolve the kid with `ownerOfKey` and the displacement check. New golden
+  vector `spec/vectors/offchain/AgentCardSignatureV1.json`. The contract and every byte layout are
+  unchanged.

@@ -1,7 +1,9 @@
-/** spec/cis8-namespace-ccdtab.md §9: the example bytes must be what the codec produces. */
+/** spec/cis8-namespace-ccdtab.md §10 (and §9): the example bytes and the card kid form must be what the codec produces. */
 import { readFileSync } from 'node:fs';
 import {
   ATTESTOR_KEY_NAMESPACE,
+  CARD_KID_PREFIX,
+  cardKid,
   cis8CanonicalMessage,
   ed25519KeyId,
   ed25519PublicKey,
@@ -12,6 +14,8 @@ import {
   sessionKeyHash,
   sha256,
   signCis8Canonical,
+  TESTNET_CAIP2,
+  TESTNET_CIS8,
   toHex,
   utf8,
 } from '@opentab/codec';
@@ -55,5 +59,12 @@ describe('spec/cis8-namespace-ccdtab.md', () => {
     expect(encodeExternalKeyId(ed25519KeyId(key.publicKey, ATTESTOR_KEY_NAMESPACE))).toHaveLength(69);
     expect(cis8CanonicalMessage(input)).toHaveLength(205);
     expect(doc).toContain('68 bytes, an attestor key id to 69');
+  });
+
+  it("names a card signer's key with the codec's kid (§9)", () => {
+    const kid = cardKid({ chain: TESTNET_CAIP2, cis8: TESTNET_CIS8, keyId: key });
+    expect(kid.startsWith(`${CARD_KID_PREFIX}${TESTNET_CAIP2}:12801.0:`)).toBe(true);
+    expect(doc).toContain('kid ::= "urn:ccd-tab:cis8:" chain ":" index "." subindex ":" hex(serialize(ExternalKeyId))');
+    expect(doc).toContain(`(testnet \`${TESTNET_CAIP2}\`)`);
   });
 });

@@ -1,7 +1,8 @@
 # CIS-8 namespaces `ccdtab:session-v1` and `ccdtab:attestor-v1`
 
-Status: draft 0.1 (18 Nov 2026). Companion to `spec/ccd-tab-v1.md` (§1.2, §3.5). Where the two
-disagree, `ccd-tab-v1.md` and the `tab_bureau` code win.
+Status: draft 0.2 (26 Nov 2026; 0.2 adds agent card signatures, §9). Companion to
+`spec/ccd-tab-v1.md` (§1.2, §2.12, §3.5). Where the two disagree, `ccd-tab-v1.md` and the
+`tab_bureau` code win.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
 
@@ -13,8 +14,8 @@ It covers two namespaces:
 
 | Namespace | Key holder | Signs | Verified by |
 |---|---|---|---|
-| `ccdtab:session-v1` | buyer and seller session keys | `hello` / `accept`, `TabAgreementV1`, `VoucherV1`, `ReceiptV1`, `CloseVoucherV1`, `CloseAckV1`, `ReportV1`, `LimitV1` | `tab_bureau`, buyers, sellers |
-| `ccdtab:attestor-v1` | the consent attestor | `ConsentAttestationV1` | `tab_bureau` (by its allow-list), auditors |
+| `ccdtab:session-v1` | buyer and seller session keys | `hello` / `accept`, `TabAgreementV1`, `VoucherV1`, `ReceiptV1`, `CloseVoucherV1`, `CloseAckV1`, `ReportV1`, `LimitV1`; its agent's A2A card (§9) | `tab_bureau`, buyers, sellers; card readers |
+| `ccdtab:attestor-v1` | the consent attestor | `ConsentAttestationV1`; the operator agent's A2A card (§9) | `tab_bureau` (by its allow-list), auditors; card readers |
 
 The suffix `-v1` names this profile. A change to the key type, the proof scheme or the key id
 rules MUST use a new namespace; bindings under an old namespace keep their meaning.
@@ -81,8 +82,11 @@ Requirements:
 
 - A key MUST be generated for one namespace and one role, and MUST NOT be bound under both
   namespaces. The contract refuses attestor-namespace ids wherever it expects a session key.
-- A key MUST NOT sign anything except the domain-tagged messages of `ccd-tab-v1.md` §2 and §5
-  and the canonical message of §3 for its own owner account.
+- A key MUST NOT sign anything except the domain-tagged messages of `ccd-tab-v1.md` §2 and §5,
+  the canonical message of §3 for its own owner account, and the JWS signing input of its own
+  agent's A2A card (§9), which keyd builds itself under a fixed protected header. That input starts
+  with `eyJ`, so it is never one of the other messages, whose first bytes are `CCD-TAB/v1/` or
+  `CIS-8/v1/canonical`.
 - Registrants MUST NOT bind a small-order point. Off-chain verifiers SHOULD verify signatures
   under strict RFC 8032 rules, which reject such keys; the contract uses ZIP-215 rules through
   the Concordium host function, which accept a superset.
@@ -154,7 +158,57 @@ brake for a leaked key, with these effects:
   also remove the key there. The CIS-8 revocation publishes when the operator stopped vouching
   for the key, which lets auditors flag lines attested after that time.
 
-## 9. Example (informative, TEST-ONLY key)
+## 9. Agent card signatures
+
+An agent signs its A2A v1.0 Agent Card with the key its owner bound here: a buyer or seller agent
+with its `ccdtab:session-v1` session key, the operator (Bureau) agent with its `ccdtab:attestor-v1`
+attestor key. The signature is an A2A `AgentCardSignature`, a JWS with `alg` `EdDSA`; its format,
+payload and the order of the checks are in `ccd-tab-v1.md` §2.12. This section says how its key is
+named and found.
+
+**kid.** The protected header's `kid` names the key in this registry exactly:
+
+```
+kid ::= "urn:ccd-tab:cis8:" chain ":" index "." subindex ":" hex(serialize(ExternalKeyId))
+```
+
+- `chain` is the CAIP-2 chain id, `ccd:` followed by the first 16 bytes of the genesis hash in
+  lowercase hex (testnet `ccd:4221332d34e1694168c2a0c0b3fd0f27`);
+- `index.subindex` is the CIS-8 instance, written as the badge's `contracts.cis8` writes it
+  (testnet `12801.0`);
+- the last part is the lowercase hex of the key id of §2 as `ownerOfKey` takes it: 68 bytes for a
+  session key, 69 for an attestor key.
+
+The kid is the key id itself, not a pointer to one: a verifier needs no other lookup to know which
+key to resolve, and a kid cannot name a key that differs from the one it carries.
+
+**Resolution.** A verifier that holds a card with such a signature:
+
+1. parses the kid, and refuses it unless `chain` and the instance are the ones it trusts (it never
+   reads a registry the card names);
+2. refuses a key that is not an OpenTab key id of §2 (either namespace, `ed25519`, 32 bytes);
+3. verifies the signature with the public key from the kid, under strict RFC 8032 rules;
+4. reads `ownerOfKey(ExternalKeyId)` and applies the displacement check of §6 with `O` = the agent's
+   owner as CIS-8004 `agentOf` gives it now: the registration is Active, owned by `O` byte for byte,
+   and holds exactly the kid's key id. Condition 5 of §6 (a session key) becomes: a key of either
+   namespace of §2.
+
+A key that fails step 4 is unbound, revoked, another account's or displaced, and the signature does
+not stand. As in §6, condition 3 is what matters after a revocation: whoever holds a revoked key's
+secret can bind it to another account, and such a signature names the wrong owner. A failed read is
+not a failed check: the card is unchecked until CIS-8 can be read.
+
+**Who signs.** keyd signs (`signCard`) only an OpenTab agent card for its own network and bureau
+whose ccd-tab/v1 extension names the agent role the key serves: a buyer key a buyer's card, a seller
+key a seller's, the production attestor key the operator's. The CI attestor key signs no card.
+`scripts/testnet/render-cards.ts` renders OpenTab's agents' signed cards with the same keyd key
+directory `register-agents.ts` bound, and checks each through steps 1 to 4 before the card is pinned.
+
+**Rotation and revocation.** A new key signs a new card, pinned with `setAgentURI`; a card MAY carry
+the old and the new signature while both keys are bound (one valid signature suffices). Revoking the
+key (§8) makes every card it signed fail step 4, so the owner re-signs and re-pins with the new key.
+
+## 10. Example (informative, TEST-ONLY key)
 
 The seed is `SHA-256("opentab TEST-ONLY seed: buyer session key")` and is public, so anyone can
 sign with it. The owner account is `SHA-256("opentab test bytes: buyer owner account")`. Testnet
@@ -180,10 +234,14 @@ proof signature   f6df837983907f4cd4e40b7c62da8229e997fdd3cf93ef37817268da392121
                   9ed0531e991b2ecd32783d9c070cd78d8bf6c84da9dbc2210ab1286cf0d09904
 ```
 
-## 10. Implementations
+## 11. Implementations
 
 - `@opentab/codec`: `SESSION_KEY_NAMESPACE`, `ATTESTOR_KEY_NAMESPACE`, `KEY_TYPE_ED25519`,
   `PROOF_SCHEME_SOLANA_ED25519`, `ed25519KeyId`, `sessionKeyHash`, `cis8CanonicalMessage`,
   `isKeyBoundTo`.
 - `tab_bureau`: `ExternalKeyId::session_ed25519` and `key_valid_for`.
-- `@opentab/handshake`: `sessionPublicKey` and `keyBoundTo`.
+- `@opentab/handshake`: `sessionPublicKey` and `keyBoundTo`; the card source checks a card's
+  signature (§9).
+- Card signatures (§9): `@opentab/codec` (`cardKid`, `parseCardKid`, `a2aCardPayload`,
+  `cardSigningInput`), keyd (`signCard`), `@opentab/registry` (`verifyCardSignature`,
+  `checkCardSignatures`, `signerBindingProblem`).
