@@ -281,9 +281,10 @@ badge is already valid, or when a paused run would stop without paying (`--new` 
 What `--execute` reads by path at runtime: the `CI_WALLET` and `CI_OWNER` exports (the golden path's
 locations and overrides). It keeps its state (public values only) in `<GP_STATE_DIR>/notary-repair/`.
 `NOTARY_URL`, `CI_CARD_BASE_URL`, `INDEXER_URL` and `FACILITATOR_URL` override the hosted services
-(https only). The script imports `src/nodeFetch.ts` first: undici, which `@opentab/registry` imports,
-otherwise takes over Node's fetch dispatcher, and Node 26's fetch then returns https responses
-without headers (x402's `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` included).
+(https only). It reads x402's `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` headers from Node's fetch,
+which loses https headers on Node 26.0.0 once undici holds its dispatcher; `@opentab/registry`, the
+only importer of undici here, loads Node's fetch first (`src/nodeFetchFirst.ts`), so the script needs
+no guard of its own (the one it had, `src/nodeFetch.ts`, is removed).
 
 ## Handshake P1 checks in the golden path
 

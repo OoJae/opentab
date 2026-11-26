@@ -11,8 +11,6 @@
  * the run finished and `verify demo` passed on its record; 3 when the run paused until the card is
  * hosted (commit the card, deploy the web app, run again); 1 otherwise; 2 for bad arguments.
  */
-// First: Node's fetch must own the process-wide dispatcher before undici is imported (src/nodeFetch.ts).
-import './src/nodeFetch.js';
 import { ExpectationError, log } from './src/expect.js';
 import { parseRepairArgs, USAGE } from './src/notaryRepair/plan.js';
 import { dryRunNotaryRepair, PAUSED_EXIT, PausedError, runNotaryRepair } from './src/notaryRepair/run.js';

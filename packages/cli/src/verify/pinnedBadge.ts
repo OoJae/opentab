@@ -10,14 +10,16 @@ import type { PinnedCardFetch } from './pinnedBadgeLive.js';
 
 export type { PinnedCardFetch } from './pinnedBadgeLive.js';
 
-/** The verify kit's pinned-badge check over `chain`; `fetchCard` replaces the live card fetch (tests). */
+/**
+ * The verify kit's pinned-badge check over `chain`; `fetchCard` replaces the live card fetch (tests).
+ *
+ * Loading pinnedBadgeLive.ts loads undici, which takes Node's fetch dispatcher when nothing holds it
+ * yet (registry's nodeFetchFirst.ts). This check no longer guards against that itself: from source,
+ * registry's own guard runs before undici loads; in the published bundle, the CLI entry's runs first
+ * (src/bin.ts), before any command's chunk (build/build.test.ts checks it on commands that load undici).
+ */
 export function nodePinnedBadge(chain: VerifyChain, fetchCard?: PinnedCardFetch): PinnedBadgeCheck {
   return async (pin) => {
-    // Node's fetch must own the process-wide dispatcher before undici loads: undici sets its own
-    // Agent there when none is set, and Node 26.0.0's fetch then answers https requests with no
-    // headers (e2e/testnet/src/nodeFetch.ts). A Headers object loads Node's fetch first; later
-    // fetches in this process (a hosted bundle, check-badge) keep their headers.
-    void new Headers();
     const { pinnedVerdict } = await import('./pinnedBadgeLive.js');
     return { ...(await pinnedVerdict(chain, pin, fetchCard)), source: 'recomputed locally: agent at the block, card fetched now' };
   };
