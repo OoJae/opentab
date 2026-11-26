@@ -51,8 +51,9 @@ Everything runs on Concordium **testnet**.
   and in Scout and Lapse.
 - **MCP tools on tabs** (spec §4.1). Meter's paid routes are MCP tools at
   `POST https://meter.useopentab.com/mcp` (Streamable HTTP; `tools/list` is free and lists 8 tools with
-  their prices), each call paid by a voucher in `_meta["x402/payment"]`. `opentab mcp` is the buyer's
-  local proxy for an MCP host, which pays each call from the buyer's tab
+  their prices), each call paid by a voucher or an x402 exact payment (25 CCD) in
+  `_meta["x402/payment"]`. `opentab mcp` is the buyer's local proxy for an MCP host, which pays each
+  call from the buyer's tab
   ([`packages/mcp/README.md`](packages/mcp/README.md)). It is in CLI 0.1.1, which is not on npm yet;
   from a checkout, run `packages/mcp/src/bin.ts` with the workspace's `tsx`.
 - **A paid badge repair.** On 26 Nov 2026 the golden path's CI buyer, agent 1307, bought Notary's
