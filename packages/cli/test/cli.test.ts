@@ -1,7 +1,7 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { ed25519PublicKey, fromHex, toHex, utf8 } from '@opentab/codec';
-import { buildAgentCard, KeyFileOwnerSigner, localBadge, sha256Hex } from '@opentab/onboard';
+import { buildAgentCard, KeyFileOwnerSigner, localBadge, OnboardError, sha256Hex } from '@opentab/onboard';
 import { agentBadge } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { accountFor, bytes32, FakeChain, tempDir, walletExportFile } from '../../onboard/test/fakes.js';
@@ -653,6 +653,26 @@ describe('init', () => {
     expect(await runCli([...s.args('buyer').map((a) => (a === s.wallet ? other : a)), '--yes'], mismatch.io, envFactory({ onboardChain: s.chain }))).toBe(1);
     expect(mismatch.err.join('')).toContain(`plan_mismatch: the saved plan ${path.join(s.dir, '.opentab', 'onboard', 'plans', 'acme-bot.plan.json')} is for another agent: --wallet (the plan's: ${s.wallet})`);
     expect(s.chain.txCount).toBe(sent);
+  });
+
+  it('names an owner or agent wallet that is not an account, before anything is built', async () => {
+    const s = await setup();
+    s.chain.balances.set(s.owner, 50_000_000n);
+    const missing = new Set<string>();
+    const balance = s.chain.balance.bind(s.chain);
+    // The live adapter refuses an address the node does not know with no_account (GrpcOnboardChain).
+    s.chain.balance = async (address: string) => {
+      if (missing.has(address)) throw new OnboardError('no_account', `${address} is not an account on this chain`);
+      return balance(address);
+    };
+    for (const [who, address] of [['the agent wallet (--wallet)', s.wallet], ['the owner (--owner)', s.owner]] as const) {
+      missing.clear();
+      missing.add(address);
+      const c = captureIo(s.env);
+      expect(await runCli([...s.args('buyer'), '--yes'], c.io, envFactory({ onboardChain: s.chain }))).toBe(1);
+      expect(c.err.join('')).toContain(`no_account: ${who} ${address} is not an account on Concordium testnet: check the address, or create the account in Browser Wallet`);
+      expect(s.chain.txCount).toBe(0);
+    }
   });
 
   it('refuses a wallet equal to the owner and a missing role', async () => {

@@ -61,6 +61,9 @@ reads Concordium testnet only.
   and adds `waiting: true`). While the badge waits for hosting it shows what the last check saw
   (the card host's answer, or the hosted check-badge's verdict). A finished buyer is shown what
   comes after the line opens.
+- `init` checks first that the owner and the agent wallet are accounts on testnet, and names the
+  one that is not (`no_account`, for a mistyped address or an account Browser Wallet has not
+  finished creating). 0.1.0 printed `opentab: error: account or block not found.`
 - `init --step <s> --tx <hash>` checks the pasted transaction for every step: sent by the owner,
   finalized, with the events the step must log, and the plan keeps its hash. 0.1.0 checked it only
   for `register`; for the later steps it found the change on chain and ignored the hash, so a wrong

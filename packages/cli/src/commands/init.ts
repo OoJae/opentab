@@ -24,6 +24,7 @@ import {
   KeyFileOwnerSigner,
   KeyFileWalletProver,
   normalizeBaseUrl,
+  type OnboardChain,
   Onboarder,
   explorerTx,
   type Plan,
@@ -190,6 +191,18 @@ function external(a: InitArgs): ExternalInput | undefined {
   };
 }
 
+/** Runs `read` (default: a balance read of `address`), naming `who` when the address is no account. */
+async function accountExists<T = bigint>(chain: Pick<OnboardChain, 'balance'>, address: string, who: string, read?: () => Promise<T>): Promise<T> {
+  try {
+    return read === undefined ? ((await chain.balance(address)) as T) : await read();
+  } catch (err) {
+    if (err instanceof Error && (err as { code?: unknown }).code === 'no_account') {
+      throw new CliError('no_account', `${who} ${address} is not an account on Concordium testnet: check the address, or create the account in Browser Wallet (testnet, with an identity) and wait until it shows as created`);
+    }
+    throw err;
+  }
+}
+
 /**
  * Faucet prompt: the owner pays the onboarding fees, so it must be funded before anything is sent.
  * The confirmation is asked only when this command sends (`--owner-key`): without it, every call
@@ -197,8 +210,11 @@ function external(a: InitArgs): ExternalInput | undefined {
  */
 async function ensureFunded(env: CommandEnv, plan: Plan, a: InitArgs, sends: boolean): Promise<void> {
   const chain = await env.onboardChain();
+  // Both accounts must exist before anything is built: the registry checks the wallet's proof
+  // against the wallet's own keys, and a mistyped address would otherwise fail several steps later.
+  await accountExists(chain, plan.spec.agentWallet, 'the agent wallet (--wallet)');
   for (let attempt = 0; ; attempt++) {
-    const f = await checkFunding(chain, plan);
+    const f = await accountExists(chain, plan.spec.owner, 'the owner (--owner)', () => checkFunding(chain, plan));
     env.io.stdout(`owner ${f.address}: ${ccdText(f.balance)} available (${f.ok ? 'enough' : `onboarding needs at least ${ccdText(f.required)}`})\n`);
     if (f.ok) break;
     env.io.stdout(`${FAUCET_HINT}\n${explorerAccount(f.address)}\n`);
