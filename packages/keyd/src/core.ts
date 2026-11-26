@@ -89,6 +89,12 @@ export interface KeydCoreOptions {
   requireOnChainLimit?: boolean;
   /** The CIS-8 registry a card signature's `kid` names. Defaults to testnet `<12801,0>`. */
   cis8?: ContractAddress;
+  /**
+   * Whether `signCard` is served (default true). In process the caller holds the key file anyway;
+   * the daemon turns it off unless `KEYD_SIGN_CARDS=1`, because every agent that reaches its socket
+   * could otherwise have it sign cards, which verify wherever a card is read without its pin.
+   */
+  cardSigning?: boolean;
 }
 
 export interface KeydStatus {
@@ -118,6 +124,7 @@ export class KeydCore {
   readonly #maxTabLimit: bigint | undefined;
   readonly #tabs: TabDirectory;
   readonly #cis8: ContractAddress;
+  readonly #cardSigning: boolean;
   #failure: string | null = null;
   #closed = false;
 
@@ -133,6 +140,7 @@ export class KeydCore {
     this.#maxTabLimit = opts.maxTabLimit;
     this.#tabs = opts.tabs;
     this.#cis8 = opts.cis8 ?? TESTNET_CIS8;
+    this.#cardSigning = opts.cardSigning ?? true;
   }
 
   /** Loads the policy state (detecting a restore) and records a `started` audit entry. */
@@ -319,11 +327,13 @@ export class KeydCore {
    * The agent's A2A card signature (spec §2.12; card.ts): keyd checks the card, canonicalizes it,
    * and signs the JWS signing input under its fixed protected header, whose `kid` names this key's
    * CIS-8 key id. Returns the `AgentCardSignature` to append to the card's `signatures`. No policy
-   * state; the audit entry's message hash is SHA-256 of the signing input.
+   * state; the audit entry's message hash is SHA-256 of the signing input. Refused, and audited,
+   * with `method_disabled` when this keyd does not serve card signing (`cardSigning`).
    */
   async signCard(name: string, card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson> {
     let prot: string | undefined;
     const signature = await this.#sign('signCard', name, (key, ctx) => {
+      if (!this.#cardSigning) throw new KeydError('method_disabled', 'this keyd does not sign cards (a daemon signs them only with KEYD_SIGN_CARDS=1)');
       checkCard(card, key.role, ctx);
       const parts = cardSigningParts(card, key.keyId, ctx, this.#cis8);
       prot = parts.protected;

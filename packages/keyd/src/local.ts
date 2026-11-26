@@ -52,6 +52,8 @@ export interface LocalKeyringOptions {
   maxPricePerCall?: bigint;
   /** Fail closed unless `tabs` gives every tab's on-chain bound (production directories do). */
   requireOnChainLimit?: boolean;
+  /** Serve `signCard` (default true; `KeydCoreOptions.cardSigning`). */
+  cardSigning?: boolean;
 }
 
 /** A {@link KeydCore} exposed as signer objects. */
@@ -93,6 +95,7 @@ export class LocalKeyring {
       ...(opts.maxTabLimit === undefined ? {} : { maxTabLimit: opts.maxTabLimit }),
       ...(opts.maxPricePerCall === undefined ? {} : { maxPricePerCall: opts.maxPricePerCall }),
       ...(opts.requireOnChainLimit === undefined ? {} : { requireOnChainLimit: opts.requireOnChainLimit }),
+      ...(opts.cardSigning === undefined ? {} : { cardSigning: opts.cardSigning }),
     };
     return new LocalKeyring(await KeydCore.open(coreOpts), tabs, audit);
   }

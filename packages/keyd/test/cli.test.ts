@@ -139,7 +139,9 @@ describe('daemon', () => {
       KEYD_MAX_TAB_LIMIT: '1000',
       KEYD_RESTORED: '1',
     });
-    expect(cfg).toMatchObject({ stateDir: '/s', auditLog: '/s/audit.jsonl', maxTabLimit: 1000n, restored: true, grpcPort: 20000 });
+    expect(cfg).toMatchObject({ stateDir: '/s', auditLog: '/s/audit.jsonl', maxTabLimit: 1000n, restored: true, grpcPort: 20000, signCards: false });
+    expect(daemonConfigFromEnv({ KEYD_BUREAU: '1,0', KEYD_SIGN_CARDS: '1' }).signCards).toBe(true);
+    expect(daemonConfigFromEnv({ KEYD_BUREAU: '1,0', KEYD_SIGN_CARDS: 'yes' }).signCards).toBe(false);
     expect(cfg.ciOwners).toHaveLength(2);
     expect(cfg.bureau).toEqual(contractAddress(4242n));
     for (const bad of [
@@ -153,7 +155,7 @@ describe('daemon', () => {
     }
   });
 
-  async function start(root: string): Promise<RunningDaemon> {
+  async function start(root: string, env: NodeJS.ProcessEnv = {}): Promise<RunningDaemon> {
     const tabs = new StaticTabDirectory();
     tabs.set(tabTerms(7n, { openedAt: BigInt(Date.now()) - 60_000n }));
     const cfg = daemonConfigFromEnv({
@@ -161,11 +163,38 @@ describe('daemon', () => {
       KEYD_KEY_DIR: path.join(root, 'keys'),
       KEYD_STATE_DIR: path.join(root, 'state'),
       KEYD_SOCKET: path.join(root, 'run', 'k.sock'),
+      ...env,
     });
     const d = await startDaemon(cfg, tabs);
     running.push(d);
     return d;
   }
+
+  it('refuses signCard over its socket unless KEYD_SIGN_CARDS=1 (only the offline card scripts sign cards)', async () => {
+    const root = await tempDir();
+    await fsp.mkdir(path.join(root, 'keys'), { mode: 0o700 });
+    (await generateKeyFile(path.join(root, 'keys'), 'scout', 'buyer')).secret.destroy();
+    const socketPath = path.join(root, 'run', 'k.sock');
+    const codeOf = async (env: NodeJS.ProcessEnv): Promise<string> => {
+      const d = await start(root, env);
+      const client = new KeydClient({ socketPath });
+      try {
+        await client.buyer('scout').signCard({ name: 'n' });
+        return 'ok';
+      } catch (e) {
+        return e instanceof KeydError ? e.code : String(e);
+      } finally {
+        client.close();
+        await d.close();
+        running.splice(0);
+      }
+    };
+    expect(await codeOf({})).toBe('method_disabled');
+    // Turned on, the card's own checks run (this one is not a complete A2A card).
+    expect(await codeOf({ KEYD_SIGN_CARDS: '1' })).toBe('invalid_message');
+    const audit = await fsp.readFile(path.join(root, 'state', 'audit.jsonl'), 'utf8');
+    expect(audit).toContain('"error":"method_disabled"');
+  });
 
   it('serves keys from the key directory, persists across restarts, and the CLI can read status and verify the audit log', async () => {
     const root = await tempDir();

@@ -32,6 +32,8 @@ export const KEYD_ERROR_CODES = [
   'close_total_mismatch',
   // limit raises
   'not_tab_seller',
+  // a method this keyd was not configured to serve (signCard on a daemon without KEYD_SIGN_CARDS=1)
+  'method_disabled',
   // resync
   'receipt_bad_signature',
   'receipt_mismatch',

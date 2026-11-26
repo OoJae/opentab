@@ -38,6 +38,8 @@ export interface DaemonConfig {
   maxSkewMs: number | undefined;
   /** The operator restored the state from a backup. */
   restored: boolean;
+  /** Serve `signCard` over the socket (`KEYD_SIGN_CARDS=1`). Off by default: only the offline card scripts sign cards. */
+  signCards: boolean;
 }
 
 function decimal(name: string, value: string | undefined): bigint | undefined {
@@ -61,7 +63,8 @@ export function defaultSocketPath(env: NodeJS.ProcessEnv = process.env): string 
  * Reads the daemon configuration:
  * KEYD_KEY_DIR, KEYD_STATE_DIR, KEYD_MARKER_PATH, KEYD_AUDIT_LOG, KEYD_SOCKET, KEYD_BUREAU (required,
  * `index,subindex`), KEYD_GENESIS, KEYD_GRPC_HOST, KEYD_GRPC_PORT, KEYD_CI_OWNERS (comma-separated
- * account addresses), KEYD_MAX_TAB_LIMIT, KEYD_MAX_PRICE, KEYD_MAX_SKEW_MS, KEYD_RESTORED=1.
+ * account addresses), KEYD_MAX_TAB_LIMIT, KEYD_MAX_PRICE, KEYD_MAX_SKEW_MS, KEYD_RESTORED=1,
+ * KEYD_SIGN_CARDS=1.
  */
 export function daemonConfigFromEnv(env: NodeJS.ProcessEnv, overrides: Partial<DaemonConfig> = {}): DaemonConfig {
   const stateDir = overrides.stateDir ?? env.KEYD_STATE_DIR ?? path.join(os.homedir(), '.opentab', 'keyd-state');
@@ -109,6 +112,7 @@ export function daemonConfigFromEnv(env: NodeJS.ProcessEnv, overrides: Partial<D
     maxPricePerCall: decimal('KEYD_MAX_PRICE', env.KEYD_MAX_PRICE),
     maxSkewMs: int('KEYD_MAX_SKEW_MS', env.KEYD_MAX_SKEW_MS),
     restored: overrides.restored ?? env.KEYD_RESTORED === '1',
+    signCards: overrides.signCards ?? env.KEYD_SIGN_CARDS === '1',
   };
 }
 
@@ -150,6 +154,7 @@ export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory): Promi
         ...(cfg.markerPath === undefined ? {} : { markerPath: cfg.markerPath }),
       }),
       audit,
+      cardSigning: cfg.signCards,
       ciOwners: cfg.ciOwners,
       ...(cfg.maxTabLimit === undefined ? {} : { maxTabLimit: cfg.maxTabLimit }),
       ...(cfg.maxPricePerCall === undefined ? {} : { maxPricePerCall: cfg.maxPricePerCall }),
