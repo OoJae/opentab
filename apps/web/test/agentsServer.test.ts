@@ -178,7 +178,8 @@ describe('readAgents', () => {
   it('starts no agent past the deadline', async () => {
     const { ports } = fakePorts();
     let t = NOW;
-    // Each agentOf takes 20 s of the clock: two agents start within 45 s, the rest are not read.
+    // Each agentOf takes 20 s of the clock: three agents start before the 45 s deadline (at 0, 20
+    // and 40 s); the fourth would start at 60 s, so it and the rest are not read.
     const slow: AgentReadPorts = {
       ...ports,
       registry: (d) => {
