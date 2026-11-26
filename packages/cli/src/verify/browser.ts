@@ -10,6 +10,9 @@
  *   payment to an agent's registry agentWallet; a setAgentURI's URI, hash and pinned badge (through
  *   the context's `badges` port); the sender, amount, tab and line. `verifyTx` runs the same
  *   functions with every kind check.
+ * - line.ts: `verifyLine`, the checks `verify demo` runs for each line of a bundle: the openLine
+ *   and its commitment, the terms, the ConsentAttestationV1's signature and attestor (allow-listed
+ *   in the bureau config at the block before), its CCDVRA and CCDVAA anchors, and the stored line.
  * - nodeReads.ts: the node reads over any web-sdk gRPC client (`NodeVerifyChain`; the CLI's
  *   `GrpcVerifyChain` adds its retries around the same reads), and `txRecordOf`.
  * - agents.ts and agentList.ts: the six checks of `verify agents` for one agent (`verifyAgent`, over
@@ -20,6 +23,7 @@
  * Inside this repository only: the published package exports no library entry points.
  */
 export * from './expectRules.js';
+export { verifyLine } from './line.js';
 export { NodeVerifyChain, type ReadFn, txRecordOf, type VerifyGrpc } from './nodeReads.js';
 export {
   attempt,
