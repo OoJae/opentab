@@ -24,7 +24,7 @@ import { createTestnetGrpcClient } from '@opentab/registry';
 import { clientTabs } from './adapters/client.js';
 import { createLapseApp } from './app.js';
 import { lapseCard } from './card.js';
-import { type DrillCommand, type DrillConfig, loadDrillConfig, loadServeConfig } from './config.js';
+import { type DrillCommand, type DrillConfig, drillSettingsProblems, loadDrillConfig, loadServeConfig } from './config.js';
 import { cureLapse } from './cure.js';
 import { runLapse } from './loop.js';
 import type { LapseChain } from './ports.js';
@@ -121,6 +121,13 @@ async function command_(name: string): Promise<void> {
   const store = new FileStateStore(serve.stateFile);
   const what = serve.onStart;
   const drill = what === 'off' ? null : loadDrillConfig(process.env, what);
+  if (what === 'off') {
+    // Lapse-3 only probes; the others run. A missing variable shows now, not mid-drill.
+    const next: DrillCommand = serve.agent === 'Lapse-3' ? 'probe' : 'run';
+    const missing = drillSettingsProblems(process.env, next);
+    if (missing.length === 0) log('info', `drill settings ready for ${next}`);
+    else log('warn', `drill settings incomplete for ${next}`, { variables: missing });
+  }
   const cards = await agentCards({ cardsDir: serve.cards?.dir, cardSha256: serve.cards?.sha256 }, () =>
     lapseCard({ agent: serve.agent, publicBaseUrl: serve.publicBaseUrl, bureau: serve.bureau, ...(serve.badge === null ? {} : { badge: serve.badge }) }),
   );

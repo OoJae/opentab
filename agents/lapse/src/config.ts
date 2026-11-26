@@ -146,6 +146,21 @@ export function loadServeConfig(env: Readonly<Record<string, string | undefined>
 }
 
 /**
+ * The variables that stop drill command `command` from loading, empty when it would load: what
+ * `serve` logs at start with `RUN_ON_START=off`, so a missing variable shows before the drill
+ * needs it (names only, never values).
+ */
+export function drillSettingsProblems(env: Readonly<Record<string, string | undefined>>, command: DrillCommand): readonly string[] {
+  try {
+    loadDrillConfig(env, command);
+    return [];
+  } catch (e) {
+    if (e instanceof EnvError) return e.variables;
+    throw e;
+  }
+}
+
+/**
  * The settings of drill command `command` (default `run`). `cure` and `probe` plan nothing, so they
  * run without `ANTHROPIC_API_KEY` even with `LLM_PLANNER=on` (`lapse-3` has no key). Throws {@link EnvError}.
  */

@@ -5,6 +5,7 @@ import {
   clientTabs,
   COMPRESSED_DRILL,
   createLapseApp,
+  drillSettingsProblems,
   INITIAL_STATE,
   LapseStatusSchema,
   lapseCard,
@@ -190,6 +191,16 @@ describe('configuration', () => {
     for (const bad of ['drill one', '-x', 'x'.repeat(65), 'a/b']) {
       expect(() => loadDrillConfig({ ...drill, DRILL_ID: bad })).toThrow(/DRILL_ID/);
     }
+  });
+
+  it('names the variables a drill command still lacks, never their values', () => {
+    expect(drillSettingsProblems(drill, 'run')).toEqual([]);
+    // lapse-3 before its line: LINE_ID still the placeholder; no ANTHROPIC_API_KEY, which probe does not need.
+    const lapse3 = { ...drill, LAPSE_AGENT: 'Lapse-3', LINE_ID: '<set after the owner opens the line>', ANTHROPIC_API_KEY: undefined };
+    expect(drillSettingsProblems(lapse3, 'probe')).toEqual(['LINE_ID']);
+    expect(drillSettingsProblems({ ...lapse3, LINE_ID: '5' }, 'probe')).toEqual([]);
+    expect(drillSettingsProblems({ ...lapse3, LINE_ID: '5' }, 'run')).toEqual(['ANTHROPIC_API_KEY']);
+    expect(drillSettingsProblems({ ...drill, AGENT_TOKEN: undefined, WALLET_KEY_FILE: 'sk-secret-path' }, 'probe')).toEqual(['AGENT_TOKEN']);
   });
 
   it('a switch of one call is refused: one voucher acknowledges nothing, so no default could be proven', () => {
