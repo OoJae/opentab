@@ -152,16 +152,26 @@ the published CLI carries the list). For each one:
    `@opentab/registry`) hashes, with SHA-256, to its on-chain `metadata_hash`;
 5. the hosted check-badge,
    `https://agent-registry-mcp.concordium.com/v1/check-badge/<badge>?network=testnet`, answers
-   `badge_valid: true` for that badge (an answer about another network or agent is refused).
+   `badge_valid: true` for that badge (an answer about another network or agent is refused);
+6. the pinned card's signature, when it carries one (spec §2.12), verifies: a JWS by an ed25519
+   key that CIS-8 `<12801,0>` binds, Active, to the agent's owner. An agent listed with
+   `cardSigned: true` fails an unsigned card.
 
-With `--token <id>`, the same five checks run on that one agent instead, any agent in the registry
-(an external team's, after `opentab init`); its card is fetched from whatever `agent_uri` the chain
-names, through the same SSRF-safe fetch.
+With `--token <id>`, the same six checks run on that one agent instead, any agent in the registry
+(an external team's, after `opentab init`; its card need not be signed, but a signature it carries
+is checked); its card is fetched from whatever `agent_uri` the chain names, through the same
+SSRF-safe fetch.
 
-Checks 1 to 4 come from the chain and the card alone; check 5 is the Concordium Agent Registry's own
+Checks 1 to 4 and 6 come from the chain and the card alone; check 5 is the Concordium Agent Registry's own
 verdict, reported next to them. Every agent is checked even when another fails, 3 at a time, within
 `--timeout` (default 60 s) from the command's start, with node reads, card fetches and check-badge
 requests retried as below.
+
+The web app runs the same six checks for OpenTab's agents on `/verify` and `/agents`, with the
+CLI's own `verifyAgent` in the browser: the registry is read from the node there, the card is hashed
+and its signature verified there, and the card bytes, the CIS-8 registrations and the hosted verdict,
+which a browser cannot read across origins, are read by its server; each check says where it was
+read (`apps/web/README.md`).
 
 ## When the node is busy
 

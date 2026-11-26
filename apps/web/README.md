@@ -10,8 +10,9 @@ The OpenTab web app (Vite 8 + React 19) and the small Hono server that serves it
 | `/build` | Build with OpenTab: what another team needs, a buyer's path (`opentab init`, the consent page and starter limits, keyd, the buyer SDK example `packages/client/examples/buyer.ts` shown as it is) and a seller's (`init --role seller`, tab-gate in full or passthrough mode, its variables), and the checks. Commands come from `src/guides/commands.ts`; `packages/cli/test/webCommands.test.ts` parses each with the CLI's options and against what npm has, and labels mark what is not on npm yet or runs from a checkout. |
 | `/guides/agent-wallet` | The agentWallet guide: why the agentWallet must not be the owner, the 162-byte `setAgentWallet` message and the parameter field by field, the nonce, the hosted MCP cross-check, spike S1's transaction rebuilt and its signature verified in the browser with the codec, `opentab init`, the by-hand web-sdk code (`src/guides/agentWalletByHand.ts`, shown as it is and tested against the codec), the checks, and a dated count of Active testnet agents with a separate agentWallet (`src/guides/walletCount.ts`, from `scripts/testnet/count-agent-wallets.ts`, read-only). |
 | `/dashboard` | Measured figures from the indexer, ours vs external: the three-line € ledger, paid calls per sponsored transaction, registry checks per call, paid calls settled, and Notary's badge repairs paid and completed. A null (or a figure an older indexer does not publish) is shown as "not measured yet". |
+| `/agents` | OpenTab's agents (below): for each one, its token and badge, owner and agentWallet with CCDExplorer links, the hosted check-badge's verdict, the card signature with its signer's namespace, key and CIS-8 binding, the card's A2A endpoint, its MCP endpoint (from the card's `services`) and its handshake bindings, links to the card and the hosted check-badge, and the six checks of `opentab verify agents`. |
 | `/standing`, `/standing/:key` | Payment standing of an owner account (T0) or a subject key (T1/T2), its facts and explanation, and a human review request. |
-| `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; and every signed message re-verified in the browser. `/verify` shows the published bundle (the newest hosted record, else the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
+| `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; and every signed message re-verified in the browser; and OpenTab's agents with the six checks of `opentab verify agents` (below). `/verify` shows the published bundle (the newest hosted record, else the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
 
 The page never asks for, sees or stores a key or a recovery phrase. Every signature happens in the
 wallet, after the person approves it there.
@@ -185,6 +186,62 @@ upgrade, with CCDExplorer links). The admin's `upgrade` takes effect at once, wi
 testnet, so this history is how a visitor sees which code ran. An indexer without that route gets a
 note instead.
 
+## OpenTab's agents (`/agents`, `/verify`)
+
+Both pages check OpenTab's agents, the tokens `docs/deployments/testnet.json` lists (through the
+CLI's `listedAgents`; nothing else about them is hard-coded), with the six checks of
+`opentab verify agents`: the CLI's own `verifyAgent`, imported from `opentab/browser`
+(`packages/cli/src/verify/agents.ts`), run in the browser over ports that record where each input
+came from (`src/lib/agentChecks.ts`). Each check says where it was read:
+
+| Check | Read | Checked |
+|---|---|---|
+| registered in CIS-8004 `<12802,0>`, Active, agentWallet set and not the owner | `agentOf` from the node (`NODE_URL`, gRPC-web) in the browser, every agent at the node's last finalized block | in the browser |
+| the card at agent_uri hashes to the on-chain metadata_hash | the card's bytes by the server (another origin, no CORS) | SHA-256 in the browser, against the browser's own chain read |
+| the hosted check-badge answers `badge_valid: true` | by the server (another origin) | the server's verdict, as the CLI reads it |
+| the card signature verifies with a CIS-8 key its owner bound (strict: every agent here is listed `cardSigned`, so an unsigned card fails) | CIS-8 `ownerOfKey` for the signing keys by the server | the JWS (`@opentab/registry/browser`, the code the CLI runs) and the binding rules (Active, the agent's owner, the same key) in the browser |
+
+A check fails only on what was read: a card the server could not fetch, bytes that are not the
+pinned card, an invalid or missing signature, a key bound to someone else, `badge_valid: false`.
+What could not be read (CIS-8, the hosted check-badge, the server itself, or a server read of an
+earlier pin, which the browser sees by comparing the server's `agentOf` with its own) is "not
+checked", never failed. When the browser cannot read the node, the server's `agentOf` is used and
+the three chain checks say "read by the server". The card's fields (A2A endpoint, MCP endpoint,
+handshake bindings) are shown only from a card whose bytes hash to the pin; the page notes which
+card members the signature does not cover (`services`, `registrations`: only the metadata_hash
+pins them). The A2A endpoint and the bindings are read with `@opentab/handshake/card`, as a buyer
+reads them.
+
+### `GET /agents.json`
+
+What the server reads for those pages (`server/agents.ts`, format `opentab-agent-reads/v1`, schema
+in `src/lib/agentReads.ts`), with the CLI's own `verify agents` reads (`@useopentab/cli/agents`):
+the genesis check, then per agent `agentOf` (TLS gRPC to `NODE_URL`'s host and port, both
+registries' module refs checked, retried like the CLI's reads), the card at its https agent_uri
+through `@opentab/registry`'s SSRF-safe fetch (the host resolved once to a public address, 64 KiB,
+3 redirects; passed on byte for byte as base64url), CIS-8 `ownerOfKey` for the card's signing keys
+when the bytes are the pinned card (the reads `readCardSigners` makes: at most 4 keys, stopping at
+the first binding that stands), and the hosted check-badge. Only the listed tokens are read: a
+request names nothing that is fetched. Each read is a value or the reason it failed.
+
+Bounded and cached: 3 agents at a time, one 45 s deadline for every read and retry wait of a
+refresh, one refresh at a time. A complete answer is reused for 2 minutes, one with a failed read
+for 15 s, and after that the last answer is served while the next refresh runs, so only the first
+request after a start waits. `no-cache` for the browser; 503 `agents_unavailable` when a first
+refresh fails. Each refresh logs counts only (`agent_reads`: agents, failed reads per kind, ms).
+
+LOCAL, 26 Nov 2026 (read-only: the public testnet node, the agents' cards on `*.useopentab.com`, the
+hosted check-badge): the built app served by `server.ts`, `/agents` and `/verify` rendered in
+headless Chrome under the production CSP. The browser read all seven agents from the node itself
+(no server fallback), and all seven pass the six checks: each card hashes to its pin (Scout
+`103aed47…`, Meter `69a4119c…`, Notary `b33cba6b…`, Bureau `62b8636a…`, Lapse-1 `0be22bcb…`,
+Lapse-2 `87162519…`, Lapse-3 `1972b0bd…`), each signature verifies with a `ccdtab:session-v1` key
+(the Bureau's with its `ccdtab:attestor-v1` key `4caeea7e…`) Active for the agent's owner in CIS-8,
+and the hosted check-badge answers `badge_valid: true` for each, from the same card. Meter shows its
+MCP endpoint `https://meter.useopentab.com/mcp` (MCP 2025-11-25); Meter and Notary state the
+bindings `http, a2a`. The server's first refresh took 11 to 20 s on a loaded laptop (35 s under
+`vite dev`).
+
 ## Server
 
 `server.ts` (Hono on `@hono/node-server`):
@@ -193,6 +250,7 @@ note instead.
 - `GET /config.json` → the runtime configuration, from the environment (`no-store`), so one build
   serves any domain;
 - `/evidence/*`: run records from the evidence directory, when it exists (above);
+- `GET /agents.json`: the server's reads of OpenTab's agents (above), cached;
 - `GET /ci/cards/agent-<token>-<YYYY-MM-DD>-<HHMMSS>Z.json`: a CI agent's card, the exact bytes a
   run pinned with setAgentURI (e2e/testnet/notary-repair.ts), from `CI_CARDS_DIR` (by default the
   repository's `e2e/testnet/cards`, which the image contains). One file per repair run, never
@@ -220,7 +278,7 @@ note instead.
 | `EVIDENCE_URL` | unset | the published evidence bundle: an https URL or a same-origin path such as `/evidence/latest.json`; the record list and `/verify/<id>` read `index.json` and `<id>.json` next to it |
 | `EVIDENCE_DIR` | the repository's `e2e/runs` | the run records served under `/evidence/` |
 | `CI_CARDS_DIR` | the repository's `e2e/testnet/cards` | the CI agent cards served under `/ci/cards/` |
-| `NODE_URL` | `https://grpc.testnet.concordium.com:20000` | the Concordium node the verify page reads over gRPC-web (its origin; https, with the port) |
+| `NODE_URL` | `https://grpc.testnet.concordium.com:20000` | the Concordium node the verify and agents pages read over gRPC-web (its origin; https, with the port); the server reads the same host and port over TLS gRPC for `/agents.json` (the public node answers both; a non-https URL makes `/agents.json` say it cannot read the node) |
 | `PORT`, `HOST` | `8080`, `0.0.0.0` | listen address |
 | `DIST_DIR` | `apps/web/dist` | the Vite build |
 
@@ -233,7 +291,7 @@ is served from `EVIDENCE_DIR` when that directory exists, else from the build (p
 ## Running
 
 ```sh
-pnpm --dir apps/web dev          # Vite dev server; /config.json from the same variables (local defaults), /evidence/* from e2e/runs
+pnpm --dir apps/web dev          # Vite dev server; /config.json from the same variables (local defaults), /evidence/* from e2e/runs, /agents.json live (read-only)
 pnpm --dir apps/web build        # dist/
 pnpm --dir apps/web start        # tsx server.ts, serves dist/ (needs the variables above)
 rtk proxy pnpm --dir apps/web exec vitest run
