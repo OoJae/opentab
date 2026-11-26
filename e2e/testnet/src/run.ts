@@ -1250,10 +1250,11 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     step('tab D: reportDefault relayed by the gate');
     gate1.gate.start(5_000, (e) => log('reporter error', { error: e instanceof Error ? e.message : String(e) }));
     log('waiting for the report window', { opensAt: new Date(Number(reportOpens)).toISOString(), inSeconds: Math.round((Number(reportOpens) - Date.now()) / 1000) });
+    // At least five minutes from now: a slow tab B may have used up the wait before the window.
     const report = await until(
       'the relayed reportDefault',
       async () => gate1.reports.find((r) => r.tabId === tabD.tabId && r.kind === 'submitted'),
-      Number(reportOpens) - Date.now() + 5 * 60_000,
+      Math.max(0, Number(reportOpens) - Date.now()) + 5 * 60_000,
       2_000,
     );
     expectThat(report.kind === 'submitted', 'no submitted report');
