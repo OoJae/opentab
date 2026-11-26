@@ -13,6 +13,20 @@ export { DrillError, type DrillRefusal, type DrillStart, isNewDrill, planDrillSt
 export { provableFrom, type RunOptions, type RunReport, type RunStart, runLapse, type StopReason } from './loop.js';
 export { fallbackPlan, PLAN_SYSTEM, type Plan, type PlanInput, type PlanModel, type PlannedStep, planPurchases, type PurchaseOutcome } from './planner.js';
 export type { CureSettlement, LaneStatus, LapseChain, LapseTab, LapseTabs, LineStanding } from './ports.js';
+export {
+  ccd,
+  DRILL_PHASES,
+  drillChecks,
+  type DrillFacts,
+  type DrillPhase,
+  type DrillPreflightOptions,
+  type DrillReads,
+  findLine,
+  gatherDrillFacts,
+  type LineFacts,
+  type PreflightCheck,
+  sharesStanding,
+} from './preflight.js';
 export { ownerFlag, type ProbeOptions, type ProbeReport, type ProbeVerdict, probeLapse } from './probe.js';
 export { DEFAULT_METER_QUERIES, type MeterQuery, parseMeterQueries, queryUrl } from './queries.js';
 export { type LapseAgent, STAGED, STAGED_NOTICE, type Staged, staged, stagedLogger } from './staged.js';
