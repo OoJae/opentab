@@ -123,5 +123,7 @@ jobs:
         if: always()
         with:
           name: e2e-runs
-          path: e2e/runs/*.json
+          path: |
+            e2e/runs/*.json
+            e2e/runs/*.md
           if-no-files-found: ignore
