@@ -6,7 +6,7 @@
     "index": "13064",
     "subindex": "0"
   },
-  "moduleRef": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229",
+  "moduleRef": "1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0",
   "verifiableBuild": true,
   "deployModuleTx": "8b719f5581aa35360b03d4371feb12752a420c67db7885ddb9889ac00e9df071",
   "initTx": "d20ff69f5a62869770c43a6a2c4372e9412a1ae179702bd44b17103e29371cd6",
@@ -41,16 +41,17 @@
     "instance": "https://ccdexplorer.io/testnet/instance/13064/0",
     "deployModuleTx": "https://ccdexplorer.io/testnet/transaction/8b719f5581aa35360b03d4371feb12752a420c67db7885ddb9889ac00e9df071",
     "initTx": "https://ccdexplorer.io/testnet/transaction/d20ff69f5a62869770c43a6a2c4372e9412a1ae179702bd44b17103e29371cd6",
-    "module": "https://ccdexplorer.io/testnet/module/0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229",
-    "upgradeDeployModuleTx": "https://ccdexplorer.io/testnet/transaction/7096e4b48a97e1dea7795fbf06552a90387f00c6ec60c169aeef01854e2e1a19",
-    "upgradeTx": "https://ccdexplorer.io/testnet/transaction/e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9"
+    "module": "https://ccdexplorer.io/testnet/module/1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0",
+    "upgradeDeployModuleTx": "https://ccdexplorer.io/testnet/transaction/d556391d61efa71ea05dbaf90f44b8a37c177e0413dcf7220688910367fdd504",
+    "upgradeTx": "https://ccdexplorer.io/testnet/transaction/0bb87cb34bc5b068ad46a05d187b23ec33e23b1ebdf0a9a20583c23e11deaa85"
   },
   "previousModuleRefs": [
-    "cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d"
+    "cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d",
+    "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229"
   ],
-  "upgradeDeployModuleTx": "7096e4b48a97e1dea7795fbf06552a90387f00c6ec60c169aeef01854e2e1a19",
-  "upgradeTx": "e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9",
-  "upgradedAt": "2026-11-20T00:25:29.827Z",
+  "upgradeDeployModuleTx": "d556391d61efa71ea05dbaf90f44b8a37c177e0413dcf7220688910367fdd504",
+  "upgradeTx": "0bb87cb34bc5b068ad46a05d187b23ec33e23b1ebdf0a9a20583c23e11deaa85",
+  "upgradedAt": "2026-11-26T20:31:36.936Z",
   "verifiableBuildImage": "concordium/verifiable-sc-wasm32v1:1@sha256:c839542a0ba402019a1f430d4279f519f43c40aff82ec44e6c467e70cd395e78",
   "verifiableBuildImageDigest": "sha256:c839542a0ba402019a1f430d4279f519f43c40aff82ec44e6c467e70cd395e78",
   "verifiableBuildSourceArchiveSha256": "ace1ed259359dfcc456c0e99a72ce7f1652f19fd6859936c681eb02853d49723",

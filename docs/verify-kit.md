@@ -352,10 +352,16 @@ such calls next to HTTP ones in one log (e2e/testnet/README.md, "A2A and MCP on 
 
 ## The bureau module
 
-Since 20 Nov 2026 the `tab_bureau` instance `<13064,0>` runs module
-`0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229`. This module is a verifiable build. Upgrade
+Since 26 Nov 2026 the `tab_bureau` instance `<13064,0>` runs module
+`1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0`, a verifiable build whose build info
+names its source archive's URL. Upgrade
+[`0bb87cb3…aa85`](https://ccdexplorer.io/testnet/transaction/0bb87cb34bc5b068ad46a05d187b23ec33e23b1ebdf0a9a20583c23e11deaa85)
+installed it, keeping the address and the state. It is the module of 20 Nov,
+`0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229`, with
+`cargo concordium edit-build-info --source-link` applied: every Wasm section except the build info is
+byte-identical, and all 110 views returned the same bytes after the upgrade as before it. Upgrade
 [`e2ddc385…f1c9`](https://ccdexplorer.io/testnet/transaction/e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9)
-installed it, keeping the address and the state. Before that the instance ran
+had installed that 20 Nov module. Before that the instance ran
 `cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d`, a regular build of the same source.
 The transactions of the 19 Nov run records ran on that module. The first golden path on the new module
 is [`2026-11-20-golden-path-003024Z`](../e2e/runs/2026-11-20-golden-path-003024Z.json) (CI). Every bureau
@@ -368,20 +374,24 @@ The module embeds its build image (`concordium/verifiable-sc-wasm32v1:1@sha256:c
 command and the SHA-256 of its source archive (`ace1ed25…9723`). Given the module bytes and that archive,
 cargo-concordium rebuilds the module in the image and compares the result.
 
-The module embeds no source link. The source archive (`tab_bureau.wasm.v1.tar`), the module
-(`tab_bureau.wasm.v1`) and their `SHA256SUMS` are attached to the GitHub release
-[`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1). The repository, and
-with it the release, is private until submission, so until then only people with access to the
-repository can download them. With the three files in one directory:
+The module also embeds a source link,
+`https://github.com/OoJae/opentab/releases/download/tab_bureau-v1/tab_bureau.wasm.v1.tar`. The source
+archive (`tab_bureau.wasm.v1.tar`), the module the bureau runs (`tab_bureau-sourcelink.wasm.v1`), the
+20 Nov module without the link (`tab_bureau.wasm.v1`) and their `SHA256SUMS` are attached to the
+GitHub release [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1). The
+repository, and with it the release and the link, is private until submission, so until then only
+people with access to the repository can download them. With the files in one directory:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-cargo concordium verify-build --module tab_bureau.wasm.v1 --source tab_bureau.wasm.v1.tar
+cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1 --source tab_bureau.wasm.v1.tar
 ```
 
-`verify-build` prints "Source and module match." Then check that the module is the one the instance
-runs: the module reference is the SHA-256 of `tab_bureau.wasm.v1`, and `getInstanceInfo` for
-`<13064,0>` returns `0e9c4127…1229`. The verify kit does not run this check. It checks transactions
+`verify-build` prints "Source and module match." Once the release is public, the module alone is enough:
+`cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1` downloads the archive from the
+link in its build info, and CCDExplorer shows the module as verified. Then check that the module is the
+one the instance runs: the module reference is the SHA-256 of `tab_bureau-sourcelink.wasm.v1`, and
+`getInstanceInfo` for `<13064,0>` returns `1d75944d…0ab0`. The verify kit does not run this check. It checks transactions
 and views against whichever module the instance runs.
 
 ## Rejection dry-runs

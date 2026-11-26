@@ -218,7 +218,7 @@
         "FACILITATOR_URL": "http://${{facilitator.RAILWAY_PRIVATE_DOMAIN}}:8402",
         "NOTARY_WALLET": "3hC6uLjLrh2SZ95XrjykJWdxAKpnAnbEGka8vbAgPcwbuCZDo1",
         "FOLLOW_CONCURRENCY": "6",
-        "EXPECTED_BUREAU_MODULE": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229",
+        "EXPECTED_BUREAU_MODULE": "1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0",
         "ANCHOR_ACCOUNT": "3jdFXKP3cRiPKVJAgXW7Vi6DaV9Hmvryb9mQ93vSe16vsZQnH1"
       },
       "variablesAfterAgents": {

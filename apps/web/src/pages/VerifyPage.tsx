@@ -753,7 +753,11 @@ function ModuleRef({ value }: { value: string }) {
       <span className="mono" title={value}>
         {shortHex(value)}
       </span>
-      {value === VERIFIABLE_BUILD.moduleRef ? ' (the verifiable build)' : ''}
+      {value === VERIFIABLE_BUILD.moduleRef
+        ? ' (the verifiable build)'
+        : value === VERIFIABLE_BUILD.withoutSourceLink
+          ? ' (the same verifiable build, before its source link)'
+          : ''}
     </>
   );
 }

@@ -893,3 +893,20 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   new container yet. `serve` now waits until its own card answers at its public URL before a drill
   command (`550a2f5`; it waited 11 s on the next start). Both services are back to
   `RUN_ON_START=off`.
+- 26 Nov 2026 (20:31 UTC): **`tab_bureau` <13064,0> upgraded to its verifiable build with a source
+  link**, so CCDExplorer and `cargo concordium verify-build --module <module>` can find the source
+  (the owner's decision). The 20 Nov module `0e9c4127…1229` embedded no link because the repository
+  and its release were private. `cargo concordium edit-build-info --source-link` added
+  `https://github.com/OoJae/opentab/releases/download/tab_bureau-v1/tab_bureau.wasm.v1.tar`, the
+  release asset that already holds the source archive (hash `ace1ed25…9723`, unchanged), to a copy:
+  module `1d75944d…0ab0`. A parse of both modules shows the same sections in the same order, and only
+  the custom section `concordium-build-info` differs; code, data, exports and schema are
+  byte-identical. `scripts/testnet/upgrade-bureau.ts --execute` deployed it from DEPLOYER
+  (`d556391d…dd504`, 1,249.20 CCD) and sent the admin `upgrade` (`0bb87cb3…aa85`, 13.00 CCD): it
+  logged `Upgraded 0e9c4127… → 1d75944d…` and `ParamsChanged { what: 4 }`, moved no CCD, all 110
+  views returned the same bytes after it as before, the entrypoints are the same 23, and
+  `getModuleSource` equals the local file. The indexer's `EXPECTED_BUREAU_MODULE` is updated and its
+  health check matches again; the release carries the new module and a `SHA256SUMS` covering all
+  three files, and the web app's /verify marks the old module as the same build without its link.
+  The link resolves only once the repository is public, so CCDExplorer can show the module as
+  verified from then on.

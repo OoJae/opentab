@@ -7,7 +7,7 @@
  * sent. The parameters are built with @opentab/codec from public data only:
  * docs/deployments/testnet-ci.json (line 0, sellers 1311 and 1312, agent 1307) and the public
  * transactions of the CI run record 2026-11-20-golden-path-003024Z, the first run on the
- * verifiable build 0e9c4127…1229. Where a check needs an ed25519 signature, the test signs with a
+ * verifiable build (1d75944d…0ab0 since 26 Nov 2026; 0e9c4127…1229, the same code without a source link, before). Where a check needs an ed25519 signature, the test signs with a
  * throwaway key it generates (never one on an allow-list), or replays a signature already public
  * on chain.
  *

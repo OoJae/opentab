@@ -21,11 +21,12 @@ Everything runs on Concordium **testnet**.
 
 ## What runs on testnet
 
-- **The bureau.** The `tab_bureau` instance `<13064,0>` runs module `0e9c4127…1229`, a verifiable build
-  (image `concordium/verifiable-sc-wasm32v1:1`): with its source archive, `cargo concordium verify-build`
-  rebuilds it and compares the result. The archive is attached, with the module and `SHA256SUMS`, to the
-  release [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1); the repository,
-  and with it the release, is private until submission. See
+- **The bureau.** The `tab_bureau` instance `<13064,0>` runs module `1d75944d…0ab0`, a verifiable build
+  (image `concordium/verifiable-sc-wasm32v1:1`) whose build info links its source archive, so
+  `cargo concordium verify-build --module <module>` and CCDExplorer can rebuild it and compare the result.
+  The archive is attached, with the module and `SHA256SUMS`, to the release
+  [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1); the repository, and with
+  it the release and the link, is private until submission. See
   [`docs/verify-kit.md`](docs/verify-kit.md#the-bureau-module) and
   [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
 - **Seven agents** in the CIS-8004 Agent Registry ([`docs/deployments/testnet.json`](docs/deployments/testnet.json)):
