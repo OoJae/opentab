@@ -60,7 +60,8 @@ export interface A2aMessageLike {
 
 /** What the seller answers with: the parts and metadata of its agent Message (agent-kit's `SkillReply`). */
 export interface A2aHandshakeReply {
-  parts: [{ data: unknown; mediaType: typeof A2A_HANDSHAKE_MEDIA_TYPE }];
+  /** `data` is a JSON value: never undefined, `null` for a body that did not parse. */
+  parts: [{ data: {} | null; mediaType: typeof A2A_HANDSHAKE_MEDIA_TYPE }];
   metadata: Record<string, A2aHandshakeMeta>;
 }
 
@@ -250,7 +251,7 @@ function parseJson(text: string): unknown {
 export function a2aHandshakeReply(res: HandshakeHttpResponse): A2aHandshakeReply {
   const data = parseJson(res.body);
   const reply = (meta: A2aHandshakeMeta, body: unknown): A2aHandshakeReply => ({
-    parts: [{ data: body, mediaType: A2A_HANDSHAKE_MEDIA_TYPE }],
+    parts: [{ data: body ?? null, mediaType: A2A_HANDSHAKE_MEDIA_TYPE }],
     metadata: { [CCD_TAB_EXTENSION_URI]: meta },
   });
   if (res.status === 200) return reply({ handshake: 'accept' }, data);
