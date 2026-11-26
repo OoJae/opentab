@@ -23,8 +23,8 @@
  * (lib/nodeChecks.ts). So is each line the bundle lists (`lines`): its attestation is only in the
  * openLine parameter, which the indexer does not decode.
  *
- * A record need not carry receipt logs: the hosted records and the repair records list none, so no
- * voucher or receipt of theirs is checked here, and the page says so.
+ * A record need not carry receipt logs: the hosted, repair and CI contract-operation records list
+ * none, so no voucher or receipt of theirs is checked here, and the page says so.
  */
 import { bytesEqual, contractAddressEqual, ed25519Verify, formatContractAddress, fromHex, MESSAGE_CODECS, parseContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { EVIDENCE_FORMAT, evidenceBundleSchema, MAX_BUNDLE_BYTES, type TxKind } from '@useopentab/cli/bundle';

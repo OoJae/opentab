@@ -6,11 +6,11 @@
  * re-derived on the node with the CLI's `verifyLine` (its attestation's signature and attestor, its
  * anchors); and, when the record carries receipt logs, each log checked under the CLI's receipt
  * rules with its keys matched against the tab and line the indexer reports, and every voucher and
- * receipt signature re-verified in this browser with @opentab/codec. A record without receipt logs
- * (the hosted and repair records) has no voucher or receipt to check, and the page says so rather
- * than "all 0 verify". `/verify/<id>` opens one run record by id, and a bundle file can also be
- * loaded from disk. Above the bundle: the module tab_bureau runs, compared with the verifiable
- * build, and every module change the indexer has seen.
+ * receipt signature re-verified in this browser with @opentab/codec (up to MAX_BROWSER_SIGNATURES).
+ * A record without receipt logs (the hosted, repair and contract-operation records) has no voucher
+ * or receipt to check, and the page says so rather than "all 0 verify". `/verify/<id>` opens one
+ * run record by id, and a bundle file can also be loaded from disk. Above the bundle: the module
+ * tab_bureau runs, compared with the verifiable build, and every module change the indexer has seen.
  */
 import { contractAddress } from '@opentab/codec';
 import { type ChangeEvent, type ReactNode, useEffect, useMemo, useState } from 'react';
@@ -26,6 +26,7 @@ import {
   checkTransaction,
   type EvidenceBundle,
   leftToCli,
+  MAX_BROWSER_SIGNATURES,
   MAX_BUNDLE_CHARS,
   needsNode,
   parseBundle,
@@ -35,7 +36,7 @@ import {
 } from '../lib/bundle.js';
 import { describeError } from '../lib/errors.js';
 import { type EvidenceIndex, evidenceIndexSchema, evidenceIndexUrl, evidenceRecordUrl, isEvidenceId } from '../lib/evidence.js';
-import { formatCcd, formatUtc, shortHex } from '../lib/format.js';
+import { formatCcd, formatCount, formatUtc, shortHex } from '../lib/format.js';
 import { ApiError } from '../lib/http.js';
 import type { DrpView, LineCheck, NodeCheck } from '../lib/nodeChecks.js';
 import { VERIFIABLE_BUILD } from '../lib/verifiableBuild.js';
@@ -998,9 +999,10 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
         payment to an agent’s registry wallet, a setAgentURI pin) is read from a Concordium node and checked with the same rules as{' '}
         <code>opentab verify demo</code>. Each line the record lists is re-derived from its openLine on the node with the CLI’s own{' '}
         <code>verifyLine</code>, which verifies the signature of its eligibility attestation and that its attestor is allow-listed. When the
-        record carries receipt logs (the CI golden-path records do; the hosted and repair records do not), every voucher and receipt in them
-        is re-verified in this browser with @opentab/codec, which matches the contract byte for byte on its golden vectors, under the same
-        receipt rules as <code>opentab verify receipts</code>, and each log’s keys are matched against the tab and line the indexer reports.{' '}
+        record carries receipt logs (the CI golden-path records do; the hosted, repair and contract-operation records do not), every
+        voucher and receipt in them, up to {formatCount(String(MAX_BROWSER_SIGNATURES))} signed messages a record, is re-verified in this
+        browser with @opentab/codec, which matches the contract byte for byte on its golden vectors, under the same receipt rules as{' '}
+        <code>opentab verify receipts</code>, and each log’s keys are matched against the tab and line the indexer reports.{' '}
         <code>opentab verify demo</code> checks more: each tab’s agreement, each settlement’s close voucher and transfer, each default
         report’s vouchers and the registry events. Each record below says what this page leaves to it.
       </p>

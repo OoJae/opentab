@@ -138,9 +138,10 @@ for each record (`apps/web/README.md`). In the browser, with the kit's own code:
 against the indexer's decoded events and values; the expectations above that only a node can
 answer, against the node; each line of `lines` with `verifyLine` against the node, so each
 attestation's signature and attestor and its anchors; and, when the bundle carries receipt logs,
-every voucher and receipt under the receipt rules with its signature verified. The hosted records
-(what `latest.json` serves) and the repair records carry no receipt log, so the page checks no
-voucher or receipt of theirs; the CI golden-path records do. Left to `verify demo`: each tab's
+every voucher and receipt under the receipt rules with its signature verified (at most 2,000 signed
+messages a record; the rest are counted and left to `verify demo`). The hosted records (what
+`latest.json` serves), the repair records and the CI contract-operation records carry no receipt
+log, so the page checks no voucher or receipt of theirs; the CI golden-path records do. Left to `verify demo`: each tab's
 agreement, each settlement's close voucher, transfer and the bureau's balance after it, each
 default report's vouchers, the registry events and the views around the bureau's housekeeping and
 review calls.
