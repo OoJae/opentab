@@ -909,4 +909,5 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   health check matches again; the release carries the new module and a `SHA256SUMS` covering all
   three files, and the web app's /verify marks the old module as the same build without its link.
   The link resolves only once the repository is public, so CCDExplorer can show the module as
-  verified from then on.
+  verified from then on. `cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1 --source
+  tab_bureau.wasm.v1.tar` printed "Source and module match." (exit 0) for the new module too.

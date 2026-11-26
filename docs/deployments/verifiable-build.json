@@ -47,7 +47,14 @@
     "result": "Source and module match.",
     "exitCode": 0,
     "ranAt": "2026-11-20T00:12:16Z",
-    "moduleOnly": "`cargo concordium verify-build --module contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1` alone exits 1 with \"No source provided, and no source link embedded.\": verify-build needs the archive, either through --source or an embedded source link (`cargo concordium edit-build-info --source-link <url> --module <module>` once the archive is published; this changes the module bytes and so the moduleRef)."
+    "moduleOnly": "`cargo concordium verify-build --module contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1` alone exits 1 with \"No source provided, and no source link embedded.\": verify-build needs the archive, either through --source or an embedded source link (`cargo concordium edit-build-info --source-link <url> --module <module>` once the archive is published; this changes the module bytes and so the moduleRef).",
+    "sourceLinkedModule": {
+      "command": "cargo concordium verify-build --module contracts/tab_bureau/target/verifiable/tab_bureau-sourcelink.wasm.v1 --source contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1.tar",
+      "result": "Source and module match.",
+      "exitCode": 0,
+      "ranAt": "2026-11-26T20:57:19Z",
+      "note": "LOCAL, Docker on an arm64 Mac running the linux/amd64 image (about 27 min with the toolchain download; a first run was stopped by a 40-minute timeout just before the comparison). Once the release is public, the same command without --source fetches the archive from the embedded link."
+    }
   },
   "localRunNotes": "LOCAL. From this machine static.rust-lang.org and static.crates.io answered at about 1-26 KB/s, so rustup (180 s per file by default) and cargo could not finish inside the container. The build and verify-build therefore used --container-runtime with a wrapper around `docker` (not in the repository) that only adds, to `docker run`: RUSTUP_DOWNLOAD_TIMEOUT, RUSTUP_MAX_RETRIES; RUSTUP_DIST_SERVER and RUSTUP_UPDATE_ROOT pointing at a local HTTP copy of the official 1.96.0 channel manifest (its sha256 9af50610e1d82699f78a40b985c9277ae1a2c5a0bec86ae430cfe58832038285 equals the official .sha256), the four minimal-profile component tarballs (each equal to its sha256 in that manifest) and the official rustup-init 1.29.3 for rustup's self-update (equal to its official .sha256); and cargo's crate cache and crates.io index entries copied from this machine (every .crate equal to its Cargo.lock checksum) with CARGO_NET_OFFLINE=true. The host-side steps (cargo metadata, the schema build) used a private CARGO_HOME with the same files, because other processes held the shared cargo package-cache lock. None of this is part of the build info (image, command, archive hash), and the image, command and archive are unchanged; with a normal connection the plain commands above reproduce and verify the module.",
   "comparison": {
