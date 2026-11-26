@@ -27,6 +27,7 @@ export const SIGNING_METHODS = [
   'signStatusRequest',
   'signDrpRequest',
   'signLimit',
+  'signCard',
   'resyncLane',
 ] as const;
 export type SigningMethod = (typeof SIGNING_METHODS)[number];
@@ -44,6 +45,8 @@ const ROLE_METHODS: Readonly<Record<SigningMethod, readonly KeyRole[]>> = {
   signStatusRequest: ['buyer'],
   signDrpRequest: ['seller'],
   signLimit: ['seller'],
+  // An agent's A2A card, by the CIS-8 key that agent's owner bound (card.ts checks which card).
+  signCard: ['buyer', 'seller', 'attestor'],
   resyncLane: ['buyer'],
 };
 

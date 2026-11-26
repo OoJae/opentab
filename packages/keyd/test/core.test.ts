@@ -153,6 +153,7 @@ describe('role checks', () => {
     signStatusRequest: ['buyer'],
     signDrpRequest: ['seller'],
     signLimit: ['seller'],
+    signCard: ['buyer', 'seller', 'attestor'],
     resyncLane: ['buyer'],
   };
 
@@ -195,6 +196,8 @@ describe('role checks', () => {
         });
       case 'signLimit':
         return core.signLimit(key, { genesis: GENESIS, bureau: BUREAU, tabId: 7n, newLimit: 2_000_000n, nonce: 1n, expiry: NOW + 300_000n });
+      case 'signCard':
+        return core.signCard(key, { name: 'n' });
       default:
         throw new Error(method);
     }

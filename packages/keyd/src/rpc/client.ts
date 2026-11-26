@@ -7,19 +7,27 @@
 import net from 'node:net';
 import {
   acceptSigningBytes,
+  type AgentCardSignatureJson,
+  base64urlDecode,
+  CARD_JWS_ALG,
+  CARD_JWS_TYP,
+  cardSigningInput,
   type CloseAckV1,
   CloseAckV1Codec,
   type CloseVoucherV1,
   CloseVoucherV1Codec,
   type ConsentAttestationV1,
   ConsentAttestationV1Codec,
+  decodeCardProtected,
   ed25519Verify,
+  externalKeyIdEqual,
   fromHex,
   type HandshakeAccept,
   type HandshakeHello,
   helloSigningBytes,
   type LimitV1,
   LimitV1Codec,
+  parseCardKid,
   type ReceiptV1,
   ReceiptV1Codec,
   type ReportV1,
@@ -36,10 +44,20 @@ import { isKeydErrorCode, KeydError } from '../errors.js';
 import type { KeyInfo } from '../keys/key.js';
 import type { LaneSyncResult } from '../policy/engine.js';
 import { type DrpRequestV1, encodeDrpRequestV1 } from '../drpRequest.js';
-import type { AttestorSigner, VoucherPolicy } from '../signer.js';
-import { bindAttestor, bindBuyer, bindSeller, type KeydBackend, type KeydBuyerSigner, type KeydSellerSigner } from '../signers.js';
+import type { VoucherPolicy } from '../signer.js';
+import {
+  bindAttestor,
+  bindBuyer,
+  bindSeller,
+  type KeydAttestorSigner,
+  type KeydBackend,
+  type KeydBuyerSigner,
+  type KeydSellerSigner,
+  keyIdFromInfo,
+} from '../signers.js';
 import { encodeTabStatusRequestV1, type TabStatusRequestV1 } from '../statusRequest.js';
 import {
+  cardSignatureResultSchema,
   JSONRPC_ERROR,
   keyInfoSchema,
   MAX_MESSAGE_BYTES,
@@ -125,7 +143,7 @@ export class KeydClient implements KeydBackend {
     return bindSeller(this, name);
   }
 
-  attestor(name: string): AttestorSigner {
+  attestor(name: string): KeydAttestorSigner {
     return bindAttestor(this, name);
   }
 
@@ -199,6 +217,37 @@ export class KeydClient implements KeydBackend {
 
   signLimit(name: string, limit: LimitV1): Promise<Uint8Array> {
     return this.#signed('signLimit', name, { limit: limitWire.toWire(limit) }, LimitV1Codec.encode(limit));
+  }
+
+  /**
+   * Fails closed unless the protected header is keyd's fixed one naming this key's CIS-8 key id and
+   * the signature verifies over the card sent, as every other signature this client returns.
+   */
+  async signCard(name: string, card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson> {
+    const [result, info] = await Promise.all([this.#call('signCard', { key: name, card: card as JsonObject }), this.identity(name)]);
+    const sig = parse(cardSignatureResultSchema, result, 'signCard');
+    const bad = (why: string): never => {
+      throw new KeydError('internal', `keyd returned a signCard signature that ${why} for key "${name}"`);
+    };
+    let header: Record<string, unknown>;
+    try {
+      header = decodeCardProtected(sig.protected);
+    } catch {
+      return bad('has an unreadable protected header');
+    }
+    const keys = Object.keys(header).sort().join(',');
+    if (keys !== 'alg,kid,typ' || header['alg'] !== CARD_JWS_ALG || header['typ'] !== CARD_JWS_TYP || typeof header['kid'] !== 'string') {
+      bad('is not under the fixed protected header');
+    }
+    let named = false;
+    try {
+      named = externalKeyIdEqual(parseCardKid(header['kid'] as string).keyId, keyIdFromInfo(info));
+    } catch {
+      named = false;
+    }
+    if (!named) bad('names another key');
+    if (!ed25519Verify(base64urlDecode(sig.signature), cardSigningInput(sig.protected, card), fromHex(info.publicKey, 32))) bad('does not verify');
+    return sig;
   }
 
   async resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult> {

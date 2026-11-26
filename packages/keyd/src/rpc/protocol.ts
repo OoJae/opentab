@@ -87,6 +87,8 @@ export const METHOD_PARAMS = {
   signStatusRequest: signed({ request: statusRequestWire.schema }),
   signDrpRequest: signed({ request: drpRequestWire.schema }),
   signLimit: signed({ limit: limitWire.schema }),
+  // The card as JSON; keyd's card checks (card.ts) decide what it signs.
+  signCard: signed({ card: z.record(z.string(), z.unknown()) }),
   resyncLane: signed({ receipt: receiptWire.schema, signature: bytesWire(64) }),
 } as const;
 
@@ -112,6 +114,12 @@ export type RpcId = z.infer<typeof requestSchema>['id'];
 const hex = (bytes: number) => z.string().regex(new RegExp(`^[0-9a-f]{${bytes * 2}}$`));
 
 export const signatureResultSchema = z.strictObject({ signature: bytesWire(64) });
+
+/** `signCard`'s result: the A2A `AgentCardSignature` (base64url protected header and 64-byte signature). */
+export const cardSignatureResultSchema = z.strictObject({
+  protected: z.string().regex(/^[A-Za-z0-9_-]{1,4096}$/),
+  signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
+});
 
 export const keyInfoSchema = z.strictObject({
   name: keyName,
