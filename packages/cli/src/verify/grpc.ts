@@ -7,10 +7,12 @@
  * asked again with exponential backoff and jitter, up to 12 attempts within 60 s per read, and never
  * past the command's deadline (`verify demo --timeout`). An answer is never retried: NOT_FOUND is an
  * absent transaction and a failed view fails at once. When the retries run out the read fails with
- * `node_unavailable`, naming the read, the attempts and the last error.
+ * `node_unavailable`, naming the read, the attempts and the last error. An attempt given up at the
+ * deadline is cancelled at the transport (registry's `withCallSignal`), not left open until the
+ * client's own 30 s gRPC deadline.
  */
 import type { AgentView, ContractAddress } from '@opentab/codec';
-import { ReadRetryExhaustedError, type ReadRetryOptions, retryRead } from '@opentab/registry';
+import { ReadRetryExhaustedError, type ReadRetryOptions, retryRead, withCallSignal } from '@opentab/registry';
 import { CliError } from '../errors.js';
 import type { TxLookup, VerifyChain } from './chain.js';
 import { NodeVerifyChain, type VerifyGrpc } from './nodeReads.js';
@@ -28,11 +30,13 @@ export const VERIFY_READ_RETRY = { attempts: 12, baseDelayMs: 500, maxDelayMs: 8
 /**
  * Runs the node read `read` (named `label`) with the verify kit's retries (`retry`, usually
  * {@link VERIFY_READ_RETRY} plus a deadline). When they run out it fails with `node_unavailable`,
- * naming the read, the attempts and the last error; any other error is thrown unchanged.
+ * naming the read, the attempts and the last error; any other error is thrown unchanged. The gRPC
+ * calls `read` makes on a client from `createTestnetGrpcClient` are cancelled when their attempt is
+ * given up.
  */
 export async function verifyRead<T>(label: string, read: () => Promise<T>, retry: Omit<ReadRetryOptions, 'label'>): Promise<T> {
   try {
-    return await retryRead(read, { ...retry, label });
+    return await retryRead((signal) => withCallSignal(signal, read), { ...retry, label });
   } catch (err) {
     if (err instanceof ReadRetryExhaustedError) throw new CliError('node_unavailable', err.message, { cause: err });
     throw err;

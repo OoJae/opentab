@@ -106,6 +106,28 @@ reads Concordium testnet only.
 
 ### Fixed
 
+- `verify demo` and `verify agents` end by `--timeout` plus one second, whatever the node or a host
+  does: accept the connection and never answer, stop halfway through an answer, reset every
+  connection, or answer after the deadline. In 0.1.0 each read already gave up at the deadline, but
+  its gRPC call stayed open until the client's own 30 s deadline, and a step that ignored its own
+  time limit could hold the command. Now a read given up at the deadline cancels its call, an HTTP
+  request still running a quarter of a second after its time limit is aborted, and anything still
+  pending a second after the deadline is abandoned: before the items the command fails with
+  `timeout` and the step it was in, and an item still running is reported `not checked: still running
+  at the 60 s limit, abandoned`. The node's channel is closed when the command ends. Within 0.1.1,
+  the card of a pinned badge (`expect.badgeValid`) is fetched within the deadline too.
+- An item one of whose node reads ran out of time is reported "not checked", like an item not
+  started in time, instead of failing with the read's error. Within 0.1.1, so is an item whose card
+  fetch or check-badge request the deadline cut: `verify agents` reports an agent whose card, hosted
+  verdict or CIS-8 signer read was cut "not checked" rather than failing its card, check-badge or
+  signature check with `out of time`, and `verify demo` a pinned badge whose card was cut rather
+  than an invalid badge. The item names the read or request. The report counts them (`not checked
+  in time: 3 of 26`) and its `checked in under 60 s` line says to run it again, or to allow twice
+  the time (`--timeout 120`). An answer still fails its item, even one that came after the deadline.
+- When the machine sleeps during a run (a laptop's lid closed), the reads in flight fail as out of
+  time once it wakes, minutes later. The report, or the error, now says that the process did not
+  run for that long (`process paused: …`), and that what was in flight then ran out of time when
+  something did.
 - `gate up` writes `PRICES` in `tab-gate.env` without quotes. 0.1.0 wrote `PRICES='<json>'`, and
   `docker run --env-file` keeps the quotes as part of the value, so tab-gate stopped at start with
   `PRICES is not JSON`. With 0.1.0, delete the two single quotes on that line before `docker run`.

@@ -20,14 +20,17 @@
  * Every agent is checked even when another fails, 3 at a time, within one time limit from the
  * command's start (`--timeout`, as for `verify demo`). The node reads, the card fetches and the
  * check-badge requests retry transient failures, and none of them, nor their waits, runs past it.
+ * One of them that runs out of time ends its agent's checks: the agent is "not checked" (pool.ts),
+ * never failed for a read, fetch or request that got no answer in time.
  */
 import { type ExternalKeyId, sha256, toHex } from '@opentab/codec';
 // The registry's browser entry: these checks also run in the web app's pages (opentab/browser).
 import { type AgentView, agentBadge, describeForeignEntry, type ForeignCardEntry, isAccountAlias, type SignerRegistration, verifyCardSignature } from '@opentab/registry/browser';
 import { type Report, ReportBuilder } from '../report.js';
 import type { ListedAgent } from './agentList.js';
+import { OutOfTimeError, ranOutOfTime } from './deadline.js';
 import type { HostedBadgeVerdict } from './hostedVerdict.js';
-import { runPool } from './pool.js';
+import { NOT_CHECKED_FACT, runPool, timeDetail } from './pool.js';
 
 /** The registry reads `verify agents` makes (agentReads.ts from a node; tests use a fake). */
 export interface AgentRegistryReader {
@@ -44,13 +47,17 @@ export interface AgentRegistryReader {
   retries?(): number;
 }
 
-export type CardResult = { readonly ok: true; readonly body: Uint8Array } | { readonly ok: false; readonly error: string };
+/** A card, or why there is none; `outOfTime` when the command's deadline ended the fetch unanswered. */
+export type CardResult = { readonly ok: true; readonly body: Uint8Array } | { readonly ok: false; readonly error: string; readonly outOfTime?: true };
 
 export interface AgentCheckPorts {
   readonly registry: AgentRegistryReader;
   /** Fetches the card at an on-chain agent_uri (SSRF-safe and retried in the live environment, liveCards.ts). */
   readonly fetchCard: (url: string) => Promise<CardResult>;
-  /** The hosted check-badge verdict for a token (hostedBadge.ts); throws when there is none in time. */
+  /**
+   * The hosted check-badge verdict for a token (hostedBadge.ts); throws when there is none in time
+   * (an error that {@link ranOutOfTime} recognizes when the deadline ended it).
+   */
   readonly checkBadge: (tokenId: bigint) => Promise<HostedBadgeVerdict>;
 }
 
@@ -87,7 +94,10 @@ function walletCheck(rb: ReportBuilder, view: AgentView): void {
   rb.check(CHECK_WALLET, same === null, same ?? `wallet ${wallet}, owner ${view.ownerAccount}`);
 }
 
-/** The card check; returns the card bytes when they are the pinned ones, else null. */
+/**
+ * The card check; returns the card bytes when they are the pinned ones, else null. Throws when the
+ * deadline ended the fetch: the card was not answered, so the agent is not checked.
+ */
 async function cardCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentView): Promise<Uint8Array | null> {
   if (view.agentUri === null || view.agentUri === '') {
     rb.check(CHECK_CARD, false, 'no agent_uri on chain');
@@ -98,6 +108,7 @@ async function cardCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentV
     return null;
   }
   const card = await ports.fetchCard(view.agentUri);
+  if (!card.ok && card.outOfTime === true) throw new OutOfTimeError(`card at ${view.agentUri}: ${card.error}`);
   if (!card.ok) {
     rb.check(CHECK_CARD, false, `${view.agentUri}: ${card.error}`);
     return null;
@@ -115,7 +126,7 @@ const foreignList = (foreign: readonly ForeignCardEntry[]): string => foreign.sl
 /**
  * Check 6 on the pinned card's bytes (null: there is no pinned card to read, and check 4 already
  * failed, so it is not counted twice). A CIS-8 read that fails is reported as such, never as an
- * invalid signature.
+ * invalid signature; one that ran out of time is thrown (the agent is not checked).
  */
 async function signatureCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentView, body: Uint8Array | null, required: boolean): Promise<void> {
   if (body === null) {
@@ -133,6 +144,7 @@ async function signatureCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: A
   try {
     verdict = await verifyCardSignature(card, { owner: view.ownerAccount, ownerOfKey: (key) => ports.registry.ownerOfKey(key) });
   } catch (err) {
+    if (ranOutOfTime(err)) throw err;
     rb.check(CHECK_SIGNATURE, false, `CIS-8 could not be read: ${err instanceof Error ? err.message : String(err)}`);
     return;
   }
@@ -158,12 +170,15 @@ async function signatureCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: A
   if (verdict.foreign.length > 0) rb.fact('card signatures by keys outside CIS-8 (not checked)', foreignList(verdict.foreign));
 }
 
+/** Check 5; throws when the deadline ended the request (the agent is not checked). */
 async function badgeCheck(rb: ReportBuilder, ports: AgentCheckPorts, tokenId: bigint): Promise<void> {
   let verdict: HostedBadgeVerdict;
   try {
     verdict = await ports.checkBadge(tokenId);
   } catch (err) {
-    rb.check(CHECK_BADGE, false, err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    if (ranOutOfTime(err)) throw new OutOfTimeError(`hosted check-badge: ${message}`);
+    rb.check(CHECK_BADGE, false, message);
     return;
   }
   const issues = verdict.issues.length === 0 ? '' : `; issues: ${verdict.issues.slice(0, 3).join('; ')}${verdict.issues.length > 3 ? '; …' : ''}`;
@@ -172,7 +187,10 @@ async function badgeCheck(rb: ReportBuilder, ports: AgentCheckPorts, tokenId: bi
   if (verdict.cardSha256 !== null) rb.fact('card sha256 (hosted)', verdict.cardSha256);
 }
 
-/** The checks of one agent (above). A node read that fails throws; the caller reports it. */
+/**
+ * The checks of one agent (above). A node read that fails throws, and so does a read, fetch or
+ * request that ran out of time ({@link ranOutOfTime}); the caller reports it (runPool: not checked).
+ */
 export async function verifyAgent(ports: AgentCheckPorts, agent: ListedAgent): Promise<Report> {
   const rb = new ReportBuilder(subjectOf(agent));
   rb.fact('badge', agentBadge(agent.tokenId));
@@ -208,8 +226,9 @@ export async function verifyAgents(ports: AgentCheckPorts, agents: readonly List
   rb.check('agents to check', tasks.length > 0, `${tasks.length} agents`);
   // Under, not at (as for `verify demo`): every read and fetch shares the deadline, so a run that
   // reached it had one cut there.
-  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, `${(elapsed / 1000).toFixed(1)} s`);
+  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, timeDetail(elapsed, timedOut, 'agent', deadlineMs));
   rb.fact('passed', `${results.filter((r) => r.ok).length} of ${results.length}`);
+  if (timedOut > 0) rb.fact(NOT_CHECKED_FACT, `${timedOut} of ${results.length}`);
   const retries = ports.registry.retries?.() ?? 0;
   if (retries > 0) rb.fact('node reads retried', retries);
   return rb.build();

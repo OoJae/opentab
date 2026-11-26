@@ -161,6 +161,29 @@ describe('retryRead', () => {
     await vi.advanceTimersByTimeAsync(30_000);
   });
 
+  it("aborts the signal of the attempt it abandons, and only that attempt's", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const signals: AbortSignal[] = [];
+    // The first attempt fails in transit, the second never answers.
+    const read = (signal: AbortSignal): Promise<string> => {
+      signals.push(signal);
+      return signals.length === 1 ? Promise.reject(rateLimited()) : new Promise<string>(() => undefined);
+    };
+    const p = retryRead(read, { label: 'getBlockInfo', budgetMs: 5_000, random: () => 0 }).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(signals.map((s) => s.aborted)).toEqual([false, false]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toMatchObject({ attempts: 2, outOfTime: true });
+    // The failed attempt had ended on its own; the abandoned one is told to stop (its transport cancels).
+    expect(signals.map((s) => s.aborted)).toEqual([false, true]);
+  });
+
+  it('leaves the signal of an attempt that answered alone', async () => {
+    let seen: AbortSignal | undefined;
+    await expect(retryRead(async (signal) => ((seen = signal), 'ok'), { budgetMs: 1_000 })).resolves.toBe('ok');
+    expect(seen?.aborted).toBe(false);
+  });
+
   it('keeps the first answer of an attempt that beats the deadline', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const slow = (): Promise<string> => new Promise<string>((resolve) => setTimeout(() => resolve('late but in time'), 9_000));

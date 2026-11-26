@@ -20,17 +20,20 @@ export const CARD_RETRY = { attempts: 4, attemptTimeoutMs: 15_000, baseDelayMs: 
 /** safeFetch failures in transit; every other code (a blocked address, a bad URL, too large) is an answer. */
 const TRANSIENT_CODES: ReadonlySet<SafeFetchErrorCode> = new Set(['TIMEOUT', 'NETWORK', 'DNS_FAILED']);
 
-/** One SSRF-safe GET with a time limit (safeFetch; tests pass a fake). */
-export type CardGet = (url: string, timeoutMs: number) => Promise<Pick<SafeFetchResponse, 'status' | 'headers' | 'body'>>;
+/**
+ * One SSRF-safe GET with a time limit (safeFetch; tests pass a fake). `signal` aborts when the retry
+ * loop abandons the attempt (it has not ended by its time limit), and should end the request.
+ */
+export type CardGet = (url: string, timeoutMs: number, signal: AbortSignal) => Promise<Pick<SafeFetchResponse, 'status' | 'headers' | 'body'>>;
 
 export interface CardFetchOptions extends HttpRetryOptions {
   readonly get?: CardGet;
 }
 
 /** One attempt at the card at `url`, its failure classified for {@link retryHttp}. */
-export async function cardAttempt(get: CardGet, url: string, timeoutMs: number, now: () => number): Promise<HttpAttempt<Uint8Array>> {
+export async function cardAttempt(get: CardGet, url: string, timeoutMs: number, now: () => number, signal: AbortSignal = new AbortController().signal): Promise<HttpAttempt<Uint8Array>> {
   try {
-    const res = await get(url, timeoutMs);
+    const res = await get(url, timeoutMs, signal);
     if (res.status === 200) return { ok: true, value: res.body };
     const transient = res.status === 429 || res.status >= 500;
     return { ok: false, transient, error: `HTTP ${res.status}`, retryAfterMs: transient ? parseRetryAfter(res.headers['retry-after'], now()) : undefined };
@@ -40,11 +43,15 @@ export async function cardAttempt(get: CardGet, url: string, timeoutMs: number, 
   }
 }
 
+/** A card, or why there is none; `outOfTime` when `deadlineAt` ended the retries (httpRetry.ts). */
+export type CardFetchResult = { readonly ok: true; readonly body: Uint8Array } | { readonly ok: false; readonly error: string; readonly outOfTime?: true };
+
 /** Fetches the card at an on-chain agent_uri (never throws). `opts.deadlineAt` bounds every attempt and wait. */
-export async function fetchCard(url: string, opts: CardFetchOptions = {}): Promise<{ ok: true; body: Uint8Array } | { ok: false; error: string }> {
+export async function fetchCard(url: string, opts: CardFetchOptions = {}): Promise<CardFetchResult> {
   if (!url.startsWith('https://')) return { ok: false, error: 'card URLs must be https' };
-  const get: CardGet = opts.get ?? ((u, timeoutMs) => safeFetch(u, { timeoutMs }));
+  const get: CardGet = opts.get ?? ((u, timeoutMs, signal) => safeFetch(u, { timeoutMs, signal }));
   const now = opts.now ?? Date.now;
-  const r = await retryHttp((timeoutMs) => cardAttempt(get, url, timeoutMs, now), { ...CARD_RETRY, ...opts, now });
-  return r.ok ? { ok: true, body: r.value } : { ok: false, error: r.error };
+  const r = await retryHttp((timeoutMs, signal) => cardAttempt(get, url, timeoutMs, now, signal), { ...CARD_RETRY, ...opts, now });
+  if (r.ok) return { ok: true, body: r.value };
+  return r.outOfTime === true ? { ok: false, error: r.error, outOfTime: true } : { ok: false, error: r.error };
 }

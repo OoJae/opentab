@@ -10,7 +10,8 @@
  * that only says the service's own chain read failed ({@link chainLookupFailure}) are asked again
  * (httpRetry.ts): after the service's Retry-After (at most 10 s), else after a short backoff, four
  * requests at most, each within 15 s. With `deadlineAt` (the command's start + `--timeout`), every
- * request and every wait ends by then.
+ * request and every wait ends by then, and a check the deadline ended throws an OutOfTimeError
+ * (deadline.ts): the agent is then "not checked", not failed.
  *
  * The verdict is parsed here, not with @opentab/registry's parseHostedBadgeCheck: that parser lives
  * in hosted.ts, beside the MCP client, and importing it puts hosted.ts and its top-level
@@ -22,6 +23,7 @@
  */
 import { agentBadge, HOSTED_NETWORK, HOSTED_REST_BASE, parseRetryAfter } from '@opentab/registry';
 import { z } from 'zod';
+import { OutOfTimeError } from './deadline.js';
 import { fetchErrorText, type HttpAttempt, type HttpRetryOptions, retryHttp } from './httpRetry.js';
 import type { HostedBadgeVerdict } from './hostedVerdict.js';
 
@@ -107,10 +109,11 @@ async function askOnce(
   badge: string,
   tokenId: bigint,
   timeoutMs: number,
+  abandoned: AbortSignal,
   opts: { readonly now: () => number; readonly timeoutSignal: (ms: number) => AbortSignal },
 ): Promise<HttpAttempt<HostedBadgeVerdict>> {
-  // The signal also bounds reading the body.
-  const signal = opts.timeoutSignal(timeoutMs);
+  // The signal also bounds reading the body; `abandoned` ends a request retryHttp gave up on.
+  const signal = AbortSignal.any([opts.timeoutSignal(timeoutMs), abandoned]);
   let res: Response;
   try {
     res = await fetchImpl(url, { method: 'GET', headers: { accept: 'application/json' }, signal });
@@ -136,22 +139,26 @@ async function askOnce(
   return readVerdict(url, body, badge, tokenId);
 }
 
-/** Asks the hosted check-badge about agent `tokenId`; throws when it cannot get a usable verdict in time. */
+/**
+ * Asks the hosted check-badge about agent `tokenId`; throws when it cannot get a usable verdict in
+ * time (an {@link OutOfTimeError} when `deadlineAt` ended the retries).
+ */
 export async function hostedCheckBadge(fetchImpl: typeof fetch, tokenId: bigint, opts: CheckBadgeOptions = {}): Promise<HostedBadgeVerdict> {
   const badge = agentBadge(tokenId);
   const url = `${(opts.restBase ?? HOSTED_REST_BASE).replace(/\/+$/, '')}/v1/check-badge/${badge}?network=${HOSTED_NETWORK}`;
   const now = opts.now ?? Date.now;
   const timeoutSignal = opts.timeoutSignal ?? ((ms: number) => AbortSignal.timeout(ms));
-  const r = await retryHttp((timeoutMs) => askOnce(fetchImpl, url, badge, tokenId, timeoutMs, { now, timeoutSignal }), {
+  const r = await retryHttp((timeoutMs, abandoned) => askOnce(fetchImpl, url, badge, tokenId, timeoutMs, abandoned, { now, timeoutSignal }), {
     ...CHECK_BADGE_RETRY,
     attempts: (opts.retries ?? CHECK_BADGE_RETRY.attempts - 1) + 1,
     attemptTimeoutMs: opts.timeoutMs ?? CHECK_BADGE_RETRY.attemptTimeoutMs,
     maxRetryAfterMs: opts.maxWaitMs ?? CHECK_BADGE_RETRY.maxRetryAfterMs,
     deadlineAt: opts.deadlineAt,
+    label: url,
     now,
     ...(opts.sleep === undefined ? {} : { sleep: opts.sleep }),
     ...(opts.random === undefined ? {} : { random: opts.random }),
   });
-  if (!r.ok) throw new Error(r.error);
+  if (!r.ok) throw r.outOfTime === true ? new OutOfTimeError(r.error) : new Error(r.error);
   return r.value;
 }
