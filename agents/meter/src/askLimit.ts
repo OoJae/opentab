@@ -91,17 +91,19 @@ function accountKey(address: string): string | null {
  * refuse, so a header tab-gate would serve always names its buyer. A null header names nobody.
  */
 export function payerOf(header: string | undefined): string | null {
-  if (header === undefined) return null;
+  // Both of tab-gate's paths measure the header before trimming it and refuse one this long, so it
+  // is refused here before any decoding.
+  if (header === undefined || header.length > MAX_HEADER_CHARS) return null;
   const value = header.trim();
   if (value.length === 0 || !BASE64_RE.test(value)) return null;
   const json = base64Json(value);
-  if (header.length <= MAX_HEADER_CHARS && exactHeaderSchema.safeParse(json).success) {
+  if (exactHeaderSchema.safeParse(json).success) {
     const p = exactSenderSchema.safeParse((json as { payload: unknown }).payload);
     const key = p.success ? accountKey(p.data.signedTransaction.header.sender) : null;
     return key === null ? null : `payer:${key}`;
   }
-  // The tab path wants padded base64 of at most 4096 characters: longer or unpadded headers are refused there.
-  if (value.length > MAX_HEADER_CHARS || value.length % 4 !== 0) return null;
+  // The tab path wants padded base64 of at most 4096 characters: unpadded headers are refused there.
+  if (value.length % 4 !== 0) return null;
   const h = tabHeaderSchema.safeParse(json);
   return h.success ? `tab:${BigInt(h.data.payload.tabId)}` : null;
 }

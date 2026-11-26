@@ -129,6 +129,24 @@ describe('payerOf', () => {
     }
   });
 
+  it("refuses a header over 16 KiB before trimming it, as both of tab-gate's paths do", () => {
+    const LIMIT = 16 * 1024;
+    const fits = b64(exactJson(WALLET, { resource: { url: `https://meter.useopentab.com/v1/ask?${'q'.repeat(10_000)}` } }));
+    expect(fits.length).toBeLessThanOrEqual(LIMIT);
+    expect(servedBuyer(fits)).toBe(named(WALLET));
+    expect(payerOf(fits)).toBe(named(WALLET));
+    for (const h of [
+      // Within the limit once trimmed, over it as sent.
+      `${fits}${' '.repeat(LIMIT + 1 - fits.length)}`,
+      `${tabHeader('7')}${' '.repeat(LIMIT)}`,
+      b64(exactJson(WALLET, { resource: { url: `https://meter.useopentab.com/v1/ask?${'q'.repeat(13_000)}` } })),
+    ]) {
+      expect(h.length).toBeGreaterThan(LIMIT);
+      expect(servedBuyer(h)).toBeNull();
+      expect(payerOf(h)).toBeNull();
+    }
+  });
+
   it("names the buyer of every payment tab-gate's decoders could serve (so the edge never refuses one)", () => {
     const alias = (() => {
       const bytes = Uint8Array.from(accountAddressFromBase58(WALLET));
