@@ -182,6 +182,9 @@ kid ::= "urn:ccd-tab:cis8:" chain ":" index "." subindex ":" hex(serialize(Exter
 The kid is the key id itself, not a pointer to one: a verifier needs no other lookup to know which
 key to resolve, and a kid cannot name a key that differs from the one it carries.
 
+A signature whose kid is not of this form names no key here. An OpenTab verifier reports it as
+foreign and neither checks it nor holds it against the card (`ccd-tab-v1.md` §2.12).
+
 **Resolution.** A verifier that holds a card with such a signature:
 
 1. parses the kid, and refuses it unless `chain` and the instance are the ones it trusts (it never
@@ -193,8 +196,9 @@ key to resolve, and a kid cannot name a key that differs from the one it carries
    and holds exactly the kid's key id. Condition 5 of §6 (a session key) becomes: a key of either
    namespace of §2.
 
-A key that fails step 4 is unbound, revoked, another account's or displaced, and the signature does
-not stand. As in §6, condition 3 is what matters after a revocation: whoever holds a revoked key's
+It reads step 4 for the signatures that pass step 3, in order and once per key, until one binding
+stands, and for at most 4 keys. A key that fails step 4 is unbound, revoked, another account's or
+displaced, and the signature does not stand. As in §6, condition 3 is what matters after a revocation: whoever holds a revoked key's
 secret can bind it to another account, and such a signature names the wrong owner. A failed read is
 not a failed check: the card is unchecked until CIS-8 can be read.
 
