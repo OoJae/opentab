@@ -1,5 +1,5 @@
 import { AccountTransactionType, AccountTransactionV1, Parameter } from '@concordium/web-sdk';
-import { closeAckFor, CloseAckV1Codec, CloseVoucherV1Codec, decodeSettleTabParams, type SettleTabParams } from '@opentab/codec';
+import { closeAckFor, CloseAckV1Codec, CloseVoucherV1Codec, decodeSettleTabParams, decodeVoucherV1, fromHex, type SettleTabParams } from '@opentab/codec';
 import type { LocalSigners } from '@opentab/keyd';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClientError, SponsoredSender, Tab } from '../src/index.js';
@@ -106,6 +106,25 @@ describe('paid calls', () => {
     expect(tab.status().calls).toBe(0);
     // Each lane that got an unusable receipt waits for a resync from the seller's snapshot.
     expect(tab.status().lanes.map((l) => l.blocked)).toEqual([true, true, true, false]);
+  });
+
+  it('signs a priced call at its own max_price, not the tab maximum', async () => {
+    const maxPrices: bigint[] = [];
+    const watching: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const header = req.headers.get('PAYMENT-SIGNATURE');
+      if (header !== null) {
+        const sent = JSON.parse(Buffer.from(header, 'base64').toString('utf8')) as { payload: { voucher: string } };
+        maxPrices.push(decodeVoucherV1(fromHex(sent.payload.voucher)).maxPrice);
+      }
+      return seller.fetch(req);
+    };
+    tab = makeTab({ maxPricePerCall: 10n * PRICE, fetch: watching });
+    expect((await tab.priced(PRICE)(`${ORIGIN}/v1/a`)).status).toBe(200);
+    expect((await tab.fetch(`${ORIGIN}/v1/a`)).status).toBe(200);
+    expect(maxPrices).toEqual([PRICE, 10n * PRICE]);
+    expect(tab.status()).toMatchObject({ calls: 2, receiptedTotal: 2n * PRICE });
+    expect(() => tab.priced(-1n)).toThrow(RangeError);
   });
 
   it('refuses requests to another origin', async () => {
