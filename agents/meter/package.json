@@ -19,11 +19,13 @@
     "@opentab/agent-kit": "workspace:*",
     "@opentab/codec": "workspace:*",
     "@opentab/indexer-client": "workspace:*",
+    "@opentab/mcp": "workspace:*",
     "@opentab/registry": "workspace:*",
     "hono": "4.13.19",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@opentab/client": "workspace:*",
     "@opentab/handshake": "workspace:*",
     "@opentab/keyd": "workspace:*",

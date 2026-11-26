@@ -17,6 +17,7 @@
     "@opentab/codec": "workspace:*",
     "@opentab/handshake": "workspace:*",
     "@opentab/keyd": "workspace:*",
+    "@opentab/mcp": "workspace:*",
     "@opentab/registry": "workspace:*",
     "@opentab/seller": "workspace:*",
     "@x402/core": "2.31.0",
