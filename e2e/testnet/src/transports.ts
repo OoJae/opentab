@@ -61,10 +61,21 @@ export function transportsMarkdown(o: {
   readonly front: { readonly url: string; readonly a2aUrl: string; readonly cardSha256: string };
   readonly relayMs: number | null;
   readonly tool: string;
+  /** The optional legs' tabs of a local run (C1, C2, D2), which the table leaves out. */
+  readonly legTabs: readonly bigint[];
 }): string {
   const rows = o.rows
     .map((r) => `| ${r.name} | ${r.tabId} | ${r.dialled} | ${r.binding.toUpperCase()} (\`${r.handshakeUrl}\`) | ${r.calls - r.mcpCalls} | ${r.mcpCalls} | ${ccd(r.settledMicroCcd)} |`)
     .join('\n');
+  // It holds by construction: the legs' clients get no `cards`, so `auto` dials HTTP, and no leg routes a tool call.
+  const legs =
+    o.legTabs.length === 0
+      ? ''
+      : `
+The optional legs' tabs (${o.legTabs.join(', ')}) are not in this table, and their labels name no binding: their buyers'
+clients read no card, so they dial the CI tab-gates' HTTP handshake, and the legs make no MCP calls. Their receipt logs
+are in the bundle.
+`;
   return `## Handshake bindings and MCP
 
 | Tab | Id | Buyer dialled | Handshake binding (hello \`aud.url\`) | Calls over HTTP | Calls over MCP | Settled (CCD) |
@@ -83,7 +94,7 @@ Each MCP receipt was verified by the client, again by the runner from the seller
 \`POST /mcp/tools/${o.tool}\` with the JCS of its arguments, the request its voucher binds, which \`opentab verify demo\`
 recomputes; the settlement paid every call of the tab. The binding is not on chain (the agreement's hash is): the
 bundle states it in each openTab label.
-`;
+${legs}`;
 }
 
 /**

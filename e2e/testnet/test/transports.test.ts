@@ -114,12 +114,21 @@ describe('the run label', () => {
 
 describe('the companion and the dry run', () => {
   it('tabulates each tab: who was dialled, the binding and its URL, the calls by transport and what was settled', () => {
-    const md = transportsMarkdown({ rows: rows(), front: { url: ORIGIN, a2aUrl: `${ORIGIN}/a2a/v1`, cardSha256: hash('card') }, relayMs: 12, tool: 'quote' });
+    const md = transportsMarkdown({ rows: rows(), front: { url: ORIGIN, a2aUrl: `${ORIGIN}/a2a/v1`, cardSha256: hash('card') }, relayMs: 12, tool: 'quote', legTabs: [] });
     expect(md).toContain('## Handshake bindings and MCP');
     expect(md).toContain("| B | 119 | seller 1's agent (TEST ONLY front) | A2A (`http://127.0.0.1:41234/a2a/v1`) | 4 | 4 | 0.008000 |");
     expect(md).toContain("| A | 117 | seller 1's tab-gate | HTTP (`http://127.0.0.1:41235/.well-known/ccd-tab/handshake`) | 400 | 0 | 0.400000 |");
     expect(md).toContain('`POST /mcp/tools/quote`');
     expect(md).toContain('(12 ms)');
+    expect(md).not.toContain('optional legs');
+    expect(md.endsWith('in each openTab label.\n')).toBe(true);
+  });
+
+  it('says which tabs of a run with optional legs the table leaves out', () => {
+    const md = transportsMarkdown({ rows: rows(), front: { url: ORIGIN, a2aUrl: `${ORIGIN}/a2a/v1`, cardSha256: hash('card') }, relayMs: null, tool: 'quote', legTabs: [120n, 121n, 122n] });
+    expect(md).toContain("The optional legs' tabs (120, 121, 122) are not in this table");
+    expect(md).toContain('the legs make no MCP calls');
+    expect(md).not.toContain(' ms)');
   });
 
   it('says that A2A and MCP will run, after checking the card and the tool price', () => {

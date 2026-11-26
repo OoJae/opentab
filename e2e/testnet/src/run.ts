@@ -1538,6 +1538,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
           front: { url: front1.url, a2aUrl: front1.a2aUrl, cardSha256: toHex(sha256(front1.card)) },
           relayMs: relays[0]?.ms ?? null,
           tool: QUOTE_TOOL.name,
+          legTabs: tabs.filter((t) => !transports.some((r) => r.tabId === t.tabId)).map((t) => t.tabId),
         }),
         sellers: sellerRecs,
         txs,

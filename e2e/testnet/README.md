@@ -123,8 +123,9 @@ whose wallet key CI holds (the run closes each of its tabs from the seller's wal
   it in labels: each default-path `openTab` label ends `handshake over HTTP` or `handshake over A2A`,
   each of their settlements `<n> calls, <m> over MCP`, and `run.label` has `tab B: A2A, 4 MCP
   calls`. The companion's "Handshake bindings and MCP" table lists, per tab, who was dialled, the
-  binding and the URL of the hello, the calls over HTTP and over MCP, and the amount settled. The
-  verify kit needs nothing new.
+  binding and the URL of the hello, the calls over HTTP and over MCP, and the amount settled; in a
+  local run with optional legs, it names the legs' tabs it leaves out (their clients dial the HTTP
+  binding and make no MCP calls). The verify kit needs nothing new.
 
 What fails the run, each with its step in the message: `[tab B: open over A2A through seller 1's
 agent]` (the card, the binding, the relay, the handshake, openTab), `[tab B: calls over HTTP through
