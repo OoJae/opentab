@@ -284,9 +284,8 @@ export interface BuyerHandle {
   readonly a2aClient: OpenTabClient;
   readonly wallet: KeyFileAccountSigner;
   readonly wire: WireRecord[];
+  /** Every hello sent over the HTTP binding, with its answer (the companion's curl of the refusal at seller 2 is made from one). */
   readonly handshakes: HandshakeExchange[];
-  /** The A2A client's handshakes (the envelope sent, and the answer its transport read from the JSON-RPC reply). */
-  readonly a2aHandshakes: HandshakeExchange[];
   /** While set, the client's close requests are withheld, so its settlements carry no CloseAck. */
   withholdCloseAck: boolean;
   /** Sends both clients' `<origin>/mcp/tools/<name>` requests as `tools/call`s on `seller` (recorded on the wire like any paid call). */
@@ -313,7 +312,6 @@ export async function startBuyer(o: {
   }
   const wire: WireRecord[] = [];
   const handshakes: HandshakeExchange[] = [];
-  const a2aHandshakes: HandshakeExchange[] = [];
   const mcpRoutes = new Map<string, SellerTools>();
   const handle: { withholdCloseAck: boolean } = { withholdCloseAck: false };
   const common = {
@@ -338,7 +336,7 @@ export async function startBuyer(o: {
   const a2aClient = new OpenTabClient({
     ...common,
     handshakeBinding: 'a2a',
-    a2aHandshakeTransport: recordingTransport(a2aTransport({ allowPrivateHosts: true }), a2aHandshakes),
+    a2aHandshakeTransport: a2aTransport({ allowPrivateHosts: true }),
   });
   return Object.assign(handle, {
     client,
@@ -346,7 +344,6 @@ export async function startBuyer(o: {
     wallet,
     wire,
     handshakes,
-    a2aHandshakes,
     routeMcp: (origin: string, seller: SellerTools) => void mcpRoutes.set(new URL(origin).origin, seller),
   });
 }
