@@ -275,6 +275,20 @@ locations and overrides). It keeps its state (public values only) in `<GP_STATE_
 otherwise takes over Node's fetch dispatcher, and Node 26's fetch then returns https responses
 without headers (x402's `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` included).
 
+## Handshake P1 checks in the golden path
+
+Each run decides whether its local tab-gates run the handshake's P1 checks (`src/p1.ts`), with the
+adapters the deployed gates use. Once the CI buyer's badge is valid (after the badge repair above),
+the gates check the buyer's badge on every handshake (a cold check fetches its card from the web
+app), the line owners' credentials when they outlast every line of the run, and the deployed rate
+limits; the gates' own-card check stays off, because a local gate answers on `http://127.0.0.1` URLs
+no registered card can declare. While the badge is not valid, the run falls back to the P0 handshake,
+as before, with one log line saying so (`handshake P1 checks OFF at the CI tab-gates: ...`). The CI
+sellers' policy admits invalid badges, so the badge check never refuses the CI buyer and the nightly
+stays green either way; the run records what the gates' checks found (the companion's "Handshake P1
+checks" line, and "handshake P1 checks on" in the record's label) and warns, without failing, if
+seller 1's check did not find the badge valid. The dry run says which way a run would go.
+
 ## Run it locally
 
 ```sh

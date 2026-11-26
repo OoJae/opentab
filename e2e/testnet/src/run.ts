@@ -56,7 +56,8 @@ import {
   toHex,
 } from '@opentab/codec';
 import { type ClaimantPack, DrpClaimantError, requestDrpPack } from '@opentab/drp';
-import { HandshakeError } from '@opentab/handshake';
+import { type BadgeVerifier, HandshakeError, registryAdapters } from '@opentab/handshake';
+import { DEFAULT_HANDSHAKE, type HandshakeChecks, type HandshakeLimits, handshakeLimits } from '@opentab/tab-gate';
 import { KeydError, KeyFileAccountSigner, type KeyInfo } from '@opentab/keyd';
 import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, type TxKind, verifyDemo } from '@useopentab/cli';
 import { createTestnetGrpcClient } from '@opentab/registry';
@@ -108,6 +109,7 @@ import { expectEqual, expectThat, log, sleep, step, until } from './expect.js';
 import { assertTestnetGenesis, testnetNode } from './grpc.js';
 import { existingKeyd, findKey, type KeydDaemon, keysOf, privateDir, startKeyd } from './keyd.js';
 import { drpCase, runDrpVerify, savePack, sendRefusedOpenLine, startBureau } from './legs.js';
+import { decideP1, type ObservedBadge, observedLine, type P1Decision } from './p1.js';
 import {
   type BuyerRecord,
   type CiRecord,
@@ -377,6 +379,51 @@ async function setupSellers(ctx: RunContext, record: CiRecord): Promise<{ record
   return { records: out as [SellerRecord, SellerRecord], created };
 }
 
+/** The handshake's P1 checks for this run's tab-gates (p1.ts), with what their badge checks answered. */
+interface RunP1 {
+  readonly decision: P1Decision;
+  /** What the gates get; null: the P0 handshake only. */
+  readonly gate: { readonly checks: HandshakeChecks; readonly limits: HandshakeLimits } | null;
+  /** Every badge verdict the gates' check returned during the run. */
+  readonly observed: ObservedBadge[];
+}
+
+/**
+ * Probes what the P1 checks would find for the CI buyer and the owners of `lineIds`, and decides.
+ * The probe has adapters of its own, so the gates' first checks are cold, as a deployed gate's are.
+ */
+async function p1ForRun(grpc: ConcordiumGRPCNodeClient, chain: Chain, lineIds: readonly bigint[]): Promise<RunP1> {
+  const errorOf = (e: unknown): { error: string } => ({ error: e instanceof Error ? e.message : String(e) });
+  const probe = registryAdapters({ client: grpc, bureau: BUREAU, cache: { ttlMs: 0 } });
+  const badge = await probe.badges.verifyBadge(BUYER.token).catch(errorOf);
+  const lines: { lineId: bigint; validUntil: bigint; expiries: readonly bigint[] | { error: string } }[] = [];
+  for (const lineId of lineIds) {
+    const view = await chain.lineOf(lineId);
+    if (view !== null) lines.push({ lineId, validUntil: view.validUntil, expiries: await probe.credentials.credentialExpiries(view.owner).catch(errorOf) });
+  }
+  const decision = decideP1({ badge, lines });
+  const observed: ObservedBadge[] = [];
+  if (!decision.badge) return { decision, gate: null, observed };
+  // The gates' adapters, cached as tab-gate's main.ts caches them.
+  const adapters = registryAdapters({ client: grpc, bureau: BUREAU, cache: { ttlMs: DEFAULT_HANDSHAKE.cacheTtlMs } });
+  const badges: BadgeVerifier = {
+    verifyBadge: async (tokenId) => {
+      const started = performance.now();
+      const ms = (): number => Math.round(performance.now() - started);
+      try {
+        const v = await adapters.badges.verifyBadge(tokenId);
+        observed.push({ tokenId, valid: v.valid, error: null, ms: ms() });
+        return v;
+      } catch (e) {
+        observed.push({ tokenId, valid: null, error: errorOf(e).error, ms: ms() });
+        throw e;
+      }
+    },
+  };
+  const checks: HandshakeChecks = { badges, ...(decision.credentials ? { credentials: adapters.credentials } : {}) };
+  return { decision, gate: { checks, limits: handshakeLimits(DEFAULT_HANDSHAKE) }, observed };
+}
+
 /** The buyer (CI probe agent 1307) is Active with its recorded owner and wallet, and its session key is bound Active in CIS-8. */
 async function checkBuyer(chain: Chain): Promise<void> {
   const agent = await chain.registry.agentOf(BUYER.token);
@@ -430,6 +477,9 @@ export async function dryRunGoldenPath(env: NodeJS.ProcessEnv = process.env, leg
     notes.push('no usable recorded CI line; --execute would open one (local run only)');
     blocked ||= ci;
   }
+  // What the run's tab-gates would do: P1 checks on once the CI buyer's badge is valid (never blocks).
+  const p1 = await p1ForRun(grpc, chain, usable === undefined ? [] : [usable.lineId]);
+  notes.push(`handshake P1 checks would be ${p1.gate === null ? 'OFF' : 'ON'} at the CI tab-gates: ${p1.decision.reason}`);
   if (legs.length > 0) {
     if (ci) {
       notes.push('the optional legs run locally only: CI holds none of their keys');
@@ -617,6 +667,12 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     }
 
     // 3. Services ---------------------------------------------------------------------------------
+    // The handshake's P1 checks at the CI tab-gates: on once the CI buyer's badge is valid (p1.ts).
+    step('services: handshake P1 checks');
+    const p1 = await p1ForRun(grpc, chain, [lineId, ...(capLine === null ? [] : [capLine.lineId]), ...(owner2Line === null ? [] : [owner2Line.lineId])]);
+    if (p1.gate !== null) log('handshake P1 checks ON at the CI tab-gates', { badge: true, credentials: p1.decision.credentials, card: false, reason: p1.decision.reason });
+    else log('handshake P1 checks OFF at the CI tab-gates: P0 handshake only (fallback)', { reason: p1.decision.reason });
+    const gateP1 = p1.gate === null ? {} : { p1: p1.gate };
     step('services');
     const facilitator = await startFacilitator({
       grpc,
@@ -638,6 +694,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
         storePath: path.join(paths.stateDir, 'stores', `${s.slug}.sqlite`),
         upstreamUrl: upstream.url,
         facilitatorUrl: facilitator.url,
+        ...gateP1,
       });
       ctx.closers.push(() => g.close());
       gates.push(g);
@@ -656,6 +713,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
         upstreamUrl: upstream.url,
         facilitatorUrl: facilitator.url,
         prices: pricesFor(SELLER3),
+        ...gateP1,
       });
       ctx.closers.push(() => g.close());
       gate3 = g;
@@ -789,6 +847,14 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
       maxPricePerCall: offer.maxPricePerCall,
     });
     const tabA = openedA.tab;
+    if (p1.gate !== null) {
+      // The gate's own badge check of the CI buyer, cold: it fetched the card over the network.
+      const seen = p1.observed.filter((o) => o.tokenId === BUYER.token);
+      const last = seen.at(-1);
+      if (last?.valid === true) log('P1 badge check at seller 1: the CI buyer\'s badge is valid', { ms: last.ms });
+      // The CI sellers admit invalid badges, so this never refuses the buyer: the run goes on and records it.
+      else log('WARNING: P1 badge check at seller 1 did not find the CI buyer\'s badge valid; the CI seller admits invalid badges, so the run goes on', { verdict: last ?? null });
+    }
     const h = openedA.handshake;
     const buyerPub = fromHex(BUYER.sessionPublicKey, 32);
     const seller1Pub = fromHex(seller1.sessionKey.publicKey, 32);
@@ -1280,10 +1346,11 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
       expectEqual(log3.calls.length, DEFAULT_TAB.calls, 'receipts of tab D2 in the log');
       receipts.push(log3);
     }
+    const p1Tag = p1.gate === null ? '' : '; handshake P1 checks on';
     const bundle = evidenceBundle({
       runId,
       label: runLabel(
-        legs.length === 0 ? 'CI golden path on testnet (CI-flagged line and agents)' : `CI golden path with optional legs ${legs.join(', ')} on testnet (CI-flagged lines and agents)`,
+        legs.length === 0 ? `CI golden path on testnet (CI-flagged line and agents${p1Tag})` : `CI golden path with optional legs ${legs.join(', ')} on testnet (CI-flagged lines and agents${p1Tag})`,
         measurements,
       ),
       genesis,
@@ -1314,6 +1381,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
         refusal: { curl, status: exchange.status, response: exchange.responseBody, url: exchange.url },
         setupCreated: created,
         lineReused,
+        p1: observedLine(p1.decision, p1.observed, BUYER.token),
         legs: {
           names: legs,
           capStep:
@@ -1374,6 +1442,8 @@ function summaryMarkdown(o: {
   readonly refusal: { readonly curl: string; readonly status: number; readonly response: string; readonly url: string };
   readonly setupCreated: readonly string[];
   readonly lineReused: boolean;
+  /** The handshake's P1 checks at the CI tab-gates: on or off, why, and what the badge checks found. */
+  readonly p1: string;
   readonly legs?: LegsSummary;
 }): string {
   const rows = o.txs
@@ -1391,6 +1461,7 @@ Machine-readable record: \`${o.runId}.json\` (\`opentab-evidence/v1\`; \`opentab
 - Setup: ${o.setupCreated.length === 0 ? 'both CI sellers reused' : `created ${o.setupCreated.join(', ')}`}; line ${o.lineId} ${o.lineReused ? 'reused' : 'opened in this run'}
 - Sellers: ${o.sellers.map((s) => `${s.slug} token ${s.tokenId} (wallet [${s.agentWallet.slice(0, 8)}…](${explorerAccount(s.agentWallet)}))`).join('; ')}
 - Tab A ${o.tabA}: ${o.m.calls} paid calls on ${o.m.lanes} lanes, settled on time with a CloseAck. Tab D ${o.tabD}: the default leg.
+- Handshake P1 checks at the CI tab-gates: ${o.p1}
 
 ## Measurements
 
