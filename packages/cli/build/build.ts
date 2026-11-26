@@ -40,6 +40,8 @@ const WORKSPACE_SCOPE = '@opentab/';
  * path: its index re-exports every module.
  */
 const SIDE_EFFECT_FREE_SOURCES = [path.join(REPO_ROOT, 'packages', 'registry', 'src') + path.sep];
+/** The exceptions: modules there that run for their side effect (nodeFetchFirst.ts: Node's fetch before undici). */
+const SIDE_EFFECT_MODULES: ReadonlySet<string> = new Set([path.join(REPO_ROOT, 'packages', 'registry', 'src', 'nodeFetchFirst.ts')]);
 const EXACT_VERSION = /^\d+\.\d+\.\d+$/;
 
 export interface PackageManifest {
@@ -106,7 +108,7 @@ const sideEffectFreeSources: Plugin = {
       if (args.path.startsWith('.') && !SIDE_EFFECT_FREE_SOURCES.some((dir) => args.importer.startsWith(dir))) return undefined;
       const r = await b.resolve(args.path, { kind: args.kind, importer: args.importer, resolveDir: args.resolveDir, pluginData: RESOLVING });
       if (r.errors.length > 0) return { errors: r.errors };
-      return SIDE_EFFECT_FREE_SOURCES.some((dir) => r.path.startsWith(dir)) ? { path: r.path, sideEffects: false } : undefined;
+      return SIDE_EFFECT_FREE_SOURCES.some((dir) => r.path.startsWith(dir)) && !SIDE_EFFECT_MODULES.has(r.path) ? { path: r.path, sideEffects: false } : undefined;
     };
     b.onResolve({ filter: /^@opentab\// }, mark);
     b.onResolve({ filter: /^\./ }, mark);

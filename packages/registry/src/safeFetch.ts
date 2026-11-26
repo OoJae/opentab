@@ -11,6 +11,8 @@
  *   (5 s). No cookies or credentials are sent, and no content decoding is applied, so the returned
  *   bytes are exactly what the server sent.
  */
+// First: Node's fetch must own the process-wide dispatcher before undici loads (nodeFetchFirst.ts).
+import './nodeFetchFirst.js';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import type { LookupFunction, Socket } from 'node:net';
 import { Agent, buildConnector, request } from 'undici';
