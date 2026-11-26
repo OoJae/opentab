@@ -3,7 +3,9 @@
  * (HTTP 429, which gRPC reports as `UNAVAILABLE: Received HTTP status code 429`) and has slow
  * spells (`DEADLINE_EXCEEDED`, often "Waiting for LB pick"). Such a read is asked again after an
  * exponential backoff with jitter, within an attempt limit and a total time budget; an attempt still
- * waiting when the budget runs out is abandoned. The final failure is a
+ * waiting when the budget runs out is abandoned, and the AbortSignal it was given is aborted, so a
+ * read that hands the signal to its transport (grpc.ts's `withCallSignal`) cancels the call instead
+ * of leaving it open until the transport's own deadline. The final failure is a
  * {@link ReadRetryExhaustedError} that says how many attempts were made, how long they took and the
  * last error.
  *
@@ -123,17 +125,27 @@ export class ReadRetryExhaustedError extends Error {
 
 const OUT_OF_TIME = Symbol('out of time');
 
-/** Runs `read`, rejecting with OUT_OF_TIME after `ms`; a late result of `read` is ignored. */
-function within<T>(read: () => Promise<T>, ms: number): Promise<T> {
+/** One attempt of a retried read. `signal` aborts when the attempt is abandoned; a read may ignore it. */
+export type RetriedRead<T> = (signal: AbortSignal) => Promise<T>;
+
+/**
+ * Runs `read`, rejecting with OUT_OF_TIME after `ms` and aborting the attempt's signal then; a late
+ * result of `read` is ignored.
+ */
+function within<T>(read: RetriedRead<T>, ms: number): Promise<T> {
+  const attempt = new AbortController();
   let p: Promise<T>;
   try {
-    p = Promise.resolve(read());
+    p = Promise.resolve(read(attempt.signal));
   } catch (e) {
     p = Promise.reject(e);
   }
   if (!Number.isFinite(ms)) return p;
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(OUT_OF_TIME), ms);
+    const timer = setTimeout(() => {
+      attempt.abort(new Error('the read ran out of time'));
+      reject(OUT_OF_TIME);
+    }, ms);
     p.then(
       (v) => {
         clearTimeout(timer);
@@ -148,7 +160,7 @@ function within<T>(read: () => Promise<T>, ms: number): Promise<T> {
 }
 
 /** Runs the read `read`, asking again on transient failures (see the module comment). */
-export async function retryRead<T>(read: () => Promise<T>, opts: ReadRetryOptions = {}): Promise<T> {
+export async function retryRead<T>(read: RetriedRead<T>, opts: ReadRetryOptions = {}): Promise<T> {
   const label = opts.label ?? 'node read';
   const attempts = Math.max(1, opts.attempts ?? 6);
   const base = opts.baseDelayMs ?? 500;
