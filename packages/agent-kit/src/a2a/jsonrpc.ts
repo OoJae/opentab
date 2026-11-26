@@ -8,11 +8,12 @@
  * only skill). Batches are processed in order up to `maxBatch`; notifications are dropped unanswered.
  * Untrusted message text reaches skills as data; quote it before it reaches a model.
  *
- * Extensions (§4.6): a request activates the extensions it names in the `A2A-Extensions` header.
- * An activated extension this route serves answers the messages it claims (for example, those
- * carrying metadata under its URI) in place of a skill, and the answer echoes the activated URIs
- * in `A2A-Extensions`. An extension a request does not activate is never consulted, so a client
- * unaware of it gets the skills' behaviour.
+ * Extensions (§4.6, §3.2.6): a request activates the extensions it names in the `A2A-Extensions`
+ * header. An activated extension this route serves answers the messages it claims (for example,
+ * those carrying metadata under its URI) in place of a skill, and the answer echoes the activated
+ * URIs in `A2A-Extensions` (A2A's extensions topic, "Extension Activation", step 3: SHOULD). An
+ * extension a request does not activate is never consulted, so a client unaware of it gets the
+ * skills' behaviour.
  */
 import { randomUUID } from 'node:crypto';
 import type { Context, Env, Hono } from 'hono';
@@ -384,7 +385,8 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
           headers: c.req.raw.headers,
           activated: extensions.filter((e) => requested.has(e.uri)),
         };
-        // §4.6: the answer lists the extensions activated for this request.
+        // The answer SHOULD list the extensions activated for this request (A2A's extensions topic,
+        // "Extension Activation", step 3; the specification's §4.6 leaves the answer unsaid).
         if (ctx.activated.length > 0) c.header(A2A_EXTENSIONS_HEADER, ctx.activated.map((e) => e.uri).join(','));
         const versionOk = versionSupported(c.req.header('a2a-version') ?? c.req.query('A2A-Version'));
         if (!Array.isArray(raw)) {

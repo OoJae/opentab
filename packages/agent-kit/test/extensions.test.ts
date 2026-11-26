@@ -1,7 +1,7 @@
 /**
- * A2A extensions on the JSON-RPC route (§4.6): activation by the `A2A-Extensions` header, the
- * extension answering the messages it claims in place of a skill, the echoed header, and the card
- * declaring every extension served.
+ * A2A extensions on the JSON-RPC route (§4.6, and A2A's extensions topic for the echoed header):
+ * activation by the `A2A-Extensions` header, the extension answering the messages it claims in
+ * place of a skill, the echoed header, and the card declaring every extension served.
  */
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
