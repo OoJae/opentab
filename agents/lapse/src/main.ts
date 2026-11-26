@@ -32,6 +32,7 @@ import { probeLapse } from './probe.js';
 import { queryUrl } from './queries.js';
 import { stagedLogger } from './staged.js';
 import { FileStateStore } from './state.js';
+import { waitForOwnCard } from './ready.js';
 
 async function drillDeps(config: DrillConfig, log: Logger) {
   const grpc = createTestnetGrpcClient({ host: config.grpc.host, port: config.grpc.port });
@@ -143,9 +144,17 @@ async function command_(name: string): Promise<void> {
   const server = await startServer(app, serve.port, { log });
   const stop = new AbortController();
   if (drill !== null && what !== 'off') {
-    void drillCommand(what, drill, base, stop.signal).then(
+    void (async () => {
+      // The handshake's badge check fetches this card from the public domain: wait until it routes here.
+      if (serve.cards !== null) {
+        const wait = await waitForOwnCard({ url: `${serve.publicBaseUrl}/cards/${serve.cards.sha256}.json`, signal: stop.signal });
+        if (wait.ok) log('info', 'own card served at its public URL', { waitedMs: wait.waitedMs, attempts: wait.attempts });
+        else log('warn', 'own card not reachable at its public URL; running anyway', { waitedMs: wait.waitedMs, last: wait.last });
+      }
+      return drillCommand(what, drill, base, stop.signal);
+    })().then(
       (report) => log('info', `${what} finished`, { report }),
-      (e: unknown) => log('error', `${what} failed`, { error: errorCode(e) }),
+      (e: unknown) => log('error', `${what} failed`, { error: errorCode(e), ...errorMessage(e) }),
     );
   }
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
@@ -154,6 +163,11 @@ async function command_(name: string): Promise<void> {
       void server.close().finally(() => process.exit(0));
     });
   }
+}
+
+/** An error's message, for the log: what a seller's refusal said (no key material is ever in one). */
+function errorMessage(e: unknown): { message?: string } {
+  return e instanceof Error && e.message !== '' ? { message: e.message.slice(0, 500) } : {};
 }
 
 /** A loggable code for an error: its snake_case `code` when it has one, else its name. */
