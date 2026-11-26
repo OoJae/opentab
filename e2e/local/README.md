@@ -137,6 +137,28 @@ Stopped processes are simulated as in the chaos suite.
 | The tab-gate stops while it waits for `/settle` | The buyer's connection is cut; the facilitator settles. A new gate over the same SQLite file finds the payment pending, asks `/settle` again and serves the resent payment once; a gate started after that refuses the replay from its records alone. One transfer on chain. |
 | Three distinct transfers signed with one nonce, sent at once | Each is verified; one reaches the upstream and `/settle`; the other two get `409 nonce_in_use` without either. One transfer on chain. (Built in the same second, the transfers would be one signed transfer, which the gate treats as one payment: `409 payment_in_flight`.) |
 
+## The handshake over A2A (`test/a2a.test.ts`, LOCAL SIMULATION)
+
+`startLoop({ a2aFront: true })` puts seller 1 behind its agent, as Meter and Notary run: agent-kit's
+app serves A2A at `/a2a/v1`, relays the handshake's A2A binding (spec §5.1) to gate 1's handshake
+route and forwards the tab routes and priced routes to it, and gate 1's public URL is the agent's
+origin with `handshakeA2aUrl` set to the agent's A2A endpoint.
+
+- Buyer A, told to use A2A (`handshakeBinding: 'a2a'`), handshakes with a `SendMessage` to the
+  agent (`aud.url` = the A2A endpoint), sends `openTab` and pays three calls through the agent's
+  edge.
+- A hello sent over HTTP and then again over A2A is answered `replayed_nonce`: one responder, one
+  nonce store for both bindings.
+- With every check on, `auto` dials A2A at a seller whose pinned card names `handshakeBindings:
+  ["a2a"]` (gate 1 running the badge, credential and card checks on the relayed hello), and HTTP at
+  seller 2, whose card names none.
+- Latency, the HTTP binding through the agent's edge against the A2A binding through its A2A
+  endpoint, interleaved, 15 cold (gate restarted) and 15 warm handshakes each, printed as one
+  `[a2a-handshake]` line (and written to the file named by `A2A_HANDSHAKE_REPORT` when set). On
+  26 Nov 2026 (laptop, load average about 3.5), p50 / p95 in ms: HTTP cold 34.0 / 38.3, warm
+  31.9 / 36.1; A2A cold 33.3 / 39.0, warm 32.4 / 34.1. The binding costs no measurable time here;
+  `services/tab-gate/scripts/bench-handshake.ts` measures it with network-like delays.
+
 ## The agents
 
 [e2e/agents](../agents/README.md) runs Scout, Meter, Notary and Lapse on this package's fakes: Scout
@@ -149,7 +171,7 @@ run's evidence bundle passes the CLI's receipt checks. This package exports its 
 ## Run
 
 ```sh
-rtk proxy pnpm --dir e2e/local exec vitest run         # the loop, load, chaos and exact suites
+rtk proxy pnpm --dir e2e/local exec vitest run         # the loop, load, chaos, exact and A2A suites
 rtk proxy pnpm --dir e2e/local test:load               # the 2,000-call burst only
 rtk proxy pnpm --dir e2e/local test:chaos              # the chaos suite only
 pnpm --dir e2e/local typecheck

@@ -32,8 +32,9 @@ import {
   testnetGenesis,
   utf8,
 } from '@opentab/codec';
+import { ccdTabExtension, createAgentApp, edgeForward, encodeAgentCard, pricedRoutes, silentLogger as quietAgent } from '@opentab/agent-kit';
 import { createFacilitator, defaultPolicy, type Facilitator, Ledger, migrate, type RecoveryReport, silentLogger, type SqlClient } from '@opentab/facilitator';
-import { fetchTransport } from '@opentab/handshake';
+import { a2aHandshakeExtension, a2aTransport, fetchTransport, gateForward, HANDSHAKE_PATH, type HandshakeBindingChoice } from '@opentab/handshake';
 import { KeydClient, type KeydBuyerSigner, KeydServer, LocalKeyring } from '@opentab/keyd';
 import { HttpRelayClient, type SellerRecovery, SqliteSellerStore } from '@opentab/seller';
 import { createTabGate, DEFAULT_HANDSHAKE, handshakeLimits, parsePrices, type TabGate } from '@opentab/tab-gate';
@@ -155,6 +156,12 @@ export interface Loop {
   readonly gate2: TabGate;
   readonly gate1Url: string;
   readonly gate2Url: string;
+  /**
+   * With `a2aFront`: seller 1's agent, its public origin. It serves A2A at `/a2a/v1`, relays the
+   * handshake's A2A binding to gate 1 and forwards the tab routes and priced routes to it, as Meter
+   * and Notary do. Null otherwise.
+   */
+  readonly front1Url: string | null;
   readonly clientA: OpenTabClient;
   readonly clientB: OpenTabClient;
   /** The buyers' keyd signers (over the buyer daemon's socket), as the clients use them. */
@@ -332,6 +339,46 @@ export interface LoopOptions {
    * tab-gate's default rate limits; each client checks the seller's card and badge. Default off.
    */
   readonly handshakeChecks?: boolean;
+  /**
+   * Put seller 1 behind its agent (`Loop.front1Url`): gate 1's public URL is the agent's origin, and
+   * it answers the handshake's A2A binding at the agent's `/a2a/v1` too. With `handshakeChecks`,
+   * seller 1's pinned card declares that endpoint and `seller1Bindings` as its handshake bindings
+   * (default `["http", "a2a"]`). Default off.
+   */
+  readonly a2aFront?: boolean;
+  readonly seller1Bindings?: readonly string[];
+  /** The buyer clients' `handshakeBinding` (default `auto`). */
+  readonly handshakeBinding?: HandshakeBindingChoice;
+}
+
+/**
+ * Seller `p`'s agent in front of its gate, as Meter and Notary run: agent-kit's app with a TEST ONLY
+ * card and A2A skill, the handshake's A2A binding relayed to the gate, and the edge forwarding the
+ * tab routes and priced routes.
+ */
+function agentFront(p: Party, gateUrl: string, publicUrl: string): Handler {
+  const card = encodeAgentCard({
+    name: `loop seller ${p.token}`,
+    description: 'TEST ONLY seller agent of the local loop',
+    version: '1.0.0',
+    supportedInterfaces: [{ url: `${publicUrl}/a2a/v1`, protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
+    capabilities: {
+      extensions: [ccdTabExtension({ bureau: BUREAU, handshakeUrl: `${publicUrl}${HANDSHAKE_PATH}`, termsUrl: `${publicUrl}/.well-known/ccd-tab/terms` })],
+    },
+    defaultInputModes: ['application/json'],
+    defaultOutputModes: ['application/json'],
+    skills: [{ id: 'quote', name: 'Quote', description: 'TEST ONLY: quotes, sold over HTTP on tabs', tags: [] }],
+  });
+  const app = createAgentApp({
+    name: `seller-${p.token}`,
+    card,
+    skills: [{ id: 'quote', handle: () => ({ parts: [{ text: 'quotes are sold over HTTP on tabs' }] }) }],
+    publicBaseUrl: publicUrl,
+    a2a: { extensions: [a2aHandshakeExtension(gateForward({ gateUrl }))] },
+    log: quietAgent,
+  });
+  app.all('*', edgeForward({ gateUrl, priced: pricedRoutes({ 'GET /v1/*': PRICE.toString() }) }));
+  return (req, env) => app.fetch(req, env);
 }
 
 /** Starts the whole loop at {@link T0}. */
@@ -434,11 +481,16 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
     readonly start: () => GateProcess;
   }
   const slots: GateSlot[] = [];
+  const front1 = opts.a2aFront === true ? await listen() : null;
+  if (front1 !== null) closers.push(() => front1.close());
   for (const [p, key] of [[seller1, 'seller-1'], [seller2, 'seller-2']] as const) {
     const server = await listen();
     closers.push(() => server.close());
-    // The seller's card declares its gate's origin, which buyers dial.
-    cards?.pin(p.token, `${server.url}/a2a/v1`);
+    const front = p === seller1 ? front1 : null;
+    // Buyers dial the seller's public origin: its agent when it has one, else its gate. Its card
+    // declares A2A there.
+    const publicUrl = front?.url ?? server.url;
+    cards?.pin(p.token, `${publicUrl}/a2a/v1`, front === null ? {} : { ccdTab: { binding: 'ccd-tab/v1', handshakeBindings: opts.seller1Bindings ?? ['http', 'a2a'] } });
     const storePath = path.join(tmp, `${key}.sqlite`);
     const start = (): GateProcess => {
       const store = new SqliteSellerStore(storePath);
@@ -447,7 +499,8 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
           genesis: GENESIS,
           bureau: BUREAU,
           sellerToken: p.token,
-          publicUrl: server.url,
+          publicUrl,
+          ...(front === null ? {} : { handshakeA2aUrl: `${front.url}/a2a/v1` }),
           payTo: p.wallet.address,
           upstream: new URL(upstreamServer.url),
           prices: parsePrices(`{"GET /v1/*": "${PRICE}"}`),
@@ -485,6 +538,7 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
     slots.push(slot);
   }
   const [slot1, slot2] = slots as [GateSlot, GateSlot];
+  front1?.setHandler(agentFront(seller1, slot1.server.url, front1.url));
 
   const wire: WireRecord[] = [];
   const recordingFetch: typeof fetch = async (input, init) => {
@@ -527,6 +581,8 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
       facilitator: facilitatorPort,
       handshakeChain: node.handshakeChain(),
       handshakeTransport: fetchTransport({ allowPrivateHosts: true }),
+      a2aHandshakeTransport: a2aTransport({ allowPrivateHosts: true }),
+      ...(opts.handshakeBinding === undefined ? {} : { handshakeBinding: opts.handshakeBinding }),
       ...(buyerChecks === null ? {} : { cards: buyerChecks.cards, badges: buyerChecks.badges }),
       fetch: recordingFetch,
       now: clock.now,
@@ -562,6 +618,7 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
     },
     gate1Url: slot1.server.url,
     gate2Url: slot2.server.url,
+    front1Url: front1?.url ?? null,
     clientA: client(buyerA, lineA, buyerKeyd.client.buyer('buyer-a')),
     clientB: client(buyerB, lineB, buyerKeyd.client.buyer('buyer-b')),
     buyerSigners: { a: buyerKeyd.client.buyer('buyer-a'), b: buyerKeyd.client.buyer('buyer-b') },

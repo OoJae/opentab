@@ -42,14 +42,20 @@ export interface LoopCards {
   readonly server: SwitchableServer;
   /** Identity credentials (`validTo`, YYYYMM) per base58 owner account; unlisted owners hold one valid through 2030. */
   readonly credentials: Map<string, string[]>;
-  /** Serves the card of agent `token` declaring `a2aUrl`; with `pin` (default) the bureau pins its hash. */
-  pin(token: bigint, a2aUrl: string, opts?: { readonly pin?: boolean; readonly badge?: boolean }): void;
+  /**
+   * Serves the card of agent `token` declaring `a2aUrl`; with `pin` (default) the bureau pins its
+   * hash. `ccdTab` adds a `urn:ccd-tab:v1` extension with these params.
+   */
+  pin(token: bigint, a2aUrl: string, opts?: { readonly pin?: boolean; readonly badge?: boolean; readonly ccdTab?: Readonly<Record<string, unknown>> }): void;
   /** Fresh adapters (empty caches), as `registryAdapters` builds them. */
   adapters(): CheckPorts;
 }
 
-/** A card with a well-formed Concordium badge block for `agent` (unless `badge` is false), declaring `a2aUrl`. */
-export function badgeCard(agent: AgentView, a2aUrl: string, badge = true): Uint8Array {
+/**
+ * A card with a well-formed Concordium badge block for `agent` (unless `badge` is false), declaring
+ * `a2aUrl`, and with `ccdTab` a `urn:ccd-tab:v1` extension carrying those params.
+ */
+export function badgeCard(agent: AgentView, a2aUrl: string, badge = true, ccdTab?: Readonly<Record<string, unknown>>): Uint8Array {
   const caip = (address: string) => `${TESTNET_CAIP2}:${address}`;
   const token = agentTokenAddress(TESTNET_CIS8004, agent.tokenId);
   const extension = {
@@ -73,7 +79,9 @@ export function badgeCard(agent: AgentView, a2aUrl: string, badge = true): Uint8
       name: `loop agent ${agent.tokenId}`,
       description: 'TEST ONLY',
       version: '1.0.0',
-      capabilities: { extensions: badge ? [extension] : [] },
+      capabilities: {
+        extensions: [...(badge ? [extension] : []), ...(ccdTab === undefined ? [] : [{ uri: 'urn:ccd-tab:v1', required: false, params: ccdTab }])],
+      },
       defaultInputModes: ['application/json'],
       defaultOutputModes: ['application/json'],
       skills: [],
@@ -134,7 +142,7 @@ export function loopCards(bureau: FakeBureau, server: SwitchableServer): LoopCar
       const agent = bureau.agentOf(token);
       if (agent === null) throw new Error(`no agent ${token}`);
       const path = `/cards/${token}.json`;
-      const bytes = badgeCard(agent, a2aUrl, opts.badge ?? true);
+      const bytes = badgeCard(agent, a2aUrl, opts.badge ?? true, opts.ccdTab);
       cards.set(path, bytes);
       bureau.setAgent({ ...agent, agentUri: `${server.url}${path}`, ...(opts.pin === false ? {} : { metadataHash: sha256(bytes) }) });
     },
