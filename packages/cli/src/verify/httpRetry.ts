@@ -13,7 +13,14 @@
  *   and every wait: `deadlineAt` (the command's start + `--timeout`, on the `now` clock) when set,
  *   and `budgetMs` from the first attempt in any case. A wait that would reach the end is not
  *   started: the last failure is reported then, so the caller never runs past its deadline.
+ * - a hard cut: an attempt is expected to end itself at its time limit (its own AbortSignal.timeout
+ *   or safeFetch's), and reports why. One that has not ended {@link ATTEMPT_CUT_SLACK_MS} later (a
+ *   stalled body read, a transport that missed the abort) is abandoned as a timeout, and the signal
+ *   it was given is aborted, so no attempt can hold its caller past the deadline.
  */
+
+/** How long after its time limit an attempt that has not ended is abandoned, ms. */
+export const ATTEMPT_CUT_SLACK_MS = 250;
 
 export type HttpAttempt<T> =
   | { readonly ok: true; readonly value: T }
@@ -52,8 +59,41 @@ export interface HttpRetryOptions {
 
 const seconds = (ms: number): string => (ms / 1000).toFixed(1);
 
+/**
+ * One attempt: `timeoutMs` is its time limit, which it should enforce itself; `signal` aborts when it
+ * is abandoned (see the hard cut above), and should end its request.
+ */
+export type HttpAttemptFn<T> = (timeoutMs: number, signal: AbortSignal) => Promise<HttpAttempt<T>>;
+
+/** Runs one attempt; abandons it (aborting its signal) when it has not ended {@link ATTEMPT_CUT_SLACK_MS} after `timeoutMs`. */
+function cutAttempt<T>(attempt: HttpAttemptFn<T>, timeoutMs: number): Promise<HttpAttempt<T>> {
+  const abandon = new AbortController();
+  let p: Promise<HttpAttempt<T>>;
+  try {
+    p = attempt(timeoutMs, abandon.signal);
+  } catch (err) {
+    p = Promise.reject(err);
+  }
+  return new Promise<HttpAttempt<T>>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      abandon.abort(new Error('the request ran out of time'));
+      resolve({ ok: false, transient: true, error: `no answer within ${seconds(timeoutMs)} s` });
+    }, timeoutMs + ATTEMPT_CUT_SLACK_MS);
+    p.then(
+      (r) => {
+        clearTimeout(timer);
+        resolve(r);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 /** Runs `attempt` (given its time limit, ms) until it succeeds, gives an answer or the time is up. */
-export async function retryHttp<T>(attempt: (timeoutMs: number) => Promise<HttpAttempt<T>>, opts: HttpRetryOptions = {}): Promise<HttpOutcome<T>> {
+export async function retryHttp<T>(attempt: HttpAttemptFn<T>, opts: HttpRetryOptions = {}): Promise<HttpOutcome<T>> {
   const attempts = Math.max(1, opts.attempts ?? 4);
   const attemptTimeoutMs = opts.attemptTimeoutMs ?? 15_000;
   const base = opts.baseDelayMs ?? 1_000;
@@ -74,7 +114,7 @@ export async function retryHttp<T>(attempt: (timeoutMs: number) => Promise<HttpA
     if (left <= 0) return { ok: false, attempts: n - 1, error: n === 1 ? last : `${last}; out of time after ${tally(n - 1)}` };
     let r: HttpAttempt<T>;
     try {
-      r = await attempt(Math.min(attemptTimeoutMs, left));
+      r = await cutAttempt(attempt, Math.min(attemptTimeoutMs, left));
     } catch (err) {
       // Attempts classify their own failures; anything thrown is a bug or an answer, not transit.
       r = { ok: false, transient: false, error: err instanceof Error ? err.message : String(err) };

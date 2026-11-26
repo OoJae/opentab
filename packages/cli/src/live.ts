@@ -76,6 +76,10 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
     settler: () => settler,
     cardFetcher,
     close: async () => {
+      // The node's channel: a call still open (a read abandoned at the deadline) and the keepalive
+      // end here, so nothing of the command outlives its report. bin.ts exits the process anyway.
+      const node = await grpc?.catch(() => undefined);
+      if (node !== undefined) (await import('./liveNode.js')).closeGrpcClient(node);
       // A hosted registry that failed to load has already failed its command; nothing to close.
       const registry = await hosted?.catch(() => undefined);
       await registry?.close();

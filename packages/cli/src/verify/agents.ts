@@ -27,7 +27,7 @@ import { type AgentView, agentBadge, describeForeignEntry, type ForeignCardEntry
 import { type Report, ReportBuilder } from '../report.js';
 import type { ListedAgent } from './agentList.js';
 import type { HostedBadgeVerdict } from './hostedVerdict.js';
-import { runPool } from './pool.js';
+import { runPool, timeDetail } from './pool.js';
 
 /** The registry reads `verify agents` makes (agentReads.ts from a node; tests use a fake). */
 export interface AgentRegistryReader {
@@ -208,8 +208,9 @@ export async function verifyAgents(ports: AgentCheckPorts, agents: readonly List
   rb.check('agents to check', tasks.length > 0, `${tasks.length} agents`);
   // Under, not at (as for `verify demo`): every read and fetch shares the deadline, so a run that
   // reached it had one cut there.
-  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, `${(elapsed / 1000).toFixed(1)} s`);
+  rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, timeDetail(elapsed, timedOut, 'agent'));
   rb.fact('passed', `${results.filter((r) => r.ok).length} of ${results.length}`);
+  if (timedOut > 0) rb.fact('not checked in time', `${timedOut} of ${results.length}`);
   const retries = ports.registry.retries?.() ?? 0;
   if (retries > 0) rb.fact('node reads retried', retries);
   return rb.build();

@@ -5,10 +5,15 @@
  * recomputes valid (`badgeValid`) from the agent at the block and the card its host serves.
  */
 import { accountAddressFromBase58, type AgentView, encodeCis8004Event, fromHex, TESTNET_CIS8004, TESTNET_GENESIS_HEX } from '@opentab/codec';
-import { buildAgentCard, localBadge } from '@opentab/onboard';
+import { buildAgentCard, type CardFetcher, localBadge } from '@opentab/onboard';
 import { describe, expect, it } from 'vitest';
 import { parseEvidenceBundle } from '../src/bundle.js';
+import { runCli } from '../src/cli.js';
+import type { CommandEnv } from '../src/commands/env.js';
+import type { cliConfig } from '../src/config.js';
+import type { CliIo } from '../src/io.js';
 import type { Report } from '../src/report.js';
+import { DEADLINE_GRACE_MS } from '../src/verify/deadline.js';
 import type { TxRecord, VerifyChain } from '../src/verify/chain.js';
 import type { VerifyContext } from '../src/verify/common.js';
 import { verifyTxWith } from '../src/verify/expectRules.js';
@@ -216,5 +221,78 @@ describe('the bundle schema', () => {
   it('refuses a malformed hash or token', () => {
     expect(() => parseEvidenceBundle(bundle({ metadataHash: 'XY' }))).toThrow(/metadataHash/);
     expect(() => parseEvidenceBundle(bundle({ payeeAgent: '-1' }))).toThrow(/payeeAgent/);
+  });
+});
+
+describe('verify demo: the pinned badge’s card is fetched within the command’s deadline', () => {
+  const bundleText = JSON.stringify({
+    format: 'opentab-evidence/v1',
+    network: 'testnet',
+    genesis: TESTNET_GENESIS_HEX,
+    bureau: '<13064,0>',
+    generatedAt: '2026-11-26T00:00:00.000Z',
+    run: { id: 'r', ci: true },
+    transactions: [{ hash: PIN, kind: 'setAgentURI', expect: { ...PIN_EXPECT, badgeValid: true } }],
+    lines: [],
+    tabs: [],
+    receipts: [],
+  });
+
+  /** runCli over the repair world's chain with `cards` as the card host; records the deadline each card fetcher got. */
+  function run(cards: CardFetcher['fetch'], timeoutS: string) {
+    const w = repairWorld();
+    const out: string[] = [];
+    const deadlines: (number | undefined)[] = [];
+    let startedAt: number | undefined;
+    const io: CliIo = {
+      stdout: (t) => void out.push(t),
+      stderr: (t) => void out.push(t),
+      env: {},
+      readFile: async () => new TextEncoder().encode(bundleText),
+      writeFile: async () => undefined,
+      fetch: (async () => new Response('', { status: 599 })) as typeof fetch,
+      now: () => {
+        const t = Date.now();
+        startedAt ??= t;
+        return t;
+      },
+      prompt: async () => '',
+    };
+    const makeEnv = (cio: CliIo, config: ReturnType<typeof cliConfig>): CommandEnv => ({
+      io: cio,
+      config: { ...config, anchorAccount: w.ctx.anchorAccount, drpAnchorAccounts: [w.ctx.anchorAccount] },
+      verifyChain: async () => w.chain,
+      agentRegistry: async () => {
+        throw new Error('not used');
+      },
+      indexer: () => null,
+      onboardChain: async () => {
+        throw new Error('not used');
+      },
+      mcp: async () => null,
+      settler: () => ({ settle: async () => null }),
+      cardFetcher: (o) => {
+        deadlines.push(o?.deadlineAt);
+        return { fetch: cards };
+      },
+      close: async () => undefined,
+    });
+    const code = runCli(['verify', 'demo', '--bundle', 'bundle.json', '--json', '--timeout', timeoutS], io, makeEnv);
+    return { code, out, deadlines, startedAt: () => startedAt ?? 0 };
+  }
+
+  it('hands the deadline to the card fetch', async () => {
+    const r = run(async () => ({ ok: true, body: CARD.bytes }), '60');
+    expect(await r.code).toBe(0);
+    expect(r.deadlines).toEqual([r.startedAt() + 60_000]);
+  });
+
+  it('reports the item not checked by the deadline plus the grace when the card host never answers', async () => {
+    const r = run(() => new Promise(() => undefined), '1');
+    expect(await r.code).toBe(1);
+    expect(Date.now() - r.startedAt()).toBeLessThan(1_000 + DEADLINE_GRACE_MS + 500);
+    const report = JSON.parse(r.out.join('')) as Report;
+    expect(report.children.map((c) => c.checks[0]?.detail)).toEqual(['not checked: still running at the 1 s limit, abandoned']);
+    expect(report.facts['not checked in time']).toBe('1 of 1');
   });
 });

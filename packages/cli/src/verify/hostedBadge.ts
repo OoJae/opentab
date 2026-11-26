@@ -107,10 +107,11 @@ async function askOnce(
   badge: string,
   tokenId: bigint,
   timeoutMs: number,
+  abandoned: AbortSignal,
   opts: { readonly now: () => number; readonly timeoutSignal: (ms: number) => AbortSignal },
 ): Promise<HttpAttempt<HostedBadgeVerdict>> {
-  // The signal also bounds reading the body.
-  const signal = opts.timeoutSignal(timeoutMs);
+  // The signal also bounds reading the body; `abandoned` ends a request retryHttp gave up on.
+  const signal = AbortSignal.any([opts.timeoutSignal(timeoutMs), abandoned]);
   let res: Response;
   try {
     res = await fetchImpl(url, { method: 'GET', headers: { accept: 'application/json' }, signal });
@@ -142,7 +143,7 @@ export async function hostedCheckBadge(fetchImpl: typeof fetch, tokenId: bigint,
   const url = `${(opts.restBase ?? HOSTED_REST_BASE).replace(/\/+$/, '')}/v1/check-badge/${badge}?network=${HOSTED_NETWORK}`;
   const now = opts.now ?? Date.now;
   const timeoutSignal = opts.timeoutSignal ?? ((ms: number) => AbortSignal.timeout(ms));
-  const r = await retryHttp((timeoutMs) => askOnce(fetchImpl, url, badge, tokenId, timeoutMs, { now, timeoutSignal }), {
+  const r = await retryHttp((timeoutMs, abandoned) => askOnce(fetchImpl, url, badge, tokenId, timeoutMs, abandoned, { now, timeoutSignal }), {
     ...CHECK_BADGE_RETRY,
     attempts: (opts.retries ?? CHECK_BADGE_RETRY.attempts - 1) + 1,
     attemptTimeoutMs: opts.timeoutMs ?? CHECK_BADGE_RETRY.attemptTimeoutMs,

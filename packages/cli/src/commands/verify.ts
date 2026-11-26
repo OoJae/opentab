@@ -10,9 +10,11 @@ import { allowedUrl } from '../config.js';
 import { CliError } from '../errors.js';
 import type { Report } from '../report.js';
 import { HASH_RE, type VerifyContext } from '../verify/common.js';
+import { DEADLINE_GRACE_MS, settleBy } from '../verify/deadline.js';
 import { verifyDemo } from '../verify/demo.js';
 import { fetchErrorText } from '../verify/httpRetry.js';
 import { verifyLine } from '../verify/line.js';
+import { nodePinnedBadge } from '../verify/pinnedBadge.js';
 import { verifyReceipts } from '../verify/receipts.js';
 import { verifySettlement } from '../verify/settlement.js';
 import { verifyTab } from '../verify/tab.js';
@@ -36,7 +38,49 @@ async function context(env: CommandEnv, opts: VerifyChainOptions = {}): Promise<
   const chain = await env.verifyChain(opts);
   const genesis = await chain.genesis();
   if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
-  return { chain, bureau: env.config.bureau, anchorAccount: env.config.anchorAccount, drpAnchorAccounts: env.config.drpAnchorAccounts, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
+  const ctx = { chain, bureau: env.config.bureau, anchorAccount: env.config.anchorAccount, drpAnchorAccounts: env.config.drpAnchorAccounts, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
+  // A pinned badge's card is fetched with the command's deadline too (without one, verifyTx's own
+  // check fetches it with the card fetch's 60 s budget).
+  const { deadlineAt } = opts;
+  if (deadlineAt === undefined) return ctx;
+  const cards = env.cardFetcher({ deadlineAt });
+  return { ...ctx, badges: nodePinnedBadge(chain, (uri) => cards.fetch(uri)) };
+}
+
+/**
+ * A step of `verify demo` or `verify agents` before their items (the bundle download, the genesis
+ * check, loading the checks): it ends by itself at the deadline, and is abandoned
+ * {@link DEADLINE_GRACE_MS} after it if not, so the command fails then, whatever the step waits on.
+ */
+function beforeItems<T>(p: Promise<T>, deadlineAt: number, env: CommandEnv, timeoutS: number, what: string): Promise<T> {
+  return settleBy(p, deadlineAt + DEADLINE_GRACE_MS, () => env.io.now(), () => new CliError('timeout', `no result within the ${timeoutS} s limit while ${what}; run it again (or allow more time with --timeout)`));
+}
+
+/** Spans this process did not run for shorter than this are scheduling noise, not worth a note. */
+const STALL_NOTE_MS = 5_000;
+
+function stallNote(stalledMs: number): string | null {
+  if (stalledMs < STALL_NOTE_MS) return null;
+  return `this process did not run for ${(stalledMs / 1000).toFixed(0)} s during the check (the machine slept, or the process was suspended): reads in flight then ran out of time; run it again`;
+}
+
+/**
+ * Runs a command bound to a deadline, and says so in its report (or its error) when this process did
+ * not run for a while in the middle (`CliIo.watchStalls`). A laptop closed mid-run sleeps through
+ * the deadline: its reads then fail as out of time after minutes, and this names the cause.
+ */
+async function noticingStalls(env: CommandEnv, run: () => Promise<Report>): Promise<Report> {
+  const watch = env.io.watchStalls?.();
+  let report: Report;
+  try {
+    report = await run();
+  } catch (err) {
+    const note = stallNote(watch?.stop() ?? 0);
+    if (note !== null && err instanceof CliError) throw new CliError(err.code, `${err.message}; ${note}`, { cause: err });
+    throw err;
+  }
+  const note = stallNote(watch?.stop() ?? 0);
+  return note === null ? report : { ...report, facts: { ...report.facts, 'process paused': note } };
 }
 
 /** Longest bundle download, ms (cut to the time left before the command's deadline). */
@@ -131,13 +175,18 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
     }
     case 'demo': {
       // One clock for the whole command: the bundle download, the genesis check and every item.
-      // Node reads retry transient errors only until the deadline, so the command ends by then.
+      // Each read, fetch and wait ends by the deadline, and anything still pending a second after
+      // it is abandoned (beforeItems, runPool), so the command ends by then.
       const startedAt = env.io.now();
       const deadlineMs = a.timeoutS * 1000;
       const deadlineAt = startedAt + deadlineMs;
       const hint = a.bundle === undefined ? 'check the network connection, or pass --bundle <path-or-url>' : 'check the network connection and the URL';
-      const bundle: EvidenceBundle = parseEvidenceBundle(await load(env, a.bundle ?? env.config.evidenceUrl, { deadlineAt, hint }));
-      return verifyDemo(await context(env, { deadlineAt }), bundle, { deadlineMs, startedAt, now: () => env.io.now() });
+      return noticingStalls(env, async () => {
+        const bytes = await beforeItems(load(env, a.bundle ?? env.config.evidenceUrl, { deadlineAt, hint }), deadlineAt, env, a.timeoutS, 'downloading the evidence bundle');
+        const bundle: EvidenceBundle = parseEvidenceBundle(bytes);
+        const ctx = await beforeItems(context(env, { deadlineAt }), deadlineAt, env, a.timeoutS, 'checking that the node is testnet');
+        return verifyDemo(ctx, bundle, { deadlineMs, startedAt, now: () => env.io.now() });
+      });
     }
     case 'agents': {
       if (a.target !== undefined) throw new CliError('usage', 'verify agents takes no argument: it checks the agents listed in docs/deployments/testnet.json, or the one --token <id> names');
@@ -149,22 +198,24 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
       const startedAt = env.io.now();
       const deadlineMs = a.timeoutS * 1000;
       const deadlineAt = startedAt + deadlineMs;
-      const [{ verifyAgents }, { listedAgents, unlistedAgent }, { hostedCheckBadge }] = await Promise.all([
-        import('../verify/agents.js'),
-        import('../verify/agentList.js'),
-        import('../verify/hostedBadge.js'),
-      ]);
-      // Any team's agent gets the same checks as OpenTab's own: --token names it.
-      const agents = token === null ? listedAgents() : [unlistedAgent(token)];
-      const registry = await env.agentRegistry({ deadlineAt });
-      const genesis = await registry.genesis();
-      if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
-      const cards = env.cardFetcher({ deadlineAt });
-      return verifyAgents(
-        { registry, fetchCard: (url) => cards.fetch(url), checkBadge: (tokenId) => hostedCheckBadge(env.io.fetch, tokenId, { now: () => env.io.now(), deadlineAt }) },
-        agents,
-        { deadlineMs, startedAt, now: () => env.io.now(), ...(token === null ? {} : { title: `agent ${token} on testnet` }) },
-      );
+      const step = <T>(p: Promise<T>, what: string): Promise<T> => beforeItems(p, deadlineAt, env, a.timeoutS, what);
+      return noticingStalls(env, async () => {
+        const [{ verifyAgents }, { listedAgents, unlistedAgent }, { hostedCheckBadge }] = await step(
+          Promise.all([import('../verify/agents.js'), import('../verify/agentList.js'), import('../verify/hostedBadge.js')]),
+          'loading the checks',
+        );
+        // Any team's agent gets the same checks as OpenTab's own: --token names it.
+        const agents = token === null ? listedAgents() : [unlistedAgent(token)];
+        const registry = await step(env.agentRegistry({ deadlineAt }), 'connecting to the node');
+        const genesis = await step(registry.genesis(), 'checking that the node is testnet');
+        if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
+        const cards = env.cardFetcher({ deadlineAt });
+        return verifyAgents(
+          { registry, fetchCard: (url) => cards.fetch(url), checkBadge: (tokenId) => hostedCheckBadge(env.io.fetch, tokenId, { now: () => env.io.now(), deadlineAt }) },
+          agents,
+          { deadlineMs, startedAt, now: () => env.io.now(), ...(token === null ? {} : { title: `agent ${token} on testnet` }) },
+        );
+      });
     }
     default:
       throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>] | agents [--token <id>]');

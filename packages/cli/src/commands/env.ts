@@ -14,7 +14,7 @@ import type { TabSettler } from './tab.js';
 export interface VerifyChainOptions {
   /**
    * When every node read must have finished (`io.now()` clock): retries stop there and a read still
-   * waiting is abandoned. Unset, each read has its own retry budget.
+   * waiting is abandoned, its gRPC call cancelled. Unset, each read has its own retry budget.
    */
   readonly deadlineAt?: number;
 }

@@ -5,5 +5,5 @@
  * free of side effects, build/build.ts) leaves the rest of the registry out of the verify path,
  * the hosted-registry MCP client among it.
  */
-export { createTestnetGrpcClient } from '@opentab/registry';
+export { closeGrpcClient, createTestnetGrpcClient } from '@opentab/registry';
 export { GrpcVerifyChain } from './verify/grpc.js';
