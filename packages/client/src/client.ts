@@ -15,6 +15,7 @@ import {
   type ContractAddress,
   encodeOpenTabParams,
   sha256,
+  type TabLimitBounds,
   type TabView,
   TESTNET_CIS8004,
 } from '@opentab/codec';
@@ -31,6 +32,7 @@ import type { AccountTxSigner } from '@opentab/keyd';
 import { ClientError } from './errors.js';
 import { ExactPayer, type ExactPurchase } from './exact.js';
 import type { ClientChain, FacilitatorPort } from './ports.js';
+import { type OpenTabReads, openTabRefused, planOpenTab, readOpenTabFacts } from './room.js';
 import { type ReconcileOptions, SponsoredSender } from './sponsored.js';
 import { Tab, type TabSigner } from './tab.js';
 import { type BatchSettlementOffer, PAYMENT_REQUIRED_HEADER, parsePaymentRequired, readBody, TERMS_PATH } from './wire.js';
@@ -84,12 +86,21 @@ export interface OpenTabRequest {
   /** Any URL on the seller's origin (its 402 resource, for example). */
   readonly url: string;
   readonly sellerToken: bigint;
-  /** Tab limit (microCCD), cycle length (ms) and lane count to propose. */
+  /**
+   * The most the tab may hold (microCCD). It opens at the smaller of this and the room the bureau
+   * leaves on the line for this seller ({@link planOpenTab}); `OpenedTab.limit` is what it got.
+   */
   readonly limit: bigint;
+  /** Cycle length (ms) and lane count to propose. */
   readonly cycleMs: bigint;
   readonly maxLanes: number;
   /** The most one call may charge; usually the offer's `maxPricePerCall`. */
   readonly maxPricePerCall: bigint;
+  /**
+   * The smallest tab worth opening (microCCD); less room is refused with `no_room` before the
+   * handshake. Default `maxPricePerCall` (room for one call). Pass `limit` to require all of it.
+   */
+  readonly minLimit?: bigint;
   /** The offer's `payTo`; the handshake requires it to be the seller's snapshot wallet. */
   readonly payTo?: string;
 }
@@ -97,6 +108,10 @@ export interface OpenTabRequest {
 /** A tab opened by {@link OpenTabClient.openTab}, with the handshake that agreed it. */
 export interface OpenedTab {
   readonly tab: Tab;
+  /** The limit the tab opened with (microCCD): at most the request's, at most the room. */
+  readonly limit: bigint;
+  /** The bounds the room was computed from, read just before the handshake. */
+  readonly bounds: TabLimitBounds;
   readonly handshake: HandshakeOutcome;
   readonly openTx: { readonly txHash: string; readonly blockHash: string };
 }
@@ -148,13 +163,28 @@ export class OpenTabClient {
   }
 
   /**
-   * Opens a tab: fetches the seller's terms document (its hash must be the agreement's
-   * `terms_hash`), runs the handshake, sends `openTab` from the buyer wallet through the facilitator
-   * and finds the new tab by its agreement hash among the line's open tabs.
+   * Opens a tab: reads the room the bureau leaves for it ({@link planOpenTab}: the line, the seller
+   * record, the line's standing and its open tabs) and refuses before contacting the seller when
+   * `openTab` would reject it (`no_room`, `line_full`, `cycle_out_of_range`,
+   * `daily_budget_exhausted`, ...); fetches the seller's terms document (its hash must be the
+   * agreement's `terms_hash`), runs the handshake at the smaller of `req.limit` and the room, sends
+   * `openTab` from the buyer wallet through the facilitator and finds the new tab by its agreement
+   * hash among the line's open tabs.
    */
   async openTab(req: OpenTabRequest): Promise<OpenedTab> {
     const o = this.#o;
     const origin = new URL(req.url).origin;
+    if (req.limit <= 0n) throw new RangeError('limit must be positive');
+    const reads: OpenTabReads = {
+      lineOf: (id) => o.chain.lineOf(id),
+      tabOf: (id) => o.chain.tabOf(id),
+      sellerOf: (token) => o.handshakeChain.sellerOf(token),
+      standingOf: (key) => o.handshakeChain.standingOf(key),
+    };
+    const facts = await readOpenTabFacts(reads, o.lineId, req.sellerToken, BigInt(this.#now()));
+    const minLimit = req.minLimit ?? req.maxPricePerCall;
+    const plan = planOpenTab(facts, { limit: req.limit, minLimit, cycleMs: req.cycleMs, maxLanes: req.maxLanes });
+    if (!plan.ok) throw openTabRefused(facts, minLimit, plan);
     const termsHash = sha256(await this.#terms(origin));
     const initiator = new HandshakeInitiator({
       chain: o.handshakeChain,
@@ -172,7 +202,7 @@ export class OpenTabClient {
     const handshake = await initiator.open({
       url: `${origin}${HANDSHAKE_PATH}`,
       sellerBadge: agentTokenAddress(o.registry ?? TESTNET_CIS8004, req.sellerToken),
-      limit: req.limit,
+      limit: plan.limit,
       cycleMs: req.cycleMs,
       maxLanes: req.maxLanes,
       expectedTermsHash: termsHash,
@@ -182,7 +212,7 @@ export class OpenTabClient {
     const { tabId, view } = await this.#findTab(agreementHash(handshake.agreement));
     const tab = this.#tab(tabId, view, origin, req.maxPricePerCall);
     this.#tabs.set(origin, tab);
-    return { tab, handshake, openTx };
+    return { tab, limit: view.limit, bounds: plan.bounds, handshake, openTx };
   }
 
   /**
