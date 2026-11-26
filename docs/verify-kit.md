@@ -105,6 +105,20 @@ touched the same records would make these checks fail; the bureau's history has 
   whose `k` equals the standing key's `k` after the block; `false` requires that the settlement
   logged no `CapStepped`.
 - `drpRoot`: for an `anchorDRP`, the root the anchor must carry.
+- `payeeAgent` (a token id): for an `exactPayment`, the CCD transfer must pay the registry
+  agentWallet of that CIS-8004 agent as it was at the block before the payment (`agentOf` read at
+  that block). A paid Notary repair names Notary's token, so the record shows the money went to the
+  agent's registered wallet, which is what the facilitator required of `payTo`.
+- `agentToken`, `agentUri`, `metadataHash`: for a `setAgentURI`, the `URIUpdated` event must name
+  exactly this agent, URI and card hash.
+- `badgeValid`: for a `setAgentURI`, whether the badge it pinned is valid. The kit reads the agent at
+  the end of the transaction's block (`agentOf`: owner, agentWallet, the pinned URI and hash), fetches
+  the card at that URI now (https only, SSRF-safe, retried) and recomputes the badge with the rules
+  that mirror the hosted check-badge; valid also needs the card's agentWallet to be the registry's.
+  The card is fetched at verify time: a pin stays checkable only while its host serves the bytes it
+  pinned. The web app's `/verify` page takes its indexer's badge verdict instead, and only when that
+  verdict is about this very pin (the agent's latest URI change is this transaction and the verdict
+  is newer than its block); otherwise it leaves the check unchecked.
 
 The kit has no command-line flag for these expectations: they come from a bundle. `verify tx` on a
 failed transaction without a bundle reports the failure.
@@ -220,7 +234,7 @@ strictly (unknown fields are refused), at most 16 MiB.
 | `run.partial` | optional `{ stoppedIn, reason }` (at most 64 and 256 characters): the record of a run that stopped before it finished, listing every transaction that went out until then (`e2e/testnet/contract-ops.ts` writes `<id>-partial.json`). `verify demo` checks each item, then fails the record with `run finished (not a partial record)`; the web app's /verify labels it PARTIAL and fails it as a whole the same way |
 | `transactions[].hash` | 64 lowercase hex digits; at most 5000 entries |
 | `transactions[].kind` | `deployModule`, `initContract`, `registerAgent`, `setAgentWallet`, `setAgentURI`, `registerExternalKey`, `registerSeller`, `openLine`, `openTab`, `settleTab`, `reportDefault`, `closeTab`, `closeLine`, `raiseLimit`, `pruneExpired`, `clearFlag`, `resolveDefault`, `anchorVRA`, `anchorVAA`, `anchorDRP`, `exactPayment`, `other` |
-| `transactions[].expect` | optional: `sender` (base58), `tabId`, `lineId`, `amountMicroCcd` (decimal strings); `rejectCode` (an integer in i32 range), `capStepped` (boolean), `drpRoot` (64 lowercase hex digits), as described above. `amountMicroCcd` is compared with the CCD attached to the call of `kind` itself (the bureau or registry entrypoint, not a nested registry read listed before it) or, for `exactPayment`, the transfer |
+| `transactions[].expect` | optional: `sender` (base58), `tabId`, `lineId`, `amountMicroCcd` (decimal strings); `rejectCode` (an integer in i32 range), `capStepped` (boolean), `drpRoot` (64 lowercase hex digits), `payeeAgent` and `agentToken` (decimal token ids), `agentUri` (at most 2048 characters), `metadataHash` (64 lowercase hex digits), `badgeValid` (boolean), as described above. `amountMicroCcd` is compared with the CCD attached to the call of `kind` itself (the bureau or registry entrypoint, not a nested registry read listed before it) or, for `exactPayment`, the transfer |
 | `lines[]`, `tabs[]` | the opening transaction of each line and tab; a tab lists its settlement transactions |
 | `receipts[]` | receipt logs (below), at most 256 |
 

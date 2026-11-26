@@ -35,6 +35,7 @@ import { attempt, bureauCall, bureauEvents, ccd, lineOf, tabOf, type VerifyConte
 import { BUREAU_KINDS, drpAnchorRoot, REGISTRY_ENTRYPOINTS, registryCall, verifyDrpAnchor, verifyTxWith } from './expectRules.js';
 import { verifyLine } from './line.js';
 import { isOpsKind, verifyOps } from './ops.js';
+import { nodePinnedBadge } from './pinnedBadge.js';
 import { verifySettlement } from './settlement.js';
 import { verifyTab } from './tab.js';
 
@@ -184,7 +185,12 @@ async function verifyKind(ctx: VerifyContext, tx: TxRecord, kind: TxKind, rb: Re
   if (kind === 'deployModule' || kind === 'initContract') rb.check(`is a ${kind}`, tx.type === kind, tx.type);
 }
 
-/** Verifies one transaction; `entry` (from a bundle) fixes the expected kind and values. */
+/**
+ * Verifies one transaction; `entry` (from a bundle) fixes the expected kind and values. A pinned
+ * badge (`expect.badgeValid`) is recomputed from the node and the card's host unless the context
+ * brings its own check.
+ */
 export async function verifyTx(ctx: VerifyContext, hash: string, entry?: Pick<BundleTx, 'kind' | 'expect' | 'label'>): Promise<Report> {
-  return verifyTxWith(ctx, hash, entry, verifyKind, inferKind);
+  const withBadges = ctx.badges === undefined && entry?.expect?.badgeValid !== undefined ? { ...ctx, badges: nodePinnedBadge(ctx.chain) } : ctx;
+  return verifyTxWith(withBadges, hash, entry, verifyKind, inferKind);
 }

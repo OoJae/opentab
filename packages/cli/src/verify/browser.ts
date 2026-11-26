@@ -5,8 +5,10 @@
  *
  * - expectRules.ts: the rules for a bundle entry's own transaction and the order they run in
  *   (`verifyTxWith`): an expected rejection with its code and, for a `Flagged` openLine, the owner
- *   flagged at the block before; a ladder step or none; a DRP-1 anchor and its root; the sender,
- *   amount, tab and line. `verifyTx` runs the same functions with every kind check.
+ *   flagged at the block before; a ladder step or none; a DRP-1 anchor and its root; an exact
+ *   payment to an agent's registry agentWallet; a setAgentURI's URI, hash and pinned badge (through
+ *   the context's `badges` port); the sender, amount, tab and line. `verifyTx` runs the same
+ *   functions with every kind check.
  * - nodeReads.ts: the node reads over any web-sdk gRPC client (`NodeVerifyChain`; the CLI's
  *   `GrpcVerifyChain` adds its retries around the same reads), and `txRecordOf`.
  *
@@ -14,6 +16,20 @@
  */
 export * from './expectRules.js';
 export { NodeVerifyChain, type ReadFn, txRecordOf, type VerifyGrpc } from './nodeReads.js';
-export { attempt, bureauCall, bureauEvents, ccd, finalizedTx, HASH_RE, lineOf, standingOf, tabOf, type VerifyContext } from './common.js';
+export {
+  attempt,
+  bureauCall,
+  bureauEvents,
+  ccd,
+  finalizedTx,
+  HASH_RE,
+  lineOf,
+  type PinnedBadgeCheck,
+  type PinnedBadgeVerdict,
+  type PinnedCard,
+  standingOf,
+  tabOf,
+  type VerifyContext,
+} from './common.js';
 export type { ContractCall, TransferOut, TxLookup, TxRecord, VerifyChain } from './chain.js';
 export { type Check, type Report, ReportBuilder } from '../report.js';
