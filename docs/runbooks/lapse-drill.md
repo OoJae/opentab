@@ -18,7 +18,7 @@ signs `openLine` in Browser Wallet.
 | Agent | Token | Owner | Line | Railway service |
 |---|---|---|---|---|
 | Lapse-1 (STAGED) | 1497 | O3 `3Fw584tp3KzMeNfpRwbzc9aMoURZfmCzghpXwgYb9fmptLMFbE` | 4 | `lapse` (`lapse.useopentab.com`) |
-| Lapse-3 (STAGED) | 1513 | O3 | opened by the owner before the drill (expected 5) | `lapse-3` (no domain) |
+| Lapse-3 (STAGED) | 1513 | O3 | 5 (opened by the owner on 26 Nov) | `lapse-3` (no domain) |
 | Meter | 1494 | O1 | seller, tab-gate `tab-gate-meter` reports defaults | `meter`, `tab-gate-meter` |
 
 At T0 a line's standing key is its owner account, so Lapse-1's default flags O3, and every seller
@@ -33,22 +33,24 @@ shell). It runs again on every restart, so each mode is safe to repeat:
 | `RUN_ON_START` | `lapse` (Lapse-1) | `lapse-3` (Lapse-3) |
 |---|---|---|
 | `off` | serves its card and `GET /v1/status` | serves its card |
-| `run` | with a `DRILL_ID` new to its state file: retires the old drill (only if it is cured, Closed, gone or never paid a call), opens a fresh tab with Meter, makes `SWITCH_AFTER_CALLS` paid calls, never settles. With the same `DRILL_ID`: re-attaches to that drill's tab and makes no call once the switch has tripped | not used |
-| `probe` | not used by this drill (on 25 Nov Lapse-1 probed itself as a fallback; it is refused the same way) | reads its line's standing; while O3 is flagged, runs the handshake with Meter and records the refusal. While O3 is not flagged it sends nothing (a seller would open a real tab) |
+| `run` | with a `DRILL_ID` new to its state file: retires the old drill (only if it is cured, Closed, gone or never paid a call), opens a fresh tab with Meter, makes `SWITCH_AFTER_CALLS` paid calls, never settles. With the same `DRILL_ID`: re-attaches to that drill's tab and makes no call once the switch has tripped or the drill is cured. A `DRILL_ID` an earlier drill used is refused (`drill_id_used`) | refused (`probe_agent`) before anything is read or sent: a run would open a tab on line 5 and default it |
+| `probe` | not used by this drill (on 25 Nov Lapse-1 probed itself as a fallback; it is refused the same way) | reads its line's standing; while O3 is flagged, runs the handshake with Meter, proposing at most 1 CCD, and records the refusal. While O3 is not flagged it sends nothing (a seller would open a real tab) |
 | `cure` | one sponsored `settleTab` on the drill's tab if it is Defaulted; otherwise reports `not_defaulted` and does nothing | not used |
 
 Until this change, `run` on `lapse` re-attached to tab 31 from 25 Nov (cured, switch tripped) and
-made no call, and `probe` on `lapse-3` would have crash-looped: it required `ANTHROPIC_API_KEY`,
-which `lapse-3` does not have. Both are fixed; only `run` needs the key now.
+made no call, and `probe` on `lapse-3` required `ANTHROPIC_API_KEY` with the default
+`LLM_PLANNER=on`. `lapse-3` may not hold that key (the topology lists it as optional, and its
+Railway value was not checked), and without it the probe would have stopped the service at start.
+Both are fixed; only `run` needs the key now.
 
-The state on 26 Nov 2026, 17:30 UTC (read-only):
+The state on 26 Nov 2026, 18:23 UTC (read-only):
 
 | | |
 |---|---|
 | Tab 31 | Active, cured 25 Nov 13:48 UTC (`82aeefd0…2bb33b`), limit 10 CCD, still open on line 4 |
 | Line 4 | Active, 100 CCD, 25 CCD a seller, valid until 25 Dec 05:23 UTC, open tabs `[31]`: 15 CCD of room left with Meter |
-| O3 | not flagged; open defaults 0, defaults 1, cures 1 |
-| Lapse-3 | no line (line 5 does not exist) |
+| O3 | not flagged; open defaults 0, defaults 1, cures 1, open lines 2 |
+| Line 5 (Lapse-3) | opened 26 Nov 18:03:30 UTC, `LineOpened` `a6f34107…98319fa` (block 51,328,788): buyer 1513, owner and standing key O3, T0, 100 CCD, 25 CCD a seller, session key `d04d2cdb…` (keyd's `lapse3`), valid until 25 Dec 21:27 UTC, Active, no open tabs |
 | Lapse-1's state | tab 31, 6 calls, switch tripped, cured; no drill id |
 
 ### Timing
@@ -80,31 +82,35 @@ SPONSOR2 ([freeze.md](freeze.md)). Start step 1 no later than 02:55 UTC, or afte
    The state file (version 1) is read as version 2 and rewritten only when a drill command runs; after
    that, code older than this commit cannot read it, so do not roll `lapse` back past it.
 2. **The owner opens Lapse-3's line** while O3 is not flagged (an `openLine` under a flagged owner
-   finalizes rejected, `-7316 Flagged`). It is the same Browser Wallet flow as lines 3 and 4: the
-   consent URL from Lapse-3's onboarding, `https://app.useopentab.com/line/1513#p=…` (100 CCD, 25 CCD
-   a seller, the session key `lapse3` that keyd holds on `lapse-3`), proved and signed with O3.
-   Record the `LineOpened` transaction and the line id: the newest item of
-   `https://index.useopentab.com/v1/bureau/events?kind=LineOpened` (follow `next`) with
-   `buyerToken: "1513"`. Then `https://index.useopentab.com/v1/bureau/lines/<line>` shows
-   `view.buyerToken: "1513"`, `view.owner` and `view.standingKey` both `3Fw584…`, `view.status: "Active"`.
+   finalizes rejected, `-7316 Flagged`). **Done on 26 Nov 2026**: line 5, `LineOpened`
+   `a6f3410740a4c82d435de057b7ad527556a7d0f07ebcabe1e923e165e98319fa` at 18:03:30 UTC (see the state
+   table above). For a future line it is the same Browser Wallet flow as lines 3 and 4: the consent
+   URL from Lapse-3's onboarding, `https://app.useopentab.com/line/1513#p=…`, proved and signed with
+   O3; the line id is the newest item of `https://index.useopentab.com/v1/bureau/events?kind=LineOpened`
+   (follow `next`) with `buyerToken: "1513"`. Check: `https://index.useopentab.com/v1/bureau/lines/5`
+   shows `view.buyerToken: "1513"`, `view.owner` and `view.standingKey` both `3Fw584…`,
+   `view.status: "Active"`, `view.openTabs: []`.
 3. **Give Lapse-3 its line** (redeploys `lapse-3`; `RUN_ON_START` stays `off`):
    ```sh
-   railway variable set LINE_ID=<line> --service lapse-3 --environment production --skip-deploys
+   railway variable set LINE_ID=5 --service lapse-3 --environment production --skip-deploys
    railway redeploy --service lapse-3 --yes
    ```
    `railway logs --service lapse-3` must then show `[STAGED] drill settings ready for probe`. Until
    now it said `drill settings incomplete for probe` with `"variables": ["LINE_ID"]`; any other name
    there (for example `AGENT_TOKEN`, which register-agents sets to 1513) must be set before the drill,
    or `RUN_ON_START=probe` will stop the service at start, in the middle of the drill.
+   `TAB_LIMIT_MICROCCD` on `lapse-3` needs no change: the probe proposes at most 1 CCD whatever it
+   says, so a tab that opened anyway would hold 1 CCD of line 5's 25 CCD with Meter.
 4. **Preflight** (read-only: node reads and HTTPS GETs, no key), with the `DRILL_ID` you will set:
    ```sh
    rtk proxy pnpm --dir agents/lapse preflight --drill-id 2026-11-27
    ```
    Every check must say `ok`: Lapse-3's line exists and shares O3's standing key, O3 is not flagged,
    Meter would admit line 4 and it has room for two calls, Lapse-1's state opens a fresh tab under
-   that `DRILL_ID`, Lapse-3's line has room (so the probe reaches Meter), O3's credentials outlast
-   line 4 and Lapse-1's badge is valid. Add `--lapse3-line <line>` to name the line, `--json` for a
-   record. Also check that `https://index.useopentab.com/healthz` and
+   that `DRILL_ID` (one no earlier drill used), Lapse-3's line has room for the probe's 1 CCD (so it
+   reaches Meter), O3's credentials outlast line 4 and Lapse-1's badge is valid. Without
+   `--lapse3-line` the newest Active line of Lapse-3 is used (line 5); add `--json` for a record.
+   Also check that `https://index.useopentab.com/healthz` and
    `https://meter.useopentab.com/healthz` answer 200: while the indexer is down Meter answers from
    the registry at charge 0, and free calls prove no default.
 
@@ -159,7 +165,7 @@ railway redeploy --service lapse-3 --yes
   `"remoteMessage": "the line owner has an unpaid tab reported on chain"`, `"ownerFlagUntil"`. Meter's
   body was `{"error":"owner_defaulted","message":"the line owner has an unpaid tab reported on chain"}`
   (tab-gate sends no `explain` link).
-- Check: `https://index.useopentab.com/v1/bureau/lines/<line>`: `view.openTabs: []`.
+- Check: `https://index.useopentab.com/v1/bureau/lines/5`: `view.openTabs: []`.
 
 **Step 4. Lapse-1 cures** (`lapse`, about a minute after the redeploy)
 
@@ -189,8 +195,9 @@ railway variable set RUN_ON_START=off --service lapse-3 --environment production
 railway redeploy --service lapse-3 --yes
 ```
 
-Keep `DRILL_ID`: with it, a `RUN_ON_START=run` set by mistake re-attaches to the cured tab and does
-nothing. The next drill names a new `DRILL_ID`.
+Keep `DRILL_ID`: with it, a `RUN_ON_START=run` set by mistake re-attaches to the cured tab and makes
+no call (a cured drill never pays again, even one that stopped before its switch). The next drill
+names a `DRILL_ID` no earlier drill used.
 
 ### What to record
 
@@ -209,17 +216,20 @@ For the decisions log and the evidence bundle, labelled STAGED:
 |---|---|---|
 | Preflight: `lapse3-line` fails | the owner has not opened Lapse-3's line, or the line is not O3's | step 2 of [Before the drill](#before-the-drill-once); the line must be O3's, not O3p's |
 | Preflight: `owner-not-flagged` fails | an earlier default is still open or flagged | cure it first; Meter would refuse Lapse-1 itself, and the owner's openLine would be refused |
-| Preflight: `lapse1-state-opens-fresh-tab` fails | no `--drill-id`, the same id as the state's, or the previous drill is unfinished | name a new id; cure a Defaulted tab first; wait for a pending report |
+| Preflight: `lapse1-state-opens-fresh-tab` fails | no `--drill-id`, the same id as the state's, an id an earlier drill used (`already ran`), or the previous drill is unfinished | name an id no drill used; cure a Defaulted tab first; wait for a pending report |
 | Preflight: `lapse1-room` fails with `no_room` | the open drill tabs fill Meter's 25 CCD on line 4 (10 CCD each) | close an old cured tab first (Meter's `closeTab`, one transaction, the lead's decision) |
+| Log `a new drill cannot start: drill … already ran` (`drill_id_used`) | `DRILL_ID` names a drill in `pastDrills` | set a new id; nothing was read or sent |
+| Log `Lapse-3 only probes` (`probe_agent`) on `lapse-3` | `RUN_ON_START=run` on `lapse-3` | set `RUN_ON_START=off` (or `probe`) and redeploy; nothing was read or sent |
 | Log `a new drill cannot start: … is Defaulted` | the previous drill was never cured | `RUN_ON_START=cure` (the refused run left the state on the old tab, so the cure pays it), then step 1 again |
 | Log `a new drill cannot start: … neither cured nor reported` | the previous drill's report has not landed | wait for `DefaultReported` and cure it. If it can never be reported (fewer than two charged calls), point `STATE_FILE` at a new file, for example `/data/lapse-state-2.json`, and say so in the decisions log: the old tab stays open with its unpaid receipts |
 | Run report `evidence.defaultProvable: false` | one answered call, or Meter answered at charge 0 (indexer down) | no default will come; the same as the line above |
-| Run fails with `no_room`, `chain_unavailable`, `seller_rejected` | room, a node read, or a Meter refusal (for example `rate_limited`) | read the error code in the log; `railway redeploy --service lapse --yes` retries with the same `DRILL_ID` |
+| Run fails with `no_room`, `chain_unavailable`, `seller_rejected` | room, a node read, or a Meter refusal (for example `rate_limited`) | read the error code in the log. Before `railway redeploy --service lapse --yes` (which retries with the same `DRILL_ID`), check that `https://index.useopentab.com/v1/bureau/lines/4` lists no open tab that the status page does not name (next row) |
+| `view.openTabs` on line 4 lists a tab that `https://lapse.useopentab.com/v1/status` does not name (`tabId: null` under the new `DRILL_ID`) | `openTab` landed on chain but the client failed before Lapse saved the tab id. Lapse cannot see that tab, so the next start opens another | the stray tab holds no voucher, so nothing on it can be reported; it holds 10 CCD of Meter's 25 CCD on line 4. The redeploy opens the drill's tab at the room left (5 CCD is enough). Record the stray tab id; closing it is the lead's decision (Meter's `closeTab`) |
 | No `DefaultReported` a minute after `reportOpensAt` | Meter's reporter, the facilitator relay or SPONSOR2's float | `railway logs --service tab-gate-meter` (reporter lines), the facilitator's logs; never in the nightly's window |
 | Probe `verdict: "owner_not_flagged"` | the probe ran before the report landed, or after the cure | wait for step 2's checks, then `railway redeploy --service lapse-3 --yes` |
 | Probe `verdict: "stopped_before_seller"` | the buyer client stopped it: `no_room` on Lapse-3's line, `key_mismatch` (the line pins another key than keyd's `lapse3`), `chain_unavailable`, `card_unavailable` | fix the cause; redeploy `lapse-3` |
 | Probe `verdict: "seller_refused_other"` | Meter refused for another reason (`rate_limited`, `chain_unavailable`) | redeploy `lapse-3` after a minute |
-| Probe `verdict: "opened"` | Meter opened a tab: it does not read the bureau, or the flag ended in between | stop. The tab is recorded as `probeTabId` and no further probe runs; nothing is owed on it. Review tab-gate before anything else |
+| Probe `verdict: "opened"` | Meter opened a tab: it does not read the bureau, or the flag ended in between | stop. The tab is recorded as `probeTabId` and no further probe runs; nothing is owed on it, and it holds at most 1 CCD of line 5's room. Review tab-gate before anything else |
 | Log `[STAGED] run failed`, `probe failed` or `cure failed` with an `error` code, and no report | a node read, the facilitator or a setting failed before the command could report (`line_not_found` for a wrong `LINE_ID`) | fix what the code names; redeploying the service runs the command again, safely |
 | Cure `reason: "not_defaulted"` | the cure ran before the report | wait for step 2, then redeploy `lapse` |
 | Cure fails with a facilitator error | the per-owner sponsorship budget or the float | read the code; redeploy `lapse` to retry |

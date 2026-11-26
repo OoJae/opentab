@@ -58,12 +58,17 @@ a tripped switch stays tripped.
 ## Drills
 
 A drill is named by `DRILL_ID`. `run` with the state's id (or none) re-attaches to that drill's tab,
-so a restart, or a `RUN_ON_START=run` left in place, never opens a second tab. A new id retires the
-state's drill into its `past` and opens a fresh tab, but only once the old drill can no longer flag
-the owner: its tab is cured, Closed or gone, or no paid call was ever started on it. A Defaulted tab
-must be cured first (`previous_drill_defaulted`), and a tab with paid calls that is neither reported
-nor cured is waited for (`previous_drill_unfinished`). The new drill is saved before its tab is
-opened, so a failed open is retried by the next start.
+so a restart, or a `RUN_ON_START=run` left in place, does not open a second tab, and pays nothing once
+the switch has tripped or the drill is cured (a cure marks the drill finished even when it stopped
+short of its switch). A new id retires the state's drill into its `past` and opens a fresh tab, but
+only once the old drill can no longer flag the owner: its tab is cured, Closed or gone, or no paid
+call was ever started on it. A Defaulted tab must be cured first (`previous_drill_defaulted`), a tab
+with paid calls that is neither reported nor cured is waited for (`previous_drill_unfinished`), and an
+id an earlier drill used is refused (`drill_id_used`). The new drill is saved before its tab is
+opened, so a failed open is retried by the next start. The one gap: an `openTab` that lands on chain
+while the client fails before returning leaves the drill without a tab id, and the next start opens
+another tab (the stray one holds no voucher, so nothing on it can be reported). Lapse-3 refuses
+`run` (`probe_agent`): it only probes.
 
 The seller proves a default from the buyer's own vouchers, and a voucher states the cumulative of the
 receipts before it on its lane: the proof is what each lane's last answered voucher acknowledges, and
@@ -71,8 +76,10 @@ one call proves nothing. `SWITCH_AFTER_CALLS` is therefore at least 2, and a run
 prove nothing (one call, or answers at charge 0) logs an error.
 
 A probe dials only when it can show something: it reads its line's standing first and sends nothing
-while the owner is not flagged (a seller would open a real tab). A tab it opens anyway is recorded
-(`probeTabId`) and no further probe runs while it is held.
+while the owner is not flagged (a seller would open a real tab). It proposes at most 1 CCD whatever
+`TAB_LIMIT_MICROCCD` says, so a tab it opens anyway (a cure landing in between, or a seller that does
+not read the bureau) holds little of the line's room; such a tab is recorded (`probeTabId`) and no
+further probe runs while it is held.
 
 The procedure, with the Railway variables for each step, is
 [`docs/runbooks/lapse-drill.md`](../../docs/runbooks/lapse-drill.md).
@@ -114,7 +121,7 @@ that differs: with the deployed settings the default becomes reportable 2 min + 
 | `GRPC_HOST`, `GRPC_PORT` | testnet node |
 | `SWITCH_AFTER_CALLS` | default 120, at least 2 |
 | `CALL_INTERVAL_MS` | default 1000 |
-| `TAB_LIMIT_MICROCCD`, `MAX_LANES` | default 200 CCD, 4 lanes |
+| `TAB_LIMIT_MICROCCD`, `MAX_LANES` | default 200 CCD (a probe proposes at most 1 CCD), 4 lanes |
 | `DRILL_CYCLE_MS`, `DRILL_GRACE_MS`, `DRILL_SETTLE_WINDOW_MS` | default 120 000, a tenth of the cycle, 600 000 |
 | `LLM_PLANNER` | `on` (default; `run` then needs `ANTHROPIC_API_KEY`; `cure` and `probe` never do) or `off` |
 | `HANDSHAKE_SELLER_CHECKS` | `on` (default): before a tab is opened, Meter's badge recomputes valid and its card at agent_uri hashes to the on-chain metadata_hash and declares the handshake URL; `off` skips both |
