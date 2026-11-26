@@ -295,4 +295,19 @@ describe('verify demo: the pinned badgeâ€™s card is fetched within the commandâ€
     expect(report.children.map((c) => c.checks[0]?.detail)).toEqual(['not checked: still running at the 1 s limit, abandoned']);
     expect(report.facts['not checked in time']).toBe('1 of 1');
   });
+
+  it('reports the item not checked, not an invalid badge, when the deadline cut the card fetch', async () => {
+    let asked: string | undefined;
+    const r = run(async (uri) => ((asked = uri), { ok: false, error: 'no answer within 0.9 s; out of time after 1 attempt in 1.0 s', outOfTime: true }), '60');
+    expect(await r.code).toBe(1);
+    const report = JSON.parse(r.out.join('')) as Report;
+    expect(report.children.map((c) => c.checks.find((k) => !k.ok)?.detail)).toEqual([`not checked: card at ${asked}: no answer within 0.9 s; out of time after 1 attempt in 1.0 s`]);
+    expect(report.facts['not checked in time']).toBe('1 of 1');
+    // An answer from the host (a 404) still decides the badge: invalid, a failed check.
+    const gone = run(async () => ({ ok: false, error: 'HTTP 404' }), '60');
+    expect(await gone.code).toBe(1);
+    const goneReport = JSON.parse(gone.out.join('')) as Report;
+    expect(goneReport.facts['not checked in time']).toBeUndefined();
+    expect(goneReport.children[0]?.checks.find((k) => k.name === 'the pinned badge is valid')).toMatchObject({ ok: false });
+  });
 });

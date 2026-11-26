@@ -7,6 +7,7 @@ import type { CardFetcher, OnboardChain, RegistryMcp } from '@opentab/onboard';
 import type { CliConfig } from '../config.js';
 import type { IndexerPort } from '../indexer.js';
 import type { CliIo } from '../io.js';
+import type { CardFetchResult } from '../liveCards.js';
 import type { AgentRegistryReader } from '../verify/agents.js';
 import type { VerifyChain } from '../verify/chain.js';
 import type { TabSettler } from './tab.js';
@@ -17,6 +18,14 @@ export interface VerifyChainOptions {
    * waiting is abandoned, its gRPC call cancelled. Unset, each read has its own retry budget.
    */
   readonly deadlineAt?: number;
+}
+
+/**
+ * Onboarding's card fetch, whose failure also says when the deadline ended it (`outOfTime`), so
+ * `verify demo` and `verify agents` report the item "not checked" rather than failed.
+ */
+export interface DeadlineCardFetcher extends CardFetcher {
+  fetch(url: string): Promise<CardFetchResult>;
 }
 
 export interface CommandEnv {
@@ -35,7 +44,7 @@ export interface CommandEnv {
    * Fetches hosted cards (SSRF-safe in the live environment, https only), asking again after a
    * transient failure; with `opts.deadlineAt`, no attempt or wait runs past it.
    */
-  cardFetcher(opts?: VerifyChainOptions): CardFetcher;
+  cardFetcher(opts?: VerifyChainOptions): DeadlineCardFetcher;
   /** Releases network clients. */
   close(): Promise<void>;
 }

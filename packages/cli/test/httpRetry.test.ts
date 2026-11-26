@@ -8,6 +8,7 @@
 import { SafeFetchError, type SafeFetchErrorCode } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { CARD_RETRY, type CardGet, fetchCard } from '../src/liveCards.js';
+import { OutOfTimeError } from '../src/verify/deadline.js';
 import { hostedCheckBadge } from '../src/verify/hostedBadge.js';
 import { fetchErrorText, type HttpAttempt, retryHttp } from '../src/verify/httpRetry.js';
 
@@ -89,13 +90,14 @@ describe('retryHttp', () => {
     expect(limits).toEqual([15_000, 4_500]);
     expect(clock.slept).toEqual([500]);
     expect(clock.t).toBe(deadlineAt);
-    expect(r).toEqual({ ok: false, attempts: 2, error: 'TIMEOUT: no complete response within 4500 ms; out of time after 2 attempts in 20.0 s' });
+    // Not answered in time, rather than answered with a failure: its item is "not checked".
+    expect(r).toEqual({ ok: false, attempts: 2, error: 'TIMEOUT: no complete response within 4500 ms; out of time after 2 attempts in 20.0 s', outOfTime: true });
   });
 
   it('does not wait out a Retry-After that ends past the deadline', async () => {
     const clock = fakeClock();
     const r = await retryHttp(async () => transient('HTTP 429', 8_000), { deadlineAt: clock.t + 5_000, now: clock.now, sleep: clock.sleep });
-    expect(r).toEqual({ ok: false, attempts: 1, error: 'HTTP 429; out of time after 1 attempt in 0.0 s' });
+    expect(r).toEqual({ ok: false, attempts: 1, error: 'HTTP 429; out of time after 1 attempt in 0.0 s', outOfTime: true });
     expect(clock.slept).toEqual([]);
   });
 
@@ -103,10 +105,10 @@ describe('retryHttp', () => {
     const clock = fakeClock();
     let calls = 0;
     const late = await retryHttp(async () => (calls++, { ok: true, value: 'x' }), { deadlineAt: clock.t, now: clock.now });
-    expect(late).toEqual({ ok: false, attempts: 0, error: 'not attempted: no time left before the deadline' });
+    expect(late).toEqual({ ok: false, attempts: 0, error: 'not attempted: no time left before the deadline', outOfTime: true });
     expect(calls).toBe(0);
     const start = clock.t;
-    await retryHttp(
+    const own = await retryHttp(
       async (timeoutMs) => {
         clock.t += timeoutMs;
         return transient();
@@ -114,6 +116,26 @@ describe('retryHttp', () => {
       { attempts: 100, budgetMs: 30_000, now: clock.now, sleep: clock.sleep },
     );
     expect(clock.t - start).toBeLessThanOrEqual(30_000);
+    // Its own budget, not a deadline, ended it: a host that did not answer for that long fails.
+    expect(own).toMatchObject({ ok: false, error: expect.stringMatching(/out of time after/) });
+    expect(own).not.toHaveProperty('outOfTime');
+  });
+
+  it('says out of time only when the deadline, not its own budget, ended the retries', async () => {
+    const never = (clock: ReturnType<typeof fakeClock>) => async (timeoutMs: number) => ((clock.t += timeoutMs), transient());
+    const a = fakeClock();
+    const beforeBudget = await retryHttp(never(a), { attempts: 100, budgetMs: 30_000, deadlineAt: a.t + 20_000, now: a.now, sleep: a.sleep, random: () => 0 });
+    expect(beforeBudget).toMatchObject({ ok: false, outOfTime: true });
+    const b = fakeClock();
+    const afterBudget = await retryHttp(never(b), { attempts: 100, budgetMs: 30_000, deadlineAt: b.t + 45_000, now: b.now, sleep: b.sleep, random: () => 0 });
+    expect(afterBudget).toMatchObject({ ok: false, error: expect.stringMatching(/out of time after/) });
+    expect(afterBudget).not.toHaveProperty('outOfTime');
+    // Neither does the attempt limit, nor an answer.
+    const c = fakeClock();
+    const gaveUp = await retryHttp(async () => transient('HTTP 502', 0), { attempts: 2, deadlineAt: c.t + 20_000, now: c.now, sleep: c.sleep });
+    expect(gaveUp).toEqual({ ok: false, attempts: 2, error: 'HTTP 502; gave up after 2 attempts in 0.0 s' });
+    const answered = await retryHttp(async () => ({ ok: false, transient: false, error: 'HTTP 404' }), { deadlineAt: c.t + 20_000, now: c.now });
+    expect(answered).toEqual({ ok: false, attempts: 1, error: 'HTTP 404' });
   });
 
   it('reports an attempt that throws as a final failure', async () => {
@@ -196,7 +218,7 @@ describe('fetchCard (liveCards.ts)', () => {
     const r = await fetchCard(URL, { get: h.get, deadlineAt, now: clock.now, sleep: clock.sleep, random: () => 0 });
     expect(h.limits).toEqual([15_000, 9_500]);
     expect(clock.t).toBe(deadlineAt);
-    expect(r).toEqual({ ok: false, error: 'TIMEOUT: no complete response within 9500 ms; out of time after 2 attempts in 25.0 s' });
+    expect(r).toEqual({ ok: false, error: 'TIMEOUT: no complete response within 9500 ms; out of time after 2 attempts in 25.0 s', outOfTime: true });
   });
 
   it('keeps the SSRF-safe fetch: https only, and a private address is refused before any connection, once', async () => {
@@ -234,7 +256,8 @@ describe('hostedCheckBadge: the deadline', () => {
     expect(limits).toEqual([15_000, 4_500]);
     expect(calls).toBe(2);
     expect(clock.t).toBe(deadlineAt);
-    expect(err).toBeInstanceOf(Error);
+    // Thrown as out of time: `verify agents` reports the agent "not checked", not failed.
+    expect(err).toBeInstanceOf(OutOfTimeError);
     expect((err as Error).message).toMatch(/\/v1\/check-badge\/[1-9A-HJ-NP-Za-km-z]+\?network=testnet: no answer within 4\.5 s; out of time after 2 attempts in 20\.0 s$/);
   });
 
@@ -242,7 +265,9 @@ describe('hostedCheckBadge: the deadline', () => {
     const clock = fakeClock();
     let calls = 0;
     const fetchImpl = (async () => (calls++, new Response('{}'))) as unknown as typeof fetch;
-    await expect(hostedCheckBadge(fetchImpl, 1513n, { deadlineAt: clock.t, now: clock.now })).rejects.toThrow('not attempted: no time left before the deadline');
+    const err = await hostedCheckBadge(fetchImpl, 1513n, { deadlineAt: clock.t, now: clock.now }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OutOfTimeError);
+    expect((err as Error).message).toBe('not attempted: no time left before the deadline');
     expect(calls).toBe(0);
   });
 });

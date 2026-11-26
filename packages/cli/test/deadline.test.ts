@@ -34,7 +34,7 @@ import type { Report } from '../src/report.js';
 import { NodeAgentRegistry } from '../src/verify/agentReads.js';
 import { verifyAgents } from '../src/verify/agents.js';
 import { listedAgents } from '../src/verify/agentList.js';
-import { DEADLINE_GRACE_MS } from '../src/verify/deadline.js';
+import { DEADLINE_GRACE_MS, OutOfTimeError, ranOutOfTime } from '../src/verify/deadline.js';
 import { verifyDemo } from '../src/verify/demo.js';
 import { GrpcVerifyChain } from '../src/verify/grpc.js';
 import { hostedCheckBadge } from '../src/verify/hostedBadge.js';
@@ -100,6 +100,21 @@ describe('runPool: the hard cut', () => {
     expect(timedOut).toBe(0);
   });
 
+  it('fails an item for an answer that came after the deadline, and does not count it as not checked', async () => {
+    let t = 0;
+    const tasks: PoolTask[] = [
+      { subject: 'cut', run: async () => Promise.reject(new OutOfTimeError('card at https://scout.opentab.example/card.json: no answer within 1.9 s; out of time after 1 attempt in 2.0 s')) },
+      // The node's answer, read just after the deadline: an answer, not a read that ran out of time.
+      { subject: 'refused late', run: async () => ((t = 2_100), Promise.reject(new CliError('chain_unreadable', 'tab_bureau.tabOf view failed'))) },
+    ];
+    const { results, timedOut } = await runPool(tasks, { concurrency: 2, deadlineMs: 2_000, startedAt: 0, now: () => t });
+    expect(results.map(detailOf)).toEqual([
+      'not checked: card at https://scout.opentab.example/card.json: no answer within 1.9 s; out of time after 1 attempt in 2.0 s',
+      'tab_bureau.tabOf view failed',
+    ]);
+    expect(timedOut).toBe(1);
+  });
+
   it('does not cut while the clock the command measures itself with has not reached the cut', async () => {
     // A test clock frozen at the deadline: the real timer fires, reads the clock, and waits on.
     const startedAt = 1_000_000;
@@ -132,7 +147,7 @@ describe('retryHttp, the card fetch and the check-badge: the hard cut', () => {
     expect(signals.map((s) => s.aborted)).toEqual([true]);
     await vi.advanceTimersByTimeAsync(20_000);
     // 4.25 s, a wait of 0.5 s, 4.25 s; the next wait would reach the deadline.
-    expect(outcome).toEqual({ ok: false, attempts: 2, error: 'no answer within 4.0 s; out of time after 2 attempts in 9.0 s' });
+    expect(outcome).toEqual({ ok: false, attempts: 2, error: 'no answer within 4.0 s; out of time after 2 attempts in 9.0 s', outOfTime: true });
     expect(limits).toEqual([4_000, 4_000]);
     expect(signals.every((s) => s.aborted)).toBe(true);
   });
@@ -158,8 +173,10 @@ describe('retryHttp, the card fetch and the check-badge: the hard cut', () => {
     let error: unknown;
     void hostedCheckBadge(deaf, 1492n, { deadlineAt: startedAt + 5_000, random: () => 0, timeoutSignal: () => new AbortController().signal }).catch((e: unknown) => (error = e));
     await vi.advanceTimersByTimeAsync(5_000 + ATTEMPT_CUT_SLACK_MS);
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe('no answer within 5.0 s; out of time after 1 attempt in 5.3 s');
+    // Named by its URL, and thrown as out of time: its agent is "not checked".
+    expect(error).toBeInstanceOf(OutOfTimeError);
+    expect(ranOutOfTime(error)).toBe(true);
+    expect((error as Error).message).toMatch(/^https:\/\/[^ ]+\/v1\/check-badge\/[1-9A-HJ-NP-Za-km-z]+\?network=testnet: no answer within 5\.0 s; out of time after 1 attempt in 5\.3 s$/);
     expect(signals.length).toBe(1);
     expect(signals[0]?.aborted).toBe(true);
   });
@@ -175,7 +192,7 @@ describe('retryHttp, the card fetch and the check-badge: the hard cut', () => {
       get: (_url, _timeoutMs, signal) => (signals.push(signal), new Promise(() => undefined)),
     }).then((r) => (result = r));
     await vi.advanceTimersByTimeAsync(5_000 + ATTEMPT_CUT_SLACK_MS);
-    expect(result).toEqual({ ok: false, error: 'no answer within 5.0 s; out of time after 1 attempt in 5.3 s' });
+    expect(result).toEqual({ ok: false, error: 'no answer within 5.0 s; out of time after 1 attempt in 5.3 s', outOfTime: true });
     expect(signals.map((s) => s.aborted)).toEqual([true]);
   });
 });

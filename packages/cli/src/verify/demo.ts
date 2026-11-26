@@ -9,7 +9,7 @@ import type { EvidenceBundle } from '../bundle.js';
 import { type Report, ReportBuilder } from '../report.js';
 import type { VerifyContext } from './common.js';
 import { verifyLine } from './line.js';
-import { type PoolTask, runPool, timeDetail } from './pool.js';
+import { NOT_CHECKED_FACT, type PoolTask, runPool, timeDetail } from './pool.js';
 import { verifyReceipts } from './receipts.js';
 import { verifyTab } from './tab.js';
 import { verifyTx } from './tx.js';
@@ -52,7 +52,7 @@ export async function verifyDemo(ctx: VerifyContext, bundle: EvidenceBundle, opt
   // Under, not at: the node reads share the deadline, so a run that reached it had reads cut there.
   rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, timeDetail(elapsed, timedOut, 'item', deadlineMs));
   rb.fact('passed', `${results.filter((r) => r.ok).length} of ${results.length}`);
-  if (timedOut > 0) rb.fact('not checked in time', `${timedOut} of ${results.length}`);
+  if (timedOut > 0) rb.fact(NOT_CHECKED_FACT, `${timedOut} of ${results.length}`);
   const retries = ctx.chain.retries?.() ?? 0;
   if (retries > 0) rb.fact('node reads retried', retries);
   return rb.build();

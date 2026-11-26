@@ -43,11 +43,15 @@ export async function cardAttempt(get: CardGet, url: string, timeoutMs: number, 
   }
 }
 
+/** A card, or why there is none; `outOfTime` when `deadlineAt` ended the retries (httpRetry.ts). */
+export type CardFetchResult = { readonly ok: true; readonly body: Uint8Array } | { readonly ok: false; readonly error: string; readonly outOfTime?: true };
+
 /** Fetches the card at an on-chain agent_uri (never throws). `opts.deadlineAt` bounds every attempt and wait. */
-export async function fetchCard(url: string, opts: CardFetchOptions = {}): Promise<{ ok: true; body: Uint8Array } | { ok: false; error: string }> {
+export async function fetchCard(url: string, opts: CardFetchOptions = {}): Promise<CardFetchResult> {
   if (!url.startsWith('https://')) return { ok: false, error: 'card URLs must be https' };
   const get: CardGet = opts.get ?? ((u, timeoutMs, signal) => safeFetch(u, { timeoutMs, signal }));
   const now = opts.now ?? Date.now;
   const r = await retryHttp((timeoutMs, signal) => cardAttempt(get, url, timeoutMs, now, signal), { ...CARD_RETRY, ...opts, now });
-  return r.ok ? { ok: true, body: r.value } : { ok: false, error: r.error };
+  if (r.ok) return { ok: true, body: r.value };
+  return r.outOfTime === true ? { ok: false, error: r.error, outOfTime: true } : { ok: false, error: r.error };
 }

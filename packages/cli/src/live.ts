@@ -9,9 +9,9 @@
  * hosted-registry MCP adapter), the buyer SDK and keyd's client load only for the commands that use
  * them (test/lazy.test.ts).
  */
-import type { CardFetcher, OnboardChain, RegistryMcp } from '@opentab/onboard';
+import type { OnboardChain, RegistryMcp } from '@opentab/onboard';
 import type { createTestnetGrpcClient, HostedRegistry } from '@opentab/registry';
-import type { CommandEnv, VerifyChainOptions } from './commands/env.js';
+import type { CommandEnv, DeadlineCardFetcher, VerifyChainOptions } from './commands/env.js';
 import type { SettleOutcome, SettleRequest, TabSettler } from './commands/tab.js';
 import type { CliConfig } from './config.js';
 import type { IndexerPort, IndexedBureauEvent } from './indexer.js';
@@ -48,7 +48,7 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
             return (await indexer).events(kind, id);
           },
         };
-  const cardFetcher = (opts?: VerifyChainOptions): CardFetcher => ({
+  const cardFetcher = (opts?: VerifyChainOptions): DeadlineCardFetcher => ({
     fetch: async (url: string) =>
       (await import('./liveCards.js')).fetchCard(url, { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) }),
   });

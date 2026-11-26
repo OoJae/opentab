@@ -28,7 +28,7 @@ import {
   withCardSignature,
 } from '@opentab/codec';
 import type { CardFetcher } from '@opentab/onboard';
-import { type AgentView, agentBadge, SafeFetchError, type SignerRegistration } from '@opentab/registry';
+import { type AgentView, agentBadge, ReadRetryExhaustedError, SafeFetchError, type SignerRegistration } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { chainFixture, FixtureGrpcClient } from '../../registry/test/helpers.js';
 import { runCli } from '../src/cli.js';
@@ -52,6 +52,7 @@ import {
   verifyAgent,
   verifyAgents,
 } from '../src/verify/agents.js';
+import { OutOfTimeError, ranOutOfTime } from '../src/verify/deadline.js';
 import { chainLookupFailure, hostedCheckBadge, type HostedBadgeVerdict } from '../src/verify/hostedBadge.js';
 import { account } from './world.js';
 
@@ -522,6 +523,52 @@ describe('verifyAgents', () => {
     expect(check(r, 'checked in under 60 s')?.ok).toBe(false);
   });
 
+  it('reports an agent whose CIS-8 read, card fetch or check-badge the deadline cut as not checked, never as a failed check', async () => {
+    const w = makeAgents({ signed: true });
+    const owner1492 = w.views.get(1492n)!.ownerAccount;
+    const uri1494 = w.views.get(1494n)!.agentUri!;
+    const uri1496 = w.views.get(1496n)!.agentUri!;
+    // What each port gives when the command's deadline cut it (grpc.ts, liveCards.ts, hostedBadge.ts).
+    const cis8Cut = new ReadRetryExhaustedError({ label: 'CIS-8.ownerOfKey 850df10b…', attempts: 1, elapsedMs: 200, budgetMs: 200, outOfTime: true, last: undefined, cutInFlight: true });
+    const ports: AgentCheckPorts = {
+      registry: {
+        ...w.registry,
+        ownerOfKey: async (key) => {
+          const r = await w.registry.ownerOfKey(key);
+          if (r?.owner === owner1492) throw new CliError('node_unavailable', cis8Cut.message, { cause: cis8Cut });
+          return r;
+        },
+      },
+      fetchCard: async (url) => {
+        if (url === uri1494) return { ok: false, error: 'no answer within 2.8 s; out of time after 1 attempt in 3.0 s', outOfTime: true };
+        // An answer, not a cut: still a failed check.
+        if (url === uri1496) return { ok: false, error: 'HTTP 404' };
+        return w.ports.fetchCard(url);
+      },
+      checkBadge: async (tokenId) => {
+        if (tokenId === 1495n) throw new OutOfTimeError('https://hosted.example/1495: no answer within 0.4 s; out of time after 1 attempt in 0.7 s');
+        return w.ports.checkBadge(tokenId);
+      },
+    };
+    await expect(verifyAgent(ports, w.agents[0]!)).rejects.toSatisfy(ranOutOfTime);
+    const r = await verifyAgents(ports, w.agents, { deadlineMs: 60_000, startedAt: 0, now: () => 3_000 });
+    expect(r.children.map((c) => [c.subject.split(' ').slice(0, 2).join(' '), c.ok, c.checks.find((k) => !k.ok)?.detail ?? null])).toEqual([
+      ['agent 1492', false, `not checked: ${cis8Cut.message}`],
+      ['agent 1494', false, `not checked: card at ${uri1494}: no answer within 2.8 s; out of time after 1 attempt in 3.0 s`],
+      ['agent 1495', false, 'not checked: hosted check-badge: https://hosted.example/1495: no answer within 0.4 s; out of time after 1 attempt in 0.7 s'],
+      ['agent 1496', false, `${uri1496}: HTTP 404`],
+      ['agent 1497', true, null],
+      ['agent 1498', true, null],
+      ['agent 1513', true, null],
+    ]);
+    expect(r.facts['not checked in time']).toBe('3 of 7');
+    expect(check(r, 'checked in under 60 s')).toEqual({
+      name: 'checked in under 60 s',
+      ok: false,
+      detail: '3.0 s; 3 agents not checked in time: the node or a host was slow; run it again, or allow more time with --timeout 120',
+    });
+  });
+
   it('fails "checked in under" a run that took the whole time limit (under, not at)', async () => {
     const w = makeAgents({ signed: true });
     let t = 0;
@@ -638,12 +685,20 @@ describe('opentab verify agents', () => {
     expect(clock.t - START).toBeLessThanOrEqual(40_000);
     expect(tried.length).toBeGreaterThan(0);
     expect(tried.every((ms) => ms > 0 && ms <= 15_000)).toBe(true);
-    const report = JSON.parse(r.out.join('')) as { checks: { name: string; ok: boolean }[]; children: { ok: boolean; checks: { name: string; ok: boolean; detail: string }[] }[] };
-    expect(report.checks.find((c) => c.name === 'checked in under 40 s')?.ok).toBe(false);
-    const cardDetails = report.children.flatMap((c) => c.checks.filter((k) => k.name === CHECK_CARD).map((k) => k.detail));
-    expect(cardDetails.length).toBeGreaterThan(0);
-    for (const d of cardDetails) expect(d).toMatch(/: (TIMEOUT: no complete response within \d+ ms; out of time after \d attempts? in \d+\.\d s|not attempted: no time left before the deadline)$/);
-    expect(cardDetails.some((d) => d.includes('out of time'))).toBe(true);
+    const report = JSON.parse(r.out.join('')) as {
+      checks: { name: string; ok: boolean; detail: string }[];
+      facts: Record<string, string>;
+      children: { ok: boolean; checks: { name: string; ok: boolean; detail: string }[] }[];
+    };
+    expect(report.checks.find((c) => c.name === 'checked in under 40 s')).toMatchObject({ ok: false, detail: expect.stringMatching(/; 7 agents not checked in time: .* --timeout 80$/) });
+    // No card was answered in time: every agent is not checked, none failed a card check.
+    expect(report.facts['not checked in time']).toBe('7 of 7');
+    const details = report.children.map((c) => c.checks.find((k) => !k.ok)?.detail ?? '');
+    for (const d of details) {
+      expect(d).toMatch(/^not checked: (card at https:\/\/[^ ]+: (TIMEOUT: no complete response within \d+ ms; out of time after \d attempts? in \d+\.\d s|not attempted: no time left before the deadline)|over the 40 s limit)$/);
+    }
+    expect(details.some((d) => d.includes('out of time'))).toBe(true);
+    expect(report.children.flatMap((c) => c.checks.filter((k) => k.name === CHECK_CARD))).toEqual([]);
   });
 
   it('exits 1 when a check fails, refuses a node that is not testnet, and takes no argument', async () => {
