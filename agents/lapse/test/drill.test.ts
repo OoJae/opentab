@@ -49,7 +49,7 @@ describe('planDrillStart', () => {
     expect(plan.kind === 'refuse' && plan.message).toMatch(/the drill before drill ids has 2 paid call/);
   });
 
-  it('wants the previous tab read before it judges it', () => {
+  it('wants the previous tab read before it decides', () => {
     expect(() => planDrillStart(at({ tabId: '31', calls: 2 }), 'b', undefined, now)).toThrow(RangeError);
   });
 

@@ -12,7 +12,7 @@
  * - `cured`: the drill tab is Active again with its cure recorded, and the owner is not flagged.
  *
  * {@link gatherDrillFacts} makes the reads (node reads and HTTPS GETs only: nothing is signed or
- * sent); {@link drillChecks} judges them. `scripts/preflight.ts` wires both to testnet.
+ * sent); {@link drillChecks} evaluates them. `scripts/preflight.ts` wires both to testnet.
  */
 import { type OpenTabPlan, type OpenTabReads, planOpenTab, readOpenTabFacts } from '@opentab/client';
 import { type AgentView, bytesEqual, type ExternalKeyId, isFlagged, type LineView, type Registration, type Standing, type StandingKey, type TabView } from '@opentab/codec';
@@ -255,7 +255,7 @@ function curedChecks(f: DrillFacts): PreflightCheck[] {
   ];
 }
 
-/** Judges `facts` for `phase`: every check, failing ones included. The drill step may run when all pass. */
+/** Evaluates `facts` for `phase`: every check, failing ones included. The drill step may run when all pass. */
 export function drillChecks(phase: DrillPhase, f: DrillFacts): PreflightCheck[] {
   const lines = [lineCheck('lapse1-line', 'Lapse-1', f.lapse1, f.nowMs)];
   if (phase !== 'cured') {

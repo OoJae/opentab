@@ -278,7 +278,7 @@ describe('runLapse: drills', () => {
     expect((await store.load()).past).toHaveLength(1);
   });
 
-  it('needs the chain to judge the previous drill', async () => {
+  it('needs the chain to read the previous drill', async () => {
     const o = drillOptions(new MemoryStateStore(state25Nov()), { drillId: 'b' });
     await expect(runLapse({ ...o, chain: undefined } as unknown as RunOptions)).rejects.toThrow(/chain port/);
   });

@@ -220,6 +220,7 @@ For the decisions log and the evidence bundle, labelled STAGED:
 | Probe `verdict: "stopped_before_seller"` | the buyer client stopped it: `no_room` on Lapse-3's line, `key_mismatch` (the line pins another key than keyd's `lapse3`), `chain_unavailable`, `card_unavailable` | fix the cause; redeploy `lapse-3` |
 | Probe `verdict: "seller_refused_other"` | Meter refused for another reason (`rate_limited`, `chain_unavailable`) | redeploy `lapse-3` after a minute |
 | Probe `verdict: "opened"` | Meter opened a tab: it does not read the bureau, or the flag ended in between | stop. The tab is recorded as `probeTabId` and no further probe runs; nothing is owed on it. Review tab-gate before anything else |
+| Log `[STAGED] run failed`, `probe failed` or `cure failed` with an `error` code, and no report | a node read, the facilitator or a setting failed before the command could report (`line_not_found` for a wrong `LINE_ID`) | fix what the code names; redeploying the service runs the command again, safely |
 | Cure `reason: "not_defaulted"` | the cure ran before the report | wait for step 2, then redeploy `lapse` |
 | Cure fails with a facilitator error | the per-owner sponsorship budget or the float | read the code; redeploy `lapse` to retry |
 
