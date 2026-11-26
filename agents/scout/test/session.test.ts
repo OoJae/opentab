@@ -52,11 +52,13 @@ describe('RunSession.choosePayment', () => {
 
   it('re-prices a tab held at an older price to the seller\'s offer, and tells the planner first', async () => {
     const { session, payments } = sessionWorld();
-    payments.hold('meter', { tabId: 32n, maxPricePerCall: 200n * CCD });
+    payments.hold('meter', { tabId: 32n, maxPricePerCall: 200n * CCD, limit: 100n * CCD, outstanding: 0n });
     const body = unquote(await session.catalog()) as { sellers: { tabHeld: Record<string, string> }[] };
     expect(body.sellers[0]?.tabHeld).toEqual({
       tabId: '32',
       maxPricePerCallMicroCcd: '200000000',
+      limitMicroCcd: '100000000',
+      creditMicroCcd: '100000000',
       note: 'the seller now offers at most 1000000 microCCD per call; choosing tab re-prices this tab to that offer',
     });
     const out = JSON.parse(await session.choosePayment({ seller: 'meter', method: 'tab', reason: 'Use the held tab.' }));
@@ -64,7 +66,7 @@ describe('RunSession.choosePayment', () => {
     expect(out.policy).toMatch(/^use held tab 32, re-priced from 200000000 to 1000000 microCCD per call/);
     expect(payments.repriced).toEqual([{ sellerId: 'meter', maxPricePerCall: CCD }]);
     expect(payments.opened).toHaveLength(0);
-    expect(payments.held({ id: 'meter' } as never)).toEqual({ tabId: 32n, maxPricePerCall: CCD });
+    expect(payments.held({ id: 'meter' } as never)).toEqual({ tabId: 32n, maxPricePerCall: CCD, limit: 100n * CCD, outstanding: 0n });
   });
 
   it('refuses exact while a tab is held, and pins exact payments to the vetted wallet otherwise', async () => {
@@ -133,7 +135,8 @@ describe('RunSession.meterQuery', () => {
       { kind: 'agent_detail', token: '1002', ok: true, status: 200, chargedMicroCcd: '1000000', summary: { events: 2, recentTransfers: 0, recentWalletChanges: 1, recentUriChanges: 0, keys: 0, activeKeys: 0 } },
       { kind: 'wallet_history', token: '1002', ok: true, status: 200, chargedMicroCcd: '1000000', summary: { walletChanges: 1, recentWalletChanges: 0 } },
     ]);
-    expect(out.remainingMicroCcd).toBe('198000000');
+    // The 100 CCD tab caps what this run spends with Meter (its seller budget is 200 CCD).
+    expect(out.remainingMicroCcd).toBe('98000000');
     expect(out.paidCallsLeft).toBe(598);
     expect(session.evidence.get('1002')?.detail?.token).toBe('1002');
     expect(session.evidence.get('1002')?.walletHistory?.items).toHaveLength(1);
@@ -193,7 +196,7 @@ describe('RunSession.notaryBulkLint (a second seller on its own tab)', () => {
       { sellerId: 'notary', method: 'tab', path: '/v1/lint/bulk', json: '{"token":"1001"}' },
       { sellerId: 'notary', method: 'tab', path: '/v1/lint/bulk', json: '{"token":"1002"}' },
     ]);
-    expect(out).toMatchObject({ seller: 'notary', method: 'tab', remainingMicroCcd: String(200n * CCD - 4n * CCD) });
+    expect(out).toMatchObject({ seller: 'notary', method: 'tab', remainingMicroCcd: String(100n * CCD - 4n * CCD) });
     expect(out).not.toHaveProperty('recentWindowDays');
     expect(out.results).toEqual([
       { kind: 'lint_report', token: '1001', ok: false, error: 'already_bought' },
@@ -253,6 +256,56 @@ describe('RunSession.notaryBulkLint (a second seller on its own tab)', () => {
     expect(w.session.evidence.get('1000')?.notary).toBeUndefined();
     const again = unquote(await w.session.notaryBulkLint({ seller: 'notary', tokens: ['1000'] })) as { results: Record<string, unknown>[] };
     expect(again.results[0]).toMatchObject({ token: '1000', error: 'wrong_agent' });
+  });
+
+  it('budgets with the limit the tab got: Notary opens at the 5 CCD its owner’s Meter tab left', async () => {
+    const { session, payments, log } = sessionWorld({ notarySeller: {} });
+    payments.openLimit = 5n * CCD;
+    const out = JSON.parse(await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'Lints on a tab.' }));
+    expect(out).toMatchObject({ outcome: 'accepted', action: 'open_tab', tabLimitMicroCcd: '5000000', remainingMicroCcd: '5000000' });
+    expect(out.policy).toBe('open a tab: limit 5000000 of the 100000000 microCCD asked, the room the line leaves for this seller');
+    expect(session.decisions[0]).toMatchObject({ sellerId: 'notary', tabLimit: '5000000' });
+    expect(log.lines.find((l) => l.msg === 'payment decision')?.fields).toMatchObject({ tabLimit: '5000000' });
+    const catalog = unquote(await session.catalog()) as { sellers: Record<string, unknown>[] };
+    expect(catalog.sellers[1]).toMatchObject({ seller: 'notary', tabHeld: { limitMicroCcd: '5000000', creditMicroCcd: '5000000' }, remainingMicroCcd: '5000000' });
+    // 2 CCD a lint: two fit in the tab, the third would pass its limit.
+    const lints = unquote(await session.notaryBulkLint({ seller: 'notary', tokens: ['1000', '1001', '1002'] })) as { results: Record<string, unknown>[]; remainingMicroCcd: string };
+    expect(lints.results.map((r) => [r['token'], r['ok'], r['error'] ?? null])).toEqual([
+      ['1002', false, 'tab_limit_reached'],
+      ['1000', true, null],
+      ['1001', true, null],
+    ]);
+    expect(lints.remainingMicroCcd).toBe('1000000');
+    expect(payments.paid).toHaveLength(2);
+  });
+
+  it('uses a held tab only within what is left of its limit', async () => {
+    const { session, payments } = sessionWorld({ notarySeller: {} });
+    payments.hold('notary', { tabId: 33n, maxPricePerCall: 2n * CCD, limit: 5n * CCD, outstanding: CCD });
+    expect(JSON.parse(await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'Use it.' }))).toMatchObject({ action: 'use_tab', tabLimitMicroCcd: '5000000', remainingMicroCcd: '4000000' });
+    const lints = unquote(await session.notaryBulkLint({ seller: 'notary', tokens: ['1000', '1001', '1002'] })) as { results: Record<string, unknown>[] };
+    expect(lints.results.filter((r) => r['error'] === 'tab_limit_reached')).toHaveLength(1);
+    expect(JSON.parse(await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'Again.' }))).toMatchObject({ outcome: 'refused', policy: "tab_limit_reached: the calls reserved in this run fill the tab's limit" });
+    // A tab with less than one call left is not used at all.
+    const full = sessionWorld({ notarySeller: {} });
+    full.payments.hold('notary', { tabId: 33n, maxPricePerCall: 2n * CCD, limit: 5n * CCD, outstanding: 4n * CCD });
+    expect(JSON.parse(await full.session.choosePayment({ seller: 'notary', method: 'tab', reason: 'Use it.' }))).toMatchObject({ outcome: 'refused', policy: expect.stringMatching(/^tab_limit_reached: tab 33 has 1000000 of its 5000000/) });
+  });
+
+  it('logs why a tab could not be opened: the code, the message and the bureau error name', async () => {
+    const { session, payments, log } = sessionWorld({ notarySeller: {} });
+    payments.failOpen = true;
+    payments.openError = Object.assign(new Error('openTab would be rejected (OverLimit)'), { code: 'dry_run_failed', details: { rejectCode: -7307, bureauError: 'OverLimit' } });
+    expect(JSON.parse(await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'tab' }))).toMatchObject({ outcome: 'refused', policy: 'open_tab_failed: dry_run_failed (OverLimit)', tabLimitMicroCcd: null });
+    expect(log.lines.find((l) => l.msg === 'open tab failed')).toMatchObject({
+      level: 'warn',
+      fields: { runId: RUN_ID, sellerId: 'notary', sellerToken: '202', askedLimit: '100000000', code: 'dry_run_failed', message: 'openTab would be rejected (OverLimit)', bureauError: 'OverLimit', sellerCode: null },
+    });
+    const noRoom =
+      'line 3 has room for at most 500000 microCCD with seller 202, under the minimum 2000000: policy max_tab_limit 100000000, per_seller_max 25000000, line headroom 80000000 (line_limit 100000000 less open_total 20000000), per-seller room 500000 (per_seller_max less 24500000 on the open tabs counted against the seller: tab 33 (seller 201, same owner) 24500000)';
+    payments.openError = Object.assign(new Error(noRoom), { code: 'no_room' });
+    expect(JSON.parse(await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'tab' }))).toMatchObject({ policy: 'open_tab_failed: no_room' });
+    expect(log.lines.filter((l) => l.msg === 'open tab failed').at(-1)?.fields).toMatchObject({ code: 'no_room', message: noRoom, bureauError: null });
   });
 
   it('keeps a bought detailed lint over a later free one', async () => {

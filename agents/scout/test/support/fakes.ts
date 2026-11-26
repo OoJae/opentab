@@ -10,7 +10,7 @@ import type { AccountEvidence, AgentView, CardFetch, Cis8Registration, ExternalK
 import { Hono } from 'hono';
 import type { RunConfig, SellerConfig } from '../../src/config.js';
 import type { SellerOffer, TabAccept } from '../../src/money/offers.js';
-import { type PaidResult, PaymentError, type PaymentsPort, type SettlementSummary, type TabTerms } from '../../src/money/payments.js';
+import { type OpenedTabSummary, type PaidResult, PaymentError, type PaymentsPort, type SettlementSummary, type TabTerms } from '../../src/money/payments.js';
 import type { HeldTab, PaymentMethod } from '../../src/money/policy.js';
 import type { CardFetcher, ChainReader, HostedBadges } from '../../src/ports.js';
 import { CCD, NETWORK, T0, type FixtureAgent } from './fixtures.js';
@@ -156,6 +156,10 @@ export class FakePayments implements PaymentsPort {
   readonly pins: { sellerId: string; payTo: string; maxAmount: bigint }[] = [];
   readonly #held = new Map<string, HeldTab>();
   failOpen = false;
+  /** The error a failing open throws (default: a PaymentError `handshake_failed`). */
+  openError: Error | null = null;
+  /** The limit a tab opens with, when the line has less room than asked (default: the asked limit). */
+  openLimit: bigint | null = null;
 
   constructor(scripts: Record<string, FakeSellerScript>) {
     this.sellers = new Map(Object.entries(scripts));
@@ -179,12 +183,13 @@ export class FakePayments implements PaymentsPort {
     this.pins.push({ sellerId: seller.id, ...pin });
   }
 
-  async openTab(seller: SellerConfig, accept: TabAccept, terms: TabTerms): Promise<{ tabId: bigint; txHash: string }> {
-    if (this.failOpen) throw new PaymentError('handshake_failed', 'refused');
+  async openTab(seller: SellerConfig, accept: TabAccept, terms: TabTerms): Promise<OpenedTabSummary> {
+    if (this.failOpen) throw this.openError ?? new PaymentError('handshake_failed', 'refused');
     this.opened.push({ sellerId: seller.id, accept, terms });
     const tabId = BigInt(this.opened.length);
-    this.#held.set(seller.id, { tabId, maxPricePerCall: accept.maxPricePerCall });
-    return { tabId, txHash: 'ab'.repeat(32) };
+    const limit = this.openLimit !== null && this.openLimit < terms.limit ? this.openLimit : terms.limit;
+    this.#held.set(seller.id, { tabId, maxPricePerCall: accept.maxPricePerCall, limit, outstanding: 0n });
+    return { tabId, txHash: 'ab'.repeat(32), limit };
   }
 
   async pay(seller: SellerConfig, method: PaymentMethod, path: string, json?: string): Promise<PaidResult> {
@@ -205,7 +210,7 @@ export class FakePayments implements PaymentsPort {
     const held = this.#held.get(seller.id);
     if (held === undefined) throw new PaymentError('no_tab', 'none');
     this.repriced.push({ sellerId: seller.id, maxPricePerCall });
-    const next = { tabId: held.tabId, maxPricePerCall };
+    const next = { ...held, maxPricePerCall };
     this.#held.set(seller.id, next);
     return next;
   }

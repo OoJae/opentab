@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { probeMethod, type SellerConfig, SellerConfigSchema, sellerApi, tabPriceCap } from '../src/config.js';
 import { readOffer } from '../src/money/offers.js';
 import { ExactGuard, probeSeller, ProbeOnlyPayments, TabStateFile } from '../src/money/payments.js';
-import { decidePayment, SpendLedger, type VetResult } from '../src/money/policy.js';
+import { decidePayment, type HeldTab, SpendLedger, tabCredit, type VetResult } from '../src/money/policy.js';
 import { runPool } from '../src/money/pool.js';
 import { vetSeller } from '../src/money/vetting.js';
 import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
@@ -65,6 +65,8 @@ describe('readOffer', () => {
 describe('decidePayment', () => {
   const ledger = (): SpendLedger => new SpendLedger(policy);
   const base = { seller: meter, offer: offerFor('meter', 201n, SELLER_WALLET), vet: okVet, held: null, policy } as const;
+  /** A held tab of 100 CCD with nothing outstanding. */
+  const held = (tabId: bigint, maxPricePerCall: bigint, over: Partial<HeldTab> = {}): HeldTab => ({ tabId, maxPricePerCall, limit: 100n * CCD, outstanding: 0n, ...over });
 
   it('refuses sellers off the allow-list, even for refuse', () => {
     expect(decidePayment({ ...base, seller: undefined, requested: 'tab', ledger: ledger() })).toMatchObject({ outcome: 'refused', policy: expect.stringMatching(/^unknown_seller/) });
@@ -77,13 +79,23 @@ describe('decidePayment', () => {
 
   it('opens a tab when none is held and uses a held one', () => {
     expect(decidePayment({ ...base, requested: 'tab', ledger: ledger() })).toMatchObject({ outcome: 'accepted', method: 'tab', action: 'open_tab', perCall: CCD });
-    expect(decidePayment({ ...base, held: { tabId: 7n, maxPricePerCall: CCD }, requested: 'tab', ledger: ledger() })).toMatchObject({ action: 'use_tab', policy: 'use held tab 7' });
-    expect(decidePayment({ ...base, held: { tabId: 7n, maxPricePerCall: CCD }, requested: 'tab', ledger: ledger() })).not.toHaveProperty('repriceTo');
+    expect(decidePayment({ ...base, held: held(7n, CCD), requested: 'tab', ledger: ledger() })).toMatchObject({ action: 'use_tab', policy: 'use held tab 7' });
+    expect(decidePayment({ ...base, held: held(7n, CCD), requested: 'tab', ledger: ledger() })).not.toHaveProperty('repriceTo');
+  });
+
+  it('uses a held tab only while its actual limit has room for one call', () => {
+    // A 5 CCD tab (it opened at the room its line left) with 4.5 CCD outstanding: half a call left.
+    expect(decidePayment({ ...base, held: held(7n, CCD, { limit: 5n * CCD, outstanding: 4n * CCD + CCD / 2n }), requested: 'tab', ledger: ledger() })).toEqual({
+      outcome: 'refused',
+      policy: `tab_limit_reached: tab 7 has ${CCD / 2n} of its ${5n * CCD} microCCD limit left, under one call at ${CCD}; it settles at the end of its cycle`,
+    });
+    expect(decidePayment({ ...base, held: held(7n, CCD, { limit: 5n * CCD, outstanding: 4n * CCD }), requested: 'tab', ledger: ledger() })).toMatchObject({ action: 'use_tab' });
+    expect(tabCredit(held(7n, CCD, { limit: 5n * CCD, outstanding: 6n * CCD }))).toBe(0n);
   });
 
   it('re-prices a held tab to the seller\'s current offer instead of refusing it', () => {
     // The seller lowered its price: the held tab was attached at 200 times the offer.
-    expect(decidePayment({ ...base, held: { tabId: 32n, maxPricePerCall: 200n * CCD }, requested: 'tab', ledger: ledger() })).toEqual({
+    expect(decidePayment({ ...base, held: held(32n, 200n * CCD), requested: 'tab', ledger: ledger() })).toEqual({
       outcome: 'accepted',
       method: 'tab',
       action: 'use_tab',
@@ -92,8 +104,8 @@ describe('decidePayment', () => {
       policy: `use held tab 32, re-priced from ${200n * CCD} to ${CCD} microCCD per call (the seller's current offer)`,
     });
     // A raised price is re-priced too, but only within the per-call cap.
-    expect(decidePayment({ ...base, held: { tabId: 32n, maxPricePerCall: CCD / 2n }, requested: 'tab', ledger: ledger() })).toMatchObject({ action: 'use_tab', repriceTo: CCD });
-    expect(decidePayment({ ...base, held: { tabId: 32n, maxPricePerCall: CCD / 2n }, policy: { ...policy, maxPricePerCall: CCD / 2n }, requested: 'tab', ledger: ledger() })).toMatchObject({
+    expect(decidePayment({ ...base, held: held(32n, CCD / 2n), requested: 'tab', ledger: ledger() })).toMatchObject({ action: 'use_tab', repriceTo: CCD });
+    expect(decidePayment({ ...base, held: held(32n, CCD / 2n), policy: { ...policy, maxPricePerCall: CCD / 2n }, requested: 'tab', ledger: ledger() })).toMatchObject({
       outcome: 'refused',
       policy: expect.stringMatching(/^over_price_cap/),
     });
@@ -124,7 +136,7 @@ describe('decidePayment', () => {
     expect(decidePayment({ ...base, requested: 'exact', ledger: ledger() })).toMatchObject({ outcome: 'accepted', action: 'pay_exact', perCall: policy.maxExactPerCall });
     expect(decidePayment({ ...base, offer: offerFor('meter', 201n, SELLER_WALLET, { noExact: true }), requested: 'exact', ledger: ledger() }).policy).toMatch(/^no_exact_accept/);
     expect(decidePayment({ ...base, offer: offerFor('meter', 201n, SELLER_WALLET, { exactAmount: 1_000n * CCD }), requested: 'exact', ledger: ledger() }).policy).toMatch(/^over_exact_cap/);
-    expect(decidePayment({ ...base, held: { tabId: 3n, maxPricePerCall: CCD }, requested: 'exact', ledger: ledger() }).policy).toMatch(/^tab_held/);
+    expect(decidePayment({ ...base, held: held(3n, CCD), requested: 'exact', ledger: ledger() }).policy).toMatch(/^tab_held/);
   });
 
   it('refuses when the budget has no room', () => {
@@ -151,6 +163,26 @@ describe('SpendLedger', () => {
     ]);
     expect(l.calls).toBe(3);
     expect(l.reserved).toBe(5n);
+  });
+
+  it('caps a seller at its tab\'s credit, and says which cap stopped a call', () => {
+    const l = new SpendLedger({ ...policy, sellerBudget: 10n, runBudget: 20n, maxCalls: 10 });
+    expect(l.reserve('notary', 2n)).toBe(true);
+    // The tab opened at 5: what is reserved so far plus 5 more.
+    l.capSeller('notary', 5n);
+    expect(l.remaining('notary')).toBe(5n);
+    expect(l.reserve('notary', 2n)).toBe(true);
+    expect(l.reserve('notary', 2n)).toBe(true);
+    expect(l.shortfall('notary', 2n)).toBe('tab_limit');
+    expect(l.reserve('notary', 2n)).toBe(false);
+    expect(l.remaining('notary')).toBe(1n);
+    // A cap only tightens; other sellers keep their budgets.
+    l.capSeller('notary', 100n);
+    expect(l.remaining('notary')).toBe(1n);
+    expect(l.shortfall('meter', 10n)).toBeNull();
+    expect(l.shortfall('meter', 11n)).toBe('budget');
+    expect(l.reserve('notary', 1n)).toBe(true);
+    expect(l.shortfall('notary', 0n)).toBeNull();
   });
 
   it('caps the number of calls and refuses negative amounts', () => {

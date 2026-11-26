@@ -26,6 +26,18 @@ export interface VetResult {
 export interface HeldTab {
   readonly tabId: bigint;
   readonly maxPricePerCall: bigint;
+  /**
+   * The tab's on-chain limit, microCCD: what it opened with, which can be less than Scout asked for
+   * (the client opens at the room the line leaves for the seller).
+   */
+  readonly limit: bigint;
+  /** Charged on the tab and not settled yet, microCCD. */
+  readonly outstanding: bigint;
+}
+
+/** What a held tab still takes before it settles: its limit less what is outstanding on it. */
+export function tabCredit(held: HeldTab): bigint {
+  return held.limit > held.outstanding ? held.limit - held.outstanding : 0n;
 }
 
 /** What deterministic code will do about a seller. */
@@ -61,14 +73,17 @@ export interface DecideInput {
  * - the seller must pass vetting (registry agent Active, wallet set and not the owner, every
  *   accept's payTo equal to the registry wallet, owner standing not flagged);
  * - `tab`: the offer has a tab accept for this seller's token whose per-call maximum is within the
- *   cap (the seller's own `maxPricePerCall`, else the policy's); a held tab is used, otherwise one is opened (the seller must be registered and the tab
- *   limit within the seller and run budgets). A held tab attached at another per-call maximum than
+ *   cap (the seller's own `maxPricePerCall`, else the policy's); a held tab is used while its
+ *   credit (its actual limit less what is outstanding) covers one call, otherwise one is opened
+ *   (the seller must be registered and the configured tab limit within the seller and run
+ *   budgets; the tab may open smaller). A held tab attached at another per-call maximum than
  *   the seller now offers (the seller changed its prices) is re-priced to the offer: the tab's
  *   on-chain terms fix its limit, cycle and lanes but no price, each voucher states its own
  *   `max_price`, and the seller charges its current price within it;
  * - `exact`: the offer has a CCD exact accept within the cap, and no tab is held with the seller
  *   (a held tab is always cheaper);
- * - either way the budgets must leave room for at least one call.
+ * - either way the budgets, and the credit of the seller's tab once one is used
+ *   ({@link SpendLedger.capSeller}), must leave room for at least one call.
  */
 export function decidePayment(i: DecideInput): Decision {
   if (i.seller === undefined) return { outcome: 'refused', policy: 'unknown_seller: not on the allow-list' };
@@ -87,8 +102,18 @@ export function decidePayment(i: DecideInput): Decision {
     if (tab.maxPricePerCall > cap) {
       return { outcome: 'refused', policy: `over_price_cap: ${tab.maxPricePerCall} > ${cap} microCCD per call` };
     }
-    if (!i.ledger.hasRoom(id, tab.maxPricePerCall)) return { outcome: 'refused', policy: 'budget_exhausted' };
+    const short = i.ledger.shortfall(id, tab.maxPricePerCall);
+    if (short !== null) {
+      return { outcome: 'refused', policy: short === 'tab_limit' ? "tab_limit_reached: the calls reserved in this run fill the tab's limit" : 'budget_exhausted' };
+    }
     if (i.held !== null) {
+      const credit = tabCredit(i.held);
+      if (credit < tab.maxPricePerCall) {
+        return {
+          outcome: 'refused',
+          policy: `tab_limit_reached: tab ${i.held.tabId} has ${credit} of its ${i.held.limit} microCCD limit left, under one call at ${tab.maxPricePerCall}; it settles at the end of its cycle`,
+        };
+      }
       if (i.held.maxPricePerCall === tab.maxPricePerCall) {
         return { outcome: 'accepted', method: 'tab', action: 'use_tab', perCall: i.held.maxPricePerCall, policy: `use held tab ${i.held.tabId}` };
       }
@@ -117,12 +142,21 @@ export function decidePayment(i: DecideInput): Decision {
   return { outcome: 'accepted', method: 'exact', action: 'pay_exact', perCall: i.policy.maxExactPerCall, policy: 'pay one-off exact' };
 }
 
-/** Per-run spending: reservations (worst case) before each call, actual charges after. */
+/** Why a call does not fit: the seller's tab is at its limit, or a budget or the call count is spent. */
+export type Shortfall = 'tab_limit' | 'budget';
+
+/**
+ * Per-run spending: reservations (worst case) before each call, actual charges after. A seller paid
+ * on a tab is also capped at the tab's credit ({@link SpendLedger.capSeller}): calls past the tab's
+ * actual limit would be refused by keyd and the seller.
+ */
 export class SpendLedger {
   readonly #policy: SpendPolicy;
   readonly #reservedBySeller = new Map<string, bigint>();
   readonly #chargedBySeller = new Map<string, bigint>();
   readonly #callsBySeller = new Map<string, number>();
+  /** The most that may be reserved with a seller in all, set from its tab's credit. */
+  readonly #capBySeller = new Map<string, bigint>();
   #reserved = 0n;
   #calls = 0;
 
@@ -130,11 +164,28 @@ export class SpendLedger {
     this.#policy = policy;
   }
 
+  /**
+   * The seller's tab takes `credit` more microCCD (its actual limit less what is outstanding on it):
+   * from now on reservations with the seller stay within it. A cap only ever tightens.
+   */
+  capSeller(sellerId: string, credit: bigint): void {
+    const cap = (this.#reservedBySeller.get(sellerId) ?? 0n) + (credit > 0n ? credit : 0n);
+    const before = this.#capBySeller.get(sellerId);
+    this.#capBySeller.set(sellerId, before !== undefined && before < cap ? before : cap);
+  }
+
+  /** Why one more call reserving `amount` with `sellerId` does not fit; null when it fits every cap. */
+  shortfall(sellerId: string, amount: bigint): Shortfall | null {
+    if (amount < 0n || this.#calls >= this.#policy.maxCalls) return 'budget';
+    const seller = (this.#reservedBySeller.get(sellerId) ?? 0n) + amount;
+    if (seller > this.#policy.sellerBudget || this.#reserved + amount > this.#policy.runBudget) return 'budget';
+    const cap = this.#capBySeller.get(sellerId);
+    return cap !== undefined && seller > cap ? 'tab_limit' : null;
+  }
+
   /** Whether one more call reserving `amount` with `sellerId` fits every cap. */
   hasRoom(sellerId: string, amount: bigint): boolean {
-    if (amount < 0n || this.#calls >= this.#policy.maxCalls) return false;
-    const seller = this.#reservedBySeller.get(sellerId) ?? 0n;
-    return seller + amount <= this.#policy.sellerBudget && this.#reserved + amount <= this.#policy.runBudget;
+    return this.shortfall(sellerId, amount) === null;
   }
 
   /** Reserves one call; false (and nothing reserved) when it does not fit. */
@@ -160,9 +211,12 @@ export class SpendLedger {
     return this.#reserved;
   }
 
-  /** Remaining budget for `sellerId` (the smaller of the seller and run budgets left). */
+  /** Remaining budget for `sellerId` (the smallest of the seller budget, its tab's credit and the run budget left). */
   remaining(sellerId: string): bigint {
-    const seller = this.#policy.sellerBudget - (this.#reservedBySeller.get(sellerId) ?? 0n);
+    const reserved = this.#reservedBySeller.get(sellerId) ?? 0n;
+    const cap = this.#capBySeller.get(sellerId);
+    const sellerCap = cap !== undefined && cap < this.#policy.sellerBudget ? cap : this.#policy.sellerBudget;
+    const seller = sellerCap - reserved;
     const run = this.#policy.runBudget - this.#reserved;
     return seller < run ? seller : run;
   }

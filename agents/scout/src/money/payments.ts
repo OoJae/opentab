@@ -52,6 +52,7 @@ export interface SettlementSummary {
 
 /** The terms Scout proposes for a new tab. */
 export interface TabTerms {
+  /** The most the tab may hold; it opens at the room the line leaves for the seller when that is less. */
   readonly limit: bigint;
   readonly cycleMs: bigint;
   readonly lanes: number;
@@ -60,12 +61,15 @@ export interface TabTerms {
 export interface PaymentsPort {
   /** Requests the seller's priced probe path unpaid and reads its 402 accepts. */
   probe(seller: SellerConfig): Promise<SellerOffer>;
-  /** The tab Scout holds with the seller, if any. */
+  /** The tab Scout holds with the seller, if any, with its actual limit and what is outstanding on it now. */
   held(seller: SellerConfig): HeldTab | null;
   /** Pins what an exact payment to this seller may look like (the vetted wallet and the cap). */
   pinExact(seller: SellerConfig, pin: { readonly payTo: string; readonly maxAmount: bigint }): void;
-  /** Handshake and agent-sent `openTab`; one chain transaction. */
-  openTab(seller: SellerConfig, accept: TabAccept, terms: TabTerms): Promise<{ readonly tabId: bigint; readonly txHash: string }>;
+  /**
+   * Handshake and agent-sent `openTab`; one chain transaction. `limit` is the limit the tab opened
+   * with: at most `terms.limit`, less when the line has less room for this seller.
+   */
+  openTab(seller: SellerConfig, accept: TabAccept, terms: TabTerms): Promise<OpenedTabSummary>;
   /** One paid call of `pathAndQuery` on the seller's origin: a GET, or a POST of `json` when given. */
   pay(seller: SellerConfig, method: PaymentMethod, pathAndQuery: string, json?: string): Promise<PaidResult>;
   /** Settles a cycle of the held tab; null when nothing is due or no tab is held. */
@@ -75,6 +79,14 @@ export interface PaymentsPort {
    * seller changed its prices; lanes resync from the seller's signed snapshot, as after a restart.
    */
   reprice(seller: SellerConfig, maxPricePerCall: bigint): Promise<HeldTab>;
+}
+
+/** A tab {@link PaymentsPort.openTab} opened. */
+export interface OpenedTabSummary {
+  readonly tabId: bigint;
+  readonly txHash: string;
+  /** microCCD: the tab's actual limit. */
+  readonly limit: bigint;
 }
 
 /** Thrown for a payment Scout itself refuses to attempt. */
@@ -271,7 +283,7 @@ export class ClientPayments implements PaymentsPort {
           dropped++;
           continue;
         }
-        this.#held.set(seller.id, { tabId: tab.tabId, maxPricePerCall });
+        this.#held.set(seller.id, { tabId: tab.tabId, maxPricePerCall, limit: tab.view.limit, outstanding: tab.status().outstanding });
         keep.push(rec);
       } catch {
         dropped++;
@@ -286,14 +298,21 @@ export class ClientPayments implements PaymentsPort {
   }
 
   held(seller: SellerConfig): HeldTab | null {
-    return this.#held.get(seller.id) ?? null;
+    const held = this.#held.get(seller.id);
+    if (held === undefined) return null;
+    const tab = this.#o.client.tabAt(seller.origin);
+    if (tab === undefined || tab.tabId !== held.tabId) return held;
+    const status = tab.status();
+    return { ...held, limit: status.limit, outstanding: status.outstanding };
   }
 
   pinExact(seller: SellerConfig, pin: { readonly payTo: string; readonly maxAmount: bigint }): void {
     this.#o.guard.pin(seller.origin, pin);
   }
 
-  async openTab(seller: SellerConfig, accept: TabAccept, terms: TabTerms): Promise<{ tabId: bigint; txHash: string }> {
+  async openTab(seller: SellerConfig, accept: TabAccept, terms: TabTerms): Promise<OpenedTabSummary> {
+    // `terms.limit` is a maximum: the client opens at the room the line leaves for this seller (a
+    // seller with the same owner shares it) and refuses `no_room` under room for one call.
     const opened = await this.#o.client.openTab({
       url: seller.origin,
       sellerToken: accept.sellerToken,
@@ -303,14 +322,14 @@ export class ClientPayments implements PaymentsPort {
       maxPricePerCall: accept.maxPricePerCall,
       payTo: accept.payTo,
     });
-    const held: HeldTab = { tabId: opened.tab.tabId, maxPricePerCall: accept.maxPricePerCall };
+    const held: HeldTab = { tabId: opened.tab.tabId, maxPricePerCall: accept.maxPricePerCall, limit: opened.limit, outstanding: 0n };
     this.#held.set(seller.id, held);
     const others = (await this.#o.state.load()).filter((r) => r.sellerId !== seller.id);
     await this.#o.state.save([
       ...others,
       { sellerId: seller.id, origin: seller.origin, sellerToken: seller.token.toString(), tabId: held.tabId.toString(), maxPricePerCall: held.maxPricePerCall.toString() },
     ]);
-    return { tabId: held.tabId, txHash: opened.openTx.txHash };
+    return { tabId: held.tabId, txHash: opened.openTx.txHash, limit: opened.limit };
   }
 
   async pay(seller: SellerConfig, method: PaymentMethod, pathAndQuery: string, json?: string): Promise<PaidResult> {
@@ -345,7 +364,7 @@ export class ClientPayments implements PaymentsPort {
       this.#held.delete(seller.id);
       throw new PaymentError('tab_not_active', `tab ${held.tabId} is ${tab.view.status}`);
     }
-    const next: HeldTab = { tabId: held.tabId, maxPricePerCall };
+    const next: HeldTab = { tabId: held.tabId, maxPricePerCall, limit: tab.view.limit, outstanding: tab.status().outstanding };
     this.#held.set(seller.id, next);
     const records = await this.#o.state.load();
     await this.#o.state.save(
