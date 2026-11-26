@@ -31,6 +31,40 @@ RFC 8785 serialization of the envelope byte for byte; anything else is refused. 
 `403 key_revoked_or_displaced`, `403 owner_defaulted`, `409 replayed_nonce`, `413 body_too_large`,
 `422 limit_out_of_range`, `429 rate_limited` (with `Retry-After`), `503 chain_unavailable`.
 
+### A2A JSON-RPC binding (`src/a2a.ts`, spec §5.1)
+
+The same envelopes over A2A v1.0: the buyer sends `{ hello, sig }` as the one data part
+(`mediaType: application/json`) of a `SendMessage` to the seller's A2A endpoint, with
+`A2A-Version: 1.0`, `A2A-Extensions: urn:ccd-tab:v1`, the message's `extensions: ["urn:ccd-tab:v1"]`
+and `metadata["urn:ccd-tab:v1"] = { handshake: "hello" }`. The seller answers with an agent
+Message whose one data part is the HTTP answer body, with `metadata["urn:ccd-tab:v1"]` =
+`{ handshake: "accept" }` or `{ handshake: "error", status, retryAfterSec? }` (the HTTP status and
+`Retry-After` of the same code). JSON-RPC errors are left to the A2A envelope.
+
+Only the transport differs. The signatures are over `JCS(hello)` and `JCS(accept)` of the parsed
+values; the seller hands `JCS(data part)` to the same `HandshakeHttpHandler` and responder, so
+expiry, replay (one nonce store for both bindings), the audience and every P1 check run unchanged.
+`aud.url` is the A2A endpoint URL dialled, which the seller lists in `publicUrls`.
+
+```ts
+// Buyer: dial the A2A endpoint with the A2A transport.
+const initiator = new HandshakeInitiator({ ...config, transport: a2aTransport() });
+await initiator.open({ ...request, url: 'https://api.example/a2a/v1' });
+chooseHandshakeTarget('auto', origin, verifiedCard?.json ?? null); // { binding, url }
+
+// Seller: an agent-kit A2A extension in front of the responder's HTTP handler.
+const ext = a2aHandshakeExtension(handlerForward(handler));           // responder in this process
+const ext = a2aHandshakeExtension(gateForward({ gateUrl: TAB_GATE_URL })); // responder in tab-gate
+createAgentApp({ ..., a2a: { extensions: [ext] } });
+```
+
+`gateForward` posts the envelope to the gate's handshake route as the agent's edge forwards an HTTP
+hello, passing `X-Forwarded-For` on unchanged, so the gate's per-source limit counts the real
+client; a gate that does not answer gives the edge's own `502 gate_unavailable`. A card declares
+the bindings it answers in its `urn:ccd-tab:v1` params as `handshakeBindings` (`["http", "a2a"]`;
+absent means `["http"]`); `chooseHandshakeTarget('auto', …)` dials A2A only when a card declares it
+alone.
+
 The seller builds the agreement from the hello: the proposed `limit`, `cycleMs` and `maxLanes`
 exactly, `seller_wallet` = its registered snapshot wallet, `price_schedule_hash` from its on-chain
 policy, its configured `terms_hash`, `grace_ms` from its configuration, a random `nonce`, and
@@ -95,7 +129,7 @@ the handshake uses `keyId`, `publicKey`, `signHello` / `signAccept` and `signAgr
 
 | Option | Side | Default | Meaning |
 |---|---|---|---|
-| `publicUrls` | seller | required | exact URLs the seller answers at; `aud.url` must be one |
+| `publicUrls` | seller | required | exact URLs the seller answers at (its HTTP handshake URL, and its A2A endpoint when it serves the A2A binding); `aud.url` must be one |
 | `termsHash` | seller | required | `H(seller terms document)` |
 | `graceMs(cycleMs)` | seller | `cycleMs / 10` | clamped to `0..cycleMs` |
 | `agreementTtlMs` | seller | 10 min | agreement `expiry` |
@@ -112,7 +146,7 @@ the handshake uses `keyId`, `publicKey`, `signHello` / `signAccept` and `signAgr
 | `checkSellerKeyBinding` | buyer | true | read `ownerOfKey` for the seller key |
 | `helloTtlSec` | buyer | 30 | `exp - iat`, at most 60 |
 | `minOpenWindowMs` | buyer | 60 s | the agreement must leave this long to land `openTab` |
-| `transport` | buyer | `fetchTransport()` | https only, no redirects, 10 s, 16 KiB |
+| `transport` | buyer | `fetchTransport()` | https only, no redirects, 10 s, 16 KiB; `a2aTransport()` for the A2A binding, with the same guards |
 
 ## Run
 

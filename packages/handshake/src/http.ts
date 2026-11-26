@@ -59,7 +59,12 @@ interface Answer {
   readonly code: string | null;
 }
 
-function errorAnswer(error: HandshakeError, extraHeaders: Record<string, string> = {}): Answer {
+/**
+ * The answer to a refused hello: the code's status, `{ error, message, explain? }` and, for
+ * `rate_limited`, `Retry-After`. Initiator-only codes and internal errors are masked as
+ * `internal_error`. The A2A binding answers with this same body.
+ */
+export function handshakeErrorResponse(error: HandshakeError, extraHeaders: Readonly<Record<string, string>> = {}): HandshakeHttpResponse {
   const code = isResponderCode(error.code) ? error.code : 'internal_error';
   const body: ErrorBody = {
     error: code,
@@ -68,7 +73,12 @@ function errorAnswer(error: HandshakeError, extraHeaders: Record<string, string>
   };
   const headers: Record<string, string> = { ...JSON_HEADERS, ...extraHeaders };
   if (error.retryAfterSec !== undefined) headers['retry-after'] = String(error.retryAfterSec);
-  return { response: { status: RESPONDER_ERRORS[code], headers, body: JSON.stringify(body) }, code };
+  return { status: RESPONDER_ERRORS[code], headers, body: JSON.stringify(body) };
+}
+
+function errorAnswer(error: HandshakeError, extraHeaders: Record<string, string> = {}): Answer {
+  const response = handshakeErrorResponse(error, extraHeaders);
+  return { response, code: isResponderCode(error.code) ? error.code : 'internal_error' };
 }
 
 function isJsonMediaType(contentType: string | null): boolean {

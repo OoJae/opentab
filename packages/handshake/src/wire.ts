@@ -27,6 +27,13 @@ import { z } from 'zod';
 
 /** The handshake route (spec §5). */
 export const HANDSHAKE_PATH = '/.well-known/ccd-tab/handshake';
+/**
+ * The ccd-tab/v1 A2A extension URI (spec §5): the card extension whose params name a seller's
+ * handshake, and the extension a buyer activates for the A2A binding (§5.1). The same value as
+ * `CCD_TAB_EXTENSION_URI` of @opentab/agent-kit, which builds the card extension (Meter's tests pin
+ * the two together; this package does not depend on agent-kit).
+ */
+export const CCD_TAB_EXTENSION_URI = 'urn:ccd-tab:v1';
 /** `exp - iat` may be at most this many seconds (spec §5). */
 export const MAX_HELLO_WINDOW_SEC = 60;
 /** Default request body cap. A hello envelope is well under 1 KiB. */
