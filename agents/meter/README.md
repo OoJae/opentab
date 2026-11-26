@@ -112,10 +112,13 @@ Uncharged answers (400 and above) still cost a model call, so `ask` refuses what
   reaches tab-gate, as over MCP below; one without the header goes on to tab-gate's 402 offer, which
   calls no model. `payerOf` reads a header as tab-gate's exact and tab decoders do, so every payment
   tab-gate could serve names its buyer (`test/askLimit.test.ts` checks it against both decoders:
-  an exact payment's base64 may be unpadded, a tab payment's may not). Cached answers and
-  pre-check refusals are not counted. Calls already
-  in flight when a budget runs out are still served and counted, at most one per lane of a tab, and
-  the next call waits longer. A buyer with many tabs or payer accounts gets a budget for each: the
+  an exact payment's base64 may be unpadded, a tab payment's may not). A payment in a scheme other
+  than `batch-settlement` or `exact` names no buyer unless its payload carries a `tabId`, so the
+  edge answers it `400` without the `PAYMENT-REQUIRED` offer that tab-gate's
+  `402 unsupported_scheme` would carry; Meter offers only those two schemes, and an unpaid call gets
+  the offer. Cached answers and pre-check refusals are not counted. Calls already in flight when a
+  budget runs out are still served and counted, at most one per lane of a tab, and the next call
+  waits longer. A buyer with many tabs or payer accounts gets a budget for each: the
   limit bounds one buyer's rate, not the total. The workspace spend limit in the Claude Console
   (`infra/railway/README.md`) remains the overall bound.
 
