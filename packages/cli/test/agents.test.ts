@@ -669,7 +669,9 @@ describe('opentab verify agents', () => {
     expect(report.facts['passed']).toBe('1 of 1');
     // Named by its token only: no name or role is claimed for it.
     expect(report.children.map((c) => c.subject)).toEqual(['agent 1494']);
-    expect(report.children[0]?.checks.map((c) => c.name)).toEqual([CHECK_REGISTERED, CHECK_ACTIVE, CHECK_WALLET, CHECK_CARD, CHECK_BADGE]);
+    expect(report.children[0]?.checks.map((c) => c.name)).toEqual([CHECK_REGISTERED, CHECK_ACTIVE, CHECK_WALLET, CHECK_CARD, CHECK_BADGE, CHECK_SIGNATURE]);
+    // Another team's card need not be signed.
+    expect(report.children[0]?.checks.at(-1)).toEqual({ name: CHECK_SIGNATURE, ok: true, detail: 'unsigned' });
     w.patch(1494n, { agentWallet: w.views.get(1494n)!.ownerAccount });
     const same = run(['verify', 'agents', '--token', '1494'], w);
     expect(await same.code).toBe(1);

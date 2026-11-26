@@ -248,7 +248,10 @@ describe('redactLinksAndAddresses', () => {
     // spell slows both. Runs of URL-scheme characters with no `://` (`ab-`, `a-b.c+`) were quadratic.
     // The small inputs are large enough (several ms) to be preempted like the big ones: a run of
     // about 3 ms fits in one scheduler slice on a loaded machine, so its time understated the
-    // machine's slowdown and the ratio read 48 where the growth was linear.
+    // machine's slowdown and the ratio read 48 where the growth was linear. A unit is measured up to
+    // three times and passes on the first ratio under the bound: load only adds time, so a linear
+    // pattern gets under it on a quieter attempt, while a quadratic one (64x) never does (the
+    // monorepo's full run once read 25 for 'x').
     const time = (t: string): number => {
       const started = performance.now();
       r(t);
@@ -258,13 +261,19 @@ describe('redactLinksAndAddresses', () => {
       const small = unit.repeat(n);
       const big = unit.repeat(8 * n);
       r(small); // the patterns' first run compiles them
-      let fastSmall = Infinity;
-      let fastBig = Infinity;
-      for (let i = 0; i < 7; i++) {
-        fastSmall = Math.min(fastSmall, time(small));
-        fastBig = Math.min(fastBig, time(big));
+      const attempts: string[] = [];
+      let ratio = Infinity;
+      for (let attempt = 0; attempt < 3 && ratio >= 24; attempt++) {
+        let fastSmall = Infinity;
+        let fastBig = Infinity;
+        for (let i = 0; i < 7; i++) {
+          fastSmall = Math.min(fastSmall, time(small));
+          fastBig = Math.min(fastBig, time(big));
+        }
+        ratio = fastBig / fastSmall;
+        attempts.push(`${fastSmall.toFixed(2)} ms, 8x: ${fastBig.toFixed(2)} ms`);
       }
-      expect(fastBig / fastSmall, `${JSON.stringify(unit)}: ${fastSmall.toFixed(2)} ms, 8x: ${fastBig.toFixed(2)} ms`).toBeLessThan(24);
+      expect(ratio, `${JSON.stringify(unit)}: ${attempts.join('; ')}`).toBeLessThan(24);
     }
   }, 60_000);
 
