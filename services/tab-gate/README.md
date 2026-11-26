@@ -142,9 +142,10 @@ With no delays, the A2A binding's seller answer is within about a millisecond of
 which is within run-to-run noise: +0.5, +0.4, −0.7 and +0.1 ms at p50 in the table above, and
 +1.1 ms (3.0 against 4.1) for P1 warm in a rerun at a similar load (20 per cell), whose other cells
 were within 0.2 ms. Its extra work is one more JSON parse and JCS serialization of the envelope each
-way, and the JSON-RPC wrapping. With network-like delays the difference is lost in the noise. In `e2e/local` (real HTTP and keyd, `test/a2a.test.ts`) the buyer's handshake
-through the agent takes 34.0 / 38.3 cold and 31.9 / 36.1 warm over HTTP, 33.3 / 39.0 and
-32.4 / 34.1 over A2A.
+way, and the JSON-RPC wrapping. With network-like delays the difference is lost in the noise.
+
+In `e2e/local` (real HTTP and keyd, `test/a2a.test.ts`) the buyer's handshake through the agent
+takes 34.0 / 38.3 cold and 31.9 / 36.1 warm over HTTP, 33.3 / 39.0 and 32.4 / 34.1 over A2A.
 
 ## Tab status authentication (an addition to spec §4)
 
