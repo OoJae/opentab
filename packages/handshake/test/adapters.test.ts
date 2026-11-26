@@ -24,8 +24,20 @@ import {
   encodeSellerOfResult,
   encodeStanding,
   encodeStandingOfParams,
+  base64urlEncode,
+  cardKid,
+  cardProtected,
+  cardSigningInput,
+  ed25519KeyId,
+  ed25519PublicKey,
+  ed25519Sign,
+  type ExternalKeyId,
+  type Registration,
   sha256,
+  TESTNET_CAIP2,
+  TESTNET_CIS8,
   toHex,
+  withCardSignature,
 } from '@opentab/codec';
 import { CIS8, CIS8004, type AgentView as RegistryAgentView, type RegistryGrpcClient } from '@opentab/registry';
 import { createServer } from 'node:http';
@@ -188,15 +200,15 @@ describe('registryCardSource', () => {
   const bytes = new TextEncoder().encode(JSON.stringify(card));
   const dataUri = `data:application/json;base64,${Buffer.from(bytes).toString('base64')}`;
 
-  function chainWith(view: ReturnType<typeof agent> | null) {
+  function chainWith(view: ReturnType<typeof agent> | null, ownerOfKey: (key: ExternalKeyId) => Promise<Registration | null> = async () => null) {
     let reads = 0;
-    return { reads: () => reads, chain: { agentOf: async () => (reads++, view) } };
+    return { reads: () => reads, chain: { agentOf: async () => (reads++, view), ownerOfKey } };
   }
 
   it('returns the card only when its bytes hash to metadata_hash, and caches it', async () => {
     const ok = chainWith({ ...agent(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, dataUri), metadataHash: sha256(bytes) });
     const source = registryCardSource(ok.chain);
-    expect(await source.verifiedCard(SELLER_TOKEN)).toEqual({ tokenId: SELLER_TOKEN, json: card });
+    expect(await source.verifiedCard(SELLER_TOKEN)).toEqual({ tokenId: SELLER_TOKEN, json: card, signature: { status: 'unsigned' } });
     await source.verifiedCard(SELLER_TOKEN);
     expect(ok.reads()).toBe(1);
 
@@ -214,6 +226,60 @@ describe('registryCardSource', () => {
     await expect(registryCardSource(broken.chain).verifiedCard(1n)).rejects.toThrow(/card fetch failed/);
     const ftp = chainWith({ ...agent(1n, SELLER_OWNER, null, 'ftp://seller.example/card.json'), metadataHash: sha256(bytes) });
     await expect(registryCardSource(ftp.chain).verifiedCard(1n)).rejects.toThrow(/card fetch failed/);
+  });
+
+  describe('a signed card (spec §2.12)', () => {
+    const seed = sha256(new TextEncoder().encode('opentab test-only seed: handshake card signer'));
+    const keyId = ed25519KeyId(ed25519PublicKey(seed));
+    const unsignedCard = {
+      name: 'Meter',
+      description: 'A TEST-ONLY card.',
+      supportedInterfaces: [{ url: 'https://seller.example/a2a/v1', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
+      version: '1.0.0',
+      capabilities: {},
+      defaultInputModes: ['application/json'],
+      defaultOutputModes: ['application/json'],
+      skills: [{ id: 's', name: 'S', description: 'S.', tags: ['t'] }],
+    };
+    const prot = cardProtected(cardKid({ chain: TESTNET_CAIP2, cis8: TESTNET_CIS8, keyId }));
+    const signed = withCardSignature(unsignedCard, { protected: prot, signature: base64urlEncode(ed25519Sign(cardSigningInput(prot, unsignedCard), seed)) });
+    const signedBytes = new TextEncoder().encode(JSON.stringify(signed));
+    const uri = `data:application/json;base64,${Buffer.from(signedBytes).toString('base64')}`;
+    const view = { ...agent(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, uri), metadataHash: sha256(signedBytes) };
+    const binding = (owner: Uint8Array, status: 'Active' | 'Revoked' = 'Active') => async (key: ExternalKeyId): Promise<Registration> => ({
+      owner,
+      externalKey: key,
+      proofScheme: 'solana-ed25519',
+      metadata: [],
+      status,
+      lastUpdated: 0n,
+    });
+
+    it("is valid when CIS-8 binds the signer to the agent's owner", async () => {
+      const r = await registryCardSource(chainWith(view, binding(SELLER_OWNER)).chain).verifiedCard(SELLER_TOKEN);
+      expect(r?.signature).toEqual({ status: 'valid' });
+    });
+
+    it('is invalid when the key is revoked, bound to someone else or not bound, and its reason is named', async () => {
+      const revoked = await registryCardSource(chainWith(view, binding(SELLER_OWNER, 'Revoked')).chain).verifiedCard(SELLER_TOKEN);
+      expect(revoked?.signature).toEqual({ status: 'invalid', reason: 'signature 0: key_revoked' });
+      const other = await registryCardSource(chainWith(view, binding(STRANGER)).chain).verifiedCard(SELLER_TOKEN);
+      expect(other?.signature).toEqual({ status: 'invalid', reason: 'signature 0: key_other_owner' });
+      const none = await registryCardSource(chainWith(view).chain).verifiedCard(SELLER_TOKEN);
+      expect(none?.signature).toEqual({ status: 'invalid', reason: 'signature 0: key_not_registered' });
+    });
+
+    it('throws, uncached, when CIS-8 cannot be read', async () => {
+      let fail = true;
+      const flaky = chainWith(view, async (key) => {
+        if (fail) throw new Error('UNAVAILABLE');
+        return binding(SELLER_OWNER)(key);
+      });
+      const source = registryCardSource(flaky.chain);
+      await expect(source.verifiedCard(SELLER_TOKEN)).rejects.toThrow('UNAVAILABLE');
+      fail = false;
+      expect((await source.verifiedCard(SELLER_TOKEN))?.signature).toEqual({ status: 'valid' });
+    });
   });
 });
 
@@ -266,7 +332,7 @@ describe('registryBadgeVerifier', () => {
       const view = registryAgent(`${origin}/cards/1.json`, toHex(sha256(cardBytes)));
       const badges = registryBadgeVerifier({ agentOf: async () => view }, { fetch });
       const cards = registryCardSource(
-        { agentOf: async () => ({ ...agent(BUYER_TOKEN, BUYER_OWNER, BUYER_WALLET, view.agentUri), metadataHash: sha256(cardBytes) }) },
+        { agentOf: async () => ({ ...agent(BUYER_TOKEN, BUYER_OWNER, BUYER_WALLET, view.agentUri), metadataHash: sha256(cardBytes) }), ownerOfKey: async () => null },
         { fetch },
       );
       // A failed fetch is not an invalid badge: it throws, every time, and each call fetches again.
@@ -279,8 +345,8 @@ describe('registryBadgeVerifier', () => {
       status = 200;
       expect(await badges.verifyBadge(BUYER_TOKEN)).toMatchObject({ valid: false, issues: expect.arrayContaining(['card has no Concordium badge']) });
       expect(await badges.verifyBadge(BUYER_TOKEN)).toMatchObject({ valid: false });
-      expect(await cards.verifiedCard(BUYER_TOKEN)).toEqual({ tokenId: BUYER_TOKEN, json: {} });
-      expect(await cards.verifiedCard(BUYER_TOKEN)).toEqual({ tokenId: BUYER_TOKEN, json: {} });
+      expect(await cards.verifiedCard(BUYER_TOKEN)).toEqual({ tokenId: BUYER_TOKEN, json: {}, signature: { status: 'unsigned' } });
+      expect(await cards.verifiedCard(BUYER_TOKEN)).toEqual({ tokenId: BUYER_TOKEN, json: {}, signature: { status: 'unsigned' } });
       expect(requests).toBe(6);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

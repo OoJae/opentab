@@ -13,7 +13,7 @@ import {
   verifyAccept,
 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import type { HandshakeErrorCode, ResponderOutcome } from '../src/index.js';
+import { type CardSignatureStatus, type HandshakeErrorCode, RESPONDER_ERRORS, type ResponderOutcome } from '../src/index.js';
 import {
   BUREAU,
   BUYER_BADGE,
@@ -430,6 +430,17 @@ describe('P1 checks', () => {
       },
     };
     expectCode(await run(world, {}, makeResponder(world, { cards: failing })), 'card_unavailable');
+  });
+
+  it("refuses while this seller's own card carries a signature that does not stand (503), and needs none", async () => {
+    const world = makeWorld();
+    const json = { supportedInterfaces: [{ url: 'https://seller.example/a2a', protocolBinding: 'JSONRPC' }] };
+    const withSignature = (signature: CardSignatureStatus) => ({ verifiedCard: async (tokenId: bigint) => ({ tokenId, json, signature }) });
+    const r = await run(world, {}, makeResponder(world, { cards: withSignature({ status: 'invalid', reason: 'signature 0: bad_signature' }) }));
+    expectCode(r, 'card_signature_invalid');
+    expect(RESPONDER_ERRORS.card_signature_invalid).toBe(503);
+    expect((await run(world, {}, makeResponder(world, { cards: withSignature({ status: 'valid' }) }))).ok).toBe(true);
+    expect((await run(world, {}, makeResponder(world, { cards: withSignature({ status: 'unsigned' }) }))).ok).toBe(true);
   });
 });
 

@@ -45,7 +45,7 @@ configured off (`src/handshake.ts`; `main.ts` builds them from `registryAdapters
 |---|---|---|---|
 | the buyer's badge, recomputed locally | `403 badge_invalid`, unless the seller policy has `admitBadgeInvalid`; `503 chain_unavailable` when its card could not be fetched (admitted under the same policy) | `agentOf`, one card fetch (SSRF-safe, hashed against `metadata_hash`) | `HANDSHAKE_BADGE_CHECK` |
 | every credential of the line owner valid through the line's `valid_until` | `403 owner_credential_expired` | `getAccountInfo` | `HANDSHAKE_CREDENTIAL_CHECK` |
-| this seller's card hashes to its `metadata_hash` and declares `aud.url` | `503 card_unavailable`, `403 url_not_in_card` | `agentOf`, one card fetch | `HANDSHAKE_CARD_CHECK` |
+| this seller's card hashes to its `metadata_hash`, declares `aud.url`, and, when it carries a signature (spec §2.12), is signed by a key CIS-8 binds to the seller's owner | `503 card_unavailable`, `403 url_not_in_card`, `503 card_signature_invalid` | `agentOf`, one card fetch; `ownerOfKey` per signing key of a signed card | `HANDSHAKE_CARD_CHECK` |
 | per buyer badge, as soon as the line authenticates it, before the badge and credential reads | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_BADGE_BURST` (5), `HANDSHAKE_BADGE_PER_MINUTE` (6) |
 | per client, before the body is read | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_SOURCE_BURST` (30), `HANDSHAKE_SOURCE_PER_MINUTE` (60) |
 

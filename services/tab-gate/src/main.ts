@@ -87,6 +87,10 @@ export async function checkOwnCard(cards: CardSource, sellerToken: bigint, hands
     log('error', 'own card is missing or does not hash to its on-chain metadata_hash: handshakes are refused (card_unavailable) until the card is served or pinned again', { sellerToken: sellerToken.toString() });
   } else if (!isUrlDeclared(handshakeUrl, card.json)) {
     log('error', 'own card does not declare the handshake URL: handshakes are refused (url_not_in_card) until a card that does is pinned', { handshakeUrl });
+  } else if (card.signature?.status === 'invalid') {
+    log('error', 'own card carries a signature that does not verify: handshakes are refused (card_signature_invalid) until a card signed by a key the owner bound is pinned', {
+      reason: card.signature.reason,
+    });
   } else {
     log('info', 'own card declares the handshake URL', { handshakeUrl });
   }

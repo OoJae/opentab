@@ -391,6 +391,10 @@ export class HandshakeResponder {
     if (ownCard !== undefined && !isUrlDeclared(hello.aud.url, ownCard.json)) {
       throw new HandshakeError('url_not_in_card', 'aud.url is not declared in this seller\'s registered card');
     }
+    // This seller's own pinned card carries a signature that does not stand: a fault on this side (503).
+    if (ownCard?.signature?.status === 'invalid') {
+      throw new HandshakeError('card_signature_invalid', `this seller's registered card carries a signature that does not verify: ${ownCard.signature.reason}`);
+    }
 
     if (isSameOwner(line, seller, sellerAgent.ownerAccount)) {
       throw new HandshakeError('same_owner', 'a tab may not pay the buyer\'s own accounts');

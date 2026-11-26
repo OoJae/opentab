@@ -253,6 +253,10 @@ export class HandshakeInitiator {
     if (card !== undefined && !isUrlDeclared(request.url, card.json)) {
       fail('url_not_in_card', 'the URL is not declared in the seller\'s registered card');
     }
+    // A signature is not required, but a card that carries one must be signed by its owner's key (spec §2.12).
+    if (card?.signature?.status === 'invalid') {
+      fail('seller_card_signature_invalid', `the seller's registered card carries a signature that does not verify: ${card.signature.reason}`);
+    }
     if (badge !== undefined) {
       if ('failed' in badge) throw asHandshakeError(badge.failed, 'chain_unavailable', 'seller badge check');
       if (!badge.valid) fail('seller_badge_invalid', `the seller badge does not verify: ${badge.issues.slice(0, 3).join('; ')}`);
