@@ -9,14 +9,18 @@
  *    of it): the wallet receives payments, the owner keeps the identity;
  * 4. the card served at its on-chain agent_uri hashes (SHA-256) to its on-chain metadata_hash, so the
  *    card anyone reads is the one the owner pinned;
- * 5. the hosted check-badge of the Concordium Agent Registry answers `badge_valid: true`.
+ * 5. the hosted check-badge of the Concordium Agent Registry answers `badge_valid: true`;
+ * 6. the card's signature, when it carries one (spec §2.12), verifies: a JWS over the card by an
+ *    ed25519 key that CIS-8 `<12801,0>` binds, Active, to the agent's owner, with the same key bytes
+ *    the kid names. An unsigned card is reported as unsigned and passes, unless the agent's entry
+ *    in docs/deployments/testnet.json says `cardSigned: true` (set once its signed card is pinned).
  *
  * Every agent is checked even when another fails, 3 at a time, within one time limit from the
  * command's start (`--timeout`, as for `verify demo`). The node reads, the card fetches and the
  * check-badge requests retry transient failures, and none of them, nor their waits, runs past it.
  */
-import { sha256, toHex } from '@opentab/codec';
-import { type AgentView, agentBadge, isAccountAlias } from '@opentab/registry';
+import { type ExternalKeyId, sha256, toHex } from '@opentab/codec';
+import { type AgentView, agentBadge, isAccountAlias, type SignerRegistration, verifyCardSignature } from '@opentab/registry';
 import { type Report, ReportBuilder } from '../report.js';
 import type { ListedAgent } from './agentList.js';
 import type { HostedBadgeVerdict } from './hostedBadge.js';
@@ -31,6 +35,8 @@ export interface AgentRegistryReader {
    * strictly parsed; null when no agent has that id.
    */
   agentOf(tokenId: bigint): Promise<AgentView | null>;
+  /** CIS-8 `ownerOfKey` on the testnet registry `<12801,0>` for the exact key id, as stored (it may be Revoked). */
+  ownerOfKey(key: ExternalKeyId): Promise<SignerRegistration | null>;
   /** Reads asked again after a transient node error so far (a live node only). */
   retries?(): number;
 }
@@ -60,6 +66,7 @@ export const CHECK_ACTIVE = 'status is Active';
 export const CHECK_WALLET = 'agentWallet is set and is not the owner';
 export const CHECK_CARD = 'card at agent_uri hashes to the on-chain metadata_hash';
 export const CHECK_BADGE = 'hosted check-badge answers badge_valid true';
+export const CHECK_SIGNATURE = 'card signature, when present, verifies with a CIS-8 key its owner bound';
 
 const subjectOf = (a: ListedAgent): string => `agent ${a.tokenId} ${a.name} (${a.role})`;
 const short = (hex: string): string => `${hex.slice(0, 8)}…${hex.slice(-4)}`;
@@ -75,23 +82,66 @@ function walletCheck(rb: ReportBuilder, view: AgentView): void {
   rb.check(CHECK_WALLET, same === null, same ?? `wallet ${wallet}, owner ${view.ownerAccount}`);
 }
 
-async function cardCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentView): Promise<void> {
+/** The card check; returns the card bytes when they are the pinned ones, else null. */
+async function cardCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentView): Promise<Uint8Array | null> {
   if (view.agentUri === null || view.agentUri === '') {
     rb.check(CHECK_CARD, false, 'no agent_uri on chain');
-    return;
+    return null;
   }
   if (view.metadataHash === null) {
     rb.check(CHECK_CARD, false, 'no metadata_hash on chain');
-    return;
+    return null;
   }
   const card = await ports.fetchCard(view.agentUri);
   if (!card.ok) {
     rb.check(CHECK_CARD, false, `${view.agentUri}: ${card.error}`);
-    return;
+    return null;
   }
   const got = toHex(sha256(card.body));
   const pinned = view.metadataHash.toLowerCase();
   rb.check(CHECK_CARD, got === pinned, got === pinned ? `sha256 ${short(got)}, ${card.body.length} bytes` : `the card hashes to ${got}, the chain pins ${pinned}`);
+  return got === pinned ? card.body : null;
+}
+
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
+
+/**
+ * Check 6 on the pinned card's bytes (null: there is no pinned card to read). A CIS-8 read that
+ * fails is reported as such, never as an invalid signature.
+ */
+async function signatureCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentView, body: Uint8Array | null, required: boolean): Promise<void> {
+  if (body === null) {
+    rb.check(CHECK_SIGNATURE, false, 'no pinned card to check');
+    return;
+  }
+  let card: unknown;
+  try {
+    card = JSON.parse(UTF8.decode(body));
+  } catch {
+    rb.check(CHECK_SIGNATURE, false, 'the pinned card is not UTF-8 JSON');
+    return;
+  }
+  let verdict;
+  try {
+    verdict = await verifyCardSignature(card, { owner: view.ownerAccount, ownerOfKey: (key) => ports.registry.ownerOfKey(key) });
+  } catch (err) {
+    rb.check(CHECK_SIGNATURE, false, `CIS-8 could not be read: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  rb.fact('card signature', verdict.status);
+  if (verdict.status === 'unsigned') {
+    rb.check(CHECK_SIGNATURE, !required, required ? 'unsigned, but docs/deployments/testnet.json lists this agent with cardSigned' : 'unsigned');
+    return;
+  }
+  if (verdict.status === 'invalid') {
+    const problems = verdict.problems.map((p) => `${p.index < 0 ? 'signatures' : `signature ${p.index}`}: ${p.code} (${p.message})`);
+    rb.check(CHECK_SIGNATURE, false, `${problems.slice(0, 3).join('; ')}${problems.length > 3 ? '; …' : ''}`);
+    return;
+  }
+  const key = verdict.signer.ref.keyId;
+  rb.check(CHECK_SIGNATURE, true, `EdDSA by ${key.namespace} key ${short(toHex(key.publicKey))}, Active for the owner in CIS-8 <12801,0>`);
+  rb.fact('card signer kid', verdict.signer.kid);
+  if (verdict.unsignedMembers.length > 0) rb.fact('card members outside A2A (pinned by metadata_hash, not signed)', verdict.unsignedMembers.join(', '));
 }
 
 async function badgeCheck(rb: ReportBuilder, ports: AgentCheckPorts, tokenId: bigint): Promise<void> {
@@ -121,8 +171,9 @@ export async function verifyAgent(ports: AgentCheckPorts, agent: ListedAgent): P
   rb.check(CHECK_REGISTERED, true, `owner ${view.ownerAccount}`);
   rb.check(CHECK_ACTIVE, view.status === 'Active', view.status === 'Active' ? 'Active' : `Revoked${view.revocationReason === null ? '' : `: ${view.revocationReason}`}`);
   walletCheck(rb, view);
-  await cardCheck(rb, ports, view);
+  const pinnedCard = await cardCheck(rb, ports, view);
   await badgeCheck(rb, ports, agent.tokenId);
+  await signatureCheck(rb, ports, view, pinnedCard, agent.cardSigned);
   rb.fact('owner', view.ownerAccount);
   rb.fact('agent wallet', view.agentWallet);
   rb.fact('agent_uri', view.agentUri);

@@ -25,6 +25,8 @@ const listedAgentSchema = z
     tokenId: u64,
     /** A labelled demo agent (Lapse), not a customer. */
     staged: z.boolean().optional(),
+    /** Its pinned card must carry a valid signature (spec §2.12); set once a signed card is pinned. */
+    cardSigned: z.boolean().optional(),
   })
   .strict();
 
@@ -40,6 +42,8 @@ export interface ListedAgent {
   readonly role: 'buyer' | 'seller' | 'operator';
   readonly tokenId: bigint;
   readonly staged: boolean;
+  /** `verify agents` fails an unsigned card (otherwise it reports it as unsigned). */
+  readonly cardSigned: boolean;
 }
 
 /** Parses an `agents` list (by default the committed one); throws `bad_config` when it is malformed. */
@@ -49,5 +53,5 @@ export function listedAgents(source: unknown = (deployment as { agents?: unknown
     const issue = r.error.issues[0];
     throw new CliError('bad_config', `docs/deployments/testnet.json agents: ${issue?.path.join('.') ?? ''} ${issue?.message ?? ''}`.trim());
   }
-  return r.data.map((a) => ({ slug: a.slug, name: a.name, role: a.role, tokenId: BigInt(a.tokenId), staged: a.staged ?? false }));
+  return r.data.map((a) => ({ slug: a.slug, name: a.name, role: a.role, tokenId: BigInt(a.tokenId), staged: a.staged ?? false, cardSigned: a.cardSigned ?? false }));
 }
