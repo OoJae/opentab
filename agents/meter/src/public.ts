@@ -5,11 +5,15 @@
  *   `POST /a2a/v1` (and the card's own A2A path): from @opentab/agent-kit;
  * - `GET /v1/catalog`: free;
  * - the handshake, terms, `/tab/:id` and every priced route: forwarded to tab-gate (the edge);
- *   `POST /v1/ask` first passes the per-buyer limit on model calls (`askLimit.ts`).
+ *   `POST /v1/ask` first passes the per-buyer limit on model calls (`askLimit.ts`);
+ * - `POST /mcp`: tab-gate's MCP endpoint (the paid routes as tools, `mcp.ts`), forwarded; a
+ *   `meter_ask` call in it passes the same per-buyer limit (`mcpEdge.ts`).
  */
 import { type AgentApp, createAgentApp, edgeForward, type Logger, mountCardA2aPath, pricedRoutes } from '@opentab/agent-kit';
-import { BuyerRateLimit, MODEL_CALL_HEADER, payerOf } from './askLimit.js';
+import { MCP_PATH } from '@opentab/mcp/wire';
+import { BuyerRateLimit, MODEL_CALL_HEADER, payerOf, type RateCheck } from './askLimit.js';
 import { meterSkills } from './card.js';
+import { mcpAskBuyers, paidResultIds } from './mcpEdge.js';
 import { METER_PRICES, meterCatalog } from './prices.js';
 
 export interface MeterPublicOptions {
@@ -46,26 +50,44 @@ export function createMeterPublic(opts: MeterPublicOptions): AgentApp {
     const forward = edgeForward({
       gateUrl: opts.gate.url,
       priced: pricedRoutes(METER_PRICES),
+      paths: [MCP_PATH],
       ...(opts.gate.fetch === undefined ? {} : { fetch: opts.gate.fetch }),
       ...(opts.gate.timeoutMs === undefined ? {} : { timeoutMs: opts.gate.timeoutMs }),
     });
     const limit = opts.askLimit ?? new BuyerRateLimit(DEFAULT_ASK_LIMIT);
+    const limited = (buyer: string, allowed: Extract<RateCheck, { ok: false }>): Response => {
+      opts.log?.('warn', 'ask rate limited', { buyer, retryAfterSeconds: allowed.retryAfterSeconds });
+      return Response.json(
+        {
+          error: 'rate_limited',
+          message: `too many ask calls for this ${buyer.startsWith('tab:') ? 'tab' : 'payer'} (${limit.burst} at once, then ${limit.perMinute} per minute); retry after ${allowed.retryAfterSeconds} s. The payment was not used and nothing was charged.`,
+          retryAfterSeconds: allowed.retryAfterSeconds,
+        },
+        { status: 429, headers: { 'Retry-After': String(allowed.retryAfterSeconds) } },
+      );
+    };
+    app.post(MCP_PATH, async (c) => {
+      // The body is bounded by the app's limit; forward() reads the same cached bytes.
+      const buyers = mcpAskBuyers(new Uint8Array(await c.req.arrayBuffer()));
+      for (const buyer of new Set(buyers.values())) {
+        const allowed = limit.check(buyer);
+        if (!allowed.ok) return limited(buyer, allowed);
+      }
+      const res = await forward(c);
+      if (buyers.size === 0) return res;
+      // Count each paid ask answer (the model-call mark stays inside tab-gate's MCP answer).
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      for (const id of paidResultIds(bytes)) {
+        const buyer = buyers.get(id);
+        if (buyer !== undefined) limit.consume(buyer);
+      }
+      return new Response(bytes, { status: res.status, headers: res.headers });
+    });
     app.post('/v1/ask', async (c) => {
       const buyer = payerOf(c.req.header('payment-signature'));
       if (buyer !== null) {
         const allowed = limit.check(buyer);
-        if (!allowed.ok) {
-          opts.log?.('warn', 'ask rate limited', { buyer, retryAfterSeconds: allowed.retryAfterSeconds });
-          return c.json(
-            {
-              error: 'rate_limited',
-              message: `too many ask calls for this ${buyer.startsWith('tab:') ? 'tab' : 'payer'} (${limit.burst} at once, then ${limit.perMinute} per minute); retry after ${allowed.retryAfterSeconds} s. The payment was not used and nothing was charged.`,
-              retryAfterSeconds: allowed.retryAfterSeconds,
-            },
-            429,
-            { 'Retry-After': String(allowed.retryAfterSeconds) },
-          );
-        }
+        if (!allowed.ok) return limited(buyer, allowed);
       }
       const res = await forward(c);
       if (res.headers.has(MODEL_CALL_HEADER)) {
