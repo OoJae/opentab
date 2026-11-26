@@ -289,6 +289,11 @@ repeats; each voucher's `acked_cumulative` is the previous receipt's cumulative 
 `buyerKey` is the line's pinned session key, `sellerKey` is the tab's seller key, and every lane's
 settled record on chain is covered by the receipts.
 
+A call paid over MCP (spec §4.1) is logged as the request its voucher binds: `POST
+/mcp/tools/<name>` with the JCS of the tool's arguments as `bodyHex`, so the same `request_hash`
+check shows it was a tool call (no HTTP route serves that path). The CI golden path's tab B has
+such calls next to HTTP ones in one log (e2e/testnet/README.md, "A2A and MCP on the default path").
+
 ## The bureau module
 
 Since 20 Nov 2026 the `tab_bureau` instance `<13064,0>` runs module

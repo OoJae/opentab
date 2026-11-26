@@ -3,7 +3,8 @@
 `golden-path.ts` runs the OpenTab loop of [e2e/local](../local/README.md) against the **live**
 `tab_bureau` `<13064,0>` on Concordium **testnet**, with every service's real code over real HTTP on
 `127.0.0.1` and real transactions. It writes a run record that `opentab verify demo` re-checks from
-the chain.
+the chain. Its default path, which the nightly runs, also opens one tab over the handshake's A2A
+binding (spec §5.1) and pays calls on it over MCP (spec §4.1), so a regression in either fails it.
 
 **Everything it does is CI-flagged.** The buyer is the CI probe agent 1307 (owner `CI_OWNER`,
 agentWallet `CI_WALLET`); the two sellers are CI agents registered under
@@ -34,9 +35,11 @@ real domain.
      less than 6 hours left, and closes the old one with `closeLine`, which releases its limit.
 3. **Services**, all local: the facilitator (`services/facilitator` with an in-process PGlite ledger;
    sponsor `SPONSOR`, relay `SPONSOR2`), a small upstream API, one tab-gate per seller
-   (`services/tab-gate`, full mode, x402 `exact` offered too, SQLite receipt stores), and the buyer
-   client (`@opentab/client`). Tabs left open by an earlier run that stopped early are closed by
-   the seller wallet. A Defaulted leftover tab stops the run, with the remedy in the message.
+   (`services/tab-gate`, full mode, x402 `exact` offered too, SQLite receipt stores; seller 1's also
+   answers the A2A binding its agent relays and serves the `quote` MCP tool), seller 1's agent front
+   (TEST ONLY), and the buyer clients (`@opentab/client`, one per handshake binding). Tabs left open
+   by an earlier run that stopped early are closed by the seller wallet. A Defaulted leftover tab
+   stops the run, with the remedy in the message.
 4. **Tab A**, with seller 1: discovery from the 402, the handshake, then `openTab` sent by
    `CI_WALLET` and sponsored by `SPONSOR` through the facilitator. Next, 400 paid calls on 16 lanes
    with vouchers and receipts. `getNextAccountNonce(CI_WALLET)` must be the same before and after.
@@ -53,23 +56,94 @@ real domain.
    `ReportV1`. Then `check_spend` must answer NoGo `OwnerDefaulted` and `CI_OWNER`'s standing key
    must be flagged. The run times how long until seller 2's tab-gate answers a fresh handshake with
    `403 owner_defaulted`, and records that request as a curl command.
+   **Tab B** runs while tab D waits for its report window (see [A2A and MCP on the default
+   path](#a2a-and-mcp-on-the-default-path-tab-b)): seller 1 through its local agent front, the
+   handshake over A2A, 4 calls over HTTP through the agent's edge and 4 over MCP, `settleTab`
+   OnTime and acked for exactly those 8 calls, then `closeTab` by seller 1's wallet. Seller 1's
+   reporter starts only after it, so CI_OWNER is not flagged before tab B is done.
 7. **Cure.** `settleTab` of everything receipted on tab D must log `DefaultCured`. Afterwards
    `CI_OWNER` has no open default and `check_spend` answers Go, so the next run starts clean.
 8. **Close.** Seller 1's wallet closes tabs A and D (`closeTab`, sponsored), so the line's headroom
-   and its 32-tab cap stay free across nightly runs.
+   and its 32-tab cap stay free across nightly runs (tab B was closed when it was settled).
 9. **Evidence.** It writes `e2e/runs/<UTC date>-golden-path-<HHMMSS>Z.json` in `opentab-evidence/v1`:
-   every transaction of the run and of the setup it relied on, with `expect` values; the line; both
-   tabs with their settlements; and both receipt logs. The bundle schema is strict, so each
+   every transaction of the run and of the setup it relied on, with `expect` values; the line; tabs
+   A, D and B with their settlements; and their receipt logs. The bundle schema is strict, so each
    transaction's CCDExplorer link, energy and fee are in its `label`, and the headline measurements
-   are in `run.label`. A Markdown companion `<same name>.md` holds every measurement, the transaction
-   table and the curl-reproducible refusal. The runner then runs `verify demo` on the bundle and
-   fails if it does not pass.
+   are in `run.label`. A Markdown companion `<same name>.md` holds every measurement, the
+   bindings-and-MCP table, the transaction table and the curl-reproducible refusal. The runner then
+   runs `verify demo` on the bundle and fails if it does not pass.
 
 DRP-1 is not run on the default path (one owner, cured in the same run); the companion file says
 why. The optional `drp` leg below runs it.
 
 Every expectation fails closed. The run stops at the first one that does not hold, with
 `[<step>] <what was expected>`, and exits 1.
+
+## A2A and MCP on the default path (tab B)
+
+Tab B exercises wave 3's handshake binding and MCP tools on testnet with seller 1, the CI seller
+whose wallet key CI holds (the run closes each of its tabs from the seller's wallet; CI has no
+`CI_SELLER2_WALLET` export).
+
+- **Seller 1's agent** (`src/front.ts`, TEST ONLY) listens on its own `127.0.0.1` origin, as
+  e2e/local's `agentFront` and the hosted Meter and Notary run: agent-kit's app with a card whose
+  JSON-RPC interface is the front's `/a2a/v1` and whose ccd-tab/v1 extension states
+  `handshakeBindings: ["a2a"]`; the handshake's A2A extension relaying each hello to gate 1
+  (`gateForward`); and the edge forwarding the tab routes, the priced routes of the CI table and
+  `/mcp`. Gate 1 gets `handshakeA2aUrl` = the front's `/a2a/v1` and the `quote` MCP tool over
+  `GET /v1/quote` (`MCP_TOOLS`); its price table, and so the seller's `price_schedule_hash`, is
+  unchanged. Gate 1 keeps its own origin as its public URL, so tabs A and D and the default leg dial
+  it directly as before, and the front's origin answers the handshake over A2A alone, as its card
+  says (an HTTP hello sent there is refused `wrong_audience_url`).
+- **The handshake.** The run reads the card the front serves and checks that `auto` would pick A2A
+  from it. The buyer client that opens tab B is told `handshakeBinding: "a2a"` (`a2aClient` in
+  `src/services.ts`, with the same keys, wallet and wire as the HTTP client): a client reads a
+  seller's card only through the registry (`agent_uri` and `metadata_hash`), and the CI sellers'
+  registered cards are placeholders under `ci.opentab.invalid`, so `auto` would dial HTTP. The run
+  checks that the hello's `aud.url` is the front's A2A endpoint, that the front relayed exactly one
+  hello and gate 1 accepted it, the signatures, and `openTab` as for tab A (unchanged on chain).
+  With the P1 checks on, gate 1 checks the CI buyer's badge and the owner's credentials on this
+  hello too; its own-card check stays off, as for every local gate.
+- **The calls.** 4 calls over HTTP through the front's edge, then 4 MCP `tools/call`s of `quote`
+  made by an MCP host through @opentab/mcp's buyer proxy, in process (`src/mcpBuyer.ts`: an
+  in-memory transport between the host and the proxy, Streamable HTTP from the proxy to the front's
+  `/mcp`). The proxy pays each call from tab B with `Tab.priced` at the listed price (0.001 CCD),
+  the voucher in `_meta["x402/payment"]`. Every receipt is checked by the Tab (seller key, voucher,
+  the content's bytes), again by the runner from the seller's own answer, and gate 1's
+  `tabgate_mcp_calls_total{outcome="paid"}` must have risen by 4. The buyer's and the gate's
+  receipted totals must both be 8 calls' worth.
+- **Settled and closed.** `settleTab` for cycle 0 must log `TabSettled` OnTime and acked, with a
+  CloseAck by seller 1's key fetched through the edge, and forward exactly 0.008 CCD (the 4 HTTP and
+  4 MCP calls) to seller 1's wallet; then seller 1's wallet closes the tab.
+- **The record.** Tab B's receipt log holds all 8 calls. An MCP call's entry is
+  `POST /mcp/tools/quote` with the JCS of its arguments as `bodyHex`, the request its voucher binds,
+  so `verify demo` recomputes each `request_hash` and checks that the settlement is covered by the
+  receipts; the runner applies the verify kit's offline rules to the log before writing it. The
+  binding is not on chain (the chain holds the agreement's hash, not the hello), so the record states
+  it in labels: each default-path `openTab` label ends `handshake over HTTP` or `handshake over A2A`,
+  each of their settlements `<n> calls, <m> over MCP`, and `run.label` has `tab B: A2A, 4 MCP
+  calls`. The companion's "Handshake bindings and MCP" table lists, per tab, who was dialled, the
+  binding and the URL of the hello, the calls over HTTP and over MCP, and the amount settled. The
+  verify kit needs nothing new.
+
+What fails the run, each with its step in the message: `[tab B: open over A2A through seller 1's
+agent]` (the card, the binding, the relay, the handshake, openTab), `[tab B: calls over HTTP through
+the agent's edge]`, `[tab B: calls over MCP]` (the tool list, a call not paid, a receipt, the gate's
+count, the totals), `[tab B: settleTab]`, and at `[evidence]` tab B's receipt log (8 calls, 4 over
+MCP, the offline rules).
+
+How to check a nightly's record. The log lines: `agent front listening (TEST ONLY card)`, `tab-gate
+listening` for seller 1 with `handshakeA2aUrl` and `mcpTools: ["quote"]`, the `tab B: …` steps,
+`tab B: handshake over A2A` (with the relay's milliseconds) and `tab B done` (binding `a2a`, 4 HTTP
+and 4 MCP calls, the seconds left before the report window). The bundle: `run.label` containing
+`tab B: A2A, 4 MCP calls`; a third entry in `tabs`; tab B's `openTab` label ending `handshake over
+A2A` and its `settleTab` label ending `8 calls, 4 over MCP`, with `expect.amountMicroCcd` `"8000"`;
+and its receipt log, in which four calls have `request.pathAndQuery` `/mcp/tools/quote`:
+
+```sh
+jq -r '.run.label, (.transactions[] | select(.kind == "openTab" or .kind == "settleTab") | .label)' e2e/runs/<id>.json
+jq '[.receipts[] | {tabId, calls: (.calls | length), mcp: ([.calls[] | select(.request.pathAndQuery | startswith("/mcp/tools/"))] | length)}]' e2e/runs/<id>.json
+```
 
 ## Optional legs (local runs only)
 
@@ -291,8 +365,10 @@ Each run decides whether its local tab-gates run the handshake's P1 checks (`src
 adapters the deployed gates use, each gate with adapters of its own. Once the CI buyer's badge is
 valid (after the badge repair above), the gates check the buyer's badge on every handshake (each
 gate's first check is cold and fetches the card from the web app), the line owners' credentials when
-they outlast every line of the run, and the deployed rate limits; the gates' own-card check stays
-off, because a local gate answers on `http://127.0.0.1` URLs no registered card can declare. While
+they outlast every line of the run, and the deployed rate limits (tab B's hello, relayed by seller
+1's agent over A2A, goes through the same checks at gate 1); the gates' own-card check stays off,
+because a local gate and its agent front answer on `http://127.0.0.1` URLs no registered card can
+declare. While
 the badge is not valid, the run falls back to the P0 handshake, as before, with one log line saying
 so (`handshake P1 checks OFF at the CI tab-gates: ...`). The CI sellers' policy admits invalid
 badges, so the badge check never refuses the CI buyer and the nightly stays green either way. The run
@@ -317,8 +393,12 @@ pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"
 
 Without `--execute` it is a dry run. It checks that the node is testnet and that agent 1307 and its
 session key are as recorded. It reports which sellers and line a run would reuse, and what it would
-set up or clean up first (for the legs named by `--legs` or `--extended` too). It sends nothing, starts no keyd or service, reads no key file and writes
-nothing. It exits 1 in CI when a run could not go ahead (CI never sets up).
+set up or clean up first (for the legs named by `--legs` or `--extended` too). Its notes say whether
+the P1 checks would be on and that A2A and MCP will run (`A2A and MCP will run: tab B opens with
+seller 1 over the handshake's A2A binding …`), after checking, without a service, that the agent
+front's card makes `auto` pick A2A and that the `quote` tool is priced by the CI table. It sends
+nothing, starts no keyd or service, reads no key file and writes nothing. It exits 1 in CI when a
+run could not go ahead (CI never sets up).
 
 What it reads, always by path at runtime. Nothing is copied into the repository:
 
@@ -364,10 +444,13 @@ nothing else starts.
 ## Duration and cost
 
 A run takes about 15 minutes on a set-up chain. Most of that is waiting for the default's report
-window: one 1-minute cycle, 6 s of grace, then the bureau's 10-minute `settle_window_ms`. The first
-run, which also sets up the sellers and the line, takes a minute or two longer. On testnet a
-bureau transaction costs about 15 to 50 CCD in fees, at testnet rates. The bundle records each
-fee, and who paid it, per transaction.
+window: one 1-minute cycle, 6 s of grace, then the bureau's 10-minute `settle_window_ms`. Tab B
+runs inside that wait, so it adds next to no time: its three transactions and eight calls take well
+under a minute of the roughly ten-minute window; outside it, `verify demo` reads four more items (a
+few seconds) and the new modules take about 0.2 s to import. The first run, which also sets up the
+sellers and the line, takes a minute or two longer. On testnet a bureau transaction costs about 15
+to 50 CCD in fees, at testnet rates; tab B's openTab, settleTab and closeTab add about 100 CCD of
+SPONSOR's fees a run. The bundle records each fee, and who paid it, per transaction.
 
 ## Hosted records (not CI)
 
@@ -406,6 +489,17 @@ signature, the lost-payment rule, what a resumed run does next (it never pays tw
 the indexer's count, the state between phases and the record.
 `test/ciCards.test.ts` checks every committed CI card against the CI record's `buyerCard`, byte for
 byte (that test is skipped until the repair run's phase 1 commits a card). `test/p1.test.ts` covers the P1 decision.
+
+Tab B has three test files. `test/transports.test.ts`: the agent front's card (JSON-RPC at
+`/a2a/v1`, `handshakeBindings: ["a2a"]`, no HTTP handshake URL) and what `auto` picks from it, the
+labels naming each tab's binding and calls over MCP (whole within 256 characters with long fees and
+ids), the run label, the companion's table and the dry run's note. `test/wire.test.ts`: a tool call
+routed to the MCP connection and recorded with its body becomes a receipt-log entry the verify kit
+accepts offline (and fails without the body), and the runner's own receipt check names each fault.
+`test/tabB.test.ts` runs tab B end to end with the runner's parts on e2e/local's fake bureau (only
+the chain is faked): the front before a real tab-gate with `handshakeA2aUrl` and the `quote` tool,
+the buyer over A2A, the MCP host and proxy, every receipt checked, the log accepted offline, the
+settlement of all 8 calls, and an HTTP hello at the front's origin refused `wrong_audience_url`.
 
 `test/contractOps.test.ts` covers the contract-ops run's pure parts: its arguments, the stale-line
 rules and preference, the standing after closeLine and pruneExpired, the raise it plans on the tab

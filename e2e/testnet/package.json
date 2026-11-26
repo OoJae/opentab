@@ -1,7 +1,7 @@
 {
   "name": "@opentab/e2e-testnet",
   "version": "0.0.0",
-  "description": "The P0 golden path on Concordium testnet: CI sellers, a CI line, handshake, openTab, 400 paid calls, settleTab, an exact payment, a default, its report, refusal and cure, and the evidence bundle",
+  "description": "The P0 golden path on Concordium testnet: CI sellers, a CI line, handshake, openTab, 400 paid calls, settleTab, a tab over the A2A handshake with paid MCP calls, an exact payment, a default, its report, refusal and cure, and the evidence bundle",
   "type": "module",
   "license": "Apache-2.0",
   "private": true,
