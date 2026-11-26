@@ -6,14 +6,15 @@
  * - `GET /v1/catalog`: free;
  * - the handshake, terms, `/tab/:id` and every priced route: forwarded to tab-gate (the edge);
  *   `POST /v1/ask` first passes the per-buyer limit on model calls (`askLimit.ts`);
- * - `POST /mcp`: tab-gate's MCP endpoint (the paid routes as tools, `mcp.ts`), forwarded; a
- *   `meter_ask` call in it passes the same per-buyer limit (`mcpEdge.ts`).
+ * - `POST /mcp`: tab-gate's MCP endpoint (the paid routes as tools, `mcp.ts`), forwarded when the
+ *   edge reads it as one JSON-RPC message; a `meter_ask` call passes the same per-buyer limit
+ *   (`mcpEdge.ts`).
  */
 import { type AgentApp, createAgentApp, edgeForward, type Logger, mountCardA2aPath, pricedRoutes } from '@opentab/agent-kit';
 import { MCP_PATH } from '@opentab/mcp/wire';
 import { BuyerRateLimit, MODEL_CALL_HEADER, payerOf, type RateCheck } from './askLimit.js';
 import { meterSkills } from './card.js';
-import { mcpAskBuyers, paidResultIds } from './mcpEdge.js';
+import { isPaidAnswer, mcpAsk } from './mcpEdge.js';
 import { METER_PRICES, meterCatalog } from './prices.js';
 
 export interface MeterPublicOptions {
@@ -68,19 +69,18 @@ export function createMeterPublic(opts: MeterPublicOptions): AgentApp {
     };
     app.post(MCP_PATH, async (c) => {
       // The body is bounded by the app's limit; forward() reads the same cached bytes.
-      const buyers = mcpAskBuyers(new Uint8Array(await c.req.arrayBuffer()));
-      for (const buyer of new Set(buyers.values())) {
-        const allowed = limit.check(buyer);
-        if (!allowed.ok) return limited(buyer, allowed);
+      const ask = mcpAsk(new Uint8Array(await c.req.arrayBuffer()));
+      // Fail closed: a body the edge cannot read as one call never reaches tab-gate.
+      if (!ask.ok) return Response.json({ jsonrpc: '2.0', id: null, error: { code: ask.code, message: ask.message } }, { status: 400 });
+      if (ask.buyer !== null) {
+        const allowed = limit.check(ask.buyer);
+        if (!allowed.ok) return limited(ask.buyer, allowed);
       }
       const res = await forward(c);
-      if (buyers.size === 0) return res;
-      // Count each paid ask answer (the model-call mark stays inside tab-gate's MCP answer).
+      if (ask.buyer === null) return res;
+      // Count a paid ask answer (the model-call mark stays inside tab-gate's MCP answer).
       const bytes = new Uint8Array(await res.arrayBuffer());
-      for (const id of paidResultIds(bytes)) {
-        const buyer = buyers.get(id);
-        if (buyer !== undefined) limit.consume(buyer);
-      }
+      if (isPaidAnswer(bytes)) limit.consume(ask.buyer);
       return new Response(bytes, { status: res.status, headers: res.headers });
     });
     app.post('/v1/ask', async (c) => {

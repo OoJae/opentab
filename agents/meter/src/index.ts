@@ -39,6 +39,6 @@ export { chainAgent, RegistryData, type RegistryReads } from './data/registry.js
 export { type AgentListQuery, type KeyListQuery } from './params.js';
 export { type Catalog, type CatalogEndpoint, CCD, METER_ENDPOINTS, METER_EXACT_PRICE_MICROCCD, METER_PRICES, meterCatalog, meterPricesJson } from './prices.js';
 export { ASK_TOOL, METER_MCP_TOOLS, meterMcpToolsJson } from './mcp.js';
-export { mcpAskBuyers, paidResultIds } from './mcpEdge.js';
+export { isPaidAnswer, type McpAsk, mcpAsk } from './mcpEdge.js';
 export { createMeterPublic, DEFAULT_ASK_LIMIT, type MeterPublicOptions } from './public.js';
 export { type Answer, MeterService, type MeterServiceDeps } from './service.js';

@@ -2,7 +2,7 @@ import { silentLogger } from '@opentab/agent-kit';
 import { MCP_PAYMENT_META_KEY, MCP_PAYMENT_RESPONSE_META_KEY, parsePaidTools, toolHttpRequest } from '@opentab/mcp/wire';
 import { checkMcpTools, parsePrices, priceOf, toolPrice } from '@opentab/tab-gate';
 import { describe, expect, it } from 'vitest';
-import { ASK_TOOL, BuyerRateLimit, createMeterPublic, mcpAskBuyers, METER_ENDPOINTS, METER_MCP_TOOLS, meterCard, meterMcpToolsJson, meterPricesJson, paidResultIds } from '../src/index.js';
+import { ASK_TOOL, BuyerRateLimit, createMeterPublic, isPaidAnswer, mcpAsk, METER_ENDPOINTS, METER_MCP_TOOLS, meterCard, meterMcpToolsJson, meterPricesJson } from '../src/index.js';
 import { exactHeader, tabHeader, WALLET } from './fixtures.js';
 
 const utf8 = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
@@ -43,17 +43,36 @@ describe('the ask limit over MCP', () => {
     params: { name, arguments: { question: 'q?' }, ...(header === undefined ? {} : { _meta: { [MCP_PAYMENT_META_KEY]: decode(header) } }) },
   });
 
-  it('names the buyer of each paid meter_ask call, by request id', () => {
-    expect([...mcpAskBuyers(utf8(call(1, ASK_TOOL, tabHeader('7'))))]).toEqual([[1, 'tab:7']]);
-    expect(mcpAskBuyers(utf8([call(1, ASK_TOOL, tabHeader('7')), call(2, 'meter_agent', tabHeader('8')), call(3, ASK_TOOL)])).size).toBe(1);
-    expect(mcpAskBuyers(utf8(call(4, ASK_TOOL, exactHeader(WALLET)))).get(4)).toMatch(/^payer:/);
-    expect(mcpAskBuyers(new TextEncoder().encode('not json')).size).toBe(0);
+  const withPayment = (id: number, payment: unknown) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: ASK_TOOL, arguments: { question: 'q?' }, _meta: { [MCP_PAYMENT_META_KEY]: payment } } });
+
+  it('names the buyer of a paid meter_ask call, and nobody for other calls or an unpaid one', () => {
+    expect(mcpAsk(utf8(call(1, ASK_TOOL, tabHeader('7'))))).toEqual({ ok: true, buyer: 'tab:7' });
+    expect(mcpAsk(utf8(call(1, ASK_TOOL, tabHeader(7, 'accepted'))))).toEqual({ ok: true, buyer: 'tab:7' });
+    expect(mcpAsk(utf8(call(4, ASK_TOOL, exactHeader(WALLET))))).toMatchObject({ ok: true, buyer: expect.stringMatching(/^payer:/) });
+    expect(mcpAsk(utf8(call(2, 'meter_agent', tabHeader('8'))))).toEqual({ ok: true, buyer: null });
+    expect(mcpAsk(utf8(call(3, ASK_TOOL)))).toEqual({ ok: true, buyer: null });
+    expect(mcpAsk(utf8(withPayment(3, null)))).toEqual({ ok: true, buyer: null });
+    expect(mcpAsk(utf8({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }))).toEqual({ ok: true, buyer: null });
   });
 
-  it('finds the paid results of an answer', () => {
+  it('fails closed on a body it cannot read as one call: not UTF-8 JSON, a batch, a payment that names nobody', () => {
+    const payment = decode(tabHeader('7'));
+    // One invalid byte in an unhashed _meta field: the SDK would decode it leniently and run the call.
+    const bytes = utf8({ ...withPayment(1, payment), params: { ...withPayment(1, payment).params, _meta: { [MCP_PAYMENT_META_KEY]: payment, note: 'XX' } } });
+    bytes[bytes.lastIndexOf(0x58)] = 0xff;
+    expect(mcpAsk(bytes)).toMatchObject({ ok: false, code: -32700 });
+    expect(mcpAsk(new TextEncoder().encode('not json'))).toMatchObject({ ok: false, code: -32700 });
+    expect(mcpAsk(utf8([call(1, ASK_TOOL, tabHeader('7')), call(1, ASK_TOOL, tabHeader('8'))]))).toMatchObject({ ok: false, code: -32600 });
+    // A payment sent as a JSON string or base64 (tab-gate refuses both unread), or a payload naming no tab.
+    for (const p of [JSON.stringify(payment), tabHeader('7'), [payment], { x402Version: 2, payload: { lane: 0 } }]) {
+      expect(mcpAsk(utf8(withPayment(1, p))), JSON.stringify(p)).toMatchObject({ ok: false, code: -32602 });
+    }
+  });
+
+  it('counts only a paid result', () => {
     const paid = { jsonrpc: '2.0', id: 1, result: { content: [], _meta: { [MCP_PAYMENT_RESPONSE_META_KEY]: { success: true } } } };
     const refused = { jsonrpc: '2.0', id: 2, result: { content: [], isError: true } };
-    expect([...paidResultIds(utf8([paid, refused]))]).toEqual([1]);
+    expect([isPaidAnswer(utf8(paid)), isPaidAnswer(utf8(refused)), isPaidAnswer(new Uint8Array())]).toEqual([true, false, false]);
   });
 
   it('forwards /mcp to tab-gate and refuses a meter_ask over the per-tab limit before it, counting only paid answers', async () => {
@@ -89,5 +108,13 @@ describe('the ask limit over MCP', () => {
     expect((await post(call(4, ASK_TOOL, tabHeader('8')))).status).toBe(200);
     expect((await post(call(5, 'meter_agent', tabHeader('7')))).status).toBe(200);
     expect(seen).toEqual(['POST /mcp', 'POST /mcp', 'POST /mcp', 'POST /mcp']);
+    // Tab 7 is spent: neither a string payment nor a batch gets a meter_ask past the edge.
+    const payment = decode(tabHeader('7'));
+    for (const body of [withPayment(6, JSON.stringify(payment)), [call(7, ASK_TOOL, tabHeader('8')), call(7, ASK_TOOL, tabHeader('7'))]]) {
+      const refused = await post(body);
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: expect.any(Number) } });
+    }
+    expect(seen).toHaveLength(4);
   });
 });

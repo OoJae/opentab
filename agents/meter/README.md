@@ -137,7 +137,11 @@ buyer adds Meter to an MCP host with `@opentab/mcp`'s proxy (`packages/mcp/READM
 The per-buyer `ask` limit applies to `meter_ask` over MCP too: the edge reads the buyer from the
 JSON-RPC body (`params._meta["x402/payment"]`, `src/mcpEdge.ts`) and answers `429 rate_limited`
 before tab-gate. It counts every paid `meter_ask` answer, cached ones included, because the
-model-call mark stays inside tab-gate's MCP answer; a refused payment is never counted.
+model-call mark stays inside tab-gate's MCP answer; a refused payment is never counted. The edge
+fails closed: it answers `400` without forwarding a body that is not UTF-8 JSON, a JSON-RPC batch,
+or a `meter_ask` whose payment names no tab or payer it can read. tab-gate pays only a
+PaymentPayload object and passes it on as the very header the edge read, so every paid `meter_ask`
+names its buyer to the edge.
 
 ### Badge cache
 
