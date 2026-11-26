@@ -1275,7 +1275,13 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     if (tabD2 !== null) {
       step('tab D2: reportDefault relayed by the gate');
       const d2 = tabD2.tabId;
-      const r = await until('the relayed reportDefault of tab D2', async () => gate1.reports.find((x) => x.tabId === d2 && x.kind === 'submitted'), Number(reportOpensD2) - Date.now() + 5 * 60_000, 2_000);
+      // As for tab D: the reporter starts only after tab B, so a slow tab B must not cut this wait short.
+      const r = await until(
+        'the relayed reportDefault of tab D2',
+        async () => gate1.reports.find((x) => x.tabId === d2 && x.kind === 'submitted'),
+        Math.max(0, Number(reportOpensD2) - Date.now()) + 5 * 60_000,
+        2_000,
+      );
       expectThat(r.kind === 'submitted', 'no submitted report for tab D2');
       const facts = await chain.tx(r.txHash);
       expectEqual(facts.sender, ACCOUNTS.SPONSOR2, 'reportDefault D2 sender (the relay)');
