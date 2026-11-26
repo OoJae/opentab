@@ -116,9 +116,8 @@ LB pick"). Every chain read of the verify kit (`src/verify/grpc.ts`, with `retry
 - waits of 0.25–0.5 s doubling up to 4–8 s, random within each range; at most 12 attempts and 60 s
   per read;
 - `verify demo` and `verify agents` have one deadline, `--timeout` seconds from the command's
-  start: no wait goes past it, a read still waiting is abandoned, items not started are "not
-  checked", so the command ends by then. The report shows `node reads retried: N` when there were
-  retries;
+  start: no retry or wait starts past it, and a read still waiting then is abandoned and its gRPC
+  call cancelled. The report shows `node reads retried: N` when there were retries;
 - when retries run out: `opentab: node_unavailable: <read>: gave up after 12 attempts in 50.1 s; last
   error: Received HTTP status code 429 (UNAVAILABLE)` (exit 1). The kit only reads; run it again.
 
@@ -136,7 +135,24 @@ between them:
   its verdict only says that the service could not read the chain itself ("on-chain lookup failed"):
   up to 4 requests of up to 15 s each. Each attempt gets at most the time left, and a wait that would
   reach the deadline is not started, so the check fails with the last error, for example `TIMEOUT: no
-  complete response within 9500 ms; out of time after 2 attempts in 25.0 s`.
+  complete response within 9500 ms; out of time after 2 attempts in 25.0 s`. A request that has not
+  ended a quarter of a second after its own time limit is aborted and counted as a timeout.
+
+So the deadline is hard: whatever the node or a host does (accepts the connection and never answers,
+stops halfway through an answer, resets every connection, answers after the deadline), the command
+reports and exits by `--timeout` plus one second. Anything still pending a second after the deadline
+is abandoned: before the items, the command fails with `opentab: timeout: no result within the 60 s
+limit while <step>`; an item still running is reported `not checked: still running at the 60 s limit,
+abandoned`. Items not started, and items whose reads ran out of time, are "not checked" too, never a
+failed check: the report counts them (`not checked in time: 3 of 26`), and its `checked in under 60 s`
+line fails with what to do, for example `61.0 s; 3 items not checked in time: the node or a host was
+slow, run it again (or allow more time with --timeout)`. On a busy node, `--timeout 120` gives the
+retries more room.
+
+If the machine sleeps during a run (a laptop's lid closed), nothing runs until it wakes, and the reads
+in flight then fail as out of time minutes later. The report says so, with `process paused: this
+process did not run for 1054 s during the check (the machine slept, or the process was suspended)
+…`, and so does an error that ends the command before its items.
 
 `init` checks the agent's hosted card with the same fetch and the same retries. It has no
 `--timeout`, so a card host that cannot be reached halts it at `pending_hosting` after up to 60 s;
@@ -144,7 +160,10 @@ a 404 halts it at once.
 
 LOCAL, 20 Nov 2026 (laptop, public node, read-only): 8 consecutive `verify demo --bundle
 e2e/runs/<id>.json` runs over the four recorded bundles all passed in 3.8–26.6 s (as the report
-measures it); three of them retried 36–68 reads. Details: [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md#when-the-node-is-busy).
+measures it); three of them retried 36–68 reads. LOCAL, 26 Nov 2026 (a loaded laptop, public node,
+read-only, default bundle and agent list): `verify demo` (26 items) and `verify agents` (7 agents),
+four runs each, alone and two at once, all passed: demo in 9.5–28.0 s, agents in 5.4–21.9 s, with
+0–12 node reads retried. So 60 s stays the default. Details: [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md#when-the-node-is-busy).
 
 ## Run
 
@@ -204,8 +223,13 @@ host and check-badge (a revoked agent, a wallet equal to or an alias of the owne
 missing card, an invalid or rate-limited badge, the time limit, a card host that never answers in
 time on a fake clock), its registry reads over recorded testnet answers, and the check-badge client
 over a fake fetch. `test/httpRetry.test.ts` proves the HTTP retries on a fake clock: what is retried,
-the waits, and that no attempt or wait passes the deadline. `verify demo`'s default bundle is tested
-with a fake fetch, offline included. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
+the waits, and that no attempt or wait passes the deadline. `test/deadline.test.ts` holds both
+commands to `--timeout` plus a second over real transports: the verify kit's reads through a web-sdk
+gRPC client against a local HTTP/2 node that never answers, stops mid-answer, answers late or resets
+every connection (every item "not checked", every stream reset at the deadline, no attempt after
+it), the live environment against a node whose TLS handshake never completes, and the process entry,
+which exits as soon as its output is out. `verify demo`'s default bundle is tested with a fake fetch,
+offline included. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
 view equals `docs/deployments/testnet.json`, that `verify tx` passes the S1/S2 spike transactions,
 and that `verify agents` passes against the testnet node, the hosted cards and the hosted
 check-badge.
