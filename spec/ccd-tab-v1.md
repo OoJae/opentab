@@ -72,7 +72,10 @@ owner); only `setAgentWallet`, sent by the owner with the new wallet's proof, ch
   ```
 
 - **The nonce** is `getAgentWalletNonce(AgentTokenId)`, which the live module answers as
-  `Option<u64>` (§3.5). It moves on after each successful `setAgentWallet`, so a proof is good once.
+  `Option<u64>`: `00` when there is no such agent, else `01 ‖ u64` (`decodeAgentWalletNonceResult`
+  in `packages/codec/src/registry.ts`, checked against the live answer in
+  `packages/codec/test/fixtures/testnet-registry.json`). It moves on after each successful
+  `setAgentWallet`, so a proof is good once.
 - **The parameter** (live module): `token_id: AgentTokenId ‖ new_wallet: AccountAddress ‖
   deadline: Timestamp ‖ signature: Bytestring`. The bytestring holds the serialized
   AccountSignatures: `01 00 01 00 00 ‖ signature (64)` for one credential with one key (index 0,
