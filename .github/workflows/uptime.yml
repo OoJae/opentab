@@ -1,11 +1,20 @@
 # Every 30 minutes while the repository is private (each run bills a job-minute; set */15 once it is
-# public, when Actions minutes are free): the public endpoints of the hosted services answer. For app, index, pay, verify,
-# meter, notary, scout, bureau and lapse on useopentab.com, /healthz must answer 200 with no
-# degraded or down status (a low sponsor or relay float, a halted indexer), and each agent must
-# serve the card its /healthz names, hashing to its name and committed in infra/cards/<role>/, and
-# Meter's and Notary's private tab-gates must serve their terms through the agents' edges
-# (scripts/ops/uptime.ts). A failure fails the run, with an annotation per problem and a table in
-# the job summary; GitHub notifies about failed scheduled runs. No secrets, no install, no chain.
+# public, when Actions minutes are free): the public endpoints of the hosted services answer
+# (scripts/ops/uptime.ts). For app, index, pay, verify, meter, notary, scout, bureau and lapse on
+# useopentab.com, /healthz must answer 200 with no degraded or down status (a low sponsor or relay
+# float, a halted indexer). Then:
+# - each agent serves the card its /healthz names, hashing to its name, committed in
+#   infra/cards/<role>/ and carrying exactly one signature whose kid starts with urn:ccd-tab:cis8:
+#   (the shape only: `opentab verify agents` verifies the signature against CIS-8 on chain);
+# - Meter's and Notary's private tab-gates serve their terms through the agents' edges, and each
+#   agent relays an empty ccd-tab/v1 A2A hello to its gate, which answers it in-band with
+#   invalid_hello (400) before any chain read, with A2A-Extensions: urn:ccd-tab:v1 echoed;
+# - Meter's POST /mcp tools/list (free) lists its meter_* tools;
+# - the web app answers /build and /guides/agent-wallet with HTML.
+# Requests are GETs plus those two read-only POSTs, 15 s each; an endpoint's checks after /healthz
+# run at once, and a failing endpoint is tried once more after 5 s, so a run stays well inside its
+# 5 minutes. A failure fails the run, with an annotation per problem and a table in the job summary;
+# GitHub notifies about failed scheduled runs. No secrets, no install, no chain.
 # GitHub may start a scheduled run some minutes late, and runs schedules from main only.
 name: uptime
 

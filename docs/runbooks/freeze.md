@@ -98,7 +98,8 @@ rm -rf "$dir"
 
 Wait until the deployment is `SUCCESS` (`railway status --json`, as above), then check it:
 `node scripts/ops/uptime.ts`. It reaches the tab-gates through their sellers' edges (the terms
-document); `cvs` is covered by Railway's health check only. For a tab-gate, also check that its
+document, an empty A2A hello the agent relays, and Meter's MCP `tools/list`); `cvs` is covered by
+Railway's health check only. For a tab-gate, also check that its
 agent's paid route still answers 402 to an unpaid call, for Meter's
 `curl -s -o /dev/null -w '%{http_code}\n' 'https://meter.useopentab.com/v1/agents?limit=1'`.
 

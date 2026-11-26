@@ -5,7 +5,8 @@
  *   `POST /a2a/v1` (and the card's own A2A path): from @opentab/agent-kit;
  * - `GET /v1/catalog`: free;
  * - the handshake, terms, `/tab/:id` and every priced route: forwarded to tab-gate (the edge);
- *   `POST /v1/ask` first passes the per-buyer limit on model calls (`askLimit.ts`);
+ *   `POST /v1/ask` first passes the per-buyer limit on model calls (`askLimit.ts`), and a payment
+ *   that names no buyer the edge can read is refused `400 malformed_payment` without forwarding;
  * - the handshake's A2A binding (spec §5.1): a `SendMessage` that activates `urn:ccd-tab:v1` and
  *   carries a hello is relayed to tab-gate's handshake route, which holds the responder.
  * - `POST /mcp`: tab-gate's MCP endpoint (the paid routes as tools, `mcp.ts`), forwarded when the
@@ -34,6 +35,14 @@ export interface MeterPublicOptions {
 
 /** `ASK_LIMIT_PER_MINUTE` and `ASK_BURST` defaults: 10 model calls at once, then one every 10 s per tab or payer. */
 export const DEFAULT_ASK_LIMIT = { perMinute: 6, burst: 10 } as const;
+
+const PAYMENT_SIGNATURE = 'PAYMENT-SIGNATURE';
+
+/** The paid API's model-call mark is for the edge only (askLimit.ts): it never reaches the buyer. */
+function withoutMark(res: Response): Response {
+  if (res.headers.has(MODEL_CALL_HEADER)) res.headers.delete(MODEL_CALL_HEADER);
+  return res;
+}
 
 /** Builds the public app. Throws on an invalid card. */
 export function createMeterPublic(opts: MeterPublicOptions): AgentApp {
@@ -93,17 +102,27 @@ export function createMeterPublic(opts: MeterPublicOptions): AgentApp {
       return new Response(bytes, { status: res.status, headers: res.headers });
     });
     app.post('/v1/ask', async (c) => {
-      const buyer = payerOf(c.req.header('payment-signature'));
-      if (buyer !== null) {
-        const allowed = limit.check(buyer);
-        if (!allowed.ok) return limited(buyer, allowed);
+      const header = c.req.header(PAYMENT_SIGNATURE);
+      // No payment: tab-gate answers with its 402 offer, which calls no model.
+      if (header === undefined) return withoutMark(await forward(c));
+      const buyer = payerOf(header);
+      // Fail closed, as over MCP: a payment the edge cannot name a buyer for is never forwarded.
+      // tab-gate would refuse it too (payerOf reads headers as its decoders do).
+      if (buyer === null) {
+        opts.log?.('warn', 'ask payment names no buyer', { chars: header.length });
+        return Response.json(
+          {
+            error: 'malformed_payment',
+            message: `${PAYMENT_SIGNATURE} names no tab or exact payer: send base64 of an x402 PaymentPayload (a ccd-tab/v1 voucher or an exact payment). The payment was not used and nothing was charged.`,
+          },
+          { status: 400 },
+        );
       }
+      const allowed = limit.check(buyer);
+      if (!allowed.ok) return limited(buyer, allowed);
       const res = await forward(c);
-      if (res.headers.has(MODEL_CALL_HEADER)) {
-        if (buyer !== null) limit.consume(buyer);
-        res.headers.delete(MODEL_CALL_HEADER);
-      }
-      return res;
+      if (res.headers.has(MODEL_CALL_HEADER)) limit.consume(buyer);
+      return withoutMark(res);
     });
     app.all('*', forward);
   }

@@ -114,6 +114,14 @@ reads Concordium testnet only.
   example `cannot download https://app.useopentab.com/evidence/latest.json: fetch failed (getaddrinfo
   ENOTFOUND app.useopentab.com); check the network connection, or pass --bundle <path-or-url>`.
   0.1.0 printed `opentab: error: fetch failed`.
+- On Node 26.0.0, the commands whose code loads the SSRF-safe card fetch (`init`, `line`, `notary`,
+  `tab settle`, `mcp`) left undici's Agent as the process-wide fetch dispatcher, and Node's fetch
+  then answers https requests with no headers (x402's `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE`, an
+  MCP server's `content-type`). The entry now loads Node's fetch before any command; the guard in
+  the bundled registry code ran too late, after its chunk's `undici` import. Found in the 0.1.1
+  build before release: after `init` and `mcp` loaded their code undici held the dispatcher, and
+  with that chunk loaded Node's fetch returned 0 headers instead of 16 from
+  `https://app.useopentab.com/healthz`. 0.1.0 has neither guard and was not measured.
 
 ## 0.1.0 (25 Nov 2026)
 

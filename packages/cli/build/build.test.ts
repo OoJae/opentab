@@ -229,14 +229,23 @@ describe('the bundle', () => {
       );
     });
 
-    it('--help and --version load the entry and two small chunks, and no installed package', () => {
+    it('--help and --version load the entry and three small chunks, and no installed package', () => {
       for (const flag of ['--help', '--version']) {
         const r = loads(flag);
         expect(r.status, r.stderr).toBe(0);
         expect(r.packages, flag).toEqual([]);
-        expect(sourcesOf(r.own).sort(), flag).toEqual(
-          ['packages/cli/package.json', 'packages/cli/src/bin.ts', 'packages/cli/src/cli.ts', 'packages/cli/src/errors.ts', 'packages/cli/src/io.ts', 'packages/cli/src/live.ts', 'packages/cli/src/report.ts', 'packages/cli/src/version.ts'],
-        );
+        expect(sourcesOf(r.own).sort(), flag).toEqual([
+          'packages/cli/package.json',
+          'packages/cli/src/bin.ts',
+          'packages/cli/src/cli.ts',
+          'packages/cli/src/errors.ts',
+          'packages/cli/src/io.ts',
+          'packages/cli/src/live.ts',
+          'packages/cli/src/report.ts',
+          'packages/cli/src/version.ts',
+          // The entry's first import: Node's fetch before any command's undici (src/bin.ts).
+          'packages/registry/src/nodeFetchFirst.ts',
+        ]);
       }
     });
 
@@ -284,6 +293,46 @@ describe('the bundle', () => {
       expect(init.status).not.toBe(0);
       expect(sourcesOf(init.own)).toContain('packages/cli/src/commands/init.ts');
       expect(sourcesOf(init.own).some((src) => src.startsWith('packages/onboard/'))).toBe(true);
+    }, 60_000);
+
+    it("leaves Node's fetch its own dispatcher in the commands that load undici (src/bin.ts)", () => {
+      // Who holds the process-wide fetch dispatcher when the process exits: on undici 8.12.4's Agent,
+      // Node 26.0.0's fetch answers https requests with no headers (registry's nodeFetchFirst.ts).
+      const probe = path.join(outDir, 'dispatcher-at-exit.mjs');
+      writeFileSync(
+        probe,
+        [
+          "import { createRequire } from 'node:module';",
+          `const undici = createRequire(${JSON.stringify(built.outFile)});`,
+          "process.on('exit', () => {",
+          "  const d = globalThis[Symbol.for('undici.globalDispatcher.2')];",
+          "  const owner = d === undefined ? 'none' : d instanceof undici('undici').Agent ? 'undici' : 'node-fetch';",
+          '  process.stderr.write(`\\nDISPATCHER ${owner}\\n`);',
+          '});',
+          '',
+        ].join('\n'),
+      );
+      const ownerOf = (r: { stderr: string }): string | undefined => /^DISPATCHER (\S+)$/m.exec(r.stderr)?.[1];
+      const env = { NODE_IMPORT: pathToFileURL(probe).href, OPENTAB_GRPC_HOST: '127.0.0.1', OPENTAB_GRPC_PORT: '9' };
+      // Each loads the chunk that imports undici (registry's safeFetch), then stops on its arguments.
+      for (const args of [
+        ['init', '--role', 'buyer'],
+        ['mcp', '--seller', 'http://seller.opentab.example'],
+      ]) {
+        const r = runWith(env, ...args);
+        expect(r.status, args.join(' ')).toBe(2);
+        expect(ownerOf(r), args.join(' ')).toBe('node-fetch');
+      }
+      // The control: that chunk alone, without the entry, hands the dispatcher to undici, because its
+      // `import "undici"` runs before the guard esbuild inlined into it.
+      const chunk = built.files.find((f) => f.inputs.includes('packages/registry/src/safeFetch.ts'));
+      expect(chunk).toBeDefined();
+      const alone = spawnSync(process.execPath, ['--import', pathToFileURL(probe).href, '--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(chunk!.path).href)});`], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: { PATH: process.env.PATH ?? '', HOME: outDir },
+      });
+      expect(ownerOf(alone), alone.stderr).toBe('undici');
     }, 60_000);
 
     it('mcp loads the buyer proxy and the MCP SDK only when it runs, and prints no report on stdout', () => {

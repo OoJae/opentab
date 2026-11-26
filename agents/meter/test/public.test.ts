@@ -93,7 +93,7 @@ describe('Meter public app', () => {
     const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE, gate: { url: 'http://tab-gate.internal:8403/', fetch: g.fetch } });
     const res = await app.request('/v1/ask?x=1', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'PAYMENT-SIGNATURE': 'dm91Y2hlcg==', connection: 'keep-alive', 'accept-encoding': 'gzip' },
+      headers: { 'content-type': 'application/json', 'PAYMENT-SIGNATURE': tabHeader(7), connection: 'keep-alive', 'accept-encoding': 'gzip' },
       body: '{"question":"agent 5?"}',
     });
     expect(res.status).toBe(200);
@@ -103,7 +103,7 @@ describe('Meter public app', () => {
     expect(s?.url).toBe('http://tab-gate.internal:8403/v1/ask?x=1');
     expect(s?.method).toBe('POST');
     expect(s?.body).toBe('{"question":"agent 5?"}');
-    expect(s?.headers.get('payment-signature')).toBe('dm91Y2hlcg==');
+    expect(s?.headers.get('payment-signature')).toBe(tabHeader(7));
     expect(s?.headers.get('accept-encoding')).toBe('identity');
     expect(s?.headers.get('connection')).toBeNull();
 
@@ -176,6 +176,40 @@ describe('Meter public app', () => {
     for (let i = 0; i < 3; i++) expect((await ask()).status).toBe(200);
     // Only ask is limited.
     expect((await app.request('/v1/agents/5', { headers: { 'PAYMENT-SIGNATURE': tabHeader(7) } })).status).toBe(200);
+  });
+
+  it('refuses an ask whose payment names no buyer with a clear 400, before tab-gate, as over MCP', async () => {
+    const modelCalled = { 'content-type': 'application/json', 'PAYMENT-RESPONSE': 'cmVjZWlwdA==', [MODEL_CALL_HEADER]: '1' };
+    const g = gate(() => new Response('{"ok":true}', { headers: modelCalled }));
+    const askLimit = new BuyerRateLimit({ perMinute: 1, burst: 1, now: () => 0 });
+    const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE, gate: { url: 'http://tab-gate.internal:8403', fetch: g.fetch }, askLimit });
+    const ask = (payment: string) => app.request('/v1/ask', { method: 'POST', headers: { 'content-type': 'application/json', 'PAYMENT-SIGNATURE': payment }, body: '{"question":"agent 5?"}' });
+    const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v), 'utf8').toString('base64');
+    for (const payment of [
+      '',
+      'dm91Y2hlcg==', // "voucher": not JSON
+      'not base64!',
+      b64({ x402Version: 2, payload: {} }),
+      b64({ x402Version: 2, scheme: 'batch-settlement', payload: { tabId: '07' } }),
+      b64({ x402Version: 2, accepted: { scheme: 'exact' }, payload: { signedTransaction: { header: { sender: 'nobody' } } } }),
+    ]) {
+      const res = await ask(payment);
+      expect(res.status, payment).toBe(400);
+      expect(res.headers.get('PAYMENT-RESPONSE')).toBeNull();
+      const body = (await res.json()) as { error: string; message: string };
+      expect(body.error).toBe('malformed_payment');
+      expect(body.message).toContain('nothing was charged');
+    }
+    // None reached tab-gate, and no budget was used.
+    expect(g.seen).toHaveLength(0);
+    expect(askLimit.check('tab:7')).toEqual({ ok: true });
+    // A readable payment is still forwarded and limited; so is an exact payment without padding.
+    expect((await ask(tabHeader(7))).status).toBe(200);
+    expect((await ask(tabHeader(7))).status).toBe(429);
+    const unpadded = exactHeader(WALLET).replace(/=+$/, '');
+    expect((await ask(unpadded)).status).toBe(200);
+    expect((await ask(exactHeader(WALLET))).status).toBe(429);
+    expect(g.seen).toHaveLength(2);
   });
 
   it('counts only answers that called the model, so forged payments cannot use up a buyer budget', async () => {

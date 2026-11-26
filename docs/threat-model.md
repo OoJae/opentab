@@ -3,7 +3,10 @@
 A STRIDE threat model of OpenTab as built on 20 Nov 2026, on Concordium **testnet** only, updated on
 25 Nov 2026 to the deployed system: thirteen Railway services and Postgres in one project, nine of
 them on `<role>.useopentab.com`, seven agents registered wallet-first with their cards pinned on chain,
-and the first credit lines opened by owners in Browser Wallet (`docs/decisions.md`, 24 and 25 Nov).
+and the first credit lines opened by owners in Browser Wallet (`docs/decisions.md`, 24 and 25 Nov),
+and again on 26 Nov 2026 to wave 3: MCP tools on tabs (§5.13, §5.14), the handshake's A2A
+JSON-RPC binding (§5.4) and signed agent cards (§5.15), deployed that day with every card re-pinned
+signed (`docs/decisions.md`, 26 Nov).
 For each component it lists the threat, its impact, the mitigation in the code (with the file that
 implements it), what remains with that mitigation in place, and what we would change before mainnet.
 It covers the code in this repository and the services we operate. Concordium's node software,
@@ -24,6 +27,10 @@ service, **E**levation of privilege.
 |---|---|---|
 | Owner's Browser Wallet ↔ web app, verifier, facilitator | line terms, V1 presentations, sponsored transactions | the owner's wallet signature; a zero-knowledge presentation bound to `hex(terms_hash)` |
 | Buyer agent ↔ seller agent (HTTPS) | handshake, vouchers, receipts, closes | ed25519 signatures by session keys bound in CIS-8 under `ccdtab:session-v1` (spec §2, §5) |
+| Buyer ↔ seller agent's A2A endpoint ↔ its tab-gate | the handshake's hello and accept inside an A2A `SendMessage` (spec §5.1), relayed by the agent to its gate | the same signatures as the HTTP binding; the relay is unauthenticated and holds no key (§5.4) |
+| Buyer's MCP client ↔ seller's `POST /mcp` (Streamable HTTP) | `tools/list`, tool calls with a voucher or exact payment in `_meta["x402/payment"]`, results with receipts (spec §4.1) | the voucher and receipt signatures of a tab call; `tools/list` is unauthenticated (§5.13) |
+| MCP host ↔ the buyer's local proxy (`opentab mcp`, stdio) | tool calls from the host's model, tool results and descriptions from the seller | none: the proxy trusts the host that started it; its caps bound what calls can spend (§5.14) |
+| Card readers ↔ agent cards | the A2A card at `agent_uri` | SHA-256 = the on-chain `metadata_hash` where read through the pin; a JWS by a CIS-8-bound key over the A2A members only (§5.15) |
 | Our services ↔ the chain | view reads, dry runs, submitted transactions | TLS to `grpc.testnet.concordium.com:20000`; every write is a signed transaction |
 | Service ↔ keyd | typed signing requests | a Unix socket; on Railway keyd and the service run as different users |
 | Model ↔ deterministic code | structured output, strict tool calls | zod validation, deterministic gates; untrusted text reaches a model only quoted |
@@ -37,7 +44,9 @@ service, **E**levation of privilege.
 - Payment standing records (flags, defaults, ladder steps) in `tab_bureau`.
 - Keys: buyer and seller session keys, the attestor and CI attestor keys (keyd); SPONSOR, SPONSOR2
   (relay), ANCHOR, ANCHOR_INDEX, ANCHOR_DRP, DEPLOYER (bureau admin) and the agent wallets (Browser
-  Wallet exports); the verifier's `k_bureau` HMAC key and audit key; the Claude API key.
+  Wallet exports); the verifier's `k_bureau` HMAC key and audit key; the Claude API key; a buyer's
+  agent-wallet export, which the buyer's MCP proxy reads into memory (§5.14). Session keys and the
+  attestor key also sign agent cards (§5.15).
 - Personal data: attributes revealed during a T1/T2 attestation (in memory only), review-request
   reasons and contacts, credential evidence assembled into a DRP-1 pack, Scout's per-owner report
   files. [`docs/dpia.md`](dpia.md) is the data-protection draft for all of it.
@@ -75,13 +84,14 @@ every residual risk below sits inside them:
 | One sponsor and one relay for everything | SPONSOR and SPONSOR2 are the fee payers of the hosted facilitator, of the nightly's local facilitator (GitHub environment secrets, §5.12) and of local golden-path runs. Each facilitator keeps its own ledger, so the daily caps hold per facilitator, not per account: the hosted one allows €20 a day from SPONSOR and the nightly's €60 (`e2e/testnet/src/services.ts`), from one balance. The relay sends `reportDefault` as the sender, so two facilitators relaying at once race for its nonce (`infra/railway/README.md`). A leak through either path spends both balances. No spare funded sponsor is configured | The chain; parties paying their own fees | The nightly runs once a day at 03:17 UTC, for about 15 minutes, and only when its eight secrets are set; both balances are public on `https://pay.useopentab.com/healthz` (16,312 and 19,599 CCD on 25 Nov) | CI-only sponsor and relay accounts with small balances; a spare funded sponsor the facilitator can switch to |
 | ANCHOR, ANCHOR_INDEX, ANCHOR_DRP | ANCHOR (sent by `cvs`): no CCDVRA/CCDVAA anchors, so no new lines. ANCHOR_INDEX (the indexer, opt-in): no anchored daily standing root. ANCHOR_DRP (the Bureau): DRP-1 packs issued unanchored | Existing lines and tabs | One sending account per service, so no two senders race for a nonce (`infra/railway/README.md`); `ANCHORS_PER_DAY` cap at the verifier | Hardware-held keys |
 | The production attestor (verifier + its keyd on Railway) | Down: no new lines. Compromised: see §5.5 | Existing lines and tabs | Key in keyd under its own uid | Several independent, allow-listed attestors; key on hardware |
-| Facilitator, indexer, tab-gates, Notary (one replica each; `infra/railway/README.md`) | The service is unavailable until Railway restarts it | The chain and the other services | Railway health checks and restarts; every 15 minutes a GitHub workflow checks the nine public endpoints, each agent's pinned card and, through the sellers' edges, the two private tab-gates, and fails loudly (`.github/workflows/uptime.yml`, `scripts/ops/uptime.ts`); `cvs` is private and covered by Railway's checks only | Replicas with shared state where needed; paging on the uptime check |
+| Facilitator, indexer, tab-gates, Notary (one replica each; `infra/railway/README.md`) | The service is unavailable until Railway restarts it | The chain and the other services | Railway health checks and restarts; every 30 minutes while the repository is private a GitHub workflow checks the nine public endpoints, each agent's pinned card (committed, with one OpenTab signature), and, through the sellers' edges, the two private tab-gates (terms, an A2A hello the agent relays, Meter's MCP `tools/list`), and fails loudly (`.github/workflows/uptime.yml`, `scripts/ops/uptime.ts`); `cvs` is private and covered by Railway's checks only | Replicas with shared state where needed; paging on the uptime check |
 | A CIS-8004 or CIS-8 upgrade by its operator | `tab_bureau` refuses `registerSeller`, `openLine` and `openTab` with -7305 `RegistryChanged`, and `check_spend` answers NoGo 11 `RegistryChanged` for every tab, so sellers refuse paid calls. Every off-chain registry read fails closed with `RegistryChangedError` (`packages/registry/src/chain.ts`): the verifier attests nothing, handshakes fail, Scout, Meter and Notary cannot read agents. The indexer's follower halts at the upgrade block (§5.7) | `settleTab`, `reportDefault`, `closeTab` and `closeLine` read no registry, so tabs still settle, defaults are still reported and lines close; the indexer API serves what it stored | `docs/runbooks/registry-upgrade.md`: review, move the repository pins, `scripts/testnet/repin-registry.ts` (dry run, then the admin's `repinRegistry`), redeploy every service; the indexer follows an upgrade to its pinned module, so it resumes once the pins move. New credit stays halted until a person has done all of it | An alert on the registries' module refs (`watchRegistryModules` in `@opentab/registry` exists, unused); an agreed notice period with the registry operator |
 | One Postgres database for the facilitator and the indexer | Both services lose their store; one leaked `DATABASE_URL` reads both schemas | The chain | Separate schemas (`facilitator`, `indexer`), same user | A database user per service |
 | The public testnet node | Rate limits (HTTP 429) and slow spells stall keyd, tab-gate, the indexer and the handshake; they fail closed | Signed state already held | Shared backoff in the indexer; bounded retries of transient reads in keyd and the verify kit; keyd and tab-gate refuse rather than guess | Our own node(s), with the public node as fallback |
 | Railway project | Every runtime secret is a Railway variable (§5.9) | The chain and anything not hosted there | Secrets as tmpfs files, privilege separation in the container | KMS/HSM-backed signing; reviewed project access |
 | GitHub secrets of the nightly (environment `testnet-nightly`) | The nightly's CI exports, which include SPONSOR and SPONSOR2 (§5.12) | Everything else | Environment secrets, deployable from `main` only; only the two jobs that declare the environment get them: the gate job checks that they are set, and one step of `golden-path` uses them | Required reviewers on the environment; separate CI-only accounts |
 | Claude API and its key | LLM steps fail; every step falls back (templates, fixed prose, menu order) | All payment and signing paths (no model in them) | Workspace spend limit (manual, `infra/railway/README.md`) | Per-route quotas; alerting on spend |
+| The npm package `@useopentab/cli` and the account that publishes it | A malicious release runs on buyers' machines. The documented MCP host config starts the proxy with `npx -y @useopentab/cli mcp`, no version pinned (`packages/mcp/README.md`), so each host start can fetch a new release, and the proxy reads the agent-wallet export and reaches keyd (§5.14) | Everything that does not run the CLI; `verify` re-checks the chain and holds no key | 0.1.0 published 25 Nov; 0.1.1 (with `mcp`) not yet; the build pins every dependency to the tested version and refuses to publish without a dated changelog (`packages/cli/build/build.ts`) | npm provenance and 2FA on publish; a pinned version in every documented host config (finding 17) |
 | Hosted registry services (MCP builders, check-badge, hosted indexer for the CIS-8004 bootstrap) | Notary uses its local builders; Scout reports disagreement; the bootstrap waits | Local badge recomputation (`@opentab/registry`) | Local fallbacks, cross-checks | Same; not ours to operate |
 | The public domain and DNS | Agent card URLs are pinned on chain by `setAgentURI`; losing the domain breaks every badge, and a new holder of the name could serve other cards at the pinned URLs (they would not hash to the pinned `metadata_hash`, so badges fail) | The chain | `useopentab.com`, registered 24 Nov 2026 (Namecheap, BasicDNS); nine Railway custom domains with their CNAME and TXT records and certificates; the seven agents' cards pinned under it (decisions log, 24 and 25 Nov) | Registrar lock, DNSSEC where offered, monitored renewal |
 
@@ -125,7 +135,8 @@ typed ccd-tab/v1 messages only.
 | D | Several exact transfers signed with one nonce each reach the upstream | Upstream cost (Meter runs the model) for payments of which only one can settle | tab-gate reserves the sender account (an alias's first 29 bytes) and nonce once `/verify` accepted the payment, signature included (so a forgery naming someone's account and nonce never holds it); the others get `409 nonce_in_use` without reaching the upstream or `/settle`; the nonce stays reserved for 15 minutes after a settlement that is or may be on chain (`services/tab-gate/src/exact.ts`) | Per gate process: two sellers' gates, or a gate restarted within those 15 minutes, can each serve one such payment; the bodies of those that do not settle are withheld | A reservation at the facilitator, shared by every gate |
 | E | One exact payment pays several calls, or none | Unpaid service; or a buyer who paid gets nothing | One payment pays exactly one delivered call. The gate keeps a delivery state per payment (pending, settled, delivered) in the seller's SQLite file: a payment that settled but whose call was not delivered (the `/settle` answer was lost, the gate stopped) is served once when it is sent again, without settling again; a delivered one is refused with its settlement; one delivered call per settlement transaction. A pending or settled payment is resumed or served only for the header that created its record (a binding over the whole header, the buyer's payment identifier included), not for the signed payload rebuilt from its public on-chain transaction under another header (`payment_mismatch`). A payment must have accepted this gate's offer, and the facilitator's `/verify` reports, and its `/settle` replays, a settlement only to the requirements it paid (`services/tab-gate/src/exact.ts`, `src/exactStore.ts`; `services/facilitator/src/exact/service.ts`) | A call recorded delivered whose bytes never reach the buyer (the process stops in between) is not served again; the buyer keeps the settlement. Losing the SQLite file lets each settled payment be served once more | A replicated or backed-up store |
 
-The seller carries the credit risk of each tab up to its limit (§3).
+The seller carries the credit risk of each tab up to its limit (§3). tab-gate's MCP endpoint runs
+every tool call through these same middlewares, store and exact-payment log (§5.13).
 
 ### 5.4 Handshake (`packages/handshake`)
 
@@ -165,8 +176,11 @@ the checks were turned on, a read-only run of the same adapters against the host
 of Scout, Meter, Notary, the Bureau and Lapse-1 to Lapse-3 recompute valid, Meter's and Notary's
 pinned cards are served at `agent_uri`, hash to `metadata_hash` and declare
 `https://<role>.useopentab.com/.well-known/ccd-tab/handshake`, and the owners of lines 3 and 4 hold
-credentials valid through December 2030. The CI buyer 1307 (lines 0 to 2) has no badge-valid card; it only
-dials the golden path's own gates. Cost: a cold P1 handshake waits for about one card fetch more at
+credentials valid through December 2030. The CI buyer 1307 (lines 0 to 2) had no badge-valid card
+until it bought Notary's repair on 26 Nov 2026
+([`e2e/runs/2026-11-26-notary-repair-071734Z`](../e2e/runs/2026-11-26-notary-repair-071734Z.md)); it
+only dials the golden path's own gates, which run the badge check on it once its badge is valid
+(`e2e/testnet/src/p1.ts`). Cost: a cold P1 handshake waits for about one card fetch more at
 the gate than a P0 one, a warm one for nothing more (`services/tab-gate/scripts/bench-handshake.ts`);
 the hosted latency is on each gate's `/metrics` (`tabgate_handshake_duration_seconds` by outcome,
 and the timings of each check and chain read).
@@ -184,6 +198,39 @@ carries it. Relayed hellos take the agent's A2A concurrency slots (8 at once), w
 share: a flood of hellos can make the skills answer `429` before the gate's per-client bucket
 refuses them.
 
+How the binding is held together, in the code:
+
+- **One responder, one audience list.** tab-gate builds one `HandshakeResponder` whose `publicUrls`
+  are its HTTP handshake URL and `HANDSHAKE_A2A_URL` (`services/tab-gate/src/app.ts`); the topology
+  sets the latter to the agent's own `https://<role>.<domain>/a2a/v1` and nothing else
+  (`infra/railway/topology.ts`). A hello names the URL dialled in `aud.url`, so a hello relayed by
+  any other A2A endpoint, or dialled at another path of the same agent, is refused as for HTTP.
+- **The relay.** The agent's extension (`a2aHandshakeExtension`, `packages/handshake/src/a2a.ts`)
+  claims a message only when the request activates `urn:ccd-tab:v1` in `A2A-Extensions` and its
+  metadata says `handshake: "hello"`; it takes the one data part (media type absent or exactly
+  `application/json`, else `invalid_hello` without forwarding) and hands `JCS(data)` to the gate
+  (`gateForward`): only `content-type`, `accept`, `accept-encoding: identity` and the client's
+  `X-Forwarded-For` go on, redirects are not followed, the answer is read up to 64 KiB within 15 s,
+  and a gate that does not answer becomes the in-band `502 gate_unavailable`. A 3xx or other
+  non-error status from the gate is answered as `502` too, never as an accept.
+- **The rate-limit bucket.** Behind Railway's proxy, which appends the client's address,
+  `gateForward` passes `X-Forwarded-For` on unchanged, and the gate (`TRUST_PROXY=1`) keys its
+  per-client bucket on the last entry: an A2A hello and an HTTP hello from one client share one
+  bucket. A forward to an in-process responder (`handlerForward`, not deployed) puts every A2A
+  client in one bucket (`A2A_SOURCE`) unless given `lastForwardedFor`, because without a proxy that
+  appends, the client writes the header itself and could pick its bucket.
+- **Echoed `A2A-Extensions`.** The answer lists only the extensions this route serves and the
+  request activated, at most 16 read (`packages/agent-kit/src/a2a/jsonrpc.ts`); no client text is
+  copied into a response header.
+- **The buyer dials only the seller's own origin.** `chooseHandshakeTarget` dials the card's A2A
+  endpoint only when it is on the origin of the seller URL the buyer was given, else
+  `<origin>/a2a/v1` when told to use A2A; a card naming an endpoint on another host never makes the
+  buyer dial that host, and under P1 an undeclared fallback is refused `url_not_in_card` before any
+  dial. In `auto` the buyer dials HTTP unless the card names the A2A binding alone; Meter's and
+  Notary's cards name both, so buyers in `auto` dial HTTP. A JSON-RPC error, a `Task` or another
+  shape is a failed transport (`transport_error`), never a refusal by the seller; the A2A transport
+  keeps `fetchTransport`'s guards (https only, no redirects, no credentials, a deadline and a cap).
+
 | | Threat | Impact | Mitigation now | Residual | Before mainnet |
 |---|---|---|---|---|---|
 | S | A party impersonates a buyer or seller agent | A tab opened with the wrong party, or paying the wrong wallet | Both envelopes are signed by CIS-8-bound session keys; the seller checks the line, standing, key binding, registry module pins and that `aud.url` is one of its own URLs (`src/responder.ts`, `src/checks.ts`); the buyer checks the seller key binding, `payTo` = the registered snapshot wallet and every term (`src/initiator.ts`). A clone at another URL that relays to the real seller fails: the hello names the clone's URL in `aud.url`, which the real seller refuses. P1 (above): the buyer dials only a URL the seller's hash-pinned card declares, and only a seller whose badge verifies; the seller refuses a buyer whose badge does not verify and a line whose owner credential ends before the line, and serves only at a URL its own pinned card declares | Answers are cached for 5 minutes, so a card pinned again, a badge that stops verifying or a credential removed within that window is seen up to 5 minutes late; a seller whose policy admits invalid badges (Notary's, a badge clinic) accepts them, and a buyer whose card could not be fetched; a stand-alone gate configured with a check off runs without it | Cache entries keyed on the on-chain `metadata_hash`, so a new pin is seen at once |
@@ -191,6 +238,10 @@ refuses them.
 | R | A party denies the agreement | Disputes | Both sign the `TabAgreementV1`; `openTab` records it | None | None |
 | D | Handshake floods turn into chain reads | Seller unavailable; load on the public node | Bodies 16 KiB; the per-client bucket before the body is read and the per-badge bucket as soon as the line authenticates the badge, before any P1 read (`src/rateLimit.ts`, `src/responder.ts`, `services/tab-gate/src/handshake.ts`); 30 s cache of the seller's own records and 5 min caches of badges, cards and credentials (`src/cache.ts`, `src/adapters/registry.ts`) | Within its budget, each hello that passes parsing still costs several chain reads, and with P1, once its line binds and within its badge's budget, a credential read and a card fetch; failures are not cached, so a buyer card that keeps failing is fetched on each such hello; each client address has its own budget, unless the edge stops forwarding `X-Forwarded-For` and all share the edge's; the buckets live in one gate process | Own node; limits shared across gate replicas |
 | T | A hello is replayed | A second agreement from one hello | Nonce store (in memory, 100,000 entries, `src/replay.ts`); `iat`/`exp` within 10 s; hello TTL at most 60 s | The default store is lost on restart; the buyer must still sign any agreement | A durable store shared across instances |
+| T | (A2A) A hello is replayed over the other binding | A second agreement from one hello | The gate's one responder holds the only nonce store, for both URLs; the agent keeps no handshake state (above) | As the row above | As the row above |
+| S | (A2A) Another A2A endpoint relays hellos to the seller's gate, or a seller card points the buyer's A2A dial elsewhere | A tab agreed through an endpoint the seller does not run; buyer requests steered to a host the card names | `aud.url` must be one of the responder's two URLs; the buyer dials only its given seller origin, and under P1 only a URL the hash-pinned card declares (above) | A client that reaches the agent's A2A endpoint can make it relay hellos to the private gate; each counts against that client's bucket like an HTTP hello | None |
+| T | (A2A) The relay or the JSON-RPC envelope alters a hello or an accept | A changed term, or an accept the seller never signed | The seller verifies `JCS(data)` under the buyer's key; the buyer verifies `JCS(accept)` and the agreement under the seller's pinned key; the envelope's text is not signed and not trusted (spec §5.1) | A relay can drop or delay an answer, which the buyer sees as a transport failure | None |
+| D | (A2A) Hello floods at the agent's A2A endpoint | The agent's A2A skills busy; the gate's work | The gate's per-client bucket on the forwarded client address, shared with HTTP hellos; the agent's A2A route answers `429` past 8 requests in flight and reads at most 64 KiB and 4 messages a batch (`packages/agent-kit/src/a2a/jsonrpc.ts`); the gate reads at most 16 KiB of each relayed hello, and the relay waits at most 15 s for it | Relayed hellos share the 8 slots with the agent's skills (above); a batch of 4 hellos takes one slot and costs the gate 4 requests | Separate concurrency for the extension and the skills |
 | I | The buyer's transport is pointed at a private address | SSRF from the buyer's network | `fetchTransport` refuses http, redirects and private IP literals (`src/transport.ts`) | It does not pin DNS answers (README) | Use the DNS-pinning fetch of `@opentab/registry` (`src/safeFetch.ts`) |
 | I | A buyer's card URL makes the seller fetch from a host of the buyer's choosing | SSRF from the seller's network; outbound requests on a third party | The badge check fetches through `@opentab/registry`'s SSRF-safe fetch (https only, public addresses, DNS answer pinned, 64 KiB, 5 s, 3 redirects), only for a line that pins the presented key and badge and within that badge's budget; a fetched card's verdict is cached for 5 minutes, a failed fetch is not | A buyer with a line can point one fetch every 5 minutes at a public host, or, when that host does not answer 200, one per hello its badge's budget allows (5 at once, then 6 a minute) | None |
 
@@ -271,7 +322,7 @@ Routes: `scout.plan` (SDK tool runner), `scout.extract`, `scout.synthesize`, `me
 | T | Notary's model changes a URL, wallet or the setAgentURI the owner signs | A repaired card that points elsewhere | Only prose fields are expressible (`ProseEdit`, strict); an edit naming an unknown skill, a rule that did not fail, or a new host is discarded whole; hosts are read from URLs and from dotted names that end in a real top-level domain, start with `www.` or are IPv4 addresses, so rule ids and file names are not hosts (`textHosts`, `src/urls.ts`); explanations may name no account, badge, contract or hash outside the agent's registry record, and new prose only those and the ones the card already named (`src/identifiers.ts`); both read text as it displays (zero-width characters, full-width forms, defanged and spaced dots, addresses written in groups); every URL host must be one of the original card's; the badge block, hosting URI and setAgentURI parameter are built by code and the badge recomputation must pass (`agents/notary/src/repair/prose.ts`, `src/repair/repair.ts`) | A name under a delegated TLD that reads like a file name (`README.md`) still counts as a host, so a valid edit naming it is discarded. Detection is by shape: a form the guards do not recognise passes. No live eval run is recorded | Live evals per release |
 | I | Model output publishes attacker text | Attacker URLs or claims in a public report | Links and account addresses are removed from Scout's prose and published decision reasons (URLs of any scheme, e-mail addresses, dotted host names, IPv4 addresses, CAIP-10 ids, hex identifiers of 32 digits or more, long Base58 runs, addresses written in groups), which then pass a wording check (ratings, guarantees, endorsements, markup) or are replaced (`agents/scout/src/llm/wording.ts`, `src/llm/synthesize.ts`, `src/run.ts`) | Removal is by shape and errs toward removing (`Node.js` goes too); other attacker wording that passes the check can still appear in a published decision reason (at most 300 characters) | Same |
 | I | The API key leaks | Spend on our account | Read by the SDK from the environment, never in the repo; the logger redacts secret-named fields and anything shaped like a key (`packages/agent-kit/src/http/log.ts`) | Railway variable (§5.9) | Same |
-| D | Cost exhaustion through Meter's paid `ask` | API spend | Each call is paid on a tab or by an exact payment; a per-buyer limit at Meter's public edge: each tab and each exact payer (every alias of an account as one) gets 10 model calls at once, then 6 a minute, beyond which the edge answers `429 rate_limited` before tab-gate and nothing is charged (`agents/meter/src/askLimit.ts`); pre-checks and a 10-minute cache of recent questions avoid repeat model calls; one model call of at most 25 s with one retry; the workspace spend limit in the Claude Console (`infra/railway/README.md`) | Testnet CCD has no market value, so the price does not bound real spend; answers of 400 and above (including `ask_refused`, `ask_unanswerable`, `unsupported_question`) are not charged but still call the model; a buyer with many tabs or payer accounts gets a budget for each, so the limit bounds one buyer's rate, not the total | Charge model calls that end in a refusal or an unsupported question; quotas across one owner's tabs |
+| D | Cost exhaustion through Meter's paid `ask` | API spend | Each call is paid on a tab or by an exact payment; a per-buyer limit at Meter's public edge: each tab and each exact payer (every alias of an account as one) gets 10 model calls at once, then 6 a minute, beyond which the edge answers `429 rate_limited` before tab-gate and nothing is charged (`agents/meter/src/askLimit.ts`), over HTTP and over MCP (`meter_ask`, `src/mcpEdge.ts`, §5.13); the edge fails closed on both: a payment it cannot name a buyer for is refused `400` without reaching tab-gate (finding 16), and `payerOf` reads a header as tab-gate's decoders do, so no payment tab-gate would serve is refused; pre-checks and a 10-minute cache of recent questions avoid repeat model calls; one model call of at most 25 s with one retry; the workspace spend limit in the Claude Console (`infra/railway/README.md`) | Testnet CCD has no market value, so the price does not bound real spend; answers of 400 and above (including `ask_refused`, `ask_unanswerable`, `unsupported_question`) are not charged but still call the model; a buyer with many tabs or payer accounts gets a budget for each, so the limit bounds one buyer's rate, not the total | Charge model calls that end in a refusal or an unsupported question; quotas across one owner's tabs |
 | D | A Scout run costs more API credit than planned | API spend | The planner's history is cached (each turn reads the previous turn's prefix from cache) and capped at `PLANNER_MAX_TURNS` (40); evidence reads retry with backoff so a rate-limited node does not leave agents to re-extract; the hosted Scout runs every 7 days (`RUN_EVERY_MS`). Measured on 25 Nov: about $40 for the first full run (1,222 agents, $37 of it the uncached planner over 51 turns) and about $13 for the re-run after the fix | No dollar cap per run in code; the workspace spend limit is the backstop. One API key is shared by Scout, Meter, Notary, Lapse and the Bureau (a sealed shared Railway variable) | A spend cap per run and per route |
 | R | A model's decision cannot be explained | Opaque payments | Every Scout payment decision is logged with the deterministic rule that decided it and the model's stated reason; usage per route through `onUsage` | None known | None |
 
@@ -299,7 +350,85 @@ recorded yet.
 | I | A key is committed | Key theft | gitleaks (checksum-verified release) over the whole history with rules for keyd seeds and wallet export signing keys (`.gitleaks.toml`); `SECURITY.md` | Scans detect, they do not prevent | Pre-commit scanning |
 | E | The nightly's secrets are read by code that is not on `main` | Theft of CI exports, SPONSOR and SPONSOR2 | The eight secrets are environment secrets of `testnet-nightly`, which allows deployments from `main` only; the repository has no repository-level secrets. Only the two jobs that declare the environment (`gate`, `golden-path`) get them, and GitHub does not start those jobs for another branch, so a `workflow_dispatch` from a branch is refused at the gate job. The gate job only checks that they are set; in `golden-path` they reach only the golden-path step, as `SECRET_FILE__*` / `KEYD_KEY__*` turned into tmpfs files by `infra/entrypoint.mjs` (`nightly-testnet.yml`) | Whatever is merged to `main` runs with the secrets: the environment has no required reviewers, and repository admins can bypass its rules (GitHub's default). SPONSOR and SPONSOR2 are the same accounts the Railway facilitator uses (`infra/railway/topology.ts`). keyd shares the runner's uid (`OPENTAB_KEYD_SHARED_UID=1`) | Required reviewers on the environment; separate CI-only sponsor and relay accounts with small balances |
 | T | Run records are forged | False evidence | Records are CI-labelled; `opentab verify demo` re-checks the newest record against a node; CCDExplorer links are checked online; records carry public keys and transaction hashes only | Records are uploaded as artifacts, not committed by CI | Signed run records |
-| I | The uptime workflow leaks something | Exposure of internal state | `uptime.yml` holds no secret, checks out only `scripts/ops` and `infra/cards`, installs nothing and sends HTTPS GETs to public endpoints only; `contents: read` | Its job summary repeats what the public `/healthz` answers already show (alarms, follower state) | Same |
+| I | The uptime workflow leaks something | Exposure of internal state | `uptime.yml` holds no secret, checks out only `scripts/ops` and `infra/cards`, installs nothing, reads no chain and sends public endpoints only HTTPS GETs and two read-only POSTs: Meter's free MCP `tools/list` and an empty A2A hello, which the gate refuses while parsing, before any chain read; `contents: read` | Its job summary repeats what the public `/healthz` answers already show (alarms, follower state); each run spends one request of the runner's address in each seller gate's per-client handshake bucket | Same |
+
+### 5.13 MCP tools on tabs (`services/tab-gate/src/mcp.ts`, `packages/mcp/src/server.ts` and `wire.ts`, `agents/meter/src/mcpEdge.ts`)
+
+What runs (spec §4.1). tab-gate serves `POST /mcp` when `MCP_TOOLS` is set, in full mode only (it
+refuses to start in passthrough, whose upstream has no MCP binding); Meter's gate lists 8 tools, and
+Meter's edge forwards `/mcp` to it. The endpoint is stateless Streamable HTTP: a fresh server per
+POST, JSON answers, 64 KiB bodies, `GET` and `DELETE` refused with `405`. A `tools/call` maps its
+arguments onto its tool's priced route, builds the request its voucher binds, `POST
+/mcp/tools/<name>` with JCS of the arguments, carries the payment in as that request's
+`PAYMENT-SIGNATURE`, and runs it through an internal pipeline with tab-gate's own exact and tab
+middlewares, price table, receipt store, lanes and exact-payment log; the tool's route goes to the
+upstream, and its answer is receipted and translated into the tool result. No route of the public
+app reaches the pipeline. Meter's edge reads every `POST /mcp` body before forwarding it, for the
+per-buyer `ask` limit (§5.10).
+
+| | Threat | Impact | Mitigation now | Residual | Before mainnet |
+|---|---|---|---|---|---|
+| S | A voucher signed for a tool call pays an HTTP request, or the reverse | One payment, two services; a cheap route's voucher spent on a dear one | The voucher binds `POST /mcp/tools/<name>` and JCS of the arguments; tab-gate refuses to start when `PRICES` prices that path over HTTP or a tool sits on an unpriced route (`checkMcpTools`); each call is priced at its tool's route | None known | None |
+| S | One exact payment pays an HTTP call and a tool call | Unpaid service | One `ExactPaymentLog` for both (`services/tab-gate/src/app.ts`): a payment pays one call, whichever way it arrives | As §5.3: per gate process | As §5.3 |
+| T | A tool's arguments reach the upstream other than as the voucher bound them | A paid answer to another request | The upstream request is built from the bound arguments (`toolHttpRequest`, `packages/mcp/src/wire.ts`): path arguments percent-encoded with `.` and `..` refused, query arguments in order, body arguments as a JSON object; an undeclared or missing argument is refused (`invalid_arguments`) before the payment is read | None known | None |
+| E | A payment in a form the edge does not read is paid (a JSON string, an array) | A `meter_ask` outside the per-buyer limit | `_meta["x402/payment"]` must be a JSON object (`toolPaymentOf`); any other value is refused `malformed_payment` without decoding, and tab-gate passes the object on as the very `PAYMENT-SIGNATURE` the edge read. The review found this with two more ways around the limit (an invalid UTF-8 byte, a batch with a repeated id); all are fixed with tests | None known | None |
+| D | A batch carries several calls in one POST | Calls the edge did not see; upstream work per request multiplied | One JSON-RPC message per POST: the endpoint refuses a batch (`400`, -32600) before any message in it runs, and Meter's edge refuses it before forwarding; the edge reads the body as strict UTF-8 JSON, which is the value the endpoint parses (a body with an invalid byte, which the SDK would decode with a replacement character, is refused) | None known | None |
+| D | Cost exhaustion through `meter_ask` | API spend | The edge names the buyer from `params._meta["x402/payment"]` with the same `payerOf` as over HTTP and refuses a `meter_ask` whose payment names none; it counts every paid answer (one carrying `x402/payment-response`), cached ones included, because the model-call mark stays inside tab-gate's answer; a refused or forged payment is never paid, so never counted | As §5.10: a budget per tab and per payer; the edge buffers each `meter_ask` answer to read it | As §5.10 |
+| R | A tool call is disputed | Disputes | The same buyer-signed voucher and seller-signed receipt, over the bytes of the result's content (UTF-8 text kept byte for byte, a leading byte-order mark included, else a base64 blob); one store and one set of lanes for HTTP and MCP | As §5.3 | As §5.3 |
+| D | Refused calls cost the gate work | Load | A refused call whose answer carries no offer runs the pipeline once more, unpaid, to read the tool's 402 offer; both runs end before any upstream work (`callPaidTool`, `packages/mcp/src/server.ts`) | Up to two pipeline runs per refused call | None |
+
+### 5.14 The buyer's local MCP proxy (`packages/mcp/src/buyer.ts`, `tabs.ts`, `live.ts`; `opentab mcp`)
+
+What it holds. An MCP host (Claude Code, Claude Desktop, any client) starts the proxy over stdio,
+with the host user's rights. The host's configuration holds the seller origin, the agent token, the
+line id, the facilitator URL and the path of the agent wallet's key export, not the key. The proxy
+reads that export into memory (`KeyFileAccountSigner`) to sign `openTab` and `settleTab`, which the
+facilitator sponsors; it reaches keyd at `KEYD_SOCKET` under the line's buyer key name (keyd holds
+the session key and signs vouchers within its lane policy, §5.1); and it keeps a file of tab ids per
+seller origin (mode 600 in a 700 directory). What a call can spend:
+
+- each call at its tool's listed price, never above `--max-price` (default 3 CCD): a dearer tool is
+  refused locally (`over_max_price`, nothing sent); a seller that answers `402 max_price_too_low` is
+  paid its asked price once, within the cap;
+- keyd's lane policy: the worst-case exposure over the tab's lanes stays within the tab's limit
+  above what is settled, clamped to the on-chain `settled_total + limit`, plus `KEYD_MAX_PRICE` and
+  an optional cycle budget;
+- a tab is opened only with `--open-limit`, at that limit or the smaller room the line leaves
+  (`no_room` when the room is under one call), after checking the seller's own 402 offer (network, bureau, terms on the
+  seller's origin) and the handshake with the seller's badge and card checks unless
+  `--no-seller-checks`; finished cycles are settled at start, every `--settle-every` (60 s) and at
+  exit.
+
+| | Threat | Impact | Mitigation now | Residual | Before mainnet |
+|---|---|---|---|---|---|
+| E | The host's model, steered by injected text, calls paid tools | Spend from the buyer's tab | The host can call only the seller's listed tools and the local, free `opentab_tab_status`; it has no tool to open, settle or close a tab or to pay anyone else; every call is within the caps above and pays the tab's seller only (`payTo` is the agreement's) | Up to the tab's limit each cycle, while the proxy runs and settles; a seller that lists its tools at the cap is paid the cap per call | A per-session budget in the proxy; host approval per paid call |
+| T | Seller-written tool descriptions and results (tool poisoning, a listing changed after approval) | Instructions to the host's model | Each paid result's receipt is verified (seller key, voucher, response hash) before the host sees it; prices are re-read with the listing every minute and checked against the cap on every call; the README says the descriptions and results are the seller's text | The host's model reads seller text as any MCP server's; a free tool's result is passed on as the seller sent it, with no receipt; descriptions can change between listings | Hosts that show listing changes; seller text quoted to the model |
+| I/E | The proxy's process or code is compromised (a malicious release, another process of the same user) | Any transfer from the agent wallet; vouchers through keyd, within its policy, on any tab of that buyer key | The code signs with the wallet only `openTab` and `settleTab`, sponsored through `/redeem`, which recomputes the amount (§5.2); keyd signs typed messages only; the wallet export is read by path, never passed in the environment | The wallet key stays in memory for the proxy's whole run; keyd does not authenticate clients on its socket (§5.1); the documented host config runs the newest npm release (§4, finding 17) | A hardware or remote signer for the wallet; a pinned version |
+| S | The proxy pays the wrong seller or tab | Payment to another party | It opens a tab only with the seller at `--seller`, from that seller's 402 offer, after the handshake (seller key binding, `payTo` = the registry wallet); `--mcp-url` (default `<seller>/mcp`) only carries the calls; `--seller` and `--mcp-url` must be https (http only on localhost) | A user who points `--mcp-url` at another host gives it the tab's vouchers, which pay the tab's seller only | None |
+| T | A recorded tab is paid on after it closed | Calls on a tab the bureau no longer serves | A known tab that is not Active pays nothing more: with `--open-limit` the next paid call opens a new one, and a Defaulted one is still settled; the review found a restart that kept paying on a Closed tab, fixed with a test (`tabs.ts`) | A seller that closes tabs makes the proxy open new ones, each sponsored and each within the line's room | None |
+| D | Settlement does not happen | The tab past due, then reported in default from the buyer's own vouchers | Settles at start, on a timer and at exit, and logs what is due with the command that settles it | A cycle that ends while no proxy runs must be settled by hand within its grace period (README) | A settlement watcher independent of the host session |
+
+### 5.15 Agent card signatures (`packages/registry/src/cardSignature.ts`, `packages/keyd/src/card.ts`; spec §2.12)
+
+What runs. An agent card may carry an A2A `AgentCardSignature`, a JWS by the agent's own CIS-8 key
+(a buyer's or seller's session key; the Bureau's attestor key) over the card's A2A v1.0 members,
+`kid` = `urn:ccd-tab:cis8:<chain>:12801.0:<hex ExternalKeyId>`. All seven OpenTab agents' pinned
+cards carry one since 26 Nov 2026 (`cardSigned: true` in `docs/deployments/testnet.json`). It is
+checked by `opentab verify agents` (the sixth check; a card without an OpenTab signature fails only
+for an agent listed `cardSigned: true`), Notary's rule `card.signature`, the handshake (the buyer
+refuses an invalid OpenTab signature on the seller's card, `seller_card_signature_invalid`; the
+seller refuses while its own pinned card's does not stand, `503 card_signature_invalid`) and, for
+its shape only, the uptime check.
+
+| | Threat | Impact | Mitigation now | Residual | Before mainnet |
+|---|---|---|---|---|---|
+| S | A process that reaches keyd has a card signed | A card with changed A2A content that verifies wherever it is read without its pin | keyd's typed `signCard` takes the card, never bytes, builds the payload and a protected header with its own kid, and signs only a complete A2A v1.0 card of at most 60 KiB for its network, bureau and the role its key serves (the CI attestor signs none); the daemon refuses it (`method_disabled`, audited) unless `KEYD_SIGN_CARDS=1`, which the Railway topology does not set; the card scripts sign in process from the operator's key directory, with an audit log (`scripts/testnet/render-cards.ts`, `register-agents.ts`) | In process, whoever holds a key file can sign | None |
+| T | A card signature is taken for another message | A card signature read as a voucher, an attestation or a CIS-8 proof | The signing input starts with the protected header's base64url (`eyJ`), never a ccd-tab domain tag or `CIS-8/v1/canonical` | None known | None |
+| T | Members outside the A2A v1.0 schema are changed under a valid signature | `services` (Meter's MCP endpoint) or `registrations` changed for a reader that trusts the signature | They are not signed (the A2A SDKs' canonical form drops them; spec §2.12, A2A issue #2122); `metadata_hash` covers the whole card wherever it is read through its pin: the handshake's P1 checks, Notary, `verify agents`, the badge; `verifyCardSignature` lists them as `unsignedMembers` | A reader of `/.well-known/agent-card.json` or another unpinned copy has no proof of them (finding 18) | Sign them once A2A settles §8.4.1, or carry them as A2A members |
+| S | A signature by a key outside CIS-8 (a stock A2A SDK's ES256 with `jku`), or a list stripped of signatures | A card that looks signed, or unsigned | Only entries whose kid starts with `urn:ccd-tab:cis8:` are OpenTab's; any other is reported `foreign`, never checked and never makes a card `invalid`, since anyone can strip signatures; `jwk`, `jku` and `x5c` are never used: the key comes from CIS-8 through the kid | A card with foreign entries only is `unverifiable`, which the handshake accepts; `verify agents` fails it only for an agent listed `cardSigned: true` | None |
+| D | A card full of signatures by throwaway keys (free to make) | Chain reads at every verifier: Notary's free lint, the handshake, `verify agents` | At most 16 entries; every signature is checked before any read; `ownerOfKey` is read in entry order, once per key, stopping at the first binding that stands, and for at most 4 keys a card (`MAX_SIGNER_READS`; `key_unchecked` past it) | Up to 4 chain reads per card verified | None |
+| S | A signing key is revoked or displaced in CIS-8 | A card signed by a key its owner no longer binds | Each verification checks the binding: Active, owned by the agent's on-chain owner, exactly the kid's key (`signerBindingProblem`); a CIS-8 read that fails leaves the card unchecked, never `invalid` | The handshake caches the verdict with the card for 5 minutes (`packages/handshake/src/adapters/registry.ts`), so a revocation is seen up to 5 minutes late; a seller that revokes its own signing key refuses every handshake (`503`) until its card is signed again and re-pinned | Cache entries keyed on `metadata_hash` (§5.4) |
+| E | The Bureau's card is signed with the attestor key | A second use of the key that attests every line | The attestor key is the Bureau's only CIS-8 binding under its owner (`ccdtab:attestor-v1`); domain separation as above; the card is signed offline at each re-pin | Signing the Bureau's card again needs the attestor key on the operator's machine, which holds every key already (§5.9) | A card key of the Bureau's own, so the attestor key signs attestations only |
 
 ## 6. Findings of this review
 
@@ -368,6 +497,42 @@ Found while updating this model to the deployed system (25 Nov 2026):
 14. **Meter charges a registry-fallback answer** when the indexer stays busy for more than about
     7.75 s (§5.7).
 
+Found while extending this model to wave 3 (26 Nov 2026):
+
+15. **Node's fetch lost every https response header once undici held its dispatcher.** Importing
+    undici 8.12.4, as `@opentab/registry`'s SSRF-safe fetch does, installs its Agent as the
+    process-wide dispatcher when none is set, and Node 26.0.0's fetch (which bundles undici 8.0.2)
+    then answers https requests with no headers (measured: 0 instead of 16). The headers lost
+    include x402's `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE`, which carries a tab call's receipt,
+    and an MCP server's `content-type`. Found by the Notary repair runner; no hosted service was
+    seen to lose a header, but each one imports registry. *Fixed 26 Nov 2026:* `safeFetch.ts`
+    imports `nodeFetchFirst.ts` first, so Node's fetch owns the dispatcher wherever registry is
+    loaded as modules (tsx, Node, vitest; `packages/registry/test/nodeFetchFirst.test.ts` checks it
+    in a fresh process). That guard did not hold in the CLI's bundle: esbuild inlines it into the
+    chunk that keeps `undici` as an external import, and a module's imports run before its body, so
+    in the 0.1.1 build `init` and `mcp` still left undici's Agent in place. *Fixed in the CLI the
+    same day, before 0.1.1 is published:* its entry imports the guard before any command loads
+    (`packages/cli/src/bin.ts`; `build/build.test.ts` checks the built bundle). The guards of the
+    notary-repair runner and of the CLI's pinned-badge check were redundant with these and are
+    removed (`e2e/testnet/test/nodeFetch.test.ts` checks the runners). Open: any other bundle of
+    registry code must import the guard at its entry, and Node's fetch and safeFetch still load two
+    versions of undici.
+16. **Meter's HTTP `ask` limit failed open on a payment it could not read.** The edge forwarded an
+    `ask` whose `PAYMENT-SIGNATURE` named no buyer it could read, with no limit, while the MCP path
+    refused such a call; and its reader wanted padded base64 where tab-gate's exact path does not,
+    so an exact payment sent unpadded reached the model outside the per-buyer limit. *Fixed 26 Nov
+    2026:* the edge refuses such a call `400 malformed_payment` ("nothing was charged") without
+    forwarding it, and `payerOf` reads a header as tab-gate's decoders do, checked against them
+    (`agents/meter/src/askLimit.ts`, `test/askLimit.test.ts`; §5.10).
+17. **The documented MCP host config runs the newest npm release with the buyer's wallet key.**
+    `npx -y @useopentab/cli mcp` names no version (`packages/mcp/README.md`), so a compromised
+    release or publishing account reaches the wallet key and keyd of every buyer whose host starts
+    the proxy (§4, §5.14). Open.
+18. **Card members outside the A2A schema are not signed** (§5.15): Meter's MCP endpoint in
+    `services`, and `registrations`, are covered by `metadata_hash` where a card is read through
+    its pin, and by nothing where it is read without it. Open: OpenTab follows the A2A SDKs (A2A
+    issue #2122).
+
 ## 7. Not assessed
 
 - No external audit of the contract or the services has been done.
@@ -381,9 +546,14 @@ Found while updating this model to the deployed system (25 Nov 2026):
   sign zero-amount calls, and agents and cures settle through server signers
   (`docs/decisions.md`).
 - The uptime check reads the nine public endpoints, and the two tab-gates through their sellers'
-  edges. `cvs` and Postgres are private and watched by Railway's health checks alone.
+  edges (terms, the A2A relay, Meter's MCP listing). It checks a card signature's shape only;
+  whether it verifies is `opentab verify agents`'s check, which reads the chain. `cvs` and Postgres
+  are private and watched by Railway's health checks alone.
+- MCP hosts are trusted as platforms: how a host shows, quotes or approves a seller's tool
+  descriptions and results is not assessed, and no host was run against a hostile seller. A stock
+  A2A client reading an OpenTab card without its pin was not tested either.
 - Concordium's credential-verification-service, node, wallets and identity providers, the Railway
-  platform, GitHub and the Claude API are trusted as platforms.
+  platform, GitHub, npm and the Claude API are trusted as platforms.
 
 ## 8. Before mainnet, in short
 
@@ -411,3 +581,11 @@ Found while updating this model to the deployed system (25 Nov 2026):
     period agreed with the registry operator.
 13. ~~No charge for an answer Meter could only serve from its chain fallback.~~ Done 25 Nov 2026
     (`ccd-tab-charge: 0`).
+14. The buyer's MCP proxy: a pinned CLI version in every documented host config, npm provenance and
+    two-factor publishing, a hardware or remote signer for the agent wallet, and a per-session
+    budget below the tab's limit (finding 17, §5.14).
+15. Card signatures that cover what a reader without the pin relies on (`services`,
+    `registrations`) once A2A settles its canonical form, and a card key for the Bureau other than
+    the attestor key (finding 18, §5.15).
+16. Every shipped bundle of registry code checked for the fetch dispatcher it leaves, and one
+    undici version for Node's fetch and the SSRF-safe fetch (finding 15).

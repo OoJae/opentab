@@ -60,7 +60,8 @@ Types are the indexer contract's (`@opentab/indexer-client`). Every input is par
 - `503 data_unavailable`: the indexer (and, for single lookups, the chain fallback) could not answer;
 - `ask`: `422 ask_refused` (`stop_reason: "refusal"`), `422 ask_unanswerable` (invalid or truncated
   model output), `422 unsupported_question`, `503 llm_unavailable`, `503 ask_unavailable` (no key);
-  and from the public edge, `429 rate_limited` (below), which never reaches tab-gate.
+  and from the public edge, `429 rate_limited` and `400 malformed_payment` (a payment header that
+  names no buyer; below), which never reach tab-gate.
 
 One `200` is not charged either: an agent record from the **registry fallback**. When the indexer
 cannot answer a single agent lookup (down, or still busy after six attempts: 429 and 503 are retried
@@ -106,9 +107,18 @@ Uncharged answers (400 and above) still cost a model call, so `ask` refuses what
   edge counts and removes. The edge reads the payment header unverified, but nothing reaches the
   model unless tab-gate verified that header (it refuses a `tabId` that disagrees with the signed
   voucher, and the facilitator checks the exact sender's signature). So a forged header cannot use
-  up another buyer's budget. Cached answers and pre-check refusals are not counted. Calls already
-  in flight when a budget runs out are still served and counted, at most one per lane of a tab, and
-  the next call waits longer. A buyer with many tabs or payer accounts gets a budget for each: the
+  up another buyer's budget. The edge fails closed: an `ask` whose `PAYMENT-SIGNATURE` names no tab
+  or exact payer it can read is refused `400 malformed_payment` ("nothing was charged") and never
+  reaches tab-gate, as over MCP below; one without the header goes on to tab-gate's 402 offer, which
+  calls no model. `payerOf` reads a header as tab-gate's exact and tab decoders do, so every payment
+  tab-gate could serve names its buyer (`test/askLimit.test.ts` checks it against both decoders:
+  an exact payment's base64 may be unpadded, a tab payment's may not). A payment in a scheme other
+  than `batch-settlement` or `exact` names no buyer unless its payload carries a `tabId`, so the
+  edge answers it `400` without the `PAYMENT-REQUIRED` offer that tab-gate's
+  `402 unsupported_scheme` would carry; Meter offers only those two schemes, and an unpaid call gets
+  the offer. Cached answers and pre-check refusals are not counted. Calls already in flight when a
+  budget runs out are still served and counted, at most one per lane of a tab, and the next call
+  waits longer. A buyer with many tabs or payer accounts gets a budget for each: the
   limit bounds one buyer's rate, not the total. The workspace spend limit in the Claude Console
   (`infra/railway/README.md`) remains the overall bound.
 
