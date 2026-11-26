@@ -6,6 +6,8 @@
  *   GET /config.json    the runtime configuration (no-store)
  *   GET /evidence/*     run records from the evidence directory, when it exists (server/evidence.ts)
  *   GET /ci/cards/*     CI agent cards from the CI card directory, when it exists (server/ciCards.ts)
+ *   GET /agents.json    what the server reads about OpenTab's agents for the pages, when it is given
+ *                       a source (server/agents.ts)
  *   GET /assets/*       hashed build assets (immutable)
  *   GET /<file>         other files from the build (1 hour)
  *   GET /<route>        index.html (no-store) for any extension-less path
@@ -14,7 +16,9 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
+import type { AgentReads } from '../src/lib/agentReads.js';
 import type { RuntimeConfig } from '../src/runtimeConfig.js';
+import { agentReadRoutes } from './agents.js';
 import { connectOrigins } from './config.js';
 import { ciCardRoutes } from './ciCards.js';
 import { evidenceRoutes } from './evidence.js';
@@ -34,6 +38,11 @@ export interface WebServerOptions {
    * setAgentURI). When it is unset or does not exist, `/ci/cards/*` is 404 like any missing file.
    */
   readonly ciCardsDir?: string | null;
+  /**
+   * The source of `GET /agents.json` (server/agentsLive.ts: cached live reads of OpenTab's agents).
+   * Without one, `/agents.json` is 404 like any missing file.
+   */
+  readonly agentReads?: (() => Promise<AgentReads>) | null;
   readonly logger: Logger;
   readonly now?: () => number;
 }
@@ -76,7 +85,7 @@ export function securityHeaders(runtime: RuntimeConfig): Readonly<Record<string,
   };
 }
 
-const ROUTE_CLASSES: ReadonlySet<string> = new Set(['', 'assets', 'line', 'init', 'build', 'guides', 'dashboard', 'standing', 'verify', 'evidence', 'ci', 'config.json', 'healthz']);
+const ROUTE_CLASSES: ReadonlySet<string> = new Set(['', 'assets', 'line', 'init', 'build', 'guides', 'dashboard', 'standing', 'verify', 'agents', 'agents.json', 'evidence', 'ci', 'config.json', 'healthz']);
 
 /** The first path segment, for logs: paths can carry account addresses, which are not logged. */
 export function routeClass(path: string): string {
@@ -134,6 +143,7 @@ export function createWebServer(opts: WebServerOptions): Hono {
 
   if (evidenceDir !== null) evidenceRoutes(app, evidenceDir);
   if (ciCardsDir !== null) ciCardRoutes(app, ciCardsDir);
+  if (opts.agentReads !== undefined && opts.agentReads !== null) agentReadRoutes(app, opts.agentReads, opts.logger);
 
   app.use('*', serveStatic({ root: opts.distDir }));
 

@@ -3,6 +3,7 @@
  * `/config.json`, and stops cleanly on SIGTERM/SIGINT.
  */
 import { serve } from '@hono/node-server';
+import { liveAgentReads } from './server/agentsLive.js';
 import { createWebServer } from './server/app.js';
 import { ConfigError, loadServerConfig } from './server/config.js';
 import { jsonLogger } from './server/log.js';
@@ -17,7 +18,15 @@ function start(): void {
     logger.error('config_invalid', { message: e instanceof ConfigError ? e.message : 'unreadable configuration' });
     process.exit(1);
   }
-  const app = createWebServer({ runtime: config.runtime, distDir: config.distDir, evidenceDir: config.evidenceDir, ciCardsDir: config.ciCardsDir, logger });
+  const app = createWebServer({
+    runtime: config.runtime,
+    distDir: config.distDir,
+    evidenceDir: config.evidenceDir,
+    ciCardsDir: config.ciCardsDir,
+    // Read on the first request for /agents.json, then cached (server/agents.ts).
+    agentReads: liveAgentReads(config.runtime.nodeUrl, logger),
+    logger,
+  });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
     logger.info('listening', { port: info.port, network: config.runtime.network, bureauIndex: config.runtime.bureauIndex, evidenceDir: config.evidenceDir });
   });

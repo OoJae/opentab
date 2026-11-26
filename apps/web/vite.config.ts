@@ -1,12 +1,13 @@
 /**
  * Vite build of the web app. In `vite dev`, `/config.json` is served from the same environment
- * variables the production server reads, with local defaults for the services, and `/evidence/*`
- * from the same run records (server/evidence.ts; by default the repository's e2e/runs).
+ * variables the production server reads, with local defaults for the services, `/evidence/*` from
+ * the same run records (server/evidence.ts; by default the repository's e2e/runs), and
+ * `/agents.json` from the same live, read-only reads of OpenTab's agents (server/agents.ts).
  */
 import { readFileSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
 import { Hono } from 'hono';
-import { defineConfig, type Plugin } from 'vite';
+import { type Connect, defineConfig, type Plugin } from 'vite';
 import { loadServerConfig } from './server/config.js';
 
 /** The bureau index of the testnet deployment record, used only as the dev-server default. */
@@ -42,18 +43,26 @@ function devRuntimeConfig(): Plugin {
       });
       // Through Vite, which resolves the workspace's TypeScript sources (Node alone cannot).
       const { evidenceRoutes } = (await server.ssrLoadModule('/server/evidence.ts')) as typeof import('./server/evidence.js');
-      const evidence = new Hono();
-      evidenceRoutes(evidence, config.evidenceDir);
-      server.middlewares.use('/evidence', (req, res, next) => {
+      const routes = new Hono();
+      evidenceRoutes(routes, config.evidenceDir);
+      // `/agents.json`: the server's live, read-only reads of OpenTab's agents (server/agents.ts).
+      const { agentReadRoutes } = (await server.ssrLoadModule('/server/agents.ts')) as typeof import('./server/agents.js');
+      const { liveAgentReads } = (await server.ssrLoadModule('/server/agentsLive.ts')) as typeof import('./server/agentsLive.js');
+      const { jsonLogger } = (await server.ssrLoadModule('/server/log.ts')) as typeof import('./server/log.js');
+      const logger = jsonLogger();
+      agentReadRoutes(routes, liveAgentReads(config.runtime.nodeUrl, logger), logger);
+      const forward = (fallback: string): Connect.NextHandleFunction => (req, res, next) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-        Promise.resolve(evidence.fetch(new Request(new URL(req.originalUrl ?? '/evidence/', 'http://localhost'))))
+        Promise.resolve(routes.fetch(new Request(new URL(req.originalUrl ?? fallback, 'http://localhost'))))
           .then(async (answer: Response) => {
             res.statusCode = answer.status;
             answer.headers.forEach((value, name) => res.setHeader(name, value));
             res.end(Buffer.from(await answer.arrayBuffer()));
           })
           .catch(next);
-      });
+      };
+      server.middlewares.use('/evidence', forward('/evidence/'));
+      server.middlewares.use('/agents.json', forward('/agents.json'));
     },
   };
 }
