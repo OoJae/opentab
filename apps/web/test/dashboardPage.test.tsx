@@ -125,6 +125,10 @@ describe('/dashboard', () => {
     expect(lead).toContain('except the paid calls per facilitator transaction, which come from the hosted facilitator’s own ledger');
     expect(lead).toContain('the hosted agents, the staged defaulter and the nightly CI run’s accounts');
     expect(lead).toContain('the line, tab, settlement and default figures leave those lines out');
+    // "Of which CI" is by CI's own accounts: it does not claim every transaction of a CI run.
+    expect(lead).toContain(
+      'That part is what the accounts labelled CI_ in the provenance notes own, send or pay for; a transaction of a CI run sent by another team account counts as plain ours.',
+    );
     expect(lead).not.toMatch(/Every figure comes from finalized testnet transactions/);
     expect(screen.getByRole('table', { name: /“Of which CI” is the part of ours the nightly CI run’s accounts account for/ })).toBeTruthy();
     expect(screen.getByRole('table', { name: /^Fee per paid call: the whole fee of each measured transaction/ })).toBeTruthy();

@@ -376,7 +376,8 @@ Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, settledC
   nightly end-to-end run and CI's badge repairs) account for, in the metrics that count by account
   and so include CI: `sellers` by owner, `sponsoredTx` and `sponsorSpendMicroCcd` by sender,
   `notaryPaidRepairs` and `notaryRepairs` by payer. The nightly run's transactions are sponsored by
-  the team's sponsor, so they are in those totals. Every other metric leaves CI lines out.
+  the team's sponsor, so they are in those totals. Every other metric leaves CI lines out. A
+  transaction of a CI run that a team account not labelled `CI_` sends is in `ours` but not in `ci`.
 
 ### `GET /v1/metrics/ledger`
 

@@ -221,7 +221,8 @@ export function DashboardPage() {
         team controls, listed in the project’s provenance notes: the hosted agents, the staged defaulter and the nightly CI run’s
         accounts; “external” is everyone else. The CI run opens its lines with a flagged CI attestor: the line, tab, settlement and default
         figures leave those lines out, while the seller, sponsored-transaction and Notary-repair figures count by account and so include
-        CI, shown as “of which CI”.
+        CI’s accounts, whose part is shown as “of which CI”. That part is what the accounts labelled CI_ in the provenance notes own, send
+        or pay for; a transaction of a CI run sent by another team account counts as plain ours.
       </p>
       {data.status === 'loading' ? <Loading what="measurements" /> : null}
       {data.status === 'error' ? <ErrorNotice error={data.error} onRetry={data.reload} /> : null}

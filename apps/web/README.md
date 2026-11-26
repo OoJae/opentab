@@ -286,6 +286,9 @@ bindings `http, a2a`. The server's first refresh took 11 to 20 s on a loaded lap
 Every figure comes from the indexer's `GET /v1/metrics/summary` and `/v1/metrics/ledger`
 (`services/indexer/API.md`) and says what it counts. "Ours" is every account in
 `docs/provenance.md`, the nightly CI run's `CI_…` accounts included; "external" is everyone else.
+"Of which CI" is what the `CI_…` accounts own (sellers), send (sponsored transactions and fees) or
+pay (Notary repairs); a transaction of a CI run that another team account sends counts as plain
+ours.
 
 | Figure | What it counts | CI |
 |---|---|---|
