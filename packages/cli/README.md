@@ -218,6 +218,10 @@ check-badge.
 - `verify agents` reads the testnet node, the agents' cards on `*.useopentab.com` and the hosted
   Agent Registry. The bundle schema is also exported as
   `opentab/bundle` (codec and zod only) inside this repository, which the web app's `/verify` page uses.
+  Inside this repository too, `opentab/browser` exports `verifyAgent` (the six checks, over ports
+  the caller gives) and `listedAgents`, which the web app's `/agents` and `/verify` pages run in the
+  browser, and `@useopentab/cli/agents` exports the live reads of `verify agents` (registry reader,
+  SSRF-safe card fetch, hosted check-badge), which the web server makes for them (`/agents.json`).
 - `verify line`/`tab` without `--tx` need the indexer (`INDEXER_URL`).
 - `tab settle` needs a live tab, keyd serving the line key, the buyer wallet's key export and the
   facilitator; `line close` and `init` need funded owners; `notary repair` needs the Notary API.

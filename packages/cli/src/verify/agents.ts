@@ -22,10 +22,11 @@
  * check-badge requests retry transient failures, and none of them, nor their waits, runs past it.
  */
 import { type ExternalKeyId, sha256, toHex } from '@opentab/codec';
-import { type AgentView, agentBadge, describeForeignEntry, type ForeignCardEntry, isAccountAlias, type SignerRegistration, verifyCardSignature } from '@opentab/registry';
+// The registry's browser entry: these checks also run in the web app's pages (opentab/browser).
+import { type AgentView, agentBadge, describeForeignEntry, type ForeignCardEntry, isAccountAlias, type SignerRegistration, verifyCardSignature } from '@opentab/registry/browser';
 import { type Report, ReportBuilder } from '../report.js';
 import type { ListedAgent } from './agentList.js';
-import type { HostedBadgeVerdict } from './hostedBadge.js';
+import type { HostedBadgeVerdict } from './hostedVerdict.js';
 import { runPool } from './pool.js';
 
 /** The registry reads `verify agents` makes (agentReads.ts from a node; tests use a fake). */
