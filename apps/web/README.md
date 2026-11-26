@@ -296,7 +296,8 @@ Every figure comes from the indexer's `GET /v1/metrics/summary` and `/v1/metrics
 | Badge repairs paid and completed | sponsored transfers into Notary's agentWallet, by payer | included, with CI's part |
 | Sponsored transactions, fees paid by the sponsor | every finalized transaction a team sponsor paid the fee of, any kind, by sender | included, with CI's part (the nightly run is sponsored by the team's sponsor) |
 | € ledger: exact payment | mean whole fee of every sponsored CCD transfer, whoever sent it | included (the basis says how many CI accounts sent) |
-| € ledger: steady-state tab, first cycle all-in | fees over the calls the close vouchers proved | CI lines left out |
+| € ledger: steady-state tab | settleTab fees after each tab's first cycle, over the calls their close vouchers proved | CI lines left out |
+| € ledger: first cycle (the indexer's `firstCycleAllIn`) | openLine (once per line), openTab and first settleTab fees, over the calls the first settlements proved; not the identity proof's CCDVRA/CCDVAA anchors the verifier sends before each line, so the page does not call it all-in | CI lines left out |
 
 An indexer deployed before `ci` and `paidCallsSource` gets "included, not reported" in the CI
 column and a ratio label that names both possible sources. Registry checks per call is not

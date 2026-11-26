@@ -3,7 +3,7 @@ import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { CiShare, Metrics, MetricsLedger, MetricsSummary } from '../src/api/indexer.js';
 import { ApiError } from '../src/lib/http.js';
-import { measuredRatio, paidCallsLabel, paidCallsNote, ROWS } from '../src/pages/DashboardPage.js';
+import { LEDGER_ROWS, measuredRatio, paidCallsLabel, paidCallsNote, ROWS } from '../src/pages/DashboardPage.js';
 import { fakeServices } from './fakes.js';
 import { renderAt } from './render.js';
 
@@ -136,7 +136,12 @@ describe('/dashboard', () => {
     await screen.findByText('Measured € ledger, per paid call');
     expect(screen.getByText('Every CCD transfer a team sponsor paid for, whoever sent it, so CI’s exact payments are included.')).toBeTruthy();
     expect(screen.getByText('Settlements after each tab’s first cycle; CI lines left out.')).toBeTruthy();
-    expect(screen.getByText('Each tab’s first settlement with its openTab, and its line’s openLine once; CI lines left out.')).toBeTruthy();
+    // The first-cycle figure is openLine, openTab and the first settleTab only: the title must not claim the proof anchors.
+    expect(screen.getByRole('rowheader', { name: /^First cycle: line, tab and the first settlement/ })).toBeTruthy();
+    expect(
+      screen.getByText('Each tab’s first settlement with its openTab, and its line’s openLine once. Not the identity proof’s CCDVRA and CCDVAA anchors the verifier sends before each line. CI lines left out.'),
+    ).toBeTruthy();
+    expect(screen.queryByText(/all-in|proof anchors and/)).toBeNull();
     expect(screen.getByText(/\(16 of them sent by CI accounts\)/)).toBeTruthy();
     expect(screen.getByText('€0.0127')).toBeTruthy();
     expect(screen.getByText('€0.000104')).toBeTruthy();
@@ -188,6 +193,14 @@ describe('the dashboard’s labels', () => {
       // A by-line figure says it is by line owner; a by-account one names the account it splits by.
       expect(r.counts, r.key).toMatch(r.ci.ci === 'excluded' ? /line owner|tab’s line/ : /owner account|by payer|by sender/);
     }
+  });
+
+  it('name in each ledger title only what the indexer’s figure sums', () => {
+    const [, title = '', scope = ''] = LEDGER_ROWS.find(([key]) => key === 'firstCycleAllIn') ?? [];
+    expect(title).toBe('First cycle: line, tab and the first settlement');
+    // services/indexer firstCycleAllIn: openLine, openTab and the first settleTab fees, no anchor.
+    expect(title).not.toMatch(/anchor|all-in/i);
+    expect(scope).toContain('Not the identity proof’s CCDVRA and CCDVAA anchors');
   });
 
   it('never call the facilitator’s ratio paid calls per settlement', () => {

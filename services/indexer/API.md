@@ -383,6 +383,9 @@ Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, settledC
 Per-call EUR cost from measured fees only; a line is null (with a reason) until a transaction of its
 kind has been measured. `steadyStateTab` and `firstCycleAllIn` exclude tabs on CI lines (opened with
 a flagged CI attestor), as the summary does, so the nightly CI run's settlements never enter them.
+`firstCycleAllIn` sums the openLine (once per line), openTab and first settleTab fees only: the
+identity proof's CCDVRA and CCDVAA anchors the verifier's anchor account sends before each line are
+not in it, whatever the name says.
 `exact` counts sponsored transfers by sponsor, whoever sent them; they are not tied to a line, so
 CI's exact payments are included, and its basis says how many CI accounts sent.
 

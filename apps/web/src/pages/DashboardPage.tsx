@@ -130,10 +130,20 @@ function paidCallsSentence(n: string, source: PaidCallsSource | null | undefined
   return `${formatCount(n)} paid calls per facilitator or sponsored transaction (see below), which counts every kind of transaction, not only settlements.`;
 }
 
-const LEDGER_ROWS: readonly (readonly ['exact' | 'steadyStateTab' | 'firstCycleAllIn', string, string])[] = [
+/**
+ * The ledger rows: title, then what each counts. `firstCycleAllIn` sums only openLine, openTab and
+ * the first settleTab (services/indexer/src/metrics/summary.ts): the identity proof's CCDVRA and
+ * CCDVAA anchors, which the verifier's anchor account sends before each line, are not in it, so the
+ * title does not name them and the scope says they are left out.
+ */
+export const LEDGER_ROWS: readonly (readonly ['exact' | 'steadyStateTab' | 'firstCycleAllIn', string, string])[] = [
   ['exact', 'Exact payment: one sponsored transfer per call', 'Every CCD transfer a team sponsor paid for, whoever sent it, so CI’s exact payments are included.'],
   ['steadyStateTab', 'Steady-state tab: one settlement per billing cycle', 'Settlements after each tab’s first cycle; CI lines left out.'],
-  ['firstCycleAllIn', 'First cycle all-in: line, tab, proof anchors and the first settlement', 'Each tab’s first settlement with its openTab, and its line’s openLine once; CI lines left out.'],
+  [
+    'firstCycleAllIn',
+    'First cycle: line, tab and the first settlement',
+    'Each tab’s first settlement with its openTab, and its line’s openLine once. Not the identity proof’s CCDVRA and CCDVAA anchors the verifier sends before each line. CI lines left out.',
+  ],
 ];
 
 function LedgerRow({ title, scope, line }: { title: string; scope: string; line: LedgerLine }) {
