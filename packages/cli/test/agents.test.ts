@@ -7,9 +7,28 @@
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { accountAddressFromBase58, accountAddressToBase58, sha256, TESTNET_GENESIS_HEX, toHex, utf8 } from '@opentab/codec';
+import {
+  accountAddressFromBase58,
+  accountAddressToBase58,
+  base64urlEncode,
+  cardKid,
+  cardProtected,
+  cardSigningInput,
+  ed25519KeyId,
+  ed25519PublicKey,
+  ed25519Sign,
+  encodeExternalKeyId,
+  type ExternalKeyId,
+  sha256,
+  TESTNET_CAIP2,
+  TESTNET_CIS8,
+  TESTNET_GENESIS_HEX,
+  toHex,
+  utf8,
+  withCardSignature,
+} from '@opentab/codec';
 import type { CardFetcher } from '@opentab/onboard';
-import { type AgentView, agentBadge, SafeFetchError } from '@opentab/registry';
+import { type AgentView, agentBadge, SafeFetchError, type SignerRegistration } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { chainFixture, FixtureGrpcClient } from '../../registry/test/helpers.js';
 import { runCli } from '../src/cli.js';
@@ -20,7 +39,19 @@ import type { CliIo } from '../src/io.js';
 import { type CardGet, fetchCard } from '../src/liveCards.js';
 import { type ListedAgent, listedAgents } from '../src/verify/agentList.js';
 import { NodeAgentRegistry } from '../src/verify/agentReads.js';
-import { type AgentCheckPorts, type AgentRegistryReader, CHECK_ACTIVE, CHECK_BADGE, CHECK_CARD, CHECK_REGISTERED, CHECK_WALLET, type CardResult, verifyAgent, verifyAgents } from '../src/verify/agents.js';
+import {
+  type AgentCheckPorts,
+  type AgentRegistryReader,
+  CHECK_ACTIVE,
+  CHECK_BADGE,
+  CHECK_CARD,
+  CHECK_REGISTERED,
+  CHECK_SIGNATURE,
+  CHECK_WALLET,
+  type CardResult,
+  verifyAgent,
+  verifyAgents,
+} from '../src/verify/agents.js';
 import { chainLookupFailure, hostedCheckBadge, type HostedBadgeVerdict } from '../src/verify/hostedBadge.js';
 import { account } from './world.js';
 
@@ -60,7 +91,8 @@ describe('the committed agent list', () => {
 
   it('refuses a malformed list', () => {
     const one = { slug: 'scout', name: 'Scout', role: 'buyer', tokenId: '1492' };
-    expect(listedAgents([one])).toEqual([{ slug: 'scout', name: 'Scout', role: 'buyer', tokenId: 1492n, staged: false }]);
+    expect(listedAgents([one])).toEqual([{ slug: 'scout', name: 'Scout', role: 'buyer', tokenId: 1492n, staged: false, cardSigned: false }]);
+    expect(listedAgents([{ ...one, cardSigned: true }])[0]?.cardSigned).toBe(true);
     for (const bad of [null, {}, [], [one, one], [{ ...one, role: 'admin' }], [{ ...one, tokenId: '01' }], [{ ...one, extra: 1 }], [{ ...one, tokenId: (1n << 64n).toString() }]]) {
       expect(() => listedAgents(bad), JSON.stringify(bad)).toThrow(CliError);
     }
@@ -188,6 +220,16 @@ describe('NodeAgentRegistry (recorded testnet answers)', () => {
     expect(reg.retries()).toBe(0);
   });
 
+  it('reads CIS-8 ownerOfKey for a card signer, as stored (recorded active binding of agent 882)', async () => {
+    const client = new FixtureGrpcClient();
+    const reg = new NodeAgentRegistry(client, { retry: noWait });
+    const key = { namespace: 'solana:devnet', keyType: 'ed25519', publicKey: Uint8Array.from(Buffer.from('34857e4061edfd2199c57641842cc08e73133691a71f2f2ead12777ea215c846', 'hex')) };
+    const r = await reg.ownerOfKey(key);
+    expect(r).toMatchObject({ status: 'Active', owner: '4XvKUB5DupfotZED6ZCP1a1tVg3KCM65fsfq6cGUzGtX3TWsnX' });
+    expect(Buffer.from(r?.externalKey ?? []).toString('hex')).toBe(toHex(encodeExternalKeyId(key)));
+    expect(client.count('getInstanceInfo')).toBe(2);
+  });
+
   it('fails every read when a registry runs another module than the pinned one', async () => {
     const client = new FixtureGrpcClient();
     client.moduleOverride.set('<12802,0>', 'ff'.repeat(32));
@@ -240,13 +282,20 @@ function makeAgents() {
     });
   }
   const badges = new Map<bigint, HostedBadgeVerdict | Error>(agents.map((a) => [a.tokenId, { url: `https://hosted.example/${a.tokenId}`, badgeValid: true, cardSha256: null, issues: [] }]));
-  const registry: AgentRegistryReader & { genesisHex: string; failing: Set<bigint> } = {
+  /** CIS-8 bindings by serialized key id (hex). */
+  const bindings = new Map<string, SignerRegistration>();
+  const registry: AgentRegistryReader & { genesisHex: string; failing: Set<bigint>; cis8Down: boolean } = {
     genesisHex: TESTNET_GENESIS_HEX,
     failing: new Set<bigint>(),
+    cis8Down: false,
     genesis: async () => registry.genesisHex,
     agentOf: async (id) => {
       if (registry.failing.has(id)) throw new CliError('node_unavailable', `CIS-8004.agentOf ${id}: gave up after 12 attempts`);
       return views.get(id) ?? null;
+    },
+    ownerOfKey: async (key: ExternalKeyId) => {
+      if (registry.cis8Down) throw new CliError('node_unavailable', 'CIS-8.ownerOfKey: gave up after 12 attempts');
+      return bindings.get(toHex(encodeExternalKeyId(key))) ?? null;
     },
   };
   const fetchCard = async (url: string): Promise<CardResult> => {
@@ -260,7 +309,30 @@ function makeAgents() {
   };
   const ports: AgentCheckPorts = { registry, fetchCard, checkBadge };
   const patch = (id: bigint, p: Partial<AgentView>): void => void views.set(id, { ...views.get(id)!, ...p });
-  return { agents, views, cards, badges, registry, ports, patch };
+  /** Pins a copy of the agent's card signed by a TEST-ONLY session key, bound in CIS-8 as `binding` says. */
+  const pinSigned = (id: bigint, binding: Partial<SignerRegistration> | null = {}): string => {
+    const seed = sha256(utf8(`opentab test-only seed: cli card ${id}`));
+    const keyId = ed25519KeyId(ed25519PublicKey(seed));
+    const base = {
+      name: `Agent ${id}`,
+      description: 'A TEST-ONLY card.',
+      supportedInterfaces: [{ url: 'https://agent.opentab.example/a2a/v1', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
+      version: '1.0.0',
+      capabilities: {},
+      defaultInputModes: ['application/json'],
+      defaultOutputModes: ['application/json'],
+      skills: [{ id: 's', name: 'S', description: 'S.', tags: ['t'] }],
+      registrations: [{ agentId: Number(id) }],
+    };
+    const prot = cardProtected(cardKid({ chain: TESTNET_CAIP2, cis8: TESTNET_CIS8, keyId }));
+    const card = utf8(JSON.stringify(withCardSignature(base, { protected: prot, signature: base64urlEncode(ed25519Sign(cardSigningInput(prot, base), seed)) })));
+    const uri = `https://agent.opentab.example/cards/${toHex(sha256(card))}.json`;
+    cards.set(uri, card);
+    patch(id, { agentUri: uri, metadataHash: toHex(sha256(card)) });
+    if (binding !== null) bindings.set(toHex(encodeExternalKeyId(keyId)), { status: 'Active', owner: views.get(id)!.ownerAccount, externalKey: encodeExternalKeyId(keyId), ...binding });
+    return uri;
+  };
+  return { agents, views, cards, badges, registry, ports, patch, pinSigned };
 }
 
 const check = (r: { checks: readonly { name: string; ok: boolean; detail: string }[] }, name: string) => r.checks.find((c) => c.name === name);
@@ -273,7 +345,8 @@ describe('verifyAgent', () => {
     const r = await verifyAgent(w.ports, scout(w));
     expect(r.ok).toBe(true);
     expect(r.subject).toBe('agent 1492 Scout (buyer)');
-    expect(r.checks.map((c) => c.name)).toEqual([CHECK_REGISTERED, CHECK_ACTIVE, CHECK_WALLET, CHECK_CARD, CHECK_BADGE]);
+    expect(r.checks.map((c) => c.name)).toEqual([CHECK_REGISTERED, CHECK_ACTIVE, CHECK_WALLET, CHECK_CARD, CHECK_BADGE, CHECK_SIGNATURE]);
+    expect(check(r, CHECK_SIGNATURE)).toEqual({ name: CHECK_SIGNATURE, ok: true, detail: 'unsigned' });
     expect(r.facts).toMatchObject({ badge: BADGE_1492, owner: account('owner scout'), 'agent wallet': account('wallet scout') });
     const lapse = await verifyAgent(w.ports, w.agents[4]!);
     expect(lapse.facts.staged).toMatch(/not a customer/);
@@ -333,7 +406,77 @@ describe('verifyAgent', () => {
     const r = await verifyAgent(w.ports, scout(w));
     expect(check(r, CHECK_BADGE)).toEqual({ name: CHECK_BADGE, ok: false, detail: 'the hosted registry is rate limiting (HTTP 429); run again in 60 s' });
     // The chain's own checks still ran and passed.
-    expect(r.checks.filter((c) => c.ok).map((c) => c.name)).toEqual([CHECK_REGISTERED, CHECK_ACTIVE, CHECK_WALLET, CHECK_CARD]);
+    expect(r.checks.filter((c) => c.ok).map((c) => c.name)).toEqual([CHECK_REGISTERED, CHECK_ACTIVE, CHECK_WALLET, CHECK_CARD, CHECK_SIGNATURE]);
+  });
+
+  it("passes a card signed by a key CIS-8 binds to the owner, naming the signer", async () => {
+    const w = makeAgents();
+    w.pinSigned(1492n);
+    const r = await verifyAgent(w.ports, scout(w));
+    expect(r.ok).toBe(true);
+    expect(check(r, CHECK_SIGNATURE)?.detail).toMatch(/^EdDSA by ccdtab:session-v1 key [0-9a-f]{8}…[0-9a-f]{4}, Active for the owner in CIS-8 <12801,0>$/);
+    expect(r.facts['card signature']).toBe('valid');
+    expect(r.facts['card signer kid']).toMatch(/^urn:ccd-tab:cis8:ccd:4221332d34e1694168c2a0c0b3fd0f27:12801\.0:11000000/);
+    expect(r.facts['card members outside A2A (pinned by metadata_hash, not signed)']).toBe('registrations');
+  });
+
+  it('fails a signature whose key is unbound, revoked or another account’s, and a CIS-8 that cannot be read', async () => {
+    const w = makeAgents();
+    for (const [binding, code] of [
+      [null, 'key_not_registered'],
+      [{ status: 'Revoked' as const }, 'key_revoked'],
+      [{ owner: account('someone else') }, 'key_other_owner'],
+    ] as const) {
+      w.pinSigned(1492n, binding);
+      const r = await verifyAgent(w.ports, scout(w));
+      expect(r.ok).toBe(false);
+      expect(check(r, CHECK_SIGNATURE)?.detail).toMatch(new RegExp(`^signature 0: ${code} `));
+      expect(r.facts['card signature']).toBe('invalid');
+    }
+    w.pinSigned(1492n);
+    w.registry.cis8Down = true;
+    expect(check(await verifyAgent(w.ports, scout(w)), CHECK_SIGNATURE)).toEqual({ name: CHECK_SIGNATURE, ok: false, detail: 'CIS-8 could not be read: CIS-8.ownerOfKey: gave up after 12 attempts' });
+  });
+
+  it('fails an unsigned card when the agent is listed with cardSigned, and skips the check without the pinned card', async () => {
+    const w = makeAgents();
+    const strict = { ...scout(w), cardSigned: true };
+    expect(check(await verifyAgent(w.ports, strict), CHECK_SIGNATURE)).toEqual({
+      name: CHECK_SIGNATURE,
+      ok: false,
+      detail: 'unsigned, but docs/deployments/testnet.json lists this agent with cardSigned',
+    });
+    w.pinSigned(1492n);
+    expect(check(await verifyAgent(w.ports, strict), CHECK_SIGNATURE)?.ok).toBe(true);
+    w.cards.delete(w.views.get(1492n)!.agentUri!);
+    // The card check fails; the signature check is not counted against the agent a second time.
+    const r = await verifyAgent(w.ports, strict);
+    expect([r.ok, check(r, CHECK_CARD)?.ok, check(r, CHECK_SIGNATURE)]).toEqual([false, false, undefined]);
+    expect(r.facts['card signature']).toBe('not checked: no pinned card (see the card check)');
+  });
+
+  it('passes a card signed only by keys outside CIS-8 (a stock A2A SDK) without checking it, unless cardSigned', async () => {
+    const w = makeAgents();
+    const card = {
+      name: 'Agent',
+      description: 'A TEST-ONLY card.',
+      supportedInterfaces: [{ url: 'https://agent.opentab.example/a2a/v1', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
+      version: '1.0.0',
+      capabilities: {},
+      defaultInputModes: ['application/json'],
+      defaultOutputModes: ['application/json'],
+      skills: [{ id: 's', name: 'S', description: 'S.', tags: ['t'] }],
+      signatures: [{ protected: base64urlEncode(utf8('{"alg":"ES256","kid":"hs-interop-test-v1","typ":"JOSE"}')), signature: base64urlEncode(new Uint8Array(64)) }],
+    };
+    const bytes = utf8(JSON.stringify(card));
+    const uri = `https://agent.opentab.example/cards/${toHex(sha256(bytes))}.json`;
+    w.cards.set(uri, bytes);
+    w.patch(1492n, { agentUri: uri, metadataHash: toHex(sha256(bytes)) });
+    const r = await verifyAgent(w.ports, scout(w));
+    expect(r.ok).toBe(true);
+    expect(check(r, CHECK_SIGNATURE)?.detail).toBe('signed only by keys outside CIS-8, not checked (signature 0: alg "ES256", kid "hs-interop-test-v1")');
+    expect(r.facts['card signature']).toBe('unverifiable');
+    expect(check(await verifyAgent(w.ports, { ...scout(w), cardSigned: true }), CHECK_SIGNATURE)?.ok).toBe(false);
   });
 });
 

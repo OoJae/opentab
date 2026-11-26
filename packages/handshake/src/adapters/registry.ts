@@ -38,13 +38,15 @@ import {
   fetchAgentCard,
   PINNED_REGISTRIES,
   type PinnedRegistries,
+  fromCodecRegistration,
   recomputeBadge,
   RegistryReader,
   type RegistryGrpcClient,
   type SafeFetchOptions,
+  verifyCardSignature,
 } from '@opentab/registry';
 import { memoizeByKey } from '../cache.js';
-import type { BadgeVerifier, CardSource, CredentialSource, HandshakeChain, VerifiedCard } from '../ports.js';
+import type { BadgeVerifier, CardSignatureStatus, CardSource, CredentialSource, HandshakeChain, VerifiedCard } from '../ports.js';
 
 /** CIS-8004 `AgentNotFound` (cis-8004.rst). The live module answers None instead; both mean "no agent". */
 const AGENT_NOT_FOUND = -7200;
@@ -164,21 +166,36 @@ async function fetchCardOrThrow(uri: string, fetch: SafeFetchOptions | undefined
 }
 
 /**
- * Reads `agent_uri` and `metadata_hash` from the chain, fetches the card with the SSRF-safe fetch
- * and returns it only when SHA-256 of its bytes equals `metadata_hash`. Results are cached; a card
- * that could not be fetched throws and is not.
+ * A card's signature (spec §2.12) through @opentab/registry's verifier: the key an OpenTab
+ * signature's kid names must be bound, Active, to the agent's owner in CIS-8. Signatures by keys
+ * outside CIS-8 are not checked (`unverifiable` when there are only those). A CIS-8 read that fails
+ * throws, so the card is answered as unavailable and read again next time.
  */
-export function registryCardSource(chain: Pick<HandshakeChain, 'agentOf'>, options: CardSourceOptions = {}): CardSource {
+async function cardSignature(chain: Pick<HandshakeChain, 'ownerOfKey'>, json: unknown, owner: Uint8Array): Promise<CardSignatureStatus> {
+  const verdict = await verifyCardSignature(json, { owner, ownerOfKey: async (key) => fromCodecRegistration(await chain.ownerOfKey(key)) });
+  if (verdict.status !== 'invalid') return { status: verdict.status };
+  return { status: 'invalid', reason: verdict.problems.map((p) => `${p.index < 0 ? 'signatures' : `signature ${p.index}`}: ${p.code}`).join('; ') };
+}
+
+/**
+ * Reads `agent_uri` and `metadata_hash` from the chain, fetches the card with the SSRF-safe fetch
+ * and returns it only when SHA-256 of its bytes equals `metadata_hash`, with its signature checked
+ * when it carries one. Results are cached; a card that could not be fetched (or whose signer's
+ * CIS-8 binding could not be read) throws and is not.
+ */
+export function registryCardSource(chain: Pick<HandshakeChain, 'agentOf' | 'ownerOfKey'>, options: CardSourceOptions = {}): CardSource {
   const load = async (tokenId: bigint): Promise<VerifiedCard | null> => {
     const agent = await chain.agentOf(tokenId);
     if (agent === null || agent.agentUri === null || agent.metadataHash === null) return null;
     const card = await fetchCardOrThrow(agent.agentUri, options.fetch);
     if (!bytesEqual(sha256(card.body), agent.metadataHash)) return null;
+    let json: unknown;
     try {
-      return { tokenId, json: JSON.parse(fromUtf8(card.body)) as unknown };
+      json = JSON.parse(fromUtf8(card.body)) as unknown;
     } catch {
       return null;
     }
+    return { tokenId, json, signature: await cardSignature(chain, json, agent.ownerAccount) };
   };
   return { verifiedCard: memoizeByKey(load, String, options.ttlMs ?? 300_000, options.maxEntries ?? 1_000, options.now) };
 }

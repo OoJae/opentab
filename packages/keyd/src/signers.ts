@@ -3,6 +3,7 @@
  * the daemon over its socket (KeydClient). Both implement {@link KeydBackend}.
  */
 import {
+  type AgentCardSignatureJson,
   type CloseAckV1,
   type CloseVoucherV1,
   type ConsentAttestationV1,
@@ -20,7 +21,16 @@ import type { KeydStatus } from './core.js';
 import type { KeyInfo } from './keys/key.js';
 import type { LaneSyncResult } from './policy/engine.js';
 import type { DrpRequestV1 } from './drpRequest.js';
-import type { AttestorSigner, BuyerSigner, DrpRequestSigner, LimitSigner, SellerSigner, StatusRequestSigner, VoucherPolicy } from './signer.js';
+import type {
+  AttestorSigner,
+  BuyerSigner,
+  CardSigner,
+  DrpRequestSigner,
+  LimitSigner,
+  SellerSigner,
+  StatusRequestSigner,
+  VoucherPolicy,
+} from './signer.js';
 import type { TabStatusRequestV1 } from './statusRequest.js';
 
 /** keyd's typed API addressed by key name. */
@@ -39,6 +49,7 @@ export interface KeydBackend {
   signStatusRequest(name: string, request: TabStatusRequestV1): Promise<Uint8Array>;
   signDrpRequest(name: string, request: DrpRequestV1): Promise<Uint8Array>;
   signLimit(name: string, limit: LimitV1): Promise<Uint8Array>;
+  signCard(name: string, card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson>;
   resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
 }
 
@@ -50,11 +61,14 @@ export interface LaneResyncer {
   resyncLane(receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
 }
 
-/** A buyer signer that can also resync lanes and prove the line key to a seller's status route. */
-export type KeydBuyerSigner = BuyerSigner & LaneResyncer & StatusRequestSigner;
+/** A buyer signer that can also resync lanes, prove the line key to a seller's status route and sign the agent's card. */
+export type KeydBuyerSigner = BuyerSigner & LaneResyncer & StatusRequestSigner & CardSigner;
 
-/** A seller signer that can also sign the seller's DRP-1 claimant requests and limit raises. */
-export type KeydSellerSigner = SellerSigner & DrpRequestSigner & LimitSigner;
+/** A seller signer that can also sign the seller's DRP-1 claimant requests, limit raises and the agent's card. */
+export type KeydSellerSigner = SellerSigner & DrpRequestSigner & LimitSigner & CardSigner;
+
+/** An attestor signer that can also sign the operator agent's card. */
+export type KeydAttestorSigner = AttestorSigner & CardSigner;
 
 export function keyIdFromInfo(info: KeyInfo): ExternalKeyId {
   return { namespace: info.keyId.namespace, keyType: info.keyId.keyType, publicKey: fromHex(info.keyId.publicKey, 32) };
@@ -83,6 +97,7 @@ export function bindBuyer(backend: KeydBackend, name: string): KeydBuyerSigner {
     signVoucher: (voucher, policy) => backend.signVoucher(name, voucher, policy),
     signClose: (close) => backend.signClose(name, close),
     signStatusRequest: (request) => backend.signStatusRequest(name, request),
+    signCard: (card) => backend.signCard(name, card),
     resyncLane: (receipt, signature) => backend.resyncLane(name, receipt, signature),
   };
 }
@@ -97,12 +112,14 @@ export function bindSeller(backend: KeydBackend, name: string): KeydSellerSigner
     signReport: (report) => backend.signReport(name, report),
     signDrpRequest: (request) => backend.signDrpRequest(name, request),
     signLimit: (limit) => backend.signLimit(name, limit),
+    signCard: (card) => backend.signCard(name, card),
   };
 }
 
-export function bindAttestor(backend: KeydBackend, name: string): AttestorSigner {
+export function bindAttestor(backend: KeydBackend, name: string): KeydAttestorSigner {
   return {
     ...identityOf(backend, name),
     signAttestation: (attestation) => backend.signAttestation(name, attestation),
+    signCard: (card) => backend.signCard(name, card),
   };
 }

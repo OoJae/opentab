@@ -7,6 +7,7 @@
  * - accountEvidence.ts  credential evidence from getAccountInfo
  * - hosted.ts      the hosted MCP and REST check-badge (CI and async cross-checks only)
  * - badge.ts       local badge recomputation over an SSRF-safe card fetch
+ * - cardSignature.ts  agent card signatures (JWS) verified through CIS-8
  * - safeFetch.ts   the SSRF-safe fetch itself
  * - retry.ts       backoff and retry for node reads that fail in transit (429, deadlines)
  * - readGate.ts    concurrency, rate and shared 429 pause for background reads (badge checks)
@@ -30,3 +31,4 @@ export * from './hosted.js';
 export * from './ip.js';
 export * from './safeFetch.js';
 export * from './badge.js';
+export * from './cardSignature.js';

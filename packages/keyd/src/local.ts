@@ -12,7 +12,15 @@ import { FileStateStore, MemoryStateStore, type StateStore } from './policy/stor
 import { StaticTabDirectory, type TabDirectory } from './policy/tabs.js';
 import type { KeyRole } from './roles.js';
 import type { AttestorSigner } from './signer.js';
-import { bindAttestor, bindBuyer, bindSeller, type KeydBackend, type KeydBuyerSigner, type KeydSellerSigner } from './signers.js';
+import {
+  bindAttestor,
+  bindBuyer,
+  bindSeller,
+  type KeydAttestorSigner,
+  type KeydBackend,
+  type KeydBuyerSigner,
+  type KeydSellerSigner,
+} from './signers.js';
 
 export interface LocalKeySpec {
   name: string;
@@ -44,6 +52,8 @@ export interface LocalKeyringOptions {
   maxPricePerCall?: bigint;
   /** Fail closed unless `tabs` gives every tab's on-chain bound (production directories do). */
   requireOnChainLimit?: boolean;
+  /** Serve `signCard` (default true; `KeydCoreOptions.cardSigning`). */
+  cardSigning?: boolean;
 }
 
 /** A {@link KeydCore} exposed as signer objects. */
@@ -85,6 +95,7 @@ export class LocalKeyring {
       ...(opts.maxTabLimit === undefined ? {} : { maxTabLimit: opts.maxTabLimit }),
       ...(opts.maxPricePerCall === undefined ? {} : { maxPricePerCall: opts.maxPricePerCall }),
       ...(opts.requireOnChainLimit === undefined ? {} : { requireOnChainLimit: opts.requireOnChainLimit }),
+      ...(opts.cardSigning === undefined ? {} : { cardSigning: opts.cardSigning }),
     };
     return new LocalKeyring(await KeydCore.open(coreOpts), tabs, audit);
   }
@@ -102,7 +113,7 @@ export class LocalKeyring {
     return bindSeller(this.#backend, name);
   }
 
-  attestor(name: string): AttestorSigner {
+  attestor(name: string): KeydAttestorSigner {
     return bindAttestor(this.#backend, name);
   }
 
@@ -125,7 +136,7 @@ export interface LocalSigners {
   tabs: StaticTabDirectory;
   buyer: KeydBuyerSigner;
   seller: KeydSellerSigner;
-  attestor: AttestorSigner;
+  attestor: KeydAttestorSigner;
   /** The flagged CI attestor; it signs only for `ciOwners`. */
   ciAttestor: AttestorSigner;
 }

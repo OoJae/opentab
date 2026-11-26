@@ -1,6 +1,21 @@
+import { createHash } from 'node:crypto';
 import { BADGE_EXTENSION_URI, CCD_TAB_EXTENSION_URI, ccdTabExtension } from '@opentab/agent-kit';
+import {
+  base64urlEncode,
+  cardKid,
+  cardProtected,
+  cardSigningInput,
+  ed25519KeyId,
+  ed25519PublicKey,
+  ed25519Sign,
+  encodeExternalKeyId,
+  TESTNET_CAIP2,
+  TESTNET_CIS8,
+  toHex,
+  withCardSignature,
+} from '@opentab/codec';
 import { localBadge } from '@opentab/onboard';
-import type { AgentView } from '@opentab/registry';
+import type { AgentView, SignerRegistration } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { type LintReport, lintSubject, RULE_IDS, type RuleId } from '../src/index.js';
 import { agentView, goodCardJson, OTHER, OWNER, sha, TOKEN, utf8, WALLET } from './fixtures.js';
@@ -128,5 +143,83 @@ describe('lint: every rule fails when it should', () => {
   it('never treats an unknown extension URI as the badge', () => {
     const r = lintToken({ ...goodCardJson(), capabilities: { extensions: [{ uri: `${BADGE_EXTENSION_URI}x`, params: {} }] } });
     expect(r.failed).toContain('badge.present');
+  });
+});
+
+describe('lint: card.signature (spec §2.12)', () => {
+  const seed = createHash('sha256').update('opentab test-only seed: notary card signer').digest();
+  const keyId = ed25519KeyId(ed25519PublicKey(seed));
+  const keyHex = toHex(encodeExternalKeyId(keyId));
+
+  /** `card` signed by the TEST-ONLY key, as keyd signs (fixed header, kid naming the key in testnet CIS-8). */
+  function signed(card: Record<string, unknown> = goodCardJson()): Uint8Array {
+    const prot = cardProtected(cardKid({ chain: TESTNET_CAIP2, cis8: TESTNET_CIS8, keyId }));
+    return utf8(JSON.stringify(withCardSignature(card, { protected: prot, signature: base64urlEncode(ed25519Sign(cardSigningInput(prot, card), seed)) })));
+  }
+  const bound = (over: Partial<SignerRegistration> = {}): ReadonlyMap<string, SignerRegistration | null> => {
+    const kid = cardKid({ chain: TESTNET_CAIP2, cis8: TESTNET_CIS8, keyId });
+    return new Map([[kid, { status: 'Active', owner: OWNER, externalKey: encodeExternalKeyId(keyId), ...over }]]);
+  };
+  const byToken = (bytes: Uint8Array, signers?: ReadonlyMap<string, SignerRegistration | null>): LintReport =>
+    lintSubject({ mode: 'token', token: TOKEN, agent: agentView({ metadataHash: sha(bytes) }), bytes, ...(signers === undefined ? {} : { signers }) });
+
+  it('reports an unsigned card as unsigned and does not fail it', () => {
+    const r = lintToken(goodCardJson());
+    expect(r.signature).toBe('unsigned');
+    expect(status(r, 'card.signature')).toBe('skip');
+    expect(r.pass).toBe(true);
+  });
+
+  it('passes a card signed by a key CIS-8 binds to the owner', () => {
+    const r = byToken(signed(), bound());
+    expect(r.signature).toBe('signed');
+    expect(status(r, 'card.signature')).toBe('pass');
+    // The message says which members the signature does not cover (spec §2.12).
+    expect(r.results.find((x) => x.id === 'card.signature')?.message).toMatch(
+      /^signed: EdDSA by ccdtab:session-v1 key [0-9a-f]{8}…, bound Active to the owner in CIS-8; not covered by the signature: registrations \(outside A2A v1\.0\)$/,
+    );
+    expect(r.pass).toBe(true);
+    // An inline card is checked against the owner its badge names, and says that owner is a claim.
+    const inline = lintSubject({ mode: 'card', bytes: signed(), signers: bound() });
+    expect(inline.signature).toBe('signed');
+    expect(inline.results.find((x) => x.id === 'card.signature')?.message).toMatch(/, bound Active in CIS-8 to the owner the badge claims \(lint by token to check that owner\); /);
+  });
+
+  it('does not check, and does not fail, a card signed only by keys outside CIS-8 (a stock A2A SDK)', () => {
+    const es256 = { protected: base64urlEncode(utf8('{"alg":"ES256","kid":"hs-interop-test-v1","typ":"JOSE"}')), signature: base64urlEncode(new Uint8Array(64)) };
+    const r = byToken(utf8(JSON.stringify({ ...goodCardJson(), signatures: [es256] })), new Map());
+    expect([r.signature, r.pass, status(r, 'card.signature')]).toEqual(['unverifiable', true, 'skip']);
+    expect(r.results.find((x) => x.id === 'card.signature')?.message).toBe(
+      'unverifiable: every signature names a key outside CIS-8, which Notary does not check (signature 0: alg "ES256", kid "hs-interop-test-v1")',
+    );
+  });
+
+  it('fails a signature over other bytes, or by a key bound to no one, revoked, or another account', () => {
+    const edited = JSON.parse(new TextDecoder().decode(signed())) as Record<string, unknown>;
+    const tampered = byToken(utf8(JSON.stringify({ ...edited, name: 'Another' })), bound());
+    expect([tampered.signature, tampered.failed]).toEqual(['invalid', ['card.signature']]);
+    expect(tampered.results.find((x) => x.id === 'card.signature')?.message).toBe('no signature verifies: signature 0: bad_signature');
+    const kid = cardKid({ chain: TESTNET_CAIP2, cis8: TESTNET_CIS8, keyId });
+    for (const [signers, code] of [
+      [new Map([[kid, null]]), 'key_not_registered'],
+      // A key the resolver did not read (it reads at most MAX_SIGNER_READS keys).
+      [new Map(), 'key_unchecked'],
+      [bound({ status: 'Revoked' }), 'key_revoked'],
+      [bound({ owner: OTHER }), 'key_other_owner'],
+    ] as const) {
+      const r = byToken(signed(), signers);
+      expect(r.signature).toBe('invalid');
+      expect(r.failed).toEqual(['card.signature']);
+      expect(r.results.find((x) => x.id === 'card.signature')?.message).toBe(`no signature stands: signature 0: ${code}`);
+    }
+  });
+
+  it('says unchecked when the binding was not read or no owner is known', () => {
+    expect(byToken(signed()).signature).toBe('unchecked');
+    const noBadge = goodCardJson({ capabilities: { streaming: false } });
+    const r = lintSubject({ mode: 'card', bytes: signed(noBadge), signers: bound() });
+    expect(r.signature).toBe('unchecked');
+    expect(status(r, 'card.signature')).toBe('skip');
+    expect(keyHex).toMatch(/^11000000/);
   });
 });

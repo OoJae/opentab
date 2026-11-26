@@ -243,6 +243,7 @@ describe('protocol hardening', () => {
         'signAccept',
         'signAgreement',
         'signAttestation',
+        'signCard',
         'signClose',
         'signCloseAck',
         'signDrpRequest',

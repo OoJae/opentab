@@ -114,7 +114,7 @@ without waiting for that card. A promise that rejects, or a URL that is not cano
 | Port | Side | Verifies | Reads, cold | Cache (`registryAdapters`) |
 |---|---|---|---|---|
 | `badges.verifyBadge(token)` | seller: the buyer; buyer: the seller | `recomputeBadge` of `@opentab/registry`: Active agent, card at `agent_uri` fetched (SSRF-safe), SHA-256 = `metadata_hash`, the badge extension block (token address, owner, contracts, verify URL). A card that could not be fetched throws rather than counting as an invalid badge | `agentOf`, one HTTPS card fetch | per token, `cache.ttlMs` (5 min); failures not cached |
-| `cards.verifiedCard(token)` | seller: its own card; buyer: the seller's | the card at `agent_uri` hashes to `metadata_hash`; `isUrlDeclared` then checks `aud.url` / the dialled URL against it. A card that could not be fetched throws | `agentOf`, one HTTPS card fetch | per token, 5 min, failures not cached; the seller also memoizes its own for `selfCacheTtlMs` |
+| `cards.verifiedCard(token)` | seller: its own card; buyer: the seller's | the card at `agent_uri` hashes to `metadata_hash`; `isUrlDeclared` then checks `aud.url` / the dialled URL against it. Its A2A signature, when it carries one (spec §2.12), through `@opentab/registry`'s `verifyCardSignature`: an OpenTab signature (`urn:ccd-tab:cis8` kid) must be by a key CIS-8 binds, Active, to the agent's owner; signatures by keys outside CIS-8 are not checked and never refused. A card that could not be fetched, or whose signer's binding could not be read, throws | `agentOf`, one HTTPS card fetch; for a signed card, `ownerOfKey` until a signer's binding stands (at most 4 keys) | per token, 5 min, with the signature verdict; failures not cached; the seller also memoizes its own for `selfCacheTtlMs` |
 | `credentials.credentialExpiries(owner)` | seller | every credential of the line owner stays valid through the line's `valid_until` | `getAccountInfo` | per account, 5 min |
 | `perBadgeLimit` | seller | token bucket per buyer badge, taken as soon as the line authenticates the badge; a hello over budget starts no badge or credential read | none | |
 | `perSourceLimit` | seller (`createHandshakeHandler`) | token bucket per client source, before the body is read | none | |
@@ -148,9 +148,9 @@ the handshake uses `keyId`, `publicKey`, `signHello` / `signAccept` and `signAgr
 | `replay` | seller | in memory, 100 000 | nonce store; share one across instances |
 | `selfCacheTtlMs` | seller | 30 s | cache of the seller's own `sellerOf`/`agentOf`/`ownerOfKey` |
 | `perBadgeLimit`, `perSourceLimit` | seller | off | P1 token buckets |
-| `badges`, `credentials`, `cards` | seller | off | P1 badge recomputation, owner credential expiry, `aud.url` in own card |
+| `badges`, `credentials`, `cards` | seller | off | P1 badge recomputation, owner credential expiry, `aud.url` in own card; with `cards`, `503 card_signature_invalid` while its own pinned card carries an OpenTab signature that does not stand |
 | `explainUrl(lineId)` | seller | none | link sent with `owner_defaulted` |
-| `cards` | buyer | off | P1: the seller's card at `agent_uri` hashes to its `metadata_hash` and declares the dialled URL |
+| `cards` | buyer | off | P1: the seller's card at `agent_uri` hashes to its `metadata_hash` and declares the dialled URL; a card that carries an OpenTab signature that does not stand is refused (`seller_card_signature_invalid`). A signature is never required |
 | `badges` | buyer | off | P1: the seller's badge recomputes valid, else `seller_badge_invalid` |
 | `checkSellerKeyBinding` | buyer | true | read `ownerOfKey` for the seller key |
 | `helloTtlSec` | buyer | 30 | `exp - iat`, at most 60 |

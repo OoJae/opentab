@@ -9,6 +9,12 @@
  *   draft is hashed after it is hosted.
  *
  * Card content is untrusted: it is size-capped before decoding and never evaluated.
+ *
+ * `card.signature` (spec §2.12) reports a card as signed, unsigned, unverifiable (signed only by
+ * keys outside CIS-8, which Notary cannot check) or invalid. Whether a signing key is bound to the
+ * agent's owner is read by the caller (`resolveSubject` reads CIS-8 until one signer's binding
+ * stands, for at most a few keys) and passed in `signers`, so the lint stays pure. The owner is the
+ * registry's in token and draft modes, and the badge's `owner.account` claim for an inline card.
  */
 import { createHash } from 'node:crypto';
 import { AgentCardSchema, BADGE_EXTENSION_URI, BadgeParamsSchema, CCD_TAB_EXTENSION_URI, MAX_CARD_BYTES } from '@opentab/agent-kit';
@@ -17,12 +23,16 @@ import {
   agentBadge,
   type AgentView,
   type CardFetch,
+  cardSignatureVerdict,
+  checkCardSignatures,
   CIS8,
   CIS8004,
   contractCaip,
+  describeForeignEntry,
   evaluateBadge,
   parseAgentBadge,
   parseCaip10Account,
+  type SignerRegistration,
   TESTNET_CAIP2,
 } from '@opentab/registry';
 import { RULE_IDS, RULES, type RuleId, type RuleResult, type RuleStatus } from './rules.js';
@@ -37,6 +47,13 @@ export interface LintReport {
   readonly token: string | null;
   /** The linted bytes, when there were any. */
   readonly card: { readonly sha256: string; readonly size: number } | null;
+  /**
+   * The card's signature (`card.signature`): `signed` (one verifies with a key CIS-8 binds to the
+   * owner), `unsigned`, `unverifiable` (every signature names a key outside CIS-8: not checked),
+   * `invalid`, or `unchecked` (one verifies over the card, but its key's binding was not checked: no
+   * owner known, or CIS-8 not read). Null without a readable card.
+   */
+  readonly signature: 'signed' | 'unsigned' | 'unverifiable' | 'invalid' | 'unchecked' | null;
   /** Failed `error` rules. */
   readonly failed: readonly RuleId[];
   /** Failed `warn` rules. */
@@ -54,6 +71,11 @@ export interface LintSubject {
   readonly agent?: AgentView | null;
   /** Why the card could not be obtained (token mode). */
   readonly fetchError?: string;
+  /**
+   * What CIS-8 `ownerOfKey` answered, by kid, for the keys read (`readCardSigners`: in entry order,
+   * until a binding stands); absent when CIS-8 was not read.
+   */
+  readonly signers?: ReadonlyMap<string, SignerRegistration | null>;
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
@@ -88,7 +110,23 @@ class Results {
 }
 
 const BADGE_RULES: readonly RuleId[] = ['badge.embedding', 'badge.well_formed', 'badge.token_address', 'badge.owner', 'badge.contracts', 'badge.verify', 'badge.verify_url', 'badge.agent_wallet'];
-const CARD_RULES: readonly RuleId[] = ['card.size', 'card.json', 'card.hash', 'a2a.schema', 'a2a.interfaces', 'a2a.legacy_fields', 'a2a.skills', 'url.valid', 'url.https', 'url.credentials', 'url.public_host', 'badge.present', ...BADGE_RULES, 'ccdtab.params'];
+const CARD_RULES: readonly RuleId[] = [
+  'card.size',
+  'card.json',
+  'card.hash',
+  'a2a.schema',
+  'a2a.interfaces',
+  'a2a.legacy_fields',
+  'a2a.skills',
+  'url.valid',
+  'url.https',
+  'url.credentials',
+  'url.public_host',
+  'badge.present',
+  ...BADGE_RULES,
+  'ccdtab.params',
+  'card.signature',
+];
 
 /** The badge extension (or legacy block) of a parsed card. */
 function badgeOf(card: Record<string, unknown>): { embedding: 'extension' | 'legacy' | 'none'; params: Record<string, unknown> | null; conformant: boolean; index: number } {
@@ -214,7 +252,55 @@ function registryRules(r: Results, s: LintSubject, card: Record<string, unknown>
   r.check('badge.agent_wallet', c.wallet_matches, 'agentWallet is not the registry agentWallet');
 }
 
-/** Lints one subject. Pure: the caller resolves the registry record and the card bytes. */
+const shortKey = (hex: string): string => `${hex.slice(0, 8)}…`;
+
+/** The account a card's signer must be bound to: the registry's owner, else the badge's claim. */
+export function signerOwner(s: Pick<LintSubject, 'mode' | 'agent'>, card: Record<string, unknown>): string | null {
+  if (s.mode !== 'card' && s.agent !== undefined && s.agent !== null) return s.agent.ownerAccount;
+  const p = badgeOf(card).params;
+  return p !== null && isRecord(p['owner']) ? parseCaip10Account(p['owner']['account']) : null;
+}
+
+/** `card.signature` (module comment); returns the report's `signature`. */
+function signatureRule(r: Results, s: LintSubject, card: Record<string, unknown>): Exclude<LintReport['signature'], null> {
+  const scan = checkCardSignatures(card);
+  if (scan.status === 'unsigned') {
+    r.set('card.signature', 'skip', 'unsigned: the card carries no signatures (A2A makes them optional)');
+    return 'unsigned';
+  }
+  if (scan.status === 'unverifiable') {
+    const listedForeign = scan.foreign.slice(0, 4).map(describeForeignEntry).join('; ') + (scan.foreign.length > 4 ? '; …' : '');
+    r.set('card.signature', 'skip', `unverifiable: every signature names a key outside CIS-8, which Notary does not check (${listedForeign})`);
+    return 'unverifiable';
+  }
+  const listed = (ps: readonly { index: number; code: string }[]): string => ps.map((p) => `${p.index < 0 ? 'signatures' : `signature ${p.index}`}: ${p.code}`).join('; ');
+  const first = scan.verified[0];
+  if (first === undefined) {
+    r.set('card.signature', 'fail', `no signature verifies: ${listed(scan.problems)}`, ['signatures']);
+    return 'invalid';
+  }
+  const owner = signerOwner(s, card);
+  if (owner === null || s.signers === undefined) {
+    const why = owner === null ? 'no owner is known (lint by token, or give the card its badge)' : 'CIS-8 was not read';
+    r.set('card.signature', 'skip', `signature ${first.index} verifies over the card, but its key's CIS-8 binding is not checked: ${why}`);
+    return 'unchecked';
+  }
+  const signers = s.signers;
+  const v = cardSignatureVerdict(scan, owner, (e) => signers.get(e.kid));
+  if (v.status === 'valid') {
+    const key = v.signer.ref.keyId;
+    // An inline card's owner is the one its badge claims; only lint by token reads it from the registry.
+    const bound = s.mode === 'card' ? 'bound Active in CIS-8 to the owner the badge claims (lint by token to check that owner)' : 'bound Active to the owner in CIS-8';
+    // The signature covers the A2A members only (spec §2.12); the others are pinned by metadata_hash alone.
+    const outside = v.unsignedMembers.length === 0 ? '' : `; not covered by the signature: ${v.unsignedMembers.join(', ')} (outside A2A v1.0)`;
+    r.set('card.signature', 'pass', `signed: EdDSA by ${key.namespace} key ${shortKey(Buffer.from(key.publicKey).toString('hex'))}, ${bound}${outside}`);
+    return 'signed';
+  }
+  r.set('card.signature', 'fail', `no signature stands: ${v.status === 'invalid' ? listed(v.problems) : v.status}`, ['signatures']);
+  return 'invalid';
+}
+
+/** Lints one subject. Pure: the caller resolves the registry record, the card bytes and the signers' CIS-8 bindings. */
 export function lintSubject(s: LintSubject): LintReport {
   const r = new Results();
   const tokenMode = s.mode !== 'card';
@@ -234,6 +320,7 @@ export function lintSubject(s: LintSubject): LintReport {
     }
   }
   if (card !== null) cardRules(r, card);
+  const signature = card === null ? null : signatureRule(r, s, card);
   if (tokenMode) registryRules(r, s, card);
   else r.skip(['registry.agent', 'registry.agent_uri', 'registry.wallet', 'card.hash'], 'lint by token to check the registry record');
   if (card !== null && (!tokenMode || s.agent === null || s.agent === undefined)) cardOnlyBadgeRules(r, card);
@@ -246,6 +333,7 @@ export function lintSubject(s: LintSubject): LintReport {
     mode: s.mode,
     token: s.token === undefined ? null : s.token.toString(),
     card: s.bytes === null ? null : { sha256: sha256Hex(s.bytes), size: s.bytes.length },
+    signature,
     failed,
     warnings: failedBy('warn'),
     results,

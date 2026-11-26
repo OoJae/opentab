@@ -7,7 +7,7 @@
  * the same account (a badge that names the owner, the MCP default, is refused).
  */
 import { A2A_JSONRPC_PATH, CCD_TAB_EXTENSION_URI, ccdTabExtension as kitCcdTabExtension } from '@opentab/agent-kit/card';
-import type { ContractAddress } from '@opentab/codec';
+import { type AgentCardSignatureJson, type ContractAddress, withCardSignature } from '@opentab/codec';
 import { accountCaip10, isAccountAddress, TESTNET_CAIP2 } from '@opentab/registry';
 import { z } from 'zod';
 import { type Badge, badgeExtensionSchema, registrationSchema } from './badge.js';
@@ -223,4 +223,18 @@ export function buildAgentCard(input: AgentCardInput): BuiltCard {
   if (bytes.length > MAX_CARD_BYTES) throw new OnboardError('card_invalid', `card is ${bytes.length} bytes, over ${MAX_CARD_BYTES}`);
   const sha256 = sha256Hex(bytes);
   return { card: parsed.data, bytes, sha256, url: `${base}/cards/${sha256}.json` };
+}
+
+/**
+ * `built` with `signature` appended to its `signatures` (spec §2.12): the signed card's canonical
+ * bytes, hash and content-addressed URL. The signature covers the card's A2A members, so the card
+ * must not change after it is signed; this only appends.
+ */
+export function signBuiltCard(built: BuiltCard, signature: AgentCardSignatureJson): BuiltCard {
+  const parsed = agentCardSchema.safeParse(withCardSignature(built.card, signature));
+  if (!parsed.success) throw new OnboardError('card_invalid', 'the signed card does not match A2A v1.0');
+  const bytes = jcsBytes(parsed.data);
+  if (bytes.length > MAX_CARD_BYTES) throw new OnboardError('card_invalid', `the signed card is ${bytes.length} bytes, over ${MAX_CARD_BYTES}`);
+  const sha256 = sha256Hex(bytes);
+  return { card: parsed.data, bytes, sha256, url: `${built.url.slice(0, built.url.lastIndexOf('/cards/'))}/cards/${sha256}.json` };
 }

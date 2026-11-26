@@ -29,6 +29,7 @@ export {
   LintRequest,
   type NotaryChain,
   readAgent,
+  readSigners,
   resolveSubject,
   type SubjectDeps,
   tokenParam,

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { ed25519KeyId, ed25519Sign, encodeExternalKeyId, fromHex, toHex } from '@opentab/codec';
 import { generateKeyFile } from '@opentab/keyd';
-import { agentBadge } from '@opentab/registry';
+import { agentBadge, verifyCardSignature } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { KeyFileOwnerSigner } from '../src/adapters/keyfile.js';
 import { CCD_TAB_EXTENSION_URI } from '../src/card.js';
@@ -83,6 +83,56 @@ describe('a seller, end to end with key files', () => {
     const uris = card.capabilities.extensions.map((e) => e.uri);
     expect(uris).toEqual(['https://docs.concordium.com/a2a-extensions/concordium-badge/v1', CCD_TAB_EXTENSION_URI]);
     for (const e of card.capabilities.extensions) expect(String(e.params.agentWallet)).toMatch(new RegExp(`${WALLET}$`));
+  });
+});
+
+describe('signed cards (spec §2.12)', () => {
+  it('pins a card signed by the bound session key when the plan says so, and an unsigned one otherwise', async () => {
+    const h = await harness('seller', { signCard: true });
+    await h.run();
+    h.cards.hostAll(BASE);
+    expect((await h.run()).state).toBe('complete');
+    const plan = await h.saved();
+    const sha = plan.cards.badged?.sha256 ?? '';
+    const card = JSON.parse(new TextDecoder().decode(h.cards.stored.get(sha))) as Record<string, unknown>;
+    expect(card['signatures']).toHaveLength(1);
+    // What was pinned is the signed card, and CIS-8 (the fake chain) binds its key to the owner.
+    const view = await h.chain.agentOf(BigInt(plan.tokenId ?? '0'));
+    expect(view?.metadataHash).toBe(sha);
+    const verdict = await verifyCardSignature(card, {
+      owner: OWNER,
+      ownerOfKey: async (key) => {
+        const r = await h.chain.ownerOfKey(key);
+        return r === null ? null : { status: r.status, owner: r.owner, externalKey: encodeExternalKeyId(key) };
+      },
+    });
+    expect(verdict.status).toBe('valid');
+    if (verdict.status === 'valid') expect(toHex(encodeExternalKeyId(verdict.signer.ref.keyId))).toBe(plan.sessionKey?.keyIdHex);
+
+    const unsigned = await harness('seller');
+    await unsigned.run();
+    const p2 = await unsigned.saved();
+    const c2 = JSON.parse(new TextDecoder().decode(unsigned.cards.stored.get(p2.cards.badged?.sha256 ?? ''))) as Record<string, unknown>;
+    expect(c2['signatures']).toBeUndefined();
+  });
+
+  it("signs the operator's card with its attestor key", async () => {
+    const h = await harness('operator', { name: 'Bureau', signCard: true, sessionKey: { name: 'attestor', role: 'attestor' } });
+    await h.run();
+    const plan = await h.saved();
+    const card = JSON.parse(new TextDecoder().decode(h.cards.stored.get(plan.cards.badged?.sha256 ?? ''))) as { signatures: { protected: string }[] };
+    const header = JSON.parse(Buffer.from(card.signatures[0]?.protected ?? '', 'base64url').toString('utf8')) as { kid: string };
+    expect(header.kid.endsWith(plan.sessionKey?.keyIdHex ?? 'none')).toBe(true);
+    expect(plan.steps.sessionKey.data.namespace).toBe('ccdtab:attestor-v1');
+  });
+
+  it('refuses a signature by another key than the one the plan bound', async () => {
+    const h = await harness('seller', { signCard: true });
+    const other = await generateKeyFile(path.join(h.dir, 'keyd'), 'other', 'seller');
+    other.secret.destroy();
+    const keys = h.keys;
+    const r = await h.run({ keys: { ensure: (n, role, o) => keys.ensure(n, role, o), signCis8: (n, c) => keys.signCis8(n, c), signCard: (_n, card) => keys.signCard('other', card) } });
+    expect(r).toMatchObject({ state: 'failed', step: 'badge', error: { code: 'card_invalid' } });
   });
 });
 
@@ -368,6 +418,16 @@ describe('MCP cross-checks', () => {
     const r = await h.run();
     expect(r).toMatchObject({ state: 'failed', step: 'badge', error: { code: 'mcp_mismatch' } });
     expect(r.error?.message).toMatch(/agentWallet/);
+  });
+
+  it('pins the local badge block when the MCP one agrees on every checked field but words it differently', async () => {
+    const h = await harness('seller');
+    h.mcp.badgeDescription = 'Another wording';
+    await h.run();
+    const plan = await h.saved();
+    const card = JSON.parse(new TextDecoder().decode(h.cards.stored.get(plan.cards.badged?.sha256 ?? ''))) as { capabilities: { extensions: { description: string }[] } };
+    expect(card.capabilities.extensions[0]?.description).toMatch(/^Verified by Concordium badge/);
+    expect(plan.steps.badge.notes).toContain('build_agent_badge matches the local badge block on every checked field; its text differs, and the local block is used');
   });
 
   it('notes a down MCP and carries on with the codec and the local badge', async () => {

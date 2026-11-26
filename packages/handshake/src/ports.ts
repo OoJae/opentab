@@ -34,11 +34,21 @@ export interface HandshakeChain {
   registryModulesOk(): Promise<boolean>;
 }
 
+/**
+ * A card's A2A signature (spec §2.12): `unsigned`, `valid` (one signature verifies with a key CIS-8
+ * binds, Active, to the agent's owner), `unverifiable` (every signature names a key outside CIS-8,
+ * such as a stock A2A SDK's: not checked, and never refused) or `invalid` (it carries OpenTab
+ * signatures and none stands).
+ */
+export type CardSignatureStatus = { readonly status: 'unsigned' | 'valid' | 'unverifiable' } | { readonly status: 'invalid'; readonly reason: string };
+
 /** An agent card whose bytes hashed to the agent's on-chain `metadata_hash`. */
 export interface VerifiedCard {
   readonly tokenId: bigint;
   /** The parsed card JSON (untrusted content, but authenticated by the registry). */
   readonly json: unknown;
+  /** Its signature, when the source checks it; a signature is never required, an invalid one is refused. */
+  readonly signature?: CardSignatureStatus;
 }
 
 /** Fetches an agent's card from its registered `agent_uri` and checks it against `metadata_hash`. */

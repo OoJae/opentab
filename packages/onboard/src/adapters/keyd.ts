@@ -3,17 +3,40 @@
  * key is generated with keyd's own key-file code (mode 0600, never overwritten) and signs the CIS-8
  * canonical binding in-process, as `opentab-keyd cis8-proof` does. Only the owner's onboarding uses
  * this; the running daemon itself still signs typed messages only.
+ *
+ * Card signatures go through keyd's typed `signCard` on an in-process keyd core holding just that
+ * key, so keyd's role and card checks and its audit apply as they do in the daemon.
  */
-import { CIS8_CANONICAL_TAG, ed25519KeyId, fromUtf8 } from '@opentab/codec';
-import { defaultKeyDir, generateKeyFile, keyFilePath, readKeyFile } from '@opentab/keyd';
+import { type AgentCardSignatureJson, CIS8_CANONICAL_TAG, type ContractAddress, ed25519KeyId, fromUtf8 } from '@opentab/codec';
+import {
+  type AuditSink,
+  defaultKeyDir,
+  FileAuditLog,
+  generateKeyFile,
+  KeydCore,
+  keyFilePath,
+  MemoryAuditLog,
+  MemoryStateStore,
+  readKeyFile,
+  StaticTabDirectory,
+} from '@opentab/keyd';
 import { OnboardError } from '../errors.js';
 import type { SessionKeyInfo, SessionKeyRole, SessionKeys } from '../ports.js';
 
+export interface KeydSessionKeysOptions {
+  /** The tab_bureau instance: keyd signs a card only when its ccd-tab/v1 extension names it. */
+  readonly bureau?: ContractAddress;
+  /** Append keyd's audit entries for card signatures here (default: in memory, discarded). */
+  readonly auditLog?: string;
+}
+
 export class KeydSessionKeys implements SessionKeys {
   readonly dir: string;
+  readonly #opts: KeydSessionKeysOptions;
 
-  constructor(dir: string = defaultKeyDir()) {
+  constructor(dir: string = defaultKeyDir(), opts: KeydSessionKeysOptions = {}) {
     this.dir = dir;
+    this.#opts = opts;
   }
 
   async ensure(name: string, role: SessionKeyRole, opts: { mustExist: boolean }): Promise<SessionKeyInfo> {
@@ -45,6 +68,33 @@ export class KeydSessionKeys implements SessionKeys {
       return key.secret.sign(canonical);
     } finally {
       key.secret.destroy();
+    }
+  }
+
+  async signCard(name: string, card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson> {
+    const bureau = this.#opts.bureau;
+    if (bureau === undefined) throw new OnboardError('invalid_input', 'signing a card needs the bureau (KeydSessionKeys option `bureau`)');
+    const key = await readKeyFile(keyFilePath(this.dir, name));
+    let audit: AuditSink;
+    try {
+      audit = this.#opts.auditLog === undefined ? new MemoryAuditLog() : await FileAuditLog.open(this.#opts.auditLog);
+    } catch (err) {
+      key.secret.destroy();
+      throw err;
+    }
+    let core: KeydCore;
+    try {
+      core = await KeydCore.open({ keys: [key], bureau, tabs: new StaticTabDirectory(), store: new MemoryStateStore(), audit });
+    } catch (err) {
+      key.secret.destroy();
+      await audit.close();
+      throw err;
+    }
+    // close() wipes the seed and closes the audit log, whatever the outcome.
+    try {
+      return await core.signCard(name, card);
+    } finally {
+      await core.close();
     }
   }
 }

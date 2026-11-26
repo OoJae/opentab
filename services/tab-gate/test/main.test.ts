@@ -128,9 +128,12 @@ describe('the own card check at start', () => {
     await checkOwnCard(card({ url: 'https://clone.example/a2a/v1' }), 77n, URL_, log);
     await checkOwnCard({ verifiedCard: async () => null }, 77n, URL_, log);
     await checkOwnCard({ verifiedCard: async () => Promise.reject(new Error('DNS_FAILED')) }, 77n, URL_, log);
-    expect(lines.map((l) => l.level)).toEqual(['info', 'error', 'error', 'warn']);
+    const signedBadly = { supportedInterfaces: [{ url: 'https://api.seller.example/a2a/v1' }] };
+    await checkOwnCard({ verifiedCard: async (tokenId) => ({ tokenId, json: signedBadly, signature: { status: 'invalid', reason: 'signature 0: key_revoked' } }) }, 77n, URL_, log);
+    expect(lines.map((l) => l.level)).toEqual(['info', 'error', 'error', 'warn', 'error']);
     expect(lines[1]?.msg).toMatch(/url_not_in_card/);
     expect(lines[2]?.msg).toMatch(/card_unavailable/);
+    expect(lines[4]?.msg).toMatch(/card_signature_invalid/);
   });
 });
 

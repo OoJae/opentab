@@ -51,6 +51,14 @@ returns `{ card, bytes, sha256, url }`:
 `build_agent_badge` does (a test checks it against a recorded MCP answer), `badgeFromMcpCard` parses
 the MCP answer strictly, and `badgeIssues` lists what would fail the registry's badge checks.
 
+**Signed cards** (spec §2.12). With `signCard: true` in the spec, the badge step signs the badged
+card with the agent's session key (the attestor key for the operator) before it is stored and
+pinned: `KeydSessionKeys.signCard` runs keyd's typed `signCard` on an in-process keyd core holding
+that one key (`new KeydSessionKeys(dir, { bureau })`), and `signBuiltCard` appends the returned
+`AgentCardSignature` to `signatures`. The onboarder uses the card only when its one signature
+verifies with the key id the sessionKey step bound. Plans saved before this have no `signCard`
+and keep unsigned cards.
+
 ### The onboarding plan and state machine
 
 `createPlan(spec, { bureau })` makes a plan; `FilePlanStore` keeps it as one JSON file, replaced
@@ -65,7 +73,7 @@ and the signed transaction while it is in flight.
 | `register` | CIS-8004 `register` from the owner, with the pre-badge card URL and hash (or the spec's override) | the `Registered` event names the owner; the token id is recorded |
 | `setAgentWallet` | nonce from the chain, the 162-byte message from the codec, the wallet's raw proof, sent by the owner | `AgentWalletSet` names W and `agentOf` shows W ≠ owner |
 | `sessionKey` | keyd key for the role (generated unless it must exist), the CIS-8 canonical bytes, its signature, `registerExternalKey` from the owner | `ExternalKeyRegistered` and `ownerOfKey` Active for the owner |
-| `badge` | `build_agent_badge` with `agent_wallet` = W (cross-checked with `localBadge`), the badged card stored, `setAgentURI` | the served bytes hash to the pinned hash, the local badge recomputation passes with wallet = registry wallet, and hosted check-badge says `badge_valid` (`pending_hosting` until then) |
+| `badge` | `localBadge`, cross-checked with `build_agent_badge` with `agent_wallet` = W (the card carries the local block, so a plan always builds the same bytes), the badged card (signed when the plan says `signCard`) stored, `setAgentURI` | the served bytes hash to the pinned hash, the local badge recomputation passes with wallet = registry wallet, and hosted check-badge says `badge_valid` (`pending_hosting` until then) |
 | `role` | sellers: `registerSeller` with the policy; buyers: the consent URL | `SellerRegistered` with the policy hash; buyers stop at `awaiting_owner` |
 
 Every transaction is dry-run first (`invokeContract` with the owner as invoker), sent with

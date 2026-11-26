@@ -17,7 +17,7 @@ export * from './explorer.js';
 export * from './ports.js';
 export * from './plan.js';
 export { McpBuilders } from './mcp.js';
-export { type ExternalInput, Onboarder, type OnboarderDeps, type RunResult, type RunState } from './onboarder.js';
+export { type ExternalInput, Onboarder, type OnboarderDeps, planBadgedCard, planCardInput, type RunResult, type RunState } from './onboarder.js';
 export * from './report.js';
 export { CONSENT_PATH, type ConsentInput, consentUrl, DEFAULT_LINE_TERMS, type LineTermsProposal } from './consent.js';
 export { energyWithMargin, type SubmitOptions, type SubmitResult, submitUpdate, unsignedPayload } from './tx.js';

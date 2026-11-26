@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { encodeAgentCard } from '@opentab/agent-kit';
 import { encodeSetAgentUriParams, localBadge } from '@opentab/onboard';
-import { accountToBase58, type AgentView, type CardFetch } from '@opentab/registry';
+import { accountToBase58, type AgentView, type CardFetch, type Cis8Registration, type ExternalKeyId, serializeExternalKeyId } from '@opentab/registry';
 import { fromHex, toHex } from '@opentab/codec';
 import type { CardFetcher, NotaryChain } from '../src/index.js';
 
@@ -81,9 +81,11 @@ export function agentView(over: Partial<AgentView> = {}): AgentView {
   };
 }
 
-/** A chain with one agent (or none); `down` makes reads fail. */
+/** A chain with one agent (or none) and CIS-8 key bindings; `down` makes reads fail. */
 export class FakeChain implements NotaryChain {
   agent: AgentView | null = agentView();
+  /** CIS-8 registrations by serialized key id (hex). */
+  readonly keys = new Map<string, Cis8Registration>();
   down = false;
   reads = 0;
 
@@ -91,6 +93,12 @@ export class FakeChain implements NotaryChain {
     this.reads++;
     if (this.down) throw new Error('UNAVAILABLE');
     return this.agent !== null && token === this.agent.tokenId ? this.agent : null;
+  }
+
+  async ownerOfKey(key: ExternalKeyId): Promise<Cis8Registration | null> {
+    this.reads++;
+    if (this.down) throw new Error('UNAVAILABLE');
+    return this.keys.get(toHex(serializeExternalKeyId(key))) ?? null;
   }
 }
 

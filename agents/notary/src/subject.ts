@@ -4,13 +4,25 @@
  * SSRF-safe fetch.
  */
 import { MAX_CARD_BYTES } from '@opentab/agent-kit';
-import type { AgentView, CardFetch } from '@opentab/registry';
+import {
+  type AgentView,
+  type CardFetch,
+  type Cis8Registration,
+  checkCardSignatures,
+  type ExternalKeyId,
+  externalKeyId,
+  fromCis8Registration,
+  readCardSigners,
+  type SignerRegistration,
+} from '@opentab/registry';
 import { z } from 'zod';
-import type { LintSubject } from './lint.js';
+import { type LintSubject, signerOwner } from './lint.js';
 
 /** The registry reads Notary needs; `RegistryReader` implements them. */
 export interface NotaryChain {
   agentOf(tokenId: bigint): Promise<AgentView | null>;
+  /** CIS-8 `ownerOfKey` for a key that signed a card (spec §2.12). */
+  ownerOfKey(key: ExternalKeyId): Promise<Cis8Registration | null>;
 }
 
 /** Fetches card bytes from an agent_uri; never throws (`fetchAgentCard` of @opentab/registry). */
@@ -57,8 +69,44 @@ export async function readAgent(chain: NotaryChain, token: bigint): Promise<Agen
   }
 }
 
-/** Resolves a lint request into a subject. */
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+
+/**
+ * What CIS-8 answers for the keys whose signatures verify over the card (spec §2.12), by kid: the
+ * lint decides with these. Nothing is read when no owner is known (the lint then says `unchecked`);
+ * otherwise `readCardSigners` reads in entry order, once per key, until one binding stands for the
+ * owner, and at most MAX_SIGNER_READS keys, so a card full of signatures by throwaway keys costs
+ * this free route a few reads, not sixteen.
+ */
+export async function readSigners(chain: NotaryChain, subject: Pick<LintSubject, 'mode' | 'agent' | 'bytes'>): Promise<ReadonlyMap<string, SignerRegistration | null>> {
+  const empty = new Map<string, SignerRegistration | null>();
+  const bytes = subject.bytes;
+  if (bytes === null || bytes.length > MAX_CARD_BYTES) return empty;
+  let card: unknown;
+  try {
+    card = JSON.parse(UTF8.decode(bytes));
+  } catch {
+    return empty;
+  }
+  if (typeof card !== 'object' || card === null || Array.isArray(card)) return empty;
+  const scan = checkCardSignatures(card);
+  if (scan.status !== 'signed' || scan.verified.length === 0) return empty;
+  const owner = signerOwner(subject, card as Record<string, unknown>);
+  if (owner === null) return empty;
+  try {
+    return await readCardSigners(scan, owner, async (key) => fromCis8Registration(await chain.ownerOfKey(externalKeyId(key.namespace, key.keyType, key.publicKey))));
+  } catch {
+    throw new ChainUnavailableError('the key registry (CIS-8) could not be read');
+  }
+}
+
+/** Resolves a lint request into a subject, with the CIS-8 bindings of the keys that signed the card. */
 export async function resolveSubject(req: LintRequest, deps: SubjectDeps): Promise<LintSubject> {
+  const subject = await resolveCard(req, deps);
+  return { ...subject, signers: await readSigners(deps.chain, subject) };
+}
+
+async function resolveCard(req: LintRequest, deps: SubjectDeps): Promise<LintSubject> {
   const bytes = req.card === undefined ? null : inlineBytes(req.card);
   if (req.token === undefined) return { mode: 'card', bytes };
   const token = BigInt(req.token);

@@ -3,7 +3,7 @@ import { BADGE_EXTENSION_URI, evaluateBadge } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { localBadge } from '../src/badge.js';
 import { ccdTabParams, parseAgentCard } from '@opentab/agent-kit';
-import { agentCardSchema, buildAgentCard, CCD_TAB_EXTENSION_URI, cardUrl, normalizeBaseUrl } from '../src/card.js';
+import { agentCardSchema, buildAgentCard, CCD_TAB_EXTENSION_URI, cardUrl, MAX_CARD_BYTES, normalizeBaseUrl, signBuiltCard } from '../src/card.js';
 import { jcsBytes } from '../src/jcs.js';
 import { accountFor } from './fakes.js';
 
@@ -145,5 +145,21 @@ describe('cardUrl and normalizeBaseUrl', () => {
     expect(() => jcsBytes(undefined)).toThrow();
     expect(new TextDecoder().decode(jcsBytes({ b: 1, a: [true, 'x'] }))).toBe('{"a":[true,"x"],"b":1}');
     expect(jcsBytes('é')).toEqual(utf8('"é"'));
+  });
+});
+
+describe('signBuiltCard', () => {
+  it('appends the signature and content-addresses the signed bytes, leaving the A2A members as they were', () => {
+    const built = buildAgentCard({ ...input, ccdTab: { role: 'seller', bureau: BUREAU } });
+    const signed = signBuiltCard(built, { protected: 'eyJhbGciOiJFZERTQSJ9', signature: 'sig' });
+    expect(JSON.parse(new TextDecoder().decode(signed.bytes))).toEqual({ ...JSON.parse(new TextDecoder().decode(built.bytes)), signatures: [{ protected: 'eyJhbGciOiJFZERTQSJ9', signature: 'sig' }] });
+    expect(signed.sha256).toBe(toHex(sha256(signed.bytes)));
+    expect(signed.url).toBe(`${BASE}/cards/${signed.sha256}.json`);
+    expect(parseAgentCard(signed.bytes).ok).toBe(true);
+  });
+
+  it('refuses a signed card over the size limit', () => {
+    const built = buildAgentCard(input);
+    expect(() => signBuiltCard(built, { protected: 'p', signature: 'x'.repeat(MAX_CARD_BYTES) })).toThrow(expect.objectContaining({ code: 'card_invalid' }));
   });
 });

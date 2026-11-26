@@ -10,7 +10,9 @@
  * - `credentials`: every identity credential of the line owner stays valid through the line's
  *   `valid_until` (`getAccountInfo`), else `403 owner_credential_expired`.
  * - `cards`: this seller's own card hashes to its `metadata_hash` and declares the `aud.url` the
- *   buyer signed, else `503 card_unavailable` or `403 url_not_in_card`.
+ *   buyer signed, else `503 card_unavailable` or `403 url_not_in_card`; a card that carries a
+ *   signature (spec §2.12) must be signed by a key CIS-8 binds to the owner, else `503
+ *   card_signature_invalid`. A signature is not required.
  * - `perBadgeLimit`: handshakes per buyer badge, counted as soon as the line authenticates it, so a
  *   hello over budget starts no badge or credential read; `perSourceLimit`: requests per client
  *   before the body is read. Both answer `429 rate_limited` with `Retry-After`.

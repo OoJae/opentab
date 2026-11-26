@@ -10,6 +10,7 @@ import {
   accountAddressToBase58,
   agentTokenAddress,
   type AgentView,
+  type ExternalKeyId,
   sha256,
   TESTNET_CAIP2,
   TESTNET_CIS8,
@@ -100,6 +101,8 @@ export function loopCards(bureau: FakeBureau, server: SwitchableServer): LoopCar
   const credentials = new Map<string, string[]>();
   const chain = {
     agentOf: async (tokenId: bigint) => bureau.agentOf(tokenId),
+    // The loop's cards are unsigned; a signed one would have its signer's CIS-8 binding read here.
+    ownerOfKey: async (key: ExternalKeyId) => bureau.ownerOfKey(key),
   };
   /** `agentOf` as @opentab/registry reads it (base58 accounts, hex hash). */
   const registryAgentOf = async (tokenId: bigint | number | string) => {

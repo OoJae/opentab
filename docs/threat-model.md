@@ -138,7 +138,9 @@ configuration, and the Railway topology turns none off (`infra/test/topology.tes
   `admitBadgeInvalid` (Meter's does not, Notary's does); every credential of the line owner must
   stay valid through the line's `valid_until` (`owner_credential_expired`); the seller's own card at
   its `agent_uri` must hash to its `metadata_hash` and declare `aud.url` (`card_unavailable`,
-  `url_not_in_card`); a per-badge token bucket (5, then 6 a minute) counts every hello as soon as
+  `url_not_in_card`), and, when it carries an OpenTab card signature (spec §2.12), have one that
+  stands (`503 card_signature_invalid`; signatures by keys outside CIS-8 are not checked, and a
+  signature is never required); a per-badge token bucket (5, then 6 a minute) counts every hello as soon as
   its line authenticates the badge, before any P1 read starts, and a per-client bucket (30, then 60
   a minute) counts requests before the body is read, keyed on the last `X-Forwarded-For` entry,
   which the agent's edge forwards from Railway's proxy (`TRUST_PROXY=1`; tab-gate is on the private
@@ -146,7 +148,10 @@ configuration, and the Railway topology turns none off (`infra/test/topology.tes
   socket address, and every client shares one bucket);
 - on the buyer side (`agents/scout/src/wiring.ts`, `agents/lapse/src/main.ts`,
   `HANDSHAKE_SELLER_CHECKS`): before the hello is sent, the seller's badge must recompute valid and
-  its card at `agent_uri` must hash to its `metadata_hash` and declare the URL dialled.
+  its card at `agent_uri` must hash to its `metadata_hash` and declare the URL dialled; a card that
+  carries an OpenTab signature must have one by a key CIS-8 binds, Active, to the seller's owner
+  (`seller_card_signature_invalid`). The verdict is cached with the card (5 minutes), so a signing
+  key revoked within that window is seen at the next fetch.
 
 The seller starts the badge and credential reads only once `lineOf` shows the line pins the
 presented session key and names the presented badge, and only within that badge's budget, so a

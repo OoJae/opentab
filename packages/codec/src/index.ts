@@ -4,6 +4,7 @@
  */
 
 export * from './address.js';
+export * from './agentCard.js';
 export {
   ascii,
   bytesEqual,

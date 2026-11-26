@@ -7,6 +7,7 @@
  */
 import type { AccountTransactionSignature, Transaction } from '@concordium/web-sdk';
 import type {
+  AgentCardSignatureJson,
   CloseAckV1,
   CloseVoucherV1,
   ConsentAttestationV1,
@@ -64,6 +65,15 @@ export interface DrpRequestSigner {
  */
 export interface LimitSigner {
   signLimit(limit: LimitV1): Promise<Uint8Array>;
+}
+
+/**
+ * Signs the agent's A2A card (spec §2.12) with its CIS-8 key: keyd checks the card, builds the JWS
+ * signing input itself under a fixed protected header and returns the `AgentCardSignature` to
+ * append to the card's `signatures`.
+ */
+export interface CardSigner {
+  signCard(card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson>;
 }
 
 export interface SellerSigner extends KeyIdentity {

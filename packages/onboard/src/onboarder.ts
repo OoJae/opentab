@@ -8,9 +8,10 @@
  *    refused when the wallet is the owner.
  * 3. `sessionKey`: a keyd key for the role, its CIS-8 canonical binding signature, and
  *    `registerExternalKey` from the owner (`solana-ed25519`).
- * 4. `badge`: MCP `build_agent_badge` with `agent_wallet` = W (cross-checked with the local
- *    block), the content-addressed card, `setAgentURI`; done once the hosted card passes the local
- *    badge recomputation and the hosted check-badge, `pending_hosting` until then.
+ * 4. `badge`: the local badge block (cross-checked with MCP `build_agent_badge` with
+ *    `agent_wallet` = W), the content-addressed card (signed by the session key through keyd's `signCard` when
+ *    the plan's `signCard` is set, spec §2.12), `setAgentURI`; done once the hosted card passes the
+ *    local badge recomputation and the hosted check-badge, `pending_hosting` until then.
  * 5. `role`: `registerSeller` for sellers; the openLine consent URL for buyers (the human step).
  *
  * Every transaction is dry-run first with execution energy = used + 20 %, recorded in the plan
@@ -45,9 +46,9 @@ import {
   toHex,
   verifyCis8Canonical,
 } from '@opentab/codec';
-import { agentBadge, type AgentView, evaluateBadge } from '@opentab/registry';
+import { agentBadge, type AgentView, checkCardSignatures, evaluateBadge } from '@opentab/registry';
 import { badgeDifferences, badgeFromMcpCard, badgeIssues, localBadge, type Badge } from './badge.js';
-import { buildAgentCard, type BuiltCard } from './card.js';
+import { buildAgentCard, type BuiltCard, signBuiltCard } from './card.js';
 import { encodeRegisterAgentParams, encodeSetAgentUriParams, RECEIVE } from './cis8004.js';
 import { consentUrl } from './consent.js';
 import { errorCode, errorMessage, OnboardError } from './errors.js';
@@ -113,6 +114,40 @@ export interface RunResult {
   readonly walletMessageHex?: string;
   readonly consentUrl?: string;
   readonly error?: { readonly code: string; readonly message: string };
+}
+
+/** The card fields of a plan: what `buildAgentCard` takes, less the badge. */
+export function planCardInput(plan: Plan): Parameters<typeof buildAgentCard>[0] {
+  const { spec } = plan;
+  return {
+    name: spec.name,
+    description: spec.description,
+    skills: spec.skills,
+    publicBaseUrl: spec.publicBaseUrl,
+    agentWallet: spec.agentWallet,
+    ccdTab: { role: spec.role, bureau: planBureau(plan), staged: spec.staged },
+    services: spec.services,
+  };
+}
+
+/**
+ * The badged card a plan pins: built from the plan and `badge`, and, when the plan says
+ * `signCard`, signed by its session key through keyd (spec §2.12). The signed card is returned
+ * only when it carries exactly one signature that verifies with the key id the plan bound
+ * (`plan.sessionKey`). Deterministic: the same plan and badge give the same bytes.
+ */
+export async function planBadgedCard(plan: Plan, badge: Badge, keys: Pick<SessionKeys, 'signCard'>): Promise<BuiltCard> {
+  const built = buildAgentCard({ ...planCardInput(plan), badge });
+  const { spec, sessionKey } = plan;
+  if (spec.signCard !== true) return built;
+  if (sessionKey === null) throw new OnboardError('step_blocked', 'bind the session key before signing the card');
+  const signed = signBuiltCard(built, await keys.signCard(spec.sessionKey.name, built.card));
+  const scan = checkCardSignatures(signed.card);
+  const entry = scan.status === 'signed' && scan.problems.length === 0 && scan.foreign.length === 0 && scan.verified.length === 1 ? scan.verified[0] : undefined;
+  if (entry === undefined || toHex(encodeExternalKeyId(entry.ref.keyId)) !== sessionKey.keyIdHex) {
+    throw new OnboardError('card_invalid', 'the card signature does not verify with the bound session key');
+  }
+  return signed;
 }
 
 type Halt = { readonly halt: Exclude<RunState, 'complete' | 'failed'> };
@@ -387,7 +422,7 @@ export class Onboarder {
       const agent = await this.#agent(tokenId);
       if (agent.agentWallet !== spec.agentWallet) throw new OnboardError('step_blocked', 'set the agent wallet before the badge (agentOf shows another wallet)');
       const badge = await this.#buildBadge(rec, tokenId);
-      card = await this.#storeCard(this.#cardWith(badge), 'badged');
+      card = await this.#storeCard(await this.#badgedCard(badge), 'badged');
     }
     if (rec.status !== 'pending_hosting') {
       const agent = rec.status === 'submitted' ? null : await this.#agent(tokenId);
@@ -421,7 +456,6 @@ export class Onboarder {
     const { spec } = this.#plan;
     const subject = { tokenId, owner: spec.owner, agentWallet: spec.agentWallet };
     const local = localBadge(subject);
-    let badge = local;
     if (this.#mcp === null) {
       this.#note(rec, 'build_agent_badge skipped: no MCP; using the local badge block');
     } else {
@@ -441,13 +475,16 @@ export class Onboarder {
         const fromMcp = badgeFromMcpCard(mcpCardJson);
         const diffs = badgeDifferences(fromMcp, local);
         if (diffs.length > 0) throw new OnboardError('mcp_mismatch', `MCP badge differs from the local block in ${diffs.join(', ')}`);
-        badge = fromMcp;
-        this.#note(rec, 'build_agent_badge matches the local badge block');
+        // The card carries the local block, so the same plan always builds the same bytes (and,
+        // signed, the same signature): a card rendered ahead of a re-pin is the card pinned. The
+        // MCP block is the cross-check; text outside the checked fields may differ.
+        const same = JSON.stringify(fromMcp) === JSON.stringify(local);
+        this.#note(rec, same ? 'build_agent_badge matches the local badge block' : 'build_agent_badge matches the local badge block on every checked field; its text differs, and the local block is used');
       }
     }
-    const issues = badgeIssues(badge, subject);
+    const issues = badgeIssues(local, subject);
     if (issues.length > 0) throw new OnboardError('badge_invalid', issues.join('; '));
-    return badge;
+    return local;
   }
 
   async #checkHosted(rec: StepRecord, tokenId: bigint, card: { sha256: string; url: string }): Promise<Halt | null> {
@@ -693,17 +730,12 @@ export class Onboarder {
     return buildAgentCard({ ...this.#cardInput(), badge });
   }
 
+  async #badgedCard(badge: Badge): Promise<BuiltCard> {
+    return planBadgedCard(this.#plan, badge, this.#d.keys);
+  }
+
   #cardInput(): Parameters<typeof buildAgentCard>[0] {
-    const { spec } = this.#plan;
-    return {
-      name: spec.name,
-      description: spec.description,
-      skills: spec.skills,
-      publicBaseUrl: spec.publicBaseUrl,
-      agentWallet: spec.agentWallet,
-      ccdTab: { role: spec.role, bureau: planBureau(this.#plan), staged: spec.staged },
-      services: spec.services,
-    };
+    return planCardInput(this.#plan);
   }
 
   async #storeCard(card: BuiltCard, which: 'initial' | 'badged'): Promise<{ sha256: string; url: string; stored: string }> {

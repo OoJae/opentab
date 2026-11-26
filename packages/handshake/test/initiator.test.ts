@@ -16,7 +16,7 @@ import {
   utf8,
 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { type HandshakeErrorCode, HandshakeInitiator, type HandshakeTransport } from '../src/index.js';
+import { type CardSignatureStatus, HandshakeError, type HandshakeErrorCode, HandshakeInitiator, type HandshakeTransport } from '../src/index.js';
 import {
   BUREAU,
   BUYER_BADGE,
@@ -260,6 +260,21 @@ describe('preflight: nothing is sent when the chain says the tab cannot open', (
     // The handshake path at the origin of a declared URL is declared (RFC 8615).
     const declares = makeInitiator(world, transport, { cards: card({ supportedInterfaces: [{ url: 'https://seller.example/a2a/v1' }] }) });
     await expect(declares.open(REQUEST)).resolves.toMatchObject({ url: SELLER_URL });
+  });
+
+  it("refuses a seller whose card carries a signature that does not stand, and needs none (spec §2.12)", async () => {
+    const world = makeWorld();
+    const transport = makeTransport(makeResponder(world));
+    const json = { supportedInterfaces: [{ url: 'https://seller.example/a2a/v1' }] };
+    const withSignature = (signature: CardSignatureStatus) => ({ verifiedCard: async (tokenId: bigint) => ({ tokenId, json, signature }) });
+    const invalid = makeInitiator(world, transport, { cards: withSignature({ status: 'invalid', reason: 'signature 0: key_revoked' }) });
+    const err = await invalid.open(REQUEST).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HandshakeError);
+    expect(err).toMatchObject({ code: 'seller_card_signature_invalid', message: expect.stringContaining('key_revoked') });
+    expect(transport.sent).toHaveLength(0);
+    for (const status of ['valid', 'unsigned', 'unverifiable'] as const) {
+      await expect(makeInitiator(world, transport, { cards: withSignature({ status }) }).open(REQUEST)).resolves.toMatchObject({ url: SELLER_URL });
+    }
   });
 
   it('recomputes the seller\'s badge when asked, and refuses one that does not verify', async () => {
