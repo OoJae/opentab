@@ -56,6 +56,10 @@ describe('/verify: the lines a record lists', () => {
     expect(lineText()).toBe(
       '✓ the attestation’s signature verifies, by the flagged CI attestor allow-listed at the block before; it anchors no identity proof (a CI line); the stored line matches its terms',
     );
+    // verifyLine's own facts say which metrics leave a CI line out, not "excluded from metrics".
+    const details = within(screen.getByTestId('line-node-checks-3'));
+    expect(details.getByText('CI attestor (flagged; the line is left out of the usage metrics)')).toBeTruthy();
+    expect(details.getByText(/^none anchored: a CI line, .* \(left out of the usage metrics\)$/)).toBeTruthy();
   });
 
   it('fails a line whose attestation is signed by a key the bureau does not allow-list', async () => {

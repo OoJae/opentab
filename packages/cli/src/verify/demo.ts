@@ -31,7 +31,7 @@ export async function verifyDemo(ctx: VerifyContext, bundle: EvidenceBundle, opt
   const rb = new ReportBuilder(`evidence bundle ${bundle.run.id}${bundle.run.label === undefined ? '' : ` (${bundle.run.label})`}`);
   rb.check('bundle names this bureau', contractAddressEqual(parseContractAddress(bundle.bureau), ctx.bureau), bundle.bureau);
   rb.fact('generated', bundle.generatedAt);
-  if (bundle.run.ci === true) rb.fact('run', 'CI run (flagged CI attestor; excluded from metrics)');
+  if (bundle.run.ci === true) rb.fact('run', 'CI run (flagged CI attestor; its lines are left out of the usage metrics)');
   // A partial record lists what went out before its run stopped. Every item is still checked below,
   // but a record of a run that did not finish never passes as one.
   const partial = bundle.run.partial;
