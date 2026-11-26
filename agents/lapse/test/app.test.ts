@@ -12,6 +12,7 @@ import {
   loadDrillConfig,
   loadServeConfig,
   MemoryStateStore,
+  PROBE_MAX_TAB_LIMIT_MICROCCD,
   STAGED_NOTICE,
 } from '../src/index.js';
 import { AGENT_TOKEN, FakeTab, memoryLogger } from './fixtures.js';
@@ -176,7 +177,7 @@ describe('configuration', () => {
     expect(() => loadDrillConfig({ ...drill, METER_QUERIES: '[]' })).toThrow(/METER_QUERIES/);
   });
 
-  it('only run needs the model: cure and probe start without ANTHROPIC_API_KEY (lapse-3 has none)', () => {
+  it('only run needs the model: cure and probe start without ANTHROPIC_API_KEY (lapse-3 need not hold one)', () => {
     const noKey = { ...drill, ANTHROPIC_API_KEY: undefined };
     expect(() => loadDrillConfig(noKey, 'run')).toThrow(/ANTHROPIC_API_KEY/);
     for (const command of ['cure', 'probe'] as const) {
@@ -184,6 +185,14 @@ describe('configuration', () => {
       // A key that is set is not handed to a command that plans nothing.
       expect(loadDrillConfig(drill, command).anthropicApiKey).toBeNull();
     }
+  });
+
+  it('a probe proposes at most 1 CCD, whatever TAB_LIMIT_MICROCCD says; the other commands keep it', () => {
+    expect(PROBE_MAX_TAB_LIMIT_MICROCCD).toBe(1_000_000n);
+    expect(loadDrillConfig(drill, 'probe').tabLimit).toBe(1_000_000n);
+    expect(loadDrillConfig({ ...drill, TAB_LIMIT_MICROCCD: '250000' }, 'probe').tabLimit).toBe(250_000n);
+    expect(loadDrillConfig(drill, 'run').tabLimit).toBe(200_000_000n);
+    expect(loadDrillConfig({ ...drill, TAB_LIMIT_MICROCCD: '10000000' }, 'cure').tabLimit).toBe(10_000_000n);
   });
 
   it('reads DRILL_ID, and refuses one that cannot go in a log line', () => {

@@ -7,6 +7,7 @@ import { BadgeParamsSchema, type BadgeParams, EnvError, envFields, loadEnv, type
 import { type ContractAddress, parseContractAddress } from '@opentab/codec';
 import { TESTNET_GRPC_HOST, TESTNET_GRPC_PORT } from '@opentab/registry';
 import { z } from 'zod';
+import { PROBE_MAX_TAB_LIMIT_MICROCCD } from './probe.js';
 import { DEFAULT_METER_QUERIES, type MeterQuery, parseMeterQueries } from './queries.js';
 import type { LapseAgent } from './staged.js';
 import { DrillIdSchema } from './state.js';
@@ -52,6 +53,7 @@ export interface DrillConfig extends ServeConfig {
   readonly drillId: string | null;
   readonly switchAfterCalls: number;
   readonly callIntervalMs: number;
+  /** `TAB_LIMIT_MICROCCD`, capped at {@link PROBE_MAX_TAB_LIMIT_MICROCCD} for `probe`. */
   readonly tabLimit: bigint;
   readonly maxLanes: number;
   readonly drill: DrillTiming;
@@ -162,7 +164,8 @@ export function drillSettingsProblems(env: Readonly<Record<string, string | unde
 
 /**
  * The settings of drill command `command` (default `run`). `cure` and `probe` plan nothing, so they
- * run without `ANTHROPIC_API_KEY` even with `LLM_PLANNER=on` (`lapse-3` has no key). Throws {@link EnvError}.
+ * run without `ANTHROPIC_API_KEY` even with `LLM_PLANNER=on` (`lapse-3` need not hold a key). A
+ * probe proposes at most {@link PROBE_MAX_TAB_LIMIT_MICROCCD}. Throws {@link EnvError}.
  */
 export function loadDrillConfig(env: Readonly<Record<string, string | undefined>> = process.env, command: DrillCommand = 'run'): DrillConfig {
   const base = loadServeConfig(env);
@@ -196,7 +199,7 @@ export function loadDrillConfig(env: Readonly<Record<string, string | undefined>
     drillId: e.DRILL_ID ?? null,
     switchAfterCalls: e.SWITCH_AFTER_CALLS,
     callIntervalMs: e.CALL_INTERVAL_MS,
-    tabLimit: e.TAB_LIMIT_MICROCCD,
+    tabLimit: command === 'probe' && e.TAB_LIMIT_MICROCCD > PROBE_MAX_TAB_LIMIT_MICROCCD ? PROBE_MAX_TAB_LIMIT_MICROCCD : e.TAB_LIMIT_MICROCCD,
     maxLanes: e.MAX_LANES,
     drill,
     anthropicApiKey: planner ? (e.ANTHROPIC_API_KEY ?? null) : null,

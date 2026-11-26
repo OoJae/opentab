@@ -3,7 +3,7 @@
  * step can run.
  *
  *   rtk proxy pnpm --dir agents/lapse preflight [--phase start|probe|cured] [--drill-id <id>]
- *       [--lapse3-line <id>] [--lapse1-line 4] [--lapse1-tab-limit 10000000] [--json]
+ *       [--lapse3-line <id>] [--lapse1-line 4] [--lapse1-tab-limit 10000000] [--lapse3-tab-limit 1000000] [--json]
  *
  * It sends nothing but testnet node reads (tab_bureau, CIS-8004 and CIS-8 views; account info for
  * the owner's credentials) and HTTPS GETs: Lapse-1's public status page, Meter's 402 offer (an
@@ -16,7 +16,7 @@ import { GrpcClientChain, PAYMENT_REQUIRED_HEADER, parsePaymentRequired } from '
 import { registryAdapters } from '@opentab/handshake';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import deployment from '../../../docs/deployments/testnet.json' with { type: 'json' };
-import { DRILL_PHASES, drillChecks, DrillIdSchema, type DrillPhase, type DrillReads, gatherDrillFacts, STAGED_NOTICE } from '../src/index.js';
+import { DRILL_PHASES, drillChecks, DrillIdSchema, type DrillPhase, type DrillReads, gatherDrillFacts, PROBE_MAX_TAB_LIMIT_MICROCCD, STAGED_NOTICE } from '../src/index.js';
 
 const U64 = /^(0|[1-9][0-9]{0,19})$/;
 const { values: args } = parseArgs({
@@ -25,9 +25,9 @@ const { values: args } = parseArgs({
     'drill-id': { type: 'string' },
     'lapse1-line': { type: 'string', default: '4' },
     'lapse3-line': { type: 'string' },
-    // `TAB_LIMIT_MICROCCD` on `lapse` (10 CCD since 25 Nov) and on `lapse-3` (its default, 200 CCD).
+    // `TAB_LIMIT_MICROCCD` on `lapse` (10 CCD since 25 Nov); Lapse-3's probe proposes at most 1 CCD.
     'lapse1-tab-limit': { type: 'string', default: '10000000' },
-    'lapse3-tab-limit': { type: 'string', default: '200000000' },
+    'lapse3-tab-limit': { type: 'string', default: PROBE_MAX_TAB_LIMIT_MICROCCD.toString() },
     'cycle-ms': { type: 'string', default: '120000' },
     'max-lanes': { type: 'string', default: '4' },
     domain: { type: 'string', default: 'useopentab.com' },

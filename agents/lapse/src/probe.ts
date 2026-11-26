@@ -76,6 +76,13 @@ export interface ProbeOptions {
   readonly log?: Logger;
 }
 
+/**
+ * The most a probe proposes as its tab limit (1 CCD), whatever `TAB_LIMIT_MICROCCD` says. The probe
+ * expects a refusal; if a tab opens anyway (a cure lands between its standing read and the seller's,
+ * or a seller does not read the bureau), it holds this much of the line's per-seller room, not all of it.
+ */
+export const PROBE_MAX_TAB_LIMIT_MICROCCD = 1_000_000n;
+
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const MAX_MESSAGE = 512;
 

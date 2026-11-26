@@ -27,7 +27,7 @@ export {
   type PreflightCheck,
   sharesStanding,
 } from './preflight.js';
-export { ownerFlag, type ProbeOptions, type ProbeReport, type ProbeVerdict, probeLapse } from './probe.js';
+export { ownerFlag, PROBE_MAX_TAB_LIMIT_MICROCCD, type ProbeOptions, type ProbeReport, type ProbeVerdict, probeLapse } from './probe.js';
 export { DEFAULT_METER_QUERIES, type MeterQuery, parseMeterQueries, queryUrl } from './queries.js';
 export { type LapseAgent, STAGED, STAGED_NOTICE, type Staged, staged, stagedLogger } from './staged.js';
 export {

@@ -175,7 +175,7 @@ const options = (o: Partial<DrillPreflightOptions> = {}): DrillPreflightOptions 
   lapse3LineId: null,
   nextDrillId: '2026-11-27',
   lapse1TabLimit: 10_000_000n,
-  lapse3TabLimit: 200_000_000n,
+  lapse3TabLimit: 1_000_000n,
   cycleMs: 120_000n,
   maxLanes: 4,
   ...o,
@@ -208,6 +208,8 @@ describe('drill preflight: start', () => {
     // Tab 31 still counts 10 CCD against Meter: 15 CCD of room, so the 10 CCD tab opens whole.
     expect(c['lapse1-room']?.detail).toBe('Lapse-1 can open its drill tab with Meter: opens at 10 CCD (room 15 CCD; tabs counted against Meter: tab 31 10 CCD)');
     expect(c['lapse1-state-opens-fresh-tab']?.detail).toMatch(/holds tab 31 \(drill without id, 6 calls, switch tripped, cured\): DRILL_ID=2026-11-27 retires it/);
+    // The probe proposes at most 1 CCD: a tab that opened anyway would hold 1 CCD of line 5's 25.
+    expect(c['lapse3-room']?.detail).toMatch(/^the probe reaches Meter's handshake: opens at 1 CCD \(room 25 CCD;/);
   });
 
   it("fails while Lapse-1's state would re-attach to tab 31 (no DRILL_ID named)", async () => {
