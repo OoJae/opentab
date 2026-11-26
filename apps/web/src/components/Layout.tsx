@@ -41,6 +41,8 @@ const NAV: readonly (readonly [string, string])[] = [
   ['/dashboard', 'Dashboard'],
   ['/standing', 'Standing'],
   ['/verify', 'Verify'],
+  ['/build', 'Build'],
+  ['/guides/agent-wallet', 'agentWallet guide'],
 ];
 
 export function Layout({ children }: { children: ReactNode }) {

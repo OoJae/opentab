@@ -1,5 +1,5 @@
 /**
- * A small history router: the five app routes need no more. Links are real anchors, so they work
+ * A small history router: the app's few routes need no more. Links are real anchors, so they work
  * without JavaScript-aware behaviour (middle-click, open in new tab).
  */
 import { type AnchorHTMLAttributes, createContext, type MouseEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
@@ -12,6 +12,10 @@ export type Route =
   | { readonly name: 'standing'; readonly key: string | null }
   /** `/verify`, or `/verify/<id>` for one run record (the page checks the id). */
   | { readonly name: 'verify'; readonly run?: string }
+  /** `/build`: how another team's agent uses OpenTab. */
+  | { readonly name: 'build' }
+  /** `/guides/agent-wallet`: the raw agentWallet proof, byte by byte. */
+  | { readonly name: 'agentWalletGuide' }
   | { readonly name: 'notFound' };
 
 const NOT_FOUND: Route = { name: 'notFound' };
@@ -44,6 +48,10 @@ export function matchRoute(pathname: string): Route {
       return second === undefined ? { name: 'verify' } : { name: 'verify', run: segment(second) ?? '' };
     case 'standing':
       return second === undefined ? { name: 'standing', key: null } : { name: 'standing', key: segment(second) ?? '' };
+    case 'build':
+      return second === undefined ? { name: 'build' } : NOT_FOUND;
+    case 'guides':
+      return second === 'agent-wallet' ? { name: 'agentWalletGuide' } : NOT_FOUND;
     default:
       return NOT_FOUND;
   }

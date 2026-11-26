@@ -143,7 +143,7 @@ describe('createWebServer', () => {
     expect(res.headers.get('cache-control')).toBe('public, max-age=3600');
   });
 
-  it.each(['/', '/index.html', '/line/7', '/standing/abc', '/verify', '/dashboard/', '/init'])('falls back to index.html for %s', async (path) => {
+  it.each(['/', '/index.html', '/line/7', '/standing/abc', '/verify', '/dashboard/', '/init', '/build', '/guides/agent-wallet'])('falls back to index.html for %s', async (path) => {
     const res = await app.request(path);
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('<div id="root">');
@@ -180,6 +180,8 @@ describe('createWebServer', () => {
 
   it('classifies routes for logs', () => {
     expect(routeClass('/line/7')).toBe('/line');
+    expect(routeClass('/build')).toBe('/build');
+    expect(routeClass('/guides/agent-wallet')).toBe('/guides');
     expect(routeClass('/')).toBe('/');
     expect(routeClass('/wp-admin')).toBe('other');
   });

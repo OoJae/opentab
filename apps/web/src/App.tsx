@@ -1,5 +1,7 @@
 /** Routes to pages inside the shared layout. */
 import { Layout } from './components/Layout.js';
+import { AgentWalletGuide } from './pages/AgentWalletGuide.js';
+import { BuildPage } from './pages/BuildPage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { InitPage } from './pages/InitPage.js';
 import { Landing } from './pages/Landing.js';
@@ -26,6 +28,10 @@ function Routes() {
       return <StandingPage standingKey={route.key} />;
     case 'verify':
       return <VerifyPage key={route.run ?? ''} run={route.run ?? null} />;
+    case 'build':
+      return <BuildPage />;
+    case 'agentWalletGuide':
+      return <AgentWalletGuide />;
     case 'notFound':
       return <NotFound />;
   }

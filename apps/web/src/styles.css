@@ -444,7 +444,9 @@ input[type='file'] {
 }
 
 .label-preview,
-.label-ci {
+.label-ci,
+.label-unreleased,
+.label-checkout {
   color: var(--link);
 }
 
@@ -702,6 +704,62 @@ input[type='file'] {
 .explanation {
   white-space: pre-line;
   max-width: 75ch;
+}
+
+/* /build and /guides/*: long-form text, commands and byte layouts */
+.guide p,
+.guide li {
+  max-width: 75ch;
+}
+
+.guide h2 {
+  margin-top: 2rem;
+}
+
+.code-block {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.75rem 0.9rem;
+  margin: 0.5rem 0 1rem;
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.code-block code {
+  font-size: inherit;
+}
+
+.toc {
+  padding-left: 1.25rem;
+}
+
+.byte-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  margin: 0.5rem 0 1rem;
+}
+
+.byte-fields span {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.15rem 0.35rem;
+  background: var(--surface-strong);
+  word-break: break-all;
+}
+
+.byte-fields b {
+  display: block;
+  font-family: var(--font);
+  font-weight: 600;
+  color: var(--muted);
 }
 
 details {

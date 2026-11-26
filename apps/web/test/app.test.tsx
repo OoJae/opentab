@@ -24,6 +24,13 @@ describe('matchRoute', () => {
     ['/line/7/extra', { name: 'notFound' }],
     ['/init/x', { name: 'notFound' }],
     ['/admin', { name: 'notFound' }],
+    ['/build', { name: 'build' }],
+    ['/build/', { name: 'build' }],
+    ['/build/x', { name: 'notFound' }],
+    ['/guides/agent-wallet', { name: 'agentWalletGuide' }],
+    ['/guides', { name: 'notFound' }],
+    ['/guides/other', { name: 'notFound' }],
+    ['/guides/agent-wallet/x', { name: 'notFound' }],
     ['/standing/%E0%A4%A', { name: 'standing', key: '' }],
   ])('%s', (path, route) => {
     expect(matchRoute(path)).toEqual(route);

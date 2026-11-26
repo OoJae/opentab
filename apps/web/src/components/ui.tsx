@@ -30,7 +30,7 @@ export function ErrorNotice({ error, onRetry, retryLabel = 'Try again' }: { erro
   );
 }
 
-export type LabelKind = 'staged' | 'simulation' | 'testnet' | 'preview' | 'ci' | 'ours';
+export type LabelKind = 'staged' | 'simulation' | 'testnet' | 'preview' | 'ci' | 'ours' | 'unreleased' | 'checkout';
 
 const LABEL_TEXT: Readonly<Record<LabelKind, string>> = {
   staged: 'STAGED',
@@ -39,6 +39,10 @@ const LABEL_TEXT: Readonly<Record<LabelKind, string>> = {
   preview: 'PREVIEW',
   ci: 'CI',
   ours: 'TEAM-CONTROLLED',
+  // In the repository, not in a version published to npm yet.
+  unreleased: 'NOT ON NPM YET',
+  // Runs from a checkout of the repository: not published as a package.
+  checkout: 'FROM A CHECKOUT',
 };
 
 /** A small uppercase label that marks staged, simulated or preview material. */
@@ -62,6 +66,18 @@ export function Hex({ value, testId }: { value: string; testId?: string }) {
     <code className="hex" data-testid={testId}>
       {value}
     </code>
+  );
+}
+
+/**
+ * Commands or code, shown exactly as written. It scrolls sideways instead of wrapping, so a copied
+ * command keeps its line breaks; it takes keyboard focus because it can scroll.
+ */
+export function CodeBlock({ children, label }: { children: string; label: string }) {
+  return (
+    <pre className="code-block" aria-label={label} tabIndex={0}>
+      <code>{children}</code>
+    </pre>
   );
 }
 

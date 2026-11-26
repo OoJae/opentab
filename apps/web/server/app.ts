@@ -69,7 +69,7 @@ export function securityHeaders(runtime: RuntimeConfig): Readonly<Record<string,
   };
 }
 
-const ROUTE_CLASSES: ReadonlySet<string> = new Set(['', 'assets', 'line', 'init', 'dashboard', 'standing', 'verify', 'evidence', 'config.json', 'healthz']);
+const ROUTE_CLASSES: ReadonlySet<string> = new Set(['', 'assets', 'line', 'init', 'build', 'guides', 'dashboard', 'standing', 'verify', 'evidence', 'config.json', 'healthz']);
 
 /** The first path segment, for logs: paths can carry account addresses, which are not logged. */
 export function routeClass(path: string): string {

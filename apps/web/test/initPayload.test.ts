@@ -1,5 +1,6 @@
 import { sha256, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
+import { companionLabel, companionUrl } from '../../../packages/cli/src/commands/initLink.js';
 import { decodeJsonBase64url, fragmentParam, PayloadError } from '../src/lib/base64url.js';
 import { prepareInit } from '../src/lib/initPayload.js';
 import { OTHER, OWNER } from './fakes.js';
@@ -80,5 +81,40 @@ describe('prepareInit', () => {
 
   it('refuses a payload that is not base64url JSON', () => {
     expect(() => prepareInit('%%%', BUREAU)).toThrow(PayloadError);
+  });
+});
+
+/**
+ * The link `opentab init` prints for a step that waits for the owner (packages/cli, initLink.ts):
+ * this page must take it as it is. Imported by path, as the CLI's own code.
+ */
+describe('the companion link opentab init prints', () => {
+  const payload = (receiveName: string, contract: { index: string; subindex: string }, parameterHex: string) =>
+    ({ kind: 'UpdateContract', sender: OWNER, contract, receiveName, amountMicroCcd: '0', parameterHex, maxContractExecutionEnergy: '2673' }) as const;
+
+  it.each([
+    ['CIS-8004.register', { index: '12802', subindex: '0' }, 'deadbeef', null],
+    ['CIS-8004.setAgentWallet', { index: '12802', subindex: '0' }, setWalletParam(), 'tokenId'],
+    ['CIS-8.registerExternalKey', { index: '12801', subindex: '0' }, registerKeyParam(), 'externalKey.namespace'],
+  ] as const)('is accepted for %s', (receiveName, contract, parameterHex, decodedField) => {
+    const url = companionUrl('https://app.useopentab.com/', { role: 'buyer', agent: '7', label: companionLabel(receiveName), payload: payload(receiveName, contract, parameterHex) });
+    expect(url.startsWith('https://app.useopentab.com/init#p=')).toBe(true);
+    const init = prepareInit(fragmentParam(new URL(url).hash, 'p') ?? '', BUREAU);
+    expect(init).toMatchObject({ role: 'buyer', sender: OWNER, agent: '7' });
+    const step = init.steps[0];
+    if (step?.kind !== 'update') throw new Error('expected one update step');
+    expect(init.steps).toHaveLength(1);
+    expect(step.receiveName).toBe(receiveName);
+    expect(step.maxEnergy).toBe(2673n);
+    expect(step.label).toBe(companionLabel(receiveName));
+    expect(toHex(step.parameter)).toBe(parameterHex);
+    if (decodedField === null) expect(step.decoded).toBeNull();
+    else expect(step.decoded?.fields.map(([k]) => k)).toContain(decodedField);
+  });
+
+  it('carries no agent before registration, and never attached CCD', () => {
+    const url = companionUrl('https://app.useopentab.com', { role: 'seller', agent: null, label: 'x', payload: payload('CIS-8004.register', { index: '12802', subindex: '0' }, 'ab') });
+    expect(prepareInit(fragmentParam(new URL(url).hash, 'p') ?? '', BUREAU).agent).toBeNull();
+    expect(() => companionUrl('https://app.useopentab.com', { role: 'seller', agent: null, label: 'x', payload: { ...payload('CIS-8004.register', { index: '12802', subindex: '0' }, 'ab'), amountMicroCcd: '1' } })).toThrow(/never attaches CCD/);
   });
 });
