@@ -48,7 +48,7 @@ function deps(over: Partial<AppDeps> = {}): AppDeps {
     hub,
     log: silentLogger,
     team: new Set(TEAM),
-    metrics: { team: TEAM, sponsors: [SPONSOR], notaryWallet: W_NOTARY },
+    metrics: { team: TEAM, sponsors: [SPONSOR], notaryWallet: W_NOTARY, ci: [] },
     paidCalls: () => null,
     status: () => ({ follower: { height: 10n, tip: 10n, halted: null }, cis8004: 'done', cis8: 'done' }),
     bureauModule: () => ({ expected: null, live: null, matches: null, error: null }),
@@ -300,6 +300,9 @@ describe('transactions, metrics, anchors and health', () => {
     expect(m.ours.lines).toBe('1');
     expect(m.external.lines).toBe('1');
     expect(m.ours.paidCallsPerSponsoredTx).toBeNull();
+    // CI's part of the by-account metrics and the ratio's source are always served (here: no CI accounts, no source).
+    expect(m.ci?.sponsoredTx).toBe('0');
+    expect(m.paidCallsSource).toBeNull();
     const l = await get(app, '/v1/metrics/ledger', ledgerSchema);
     expect(l.exact.perCallEurMicro).not.toBeNull();
     await sql.query(

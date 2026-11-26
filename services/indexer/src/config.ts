@@ -92,6 +92,8 @@ export interface Config {
   readonly cis8StartHeight: bigint | null;
   readonly provenance: Provenance;
   readonly sponsors: readonly string[];
+  /** The CI accounts: provenance labels starting `CI_` (the nightly end-to-end run, CI's badge repairs). */
+  readonly ciAccounts: readonly string[];
   readonly notaryWallet: string | null;
   readonly anchor: { readonly keyFile: string | null; readonly account: string | null; readonly delayMs: number };
   readonly hostedIndexerUrl: string | null;
@@ -162,6 +164,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (path: string) => s
     cis8StartHeight: e.CIS8_START_HEIGHT ?? null,
     provenance,
     sponsors,
+    ciAccounts: labelled(provenance, 'CI_'),
     notaryWallet: notary === null ? null : account(notary, 'NOTARY_WALLET'),
     anchor: {
       keyFile: e.ANCHOR_KEY_FILE ?? null,
