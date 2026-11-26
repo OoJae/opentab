@@ -165,6 +165,8 @@ export function judgeHealth(status: number, text: string): string | null {
  * Why a served card's signatures are not one OpenTab entry, or null: `signatures` must hold exactly
  * one `{ protected, signature }` whose base64url protected header names a `kid` starting with
  * `urn:ccd-tab:cis8:`. The shape only; `opentab verify agents` verifies the signature on chain.
+ * Exactly one, because each of OpenTab's cards carries one: a foreign entry next to it, which spec
+ * §2.12 allows, fails this check, so relax it before re-pinning a card that carries one.
  */
 export function cardSignatureProblem(card: unknown): string | null {
   const list = isObject(card) ? card.signatures : undefined;
