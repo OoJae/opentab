@@ -46,7 +46,9 @@ function world(over: Partial<TabKeeperOptions> = {}, answer: unknown = offer()) 
   const opened: OpenTabRequest[] = [];
   const attached: bigint[] = [];
   const settles: unknown[] = [];
-  const tabOf = (id: bigint) => ({ tabId: id, settle: async (o: unknown) => (settles.push(o), null) }) as unknown as Tab;
+  const statusOf = new Map<bigint, string>();
+  const tabOf = (id: bigint) =>
+    ({ tabId: id, view: { status: statusOf.get(id) ?? 'Active' }, status: () => ({ outstanding: 5_000n }), settle: async (o: unknown) => (settles.push(o), null) }) as unknown as Tab;
   const client = {
     openTab: async (req: OpenTabRequest): Promise<OpenedTab> => {
       opened.push(req);
@@ -62,7 +64,7 @@ function world(over: Partial<TabKeeperOptions> = {}, answer: unknown = offer()) 
   };
   const records = new MemoryRecords();
   const keeper = new TabKeeper({ origin: ORIGIN, client, seller, network: NETWORK, bureau: BUREAU, records, open: { limit: 20_000_000n, cycleMs: 86_400_000n, maxLanes: 4 }, maxPricePerCall: 3_000_000n, ...over });
-  return { keeper, opened, attached, records, unpaid, settles };
+  return { keeper, opened, attached, records, unpaid, settles, statusOf };
 }
 
 describe('TabKeeper', () => {
@@ -84,6 +86,18 @@ describe('TabKeeper', () => {
     expect((await recorded.keeper.attachKnown())?.tabId).toBe(33n);
     expect([named.opened, recorded.opened, recorded.attached]).toEqual([[], [], [33n]]);
     expect(await world().keeper.attachKnown()).toBeNull();
+  });
+
+  it('opens a new tab when the recorded one is no longer Active, and keeps a --tab as given', async () => {
+    const w = world();
+    await w.records.set(ORIGIN, { tabId: 33n, sellerToken: 1494n });
+    w.statusOf.set(33n, 'Closed');
+    expect((await w.keeper.ensure('meter_agent', {})).tabId).toBe(35n);
+    expect(w.records.map.get(ORIGIN)?.tabId).toBe(35n);
+    const given = world({ tabId: 33n });
+    given.statusOf.set(33n, 'Defaulted');
+    expect((await given.keeper.ensure('meter_agent', {})).tabId).toBe(33n);
+    expect(given.opened).toEqual([]);
   });
 
   it('opens nothing without open terms, or for an offer on another network, bureau or origin', async () => {

@@ -139,8 +139,10 @@ export class TabKeeper {
     const known = o.tabId ?? (await o.records.get(o.origin))?.tabId;
     if (known !== undefined) {
       const tab = await o.client.attach(known, { url, maxPricePerCall: o.maxPricePerCall });
-      o.log?.('info', 'tab attached', { tabId: known.toString(), origin: o.origin });
-      return tab;
+      o.log?.('info', 'tab attached', { tabId: known.toString(), origin: o.origin, status: tab.view.status });
+      // A closed or defaulted tab pays nothing more: open a new one when allowed (a --tab is kept as given).
+      if (tab.view.status === 'Active' || o.tabId !== undefined || o.open === null || tool === '') return tab;
+      o.log?.('warn', 'the recorded tab is not Active; opening a new one', { tabId: known.toString(), status: tab.view.status });
     }
     if (o.open === null || tool === '') {
       throw new ClientError('no_tab', `no tab with ${o.origin}: pass --tab <id>, or --open-limit to let this proxy open one`);
@@ -171,7 +173,8 @@ export class TabKeeper {
   /** Settles the held tab (`previous`: the finished cycles). Null when nothing is due or no tab is held. */
   async settle(opts: SettleOptions = { through: 'previous' }): Promise<Settlement | null> {
     const tab = this.#tab;
-    if (tab === null) return null;
+    // Nothing receipted beyond what was settled: no chain read on every tick while idle.
+    if (tab === null || tab.status().outstanding === 0n) return null;
     const s = await tab.settle(opts);
     if (s !== null) this.#o.log?.('info', 'tab settled', { tabId: tab.tabId.toString(), cycle: s.cycle, amount: s.amount.toString(), acked: s.acked, txHash: s.txHash });
     return s;
