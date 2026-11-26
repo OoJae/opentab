@@ -62,7 +62,7 @@ import {
 import { type ClaimantPack, DrpClaimantError, requestDrpPack } from '@opentab/drp';
 import { type BadgeVerifier, HandshakeError, type HandshakeOutcome, registryAdapters } from '@opentab/handshake';
 import { DEFAULT_HANDSHAKE, type HandshakeChecks, type HandshakeLimits, handshakeLimits } from '@opentab/tab-gate';
-import { KeydError, KeyFileAccountSigner, type KeyInfo } from '@opentab/keyd';
+import { KeyFileAccountSigner, type KeyInfo } from '@opentab/keyd';
 import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, type TxKind, verifyDemo, verifyReceipts } from '@useopentab/cli';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { Chain, type TxFacts } from './chain.js';
@@ -116,7 +116,7 @@ import type { DryRunResult } from './cli.js';
 import { expectEqual, expectThat, log, sleep, step, until } from './expect.js';
 import { assertTestnetGenesis, testnetNode } from './grpc.js';
 import { autoTargetOf, startFront } from './front.js';
-import { existingKeyd, findKey, type KeydDaemon, keysOf, privateDir, startKeyd } from './keyd.js';
+import { againWhileKeydUnavailable, existingKeyd, findKey, type KeydDaemon, keysOf, privateDir, startKeyd } from './keyd.js';
 import { drpCase, runDrpVerify, savePack, sendRefusedOpenLine, startBureau } from './legs.js';
 import { startMcpBuyer, toolReceiptProblem } from './mcpBuyer.js';
 import { decideP1, type ObservedBadge, observedLine, type P1Decision } from './p1.js';
@@ -194,19 +194,12 @@ function measure(ctx: RunContext, facts: TxFacts, kind: TxKind, what: string, ex
  * the node (a transient node failure); such a call is simply made again. A client-side keyd timeout
  * is not retried: keyd may still sign that voucher.
  */
-async function paidCall(tab: Tab, url: string): Promise<number> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const res = await tab.fetch(url);
-      await res.arrayBuffer();
-      return res.status;
-    } catch (e) {
-      const refusedUnavailable = e instanceof KeydError && e.code === 'unavailable' && !e.message.includes('did not answer');
-      if (!refusedUnavailable || attempt >= 4) throw e;
-      log('keyd unavailable, calling again', { attempt, error: e.message });
-      await sleep(3_000 * attempt);
-    }
-  }
+function paidCall(tab: Tab, url: string): Promise<number> {
+  return againWhileKeydUnavailable(async () => {
+    const res = await tab.fetch(url);
+    await res.arrayBuffer();
+    return res.status;
+  });
 }
 
 /**

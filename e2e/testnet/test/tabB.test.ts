@@ -6,7 +6,8 @@
  *   (`handshakeA2aUrl`) and serves the `quote` tool (`mcp`), configured as `startGate` does;
  * - the buyer client over the A2A binding, its fetch recording the wire and routing tool calls
  *   (services.ts `recordingFetch` over `mcpRoutingFetch`);
- * - @opentab/mcp's buyer proxy in process with an MCP host (mcpBuyer.ts);
+ * - @opentab/mcp's buyer proxy in process with an MCP host (mcpBuyer.ts), one of whose calls keyd
+ *   refuses `unavailable` once (made again and paid, as on testnet);
  * - the receipt log the bundle gets (evidence.ts), which the verify kit's offline rules accept.
  *
  * The testnet run does the same against the live bureau; this is how its tab B is checked without
@@ -15,11 +16,11 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { OpenTabClient } from '@opentab/client';
+import type { OpenTabClient, Tab } from '@opentab/client';
 import { agentTokenAddress, jcs, TESTNET_CIS8004, toHex } from '@opentab/codec';
 import { BUREAU, CCD, GENESIS, type Loop, startLoop } from '@opentab/e2e-local';
 import { fetchTransport, HANDSHAKE_PATH, HandshakeError, HandshakeInitiator } from '@opentab/handshake';
-import { LocalKeyring } from '@opentab/keyd';
+import { KeydError, LocalKeyring } from '@opentab/keyd';
 import type { SellerTools } from '@opentab/mcp';
 import { HttpRelayClient, SqliteSellerStore } from '@opentab/seller';
 import { createTabGate, parsePrices, type TabGate } from '@opentab/tab-gate';
@@ -41,6 +42,27 @@ let front: AgentFront;
 let client: OpenTabClient;
 const wire: WireRecord[] = [];
 const routes = new Map<string, SellerTools>();
+
+/**
+ * `tab`, whose next `refusals` priced calls keyd refuses `unavailable` before it signs anything, as
+ * it does when it cannot read the tab from the node (TEST ONLY).
+ */
+function refusing(tab: Tab, refusals: number): Tab {
+  let left = refusals;
+  return new Proxy(tab, {
+    get(target, prop) {
+      if (prop === 'priced') {
+        return (maxPrice: bigint) => {
+          const send = target.priced(maxPrice);
+          return (input: string | URL | Request, init?: RequestInit) =>
+            left-- > 0 ? Promise.reject(new KeydError('unavailable', 'getTab failed (TEST ONLY: the node is down)')) : send(input, init);
+        };
+      }
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
 
 beforeAll(async () => {
   // Every client of this loop dials the A2A binding, as the run's `a2aClient` does.
@@ -122,7 +144,16 @@ describe("tab B: the A2A binding and MCP through seller 1's agent", () => {
 
     for (let i = 0; i < TAB_B.httpCalls; i++) expect((await tab.fetch(`${front.url}/v1/quote?i=b-${i}`)).status).toBe(200);
 
-    const mcp = await startMcpBuyer({ origin: front.url, tab, maxPricePerCall: PRICE, route: (o, s) => void routes.set(o, s) });
+    // keyd refuses the first MCP call once: it reaches the host as the proxy's JSON-RPC error, and
+    // the call is made again, as the runner's HTTP calls are.
+    const waits: number[] = [];
+    const mcp = await startMcpBuyer({
+      origin: front.url,
+      tab: refusing(tab, 1),
+      maxPricePerCall: PRICE,
+      route: (o, s) => void routes.set(o, s),
+      sleep: async (ms) => void waits.push(ms),
+    });
     try {
       expect(await mcp.listTools()).toContainEqual({ name: QUOTE_TOOL.name, priceMicroCcd: PRICE });
       for (let i = 0; i < TAB_B.mcpCalls; i++) {
@@ -130,6 +161,7 @@ describe("tab B: the A2A binding and MCP through seller 1's agent", () => {
         expect(r.isError).toBeUndefined();
         expect(r._meta?.['ccd-tab/v1']).toMatchObject({ status: 200, chargedMicroCcd: PRICE.toString(), tabId: tab.tabId.toString() });
       }
+      expect(waits).toEqual([3_000]);
       expect(mcp.paid).toHaveLength(TAB_B.mcpCalls);
       const check = { genesis: GENESIS, bureau: BUREAU, tabId: tab.tabId, sellerKey: seller1.publicKey, price: PRICE };
       for (const r of mcp.paid) expect(toolReceiptProblem(r, check)).toBeNull();

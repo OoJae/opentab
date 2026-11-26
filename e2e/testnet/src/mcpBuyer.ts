@@ -14,6 +14,9 @@
  * voucher, the content's bytes), by the runner from the seller's own answer
  * ({@link toolReceiptProblem}), and by `verify demo` from the receipt log, whose `request_hash`
  * check shows each MCP call was one.
+ *
+ * A call keyd refuses `unavailable` (it signed nothing) is made again, as the runner's HTTP calls
+ * are (`againWhileKeydUnavailable`).
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -21,11 +24,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Tab } from '@opentab/client';
 import { bytesEqual, type ContractAddress, contractAddressEqual, decodeReceiptV1, ed25519Verify, fromHex, responseHash, toHex } from '@opentab/codec';
 import { contentBytes, createBuyerProxy, listedPrice, MCP_PATH, MCP_PAYMENT_RESPONSE_META_KEY, type SellerTools, type ToolResult } from '@opentab/mcp';
+import { againWhileKeydUnavailable } from './keyd.js';
 
 export interface McpBuyer {
   /** The tools the host lists through the proxy, each with its listed price (null: free). */
   listTools(): Promise<{ readonly name: string; readonly priceMicroCcd: bigint | null }[]>;
-  /** One tool call from the host, as the host gets its result. */
+  /** One tool call from the host, as the host gets its result. Calls are made one at a time. */
   call(name: string, args: Record<string, unknown>): Promise<ToolResult>;
   /** The seller's paid answers as the proxy received them (before it made the host's result of each). */
   readonly paid: readonly ToolResult[];
@@ -42,6 +46,8 @@ export async function startMcpBuyer(o: {
   readonly tab: Tab;
   readonly maxPricePerCall: bigint;
   readonly route: (origin: string, seller: SellerTools) => void;
+  /** The wait before a call keyd refused is made again (tests pass a short one). */
+  readonly sleep?: (ms: number) => Promise<void>;
 }): Promise<McpBuyer> {
   const seller = new Client({ name: 'opentab-ci-golden-path', version: '0.0.0' });
   await seller.connect(new StreamableHTTPClientTransport(new URL(`${o.origin}${MCP_PATH}`)));
@@ -56,7 +62,13 @@ export async function startMcpBuyer(o: {
     },
   };
   o.route(o.origin, capturing);
-  const proxy = createBuyerProxy({ origin: o.origin, seller: capturing, tab: async () => o.tab, heldTab: () => o.tab, maxPricePerCall: o.maxPricePerCall });
+  // What the proxy's payment threw on the call in progress: keyd's refusal reaches the host only as
+  // the proxy's JSON-RPC InternalError, which no longer says it was keyd's or `unavailable`.
+  let thrown: unknown = null;
+  const paying = throwsTo(o.tab, (e) => {
+    thrown = e;
+  });
+  const proxy = createBuyerProxy({ origin: o.origin, seller: capturing, tab: async () => paying, heldTab: () => o.tab, maxPricePerCall: o.maxPricePerCall });
   const [hostSide, proxySide] = InMemoryTransport.createLinkedPair();
   await proxy.connect(proxySide);
   const host = new Client({ name: 'opentab-ci-host', version: '0.0.0' });
@@ -68,8 +80,14 @@ export async function startMcpBuyer(o: {
       const { tools } = await host.listTools();
       return tools.map((t) => ({ name: t.name, priceMicroCcd: listedPrice(t) }));
     },
-    async call(name, args) {
-      return (await host.callTool({ name, arguments: args })) as ToolResult;
+    call(name, args) {
+      return againWhileKeydUnavailable(
+        async () => {
+          thrown = null;
+          return (await host.callTool({ name, arguments: args })) as ToolResult;
+        },
+        { refusalOf: () => thrown, ...(o.sleep === undefined ? {} : { sleep: o.sleep }) },
+      );
     },
     // Once: the run closes it after tab B's calls, and again on its way out if it stopped before.
     close() {
@@ -81,6 +99,33 @@ export async function startMcpBuyer(o: {
       return closed;
     },
   };
+}
+
+/**
+ * `tab`, reporting to `onThrow` what each of its priced fetches throws (and still throwing it). The
+ * proxy pays only through `priced`; every other member is the tab's own, bound to it, since the
+ * Tab's private state is reachable only through the tab itself.
+ */
+export function throwsTo(tab: Tab, onThrow: (e: unknown) => void): Tab {
+  return new Proxy(tab, {
+    get(target, prop) {
+      if (prop === 'priced') {
+        return (maxPrice: bigint) => {
+          const send = target.priced(maxPrice);
+          return async (input: string | URL | Request, init?: RequestInit) => {
+            try {
+              return await send(input, init);
+            } catch (e) {
+              onThrow(e);
+              throw e;
+            }
+          };
+        };
+      }
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
 }
 
 const receiptExtraOf = (result: ToolResult): { commitmentId?: unknown; charged?: unknown; receipt?: unknown; sig?: unknown } | null => {

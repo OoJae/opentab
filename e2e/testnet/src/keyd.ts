@@ -10,7 +10,7 @@ import { existsSync, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { formatContractAddress } from '@opentab/codec';
-import { type KeyInfo, KeydClient } from '@opentab/keyd';
+import { type KeyInfo, KeydClient, KeydError } from '@opentab/keyd';
 import { BUREAU } from './config.js';
 import { log, sleep } from './expect.js';
 
@@ -111,4 +111,39 @@ export function findKey(keys: readonly KeyInfo[], publicKeyHex: string): KeyInfo
 /** Every key a daemon serves (public data only). */
 export async function keysOf(daemon: KeydDaemon): Promise<KeyInfo[]> {
   return (await daemon.client.status()).keys;
+}
+
+/**
+ * Whether keyd refused to sign with `unavailable`: it could not read the tab from the node (a
+ * transient node failure) and signed nothing, so the call can simply be made again. keyd's client
+ * timing out (`did not answer`) is not such a refusal: keyd may still sign that voucher.
+ */
+export function keydRefusedUnavailable(e: unknown): e is KeydError {
+  return e instanceof KeydError && e.code === 'unavailable' && !e.message.includes('did not answer');
+}
+
+/** Attempts in all, and the wait before the n-th retry (n × 3 s): about 18 s for a node hiccup to pass. */
+const KEYD_ATTEMPTS = 4;
+const KEYD_RETRY_MS = 3_000;
+
+/**
+ * Makes one paid call, and makes it again while keyd refuses its voucher `unavailable`
+ * ({@link keydRefusedUnavailable}), at most {@link KEYD_ATTEMPTS} times in all. `refusalOf` names
+ * the keyd error behind what the call threw (default: the thrown error itself): over MCP, the host
+ * gets the buyer proxy's JSON-RPC error, not keyd's.
+ */
+export async function againWhileKeydUnavailable<T>(
+  call: () => Promise<T>,
+  o: { readonly refusalOf?: (thrown: unknown) => unknown; readonly sleep?: (ms: number) => Promise<void> } = {},
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await call();
+    } catch (e) {
+      const refusal = o.refusalOf === undefined ? e : o.refusalOf(e);
+      if (!keydRefusedUnavailable(refusal) || attempt >= KEYD_ATTEMPTS) throw e;
+      log('keyd unavailable, calling again', { attempt, error: refusal.message });
+      await (o.sleep ?? sleep)(KEYD_RETRY_MS * attempt);
+    }
+  }
 }

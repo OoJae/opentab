@@ -130,7 +130,10 @@ What fails the run, each with its step in the message: `[tab B: open over A2A th
 agent]` (the card, the binding, the relay, the handshake, openTab), `[tab B: calls over HTTP through
 the agent's edge]`, `[tab B: calls over MCP]` (the tool list, a call not paid, a receipt, the gate's
 count, the totals), `[tab B: settleTab]`, and at `[evidence]` tab B's receipt log (8 calls, 4 over
-MCP, the offline rules).
+MCP, the offline rules). A call whose voucher keyd refuses `unavailable` (it could not read the tab
+from the node, and signed nothing) is made again up to three times, 3, 6 and 9 s apart, over MCP as
+over HTTP (log line `keyd unavailable, calling again`); a keyd timeout is not retried, since keyd may
+still sign that voucher.
 
 How to check a nightly's record. The log lines: `agent front listening (TEST ONLY card)`, `tab-gate
 listening` for seller 1 with `handshakeA2aUrl` and `mcpTools: ["quote"]`, the `tab B: …` steps,
@@ -490,15 +493,17 @@ the indexer's count, the state between phases and the record.
 `test/ciCards.test.ts` checks every committed CI card against the CI record's `buyerCard`, byte for
 byte (that test is skipped until the repair run's phase 1 commits a card). `test/p1.test.ts` covers the P1 decision.
 
-Tab B has three test files. `test/transports.test.ts`: the agent front's card (JSON-RPC at
-`/a2a/v1`, `handshakeBindings: ["a2a"]`, no HTTP handshake URL) and what `auto` picks from it, the
-labels naming each tab's binding and calls over MCP (whole within 256 characters with long fees and
-ids), the run label, the companion's table and the dry run's note. `test/wire.test.ts`: a tool call
-routed to the MCP connection and recorded with its body becomes a receipt-log entry the verify kit
-accepts offline (and fails without the body), and the runner's own receipt check names each fault.
-`test/tabB.test.ts` runs tab B end to end with the runner's parts on e2e/local's fake bureau (only
-the chain is faked): the front before a real tab-gate with `handshakeA2aUrl` and the `quote` tool,
-the buyer over A2A, the MCP host and proxy, every receipt checked, the log accepted offline, the
+Tab B has three test files, and `test/keyd.test.ts` covers the retry its calls share with the others
+(a keyd refusal made again, a timeout or any other error never). `test/transports.test.ts`: the
+agent front's card (JSON-RPC at `/a2a/v1`, `handshakeBindings: ["a2a"]`, no HTTP handshake URL) and
+what `auto` picks from it, the labels naming each tab's binding and calls over MCP (whole within 256
+characters with long fees and ids), the run label, the companion's table and the dry run's note.
+`test/wire.test.ts`: a tool call routed to the MCP connection and recorded with its body becomes a
+receipt-log entry the verify kit accepts offline (and fails without the body), and the runner's own
+receipt check names each fault. `test/tabB.test.ts` runs tab B end to end with the runner's parts on
+e2e/local's fake bureau (only the chain is faked): the front before a real tab-gate with
+`handshakeA2aUrl` and the `quote` tool, the buyer over A2A, the MCP host and proxy (one call refused
+by keyd once, then made again and paid), every receipt checked, the log accepted offline, the
 settlement of all 8 calls, and an HTTP hello at the front's origin refused `wrong_audience_url`.
 
 `test/contractOps.test.ts` covers the contract-ops run's pure parts: its arguments, the stale-line
