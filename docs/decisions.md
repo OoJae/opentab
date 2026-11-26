@@ -639,3 +639,19 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     format and tests (50 new tests) and waits for the spec. Nothing is forked, pushed or posted yet.
     Our binding spec is at draft 0.2 with the port's fixes, and our facilitator scheme now refuses a
     redemption that names a sponsor other than its own signers, failing closed when none is set.
+- 26 Nov 2026: wave 2 deployed (`2773371`): tab-gate-meter and tab-gate-notary with `TRUST_PROXY=1`
+  start with every P1 check on and confirm their own pinned card declares their handshake URL;
+  scout, lapse, lapse-3 and web follow. The read-only preflight passes for every hosted agent.
+- 26 Nov 2026 (00:00 UTC): Scout run `20261125T235215Z-e97322`, the first with Notary as a second
+  seller and the P1 checks on. 1,231 agents (210 owners), 1,313 paid calls to Meter, all on tab 33,
+  none failed; report hash `f409edb5…0b5e7f`, anchored `515b2fb1…bb48fb5`; tab 33 settled cycle 17
+  (`d225c10b…dcf085`, 4.71 CCD) and cycle 18 15 s after it ended (`968aec63…027a560`, 1.855 CCD),
+  both on time and acked; one earlier settlement attempt met a node `UNAVAILABLE` and was retried.
+  About $13.16 of Claude (extraction $10.15 over 881 cards, planner $2.95, synthesis $0.06).
+  Scout's handshake with Notary passed the P1 checks on both sides, but the openTab dry run was
+  rejected: `tab_bureau` counts a seller's exposure on a line by seller owner or token, Meter and
+  Notary have the same owner, and line 3's per-seller maximum is 25 CCD with Meter's tab 33 holding
+  20, so a 20 CCD Notary tab was over the limit (5 CCD of room). The contract is right; the wave-1
+  note that both tabs fit was wrong. The buyer client now computes that room before the handshake
+  and opens at no more than it (next entry); Scout logged only `dry_run_failed`, without the
+  contract's error name, which it now logs too.
