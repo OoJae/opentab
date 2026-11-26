@@ -51,6 +51,9 @@ describe('topology', () => {
       for (const name of ['HANDSHAKE_BADGE_BURST', 'HANDSHAKE_SOURCE_BURST']) expect(env[name] ?? 'default', `${gate} ${name}`).not.toBe('0');
     }
     for (const buyer of ['scout', 'lapse', 'lapse-3']) expect(allEnv(byName.get(buyer)!).HANDSHAKE_SELLER_CHECKS ?? 'on', buyer).toBe('on');
+    // The handshake's A2A binding: each gate answers at its agent's A2A endpoint, the one its card declares.
+    expect(allEnv(byName.get('tab-gate-meter')!).HANDSHAKE_A2A_URL).toBe(`${allEnv(byName.get('tab-gate-meter')!).PUBLIC_URL}/a2a/v1`);
+    expect(allEnv(byName.get('tab-gate-notary')!).HANDSHAKE_A2A_URL).toBe(`${allEnv(byName.get('tab-gate-notary')!).PUBLIC_URL}/a2a/v1`);
     // No other service trusts a forwarded address it was not given by its own proxy.
     expect(SERVICES.filter((s) => allEnv(s).TRUST_PROXY !== undefined).map((s) => s.name).sort()).toEqual(['indexer', 'tab-gate-meter', 'tab-gate-notary', 'verifier']);
   });
@@ -66,7 +69,8 @@ describe('topology', () => {
       for (const [k, v] of Object.entries(allEnv(s))) {
         for (const url of v.match(/https:\/\/[^"\s,]+/g) ?? []) {
           if (url === 'https://grpc.testnet.concordium.com:20000') continue;
-          expect(url, `${s.name}.${k}`).toMatch(/^https:\/\/[a-z]+\.\$\{\{shared\.PUBLIC_DOMAIN\}\}$/);
+          // A path may follow (an agent's A2A endpoint), never another host.
+          expect(url, `${s.name}.${k}`).toMatch(/^https:\/\/[a-z]+\.\$\{\{shared\.PUBLIC_DOMAIN\}\}(\/[a-z0-9._/-]*)?$/);
         }
       }
     }
