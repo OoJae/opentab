@@ -514,7 +514,7 @@ async function main(): Promise<number> {
         // A live agent's new card must be served before it is pinned: until then its pin would point
         // at a missing file, and buyers' handshakes would find no card.
         if (stored.steps.badge.status === 'done') {
-          const problem = await servedProblem(refreshed.plan, keys, cardFetcher);
+          const problem = await servedProblem(refreshed.plan, keys, cardFetcher).catch((e: unknown) => `its new card could not be built (${e instanceof Error ? e.message : String(e)})`);
           if (problem !== null) {
             console.error(`${a.slug}: ${problem}; render it (scripts/testnet/render-cards.ts), commit infra/cards and deploy, then run again`);
             failures++;
