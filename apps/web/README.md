@@ -114,8 +114,11 @@ imported from `opentab/bundle`; documented in `docs/verify-kit.md`), the same fi
   transactions (`leftToCli` in `src/lib/bundle.ts`): each tab's agreement and both its
   signatures, each settlement's close voucher, its transfer and the bureau's balance after it, each
   default report's vouchers, the registry events, and the views around closeLine, raiseLimit,
-  pruneExpired, clearFlag and resolveDefault. For the hosted record of 25 Nov 2026 that is the
-  first three.
+  pruneExpired, clearFlag and resolveDefault. An openLine counts as checked only when its hash is
+  the `openTx` of a line the record lists; otherwise it is named too, with its attestation and
+  anchors, and so are the CCDVRA/CCDVAA anchor transactions (as they are when a record has more
+  anchors of a kind than lines). No committed record has such an openLine. For the hosted record of
+  25 Nov 2026 the list is the first three.
 
 ### Lines and their attestations
 
