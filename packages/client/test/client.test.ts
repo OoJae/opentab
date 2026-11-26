@@ -1,8 +1,9 @@
-import type { HandshakeChain } from '@opentab/handshake';
+import { ed25519KeyId, utf8 } from '@opentab/codec';
+import type { HandshakeChain, HandshakeTransport } from '@opentab/handshake';
 import type { LocalSigners } from '@opentab/keyd';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ClientError, OpenTabClient } from '../src/index.js';
-import { BUREAU, Clock, FakeChain, FakeFacilitator, FakeSeller, GENESIS, LINE_ID, NETWORK, ORIGIN, PRICE, signers, TAB_ID, testWallet } from './helpers.js';
+import { ClientError, OpenTabClient, type OpenTabClientOptions } from '../src/index.js';
+import { BUREAU, Clock, FakeChain, FakeFacilitator, FakeSeller, GENESIS, LINE_ID, lineView, NETWORK, ORIGIN, PRICE, SELLER_PUB, signers, TAB_ID, testWallet } from './helpers.js';
 
 const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v), 'utf8').toString('base64');
 const noChain = {} as HandshakeChain;
@@ -99,6 +100,103 @@ describe('openTab', () => {
       c.openTab({ url: ORIGIN, sellerToken: 77n, limit: 1n, cycleMs: 60_000n, maxLanes: 1, maxPricePerCall: PRICE }),
     ).rejects.toMatchObject({ name: 'HandshakeError', code: 'chain_unavailable' });
     expect(seen.sort()).toEqual(['badge 77', 'card 77']);
+  });
+});
+
+describe('openTab: the handshake binding', () => {
+  const SELLER_OWNER = new Uint8Array(32).fill(7);
+  const SELLER_WALLET = new Uint8Array(32).fill(8);
+  const SELLER_KEY = ed25519KeyId(SELLER_PUB);
+  const A2A_URL = `${ORIGIN}/a2a/v1`;
+
+  /** A chain on which the buyer's preflight passes, so the hello is dialled. */
+  const ready: HandshakeChain = {
+    lineOf: async () => lineView(),
+    standingOf: async () => ({ k: 0, openLimits: 0n, openDefaults: 0, flagUntil: 0n, defaultsTotal: 0, onTimeCycles: 0 }),
+    sellerOf: async () => ({
+      owner: SELLER_OWNER,
+      wallet: SELLER_WALLET,
+      idp: 0,
+      createdAt: 0n,
+      sessionKey: SELLER_KEY,
+      policy: { maxTabLimit: 50_000_000n, minBuyerTier: 0, minBuyerK: 0, minCycleMs: 60_000n, maxCycleMs: 86_400_000n, maxNewTabsPerDay: 100, priceScheduleHash: new Uint8Array(32), admitBadgeInvalid: false },
+      registeredAt: 0n,
+      day: 0n,
+      tabsToday: 0,
+    }),
+    agentOf: async (tokenId) => ({
+      tokenId,
+      ownerAccount: SELLER_OWNER,
+      agentUri: 'https://seller.example/card.json',
+      metadataHash: new Uint8Array(32),
+      externalReference: null,
+      agentWallet: SELLER_WALLET,
+      status: 'Active',
+      registeredAt: 0n,
+      revokedAt: null,
+      revocationReason: null,
+      onChainMetadata: [],
+    }),
+    ownerOfKey: async (key) => ({ owner: SELLER_OWNER, externalKey: key, proofScheme: 'solana-ed25519', metadata: [], status: 'Active', lastUpdated: 0n }),
+    registryModulesOk: async () => true,
+  };
+
+  /** A seller card declaring `bindings` and an A2A endpoint at {@link A2A_URL}. */
+  const sellerCard = (bindings?: string[]) => ({
+    supportedInterfaces: [{ protocolBinding: 'JSONRPC', protocolVersion: '1.0', url: A2A_URL }],
+    capabilities: { extensions: [{ uri: 'urn:ccd-tab:v1', params: { binding: 'ccd-tab/v1', ...(bindings === undefined ? {} : { handshakeBindings: bindings }) } }] },
+  });
+
+  /** Opens a tab with the transports recording where they were dialled (the seller refuses, 503). */
+  async function dialled(over: Partial<OpenTabClientOptions>): Promise<string[]> {
+    const seen: string[] = [];
+    const refuse = (name: string): HandshakeTransport => ({
+      post: async (url) => {
+        seen.push(`${name} ${url}`);
+        return { status: 503, contentType: 'application/json', body: utf8('{"error":"chain_unavailable","message":"x"}') };
+      },
+    });
+    const c = new OpenTabClient({
+      genesis: GENESIS,
+      bureau: BUREAU,
+      buyerToken: 5n,
+      lineId: LINE_ID,
+      signer: s.buyer,
+      wallet: testWallet('buyer wallet'),
+      chain,
+      facilitator: new FakeFacilitator(),
+      handshakeChain: ready,
+      handshakeTransport: refuse('http'),
+      a2aHandshakeTransport: refuse('a2a'),
+      fetch: async () => new Response('{"terms":"test"}', { status: 200, headers: { 'content-type': 'application/json' } }),
+      now: clock.now,
+      ...over,
+    });
+    await expect(c.openTab({ url: `${ORIGIN}/v1/a`, sellerToken: 77n, limit: 1_000_000n, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE })).rejects.toMatchObject({
+      code: 'seller_rejected',
+    });
+    return seen;
+  }
+
+  const cardsOf = (json: unknown, reads: string[] = []) => ({ verifiedCard: async (tokenId: bigint) => (reads.push(`card ${tokenId}`), { tokenId, json }) });
+
+  it('dials the HTTP binding by default', async () => {
+    expect(await dialled({})).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+    expect(await dialled({ cards: cardsOf(sellerCard()) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+    expect(await dialled({ cards: cardsOf(sellerCard(['http', 'a2a'])) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+  });
+
+  it('dials A2A when the seller card declares it alone, reading the card once', async () => {
+    const reads: string[] = [];
+    expect(await dialled({ cards: cardsOf(sellerCard(['a2a']), reads) })).toEqual([`a2a ${A2A_URL}`]);
+    expect(reads).toEqual(['card 77']);
+  });
+
+  it('dials the binding it is told to', async () => {
+    expect(await dialled({ handshakeBinding: 'a2a' })).toEqual([`a2a ${A2A_URL}`]);
+    expect(await dialled({ handshakeBinding: 'http', cards: cardsOf(sellerCard(['a2a'])) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+    const other = { ...sellerCard(), supportedInterfaces: [{ protocolBinding: 'JSONRPC', protocolVersion: '1.0', url: 'https://a2a.seller.example/rpc' }] };
+    expect(await dialled({ handshakeBinding: 'a2a', cards: cardsOf(other) })).toEqual(['a2a https://a2a.seller.example/rpc']);
   });
 });
 

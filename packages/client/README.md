@@ -44,6 +44,14 @@ await tab.resync();                                                        // GE
 const resumed = await client.attach(tabId, { url, maxPricePerCall });      // after a restart
 ```
 
+- **The handshake binding** (spec §5.1). `openTab` dials the HTTP binding,
+  `<origin>/.well-known/ccd-tab/handshake`, unless the seller's card (read through the `cards` P1
+  option) declares the A2A binding alone (`handshakeBindings: ["a2a"]` in its `urn:ccd-tab:v1`
+  params): then it sends the hello as an A2A `SendMessage` to the card's JSON-RPC endpoint. Set
+  `handshakeBinding: 'a2a'` to always use A2A (at the card's endpoint, else `<origin>/a2a/v1`), or
+  `'http'` to never. The card is read once, alongside the terms, and the handshake's own card check
+  reuses that read. Transports: `handshakeTransport` (HTTP) and `a2aHandshakeTransport` (A2A), both
+  https only by default. `OpenedTab.handshakeBinding` says which ran.
 - **`Tab.fetch`** takes the lowest free lane, asks keyd to sign the voucher that continues the lane's
   last verified receipt (keyd enforces `seq = last + 1`, the on-chain limit above `settled_total`
   and the cycle budget, and persists the lane first), sends it in `PAYMENT-SIGNATURE`, and checks
