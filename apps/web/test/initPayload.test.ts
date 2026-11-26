@@ -1,10 +1,11 @@
 import { sha256, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { companionLabel, companionUrl } from '../../../packages/cli/src/commands/initLink.js';
+import { encodeSetAgentUriParams } from '../../../packages/onboard/src/cis8004.js';
 import { decodeJsonBase64url, fragmentParam, PayloadError } from '../src/lib/base64url.js';
 import { prepareInit } from '../src/lib/initPayload.js';
 import { OTHER, OWNER } from './fakes.js';
-import { BUREAU, encodeInit, initRequest, proposal, registerKeyParam, setWalletParam } from './payloads.js';
+import { BUREAU, encodeInit, initRequest, proposal, registerKeyParam, registerSellerParam, setWalletParam } from './payloads.js';
 
 type Json = Record<string, unknown>;
 const steps = (r: Json): Json[] => r['steps'] as Json[];
@@ -96,6 +97,9 @@ describe('the companion link opentab init prints', () => {
     ['CIS-8004.register', { index: '12802', subindex: '0' }, 'deadbeef', null],
     ['CIS-8004.setAgentWallet', { index: '12802', subindex: '0' }, setWalletParam(), 'tokenId'],
     ['CIS-8.registerExternalKey', { index: '12801', subindex: '0' }, registerKeyParam(), 'externalKey.namespace'],
+    // The badge step (no decoder: the page shows the bytes) and a seller's last owner call.
+    ['CIS-8004.setAgentURI', { index: '12802', subindex: '0' }, toHex(encodeSetAgentUriParams({ tokenId: 7n, agentUri: 'https://cards.acme.example/buyer/cards/ab.json', metadataHash: new Uint8Array(32).fill(0xab) })), null],
+    ['tab_bureau.registerSeller', { index: BUREAU.toString(), subindex: '0' }, registerSellerParam(), 'policy.maxTabLimit'],
   ] as const)('is accepted for %s', (receiveName, contract, parameterHex, decodedField) => {
     const url = companionUrl('https://app.useopentab.com/', { role: 'buyer', agent: '7', label: companionLabel(receiveName), payload: payload(receiveName, contract, parameterHex) });
     expect(url.startsWith('https://app.useopentab.com/init#p=')).toBe(true);
