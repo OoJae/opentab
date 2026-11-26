@@ -50,7 +50,8 @@ const client = new OpenTabClient({
 const url = `${seller}/v1/agents/1492`;
 const offer = await client.discover(url);
 
-// 2. Open a tab: 5 CCD, one-hour cycles, 4 lanes. It must fit the line (25 CCD a seller by default).
+// 2. Open a tab of up to 5 CCD, one-hour cycles, 4 lanes, within the room the line leaves for this
+//    seller (a starter line allows 25 CCD per seller, shared by sellers with the same owner).
 const { tab, openTx } = await client.openTab({
   url,
   sellerToken: offer.sellerToken,
@@ -60,7 +61,7 @@ const { tab, openTx } = await client.openTab({
   maxLanes: 4,
   maxPricePerCall: offer.maxPricePerCall,
 });
-console.log(`tab ${tab.tabId} opened in ${openTx.txHash}`);
+console.log(`tab ${tab.tabId} opened in ${openTx.txHash} with a limit of ${tab.status().limit} microCCD`);
 
 // 3. Paid calls: each carries a voucher; each answer carries a receipt the SDK checks.
 for (const token of ['1492', '1494', '1495']) {
