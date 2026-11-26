@@ -814,3 +814,12 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     unreadable `PAYMENT-SIGNATURE` gets 400 `malformed_payment`, an unpaid one still gets the 402;
     `/agents.json` reads all seven agents with every check passing; `/agents` and `/verify` answer
     200; the uptime script passes on all nine hosts with the new checks.
+- 26 Nov 2026 (12:51 UTC): the first nightly with wave 3 on its default path passed (GitHub run
+  45823431404 on `7783a19`, record `2026-11-26-golden-path-125152Z`, uploaded as the `e2e-runs`
+  artifact). The handshake P1 checks were on at the CI gates, since agent 1307's badge is valid
+  after its repair. Tab B, **tab 38, opened over the A2A binding** through seller 1's local agent
+  front (`62a3aaa9…1f52`), paid 4 calls over HTTP and 4 over MCP, settled on time and acked for
+  exactly 0.008 CCD (`206b21d1…62c2`, "8 calls, 4 over MCP") and was closed by the seller
+  (`9ead66b0…68e3`). Tab A paid 400 calls on 16 lanes in 4.5 s with CI_WALLET's nonce unchanged,
+  and seller 2 refused the defaulted owner with 403 `owner_defaulted` 2.0 s after `DefaultReported`
+  (`7bc28d06…b056`); the cure followed.
