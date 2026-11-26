@@ -5,27 +5,33 @@
  * JSON), signed with ed25519 by a key the agent's owner bound in CIS-8, which the `kid` names
  * exactly (`urn:ccd-tab:cis8:<chain>:<index>.<subindex>:<hex ExternalKeyId>`).
  *
- * Pure, in two steps, plus their composition:
+ * Pure, in steps, plus their composition:
  * - {@link checkCardSignatures}: every entry parsed and checked cryptographically with the key its
  *   kid names (no reads);
+ * - {@link readCardSigners}: the `ownerOfKey` reads a verdict needs, in entry order, stopping at the
+ *   first binding that stands and after {@link MAX_SIGNER_READS} keys;
  * - {@link signerBindingProblem}: the CIS-8 displacement check for one entry, given what
  *   `ownerOfKey` answered (spec/cis8-namespace-ccdtab.md §6: Active, the agent's owner, the same key);
- * - {@link verifyCardSignature}: both, reading `ownerOfKey` once per key through the port given.
+ * - {@link verifyCardSignature}: all of them, through the `ownerOfKey` port given.
  *
- * A card is `valid` when one entry passes both steps (A2A §8.4.3: one valid signature suffices;
- * several allow key rotation), `unsigned` when it carries none, and `invalid` otherwise, with a
- * precise problem per entry. The key always comes from CIS-8 through the kid: `jwk`, `jku` and
- * `x5c` are never used. Members outside the A2A v1.0 schema are not signed (`unsignedMembers`);
- * the on-chain `metadata_hash` pins them.
+ * Only entries whose kid is a `urn:ccd-tab:cis8` key id are OpenTab's. Any other entry (a stock A2A
+ * SDK's ES256 signature with a `jku`, an entry with no kid) is `foreign`: reported, never checked,
+ * and never held against the card, because signatures are optional and anyone can strip them, so
+ * refusing one we cannot check adds nothing. A card is `valid` when one OpenTab entry passes both
+ * steps (A2A §8.4.3: one valid signature suffices; several allow key rotation), `unsigned` when it
+ * carries none, `unverifiable` when every entry is foreign, and `invalid` otherwise, with a precise
+ * problem per OpenTab entry. The key always comes from CIS-8 through the kid: `jwk`, `jku` and `x5c`
+ * are never used. Members outside the A2A v1.0 schema are not signed (`unsignedMembers`); the
+ * on-chain `metadata_hash` pins them.
  */
 import {
-  a2aCardPayload,
   a2aCardProjection,
   ascii,
   ATTESTOR_KEY_NAMESPACE,
   base64urlDecode,
   base64urlEncode,
   bytesEqual,
+  CARD_KID_PREFIX,
   type CardKeyRef,
   CodecError,
   contractAddressEqual,
@@ -33,6 +39,7 @@ import {
   ed25519Verify,
   encodeExternalKeyId,
   type ExternalKeyId as KeyId,
+  jcs,
   KEY_TYPE_ED25519,
   MAX_CARD_SIGNATURES,
   parseCardKid,
@@ -71,7 +78,9 @@ export type CardSignatureCode =
   /** The key is bound to another account than the agent's owner. */
   | 'key_other_owner'
   /** The registration holds another form of the key (spec/cis8-namespace-ccdtab.md §5). */
-  | 'key_displaced';
+  | 'key_displaced'
+  /** CIS-8 was not read for the key: a verifier reads at most {@link MAX_SIGNER_READS} keys per card. */
+  | 'key_unchecked';
 
 export interface CardSignatureProblem {
   /** The entry's position in `signatures` (-1: the list itself). */
@@ -88,28 +97,50 @@ export interface VerifiedCardEntry {
   readonly ref: CardKeyRef;
 }
 
+/** An entry whose kid is not a `urn:ccd-tab:cis8` key id (module comment): not checked, not held against the card. */
+export interface ForeignCardEntry {
+  readonly index: number;
+  /** The kid its headers name, if any. */
+  readonly kid: string | null;
+  /** The `alg` its protected header names, if it can be read. */
+  readonly alg: string | null;
+}
+
 export type CardSignatureScan =
   | { readonly status: 'unsigned' }
+  /** Every entry is foreign: there is nothing OpenTab can check. */
+  | { readonly status: 'unverifiable'; readonly foreign: readonly ForeignCardEntry[] }
   | {
       readonly status: 'signed';
-      /** Entries that verify cryptographically (their CIS-8 binding is not checked yet). */
+      /** OpenTab entries that verify cryptographically (their CIS-8 binding is not checked yet). */
       readonly verified: readonly VerifiedCardEntry[];
+      /** OpenTab entries that do not, or the list itself (index -1). */
       readonly problems: readonly CardSignatureProblem[];
+      readonly foreign: readonly ForeignCardEntry[];
       /** Members outside the A2A v1.0 schema: not covered by any signature. */
       readonly unsignedMembers: readonly string[];
     };
 
 export type CardSignatureVerdict =
   | { readonly status: 'unsigned' }
+  | { readonly status: 'unverifiable'; readonly foreign: readonly ForeignCardEntry[] }
   | {
       readonly status: 'valid';
       /** The first entry that verifies and whose key the owner bound. */
       readonly signer: VerifiedCardEntry;
       readonly unsignedMembers: readonly string[];
-      /** Problems of the other entries, if any. */
+      /** Problems of the other OpenTab entries, if any. */
       readonly problems: readonly CardSignatureProblem[];
+      readonly foreign: readonly ForeignCardEntry[];
     }
-  | { readonly status: 'invalid'; readonly problems: readonly CardSignatureProblem[] };
+  | { readonly status: 'invalid'; readonly problems: readonly CardSignatureProblem[]; readonly foreign: readonly ForeignCardEntry[] };
+
+/**
+ * Distinct signing keys a verifier reads from CIS-8 for one card, at most. One valid signature
+ * suffices, so a card needs one read, two during a key rotation; the cap bounds the reads a card
+ * full of signatures by throwaway keys (free to make) can cost a public verifier.
+ */
+export const MAX_SIGNER_READS = 4;
 
 export interface CardSignatureOptions {
   /** The chain the kid must name. Default: testnet. */
@@ -146,7 +177,29 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 const short = (kid: string): string => (kid.length > 48 ? `${kid.slice(0, 32)}…${kid.slice(-12)}` : kid);
 
-/** One entry, checked with no reads: the header, the kid, and the signature over `payload`. */
+const kidOf = (h: Record<string, unknown>): string | null => (typeof h['kid'] === 'string' ? h['kid'] : null);
+
+/**
+ * Whether an entry is OpenTab's: a kid in its protected or unprotected header starts with
+ * `urn:ccd-tab:cis8:` (one in the unprotected header is then refused by {@link checkEntry}). Never
+ * throws: an entry whose headers cannot be read names no kid, so it is foreign.
+ */
+function classify(entry: unknown, index: number): { readonly ours: true } | { readonly ours: false; readonly foreign: ForeignCardEntry } {
+  let header: Record<string, unknown> = {};
+  if (isRecord(entry) && typeof entry['protected'] === 'string') {
+    try {
+      header = decodeCardProtected(entry['protected']);
+    } catch {
+      header = {};
+    }
+  }
+  const unprotected = isRecord(entry) && isRecord(entry['header']) ? entry['header'] : {};
+  const kids = [kidOf(header), kidOf(unprotected)];
+  if (kids.some((k) => k !== null && k.startsWith(CARD_KID_PREFIX))) return { ours: true };
+  return { ours: false, foreign: { index, kid: kids[0] ?? kids[1] ?? null, alg: typeof header['alg'] === 'string' ? header['alg'] : null } };
+}
+
+/** One OpenTab entry, checked with no reads: the header, the kid, and the signature over `payload`. */
 function checkEntry(
   entry: unknown,
   index: number,
@@ -170,7 +223,7 @@ function checkEntry(
   // RFC 7515 §7.2.1: the protected and unprotected header parameter names must be disjoint.
   const overlap = unprotected === undefined ? [] : Object.keys(unprotected).filter((k) => k in header);
   if (overlap.length > 0) return problem('header_malformed', `the unprotected header repeats ${overlap.join(', ')}`);
-  const kidText = typeof header['kid'] === 'string' ? header['kid'] : null;
+  const kidText = kidOf(header);
   if (typeof header['alg'] !== 'string' || !ALGS.has(header['alg'])) return problem('alg_unsupported', `alg ${JSON.stringify(header['alg'] ?? null)} is not EdDSA`, kidText);
   if (header['typ'] !== undefined && (typeof header['typ'] !== 'string' || header['typ'].toUpperCase() !== 'JOSE')) {
     return problem('typ_unsupported', `typ ${JSON.stringify(header['typ'])} is not JOSE`, kidText);
@@ -204,37 +257,47 @@ function checkEntry(
 
 /**
  * Every entry of the card's `signatures`, checked with no reads (module comment). An absent or
- * empty list is `unsigned`.
+ * empty list is `unsigned`; a list of foreign entries only is `unverifiable`.
  */
 export function checkCardSignatures(card: unknown, options: CardSignatureOptions = {}): CardSignatureScan {
   const opts = { chain: options.chain ?? TESTNET_CAIP2, cis8: options.cis8 ?? CIS8.address };
   const list = isRecord(card) ? card['signatures'] : undefined;
   if (list === undefined || list === null || (Array.isArray(list) && list.length === 0)) return { status: 'unsigned' };
-  const listProblem = (message: string): CardSignatureScan => ({
+  const listProblem = (code: CardSignatureCode, message: string, foreign: readonly ForeignCardEntry[] = []): CardSignatureScan => ({
     status: 'signed',
     verified: [],
-    problems: [{ index: -1, kid: null, code: 'signatures_malformed', message }],
+    problems: [{ index: -1, kid: null, code, message }],
+    foreign,
     unsignedMembers: [],
   });
-  if (!Array.isArray(list)) return listProblem('signatures is not a list');
-  if (list.length > MAX_CARD_SIGNATURES) return listProblem(`signatures has ${list.length} entries, over ${MAX_CARD_SIGNATURES}`);
+  if (!Array.isArray(list)) return listProblem('signatures_malformed', 'signatures is not a list');
+  if (list.length > MAX_CARD_SIGNATURES) return listProblem('signatures_malformed', `signatures has ${list.length} entries, over ${MAX_CARD_SIGNATURES}`);
+  const ours: { readonly entry: unknown; readonly index: number }[] = [];
+  const foreign: ForeignCardEntry[] = [];
+  list.forEach((entry, index) => {
+    const c = classify(entry, index);
+    if (c.ours) ours.push({ entry, index });
+    else foreign.push(c.foreign);
+  });
+  if (ours.length === 0) return { status: 'unverifiable', foreign };
   let payload: Uint8Array;
   let unsignedMembers: readonly string[];
   try {
-    payload = a2aCardPayload(card);
-    unsignedMembers = a2aCardProjection(card).unknownMembers;
+    const projection = a2aCardProjection(card);
+    payload = jcs(projection.value);
+    unsignedMembers = projection.unknownMembers;
   } catch (err) {
     const why = err instanceof CodecError ? err.message : String(err);
-    return { status: 'signed', verified: [], problems: [{ index: -1, kid: null, code: 'card_not_a2a', message: `the card has no A2A canonical form: ${why}` }], unsignedMembers: [] };
+    return listProblem('card_not_a2a', `the card has no A2A canonical form: ${why}`, foreign);
   }
   const verified: VerifiedCardEntry[] = [];
   const problems: CardSignatureProblem[] = [];
-  list.forEach((entry, i) => {
-    const r = checkEntry(entry, i, payload, opts);
+  for (const { entry, index } of ours) {
+    const r = checkEntry(entry, index, payload, opts);
     if (r.ok) verified.push(r.entry);
     else problems.push(r.problem);
-  });
-  return { status: 'signed', verified, problems, unsignedMembers };
+  }
+  return { status: 'signed', verified, problems, foreign, unsignedMembers };
 }
 
 function ownerBytes(owner: string | Uint8Array): Uint8Array | null {
@@ -262,40 +325,70 @@ export function signerBindingProblem(entry: VerifiedCardEntry, owner: string | U
   return null;
 }
 
-/** The pure verdict, from a scan and the registrations read for its entries (keyed by kid). */
+/**
+ * The pure verdict, from a scan and what `ownerOfKey` answered for its entries: `registrationOf`
+ * gives the registration (null: none), or undefined when the key was not read (`key_unchecked`).
+ */
 export function cardSignatureVerdict(
   scan: CardSignatureScan,
   owner: string | Uint8Array,
-  registrationOf: (entry: VerifiedCardEntry) => SignerRegistration | null,
+  registrationOf: (entry: VerifiedCardEntry) => SignerRegistration | null | undefined,
 ): CardSignatureVerdict {
-  if (scan.status === 'unsigned') return scan;
+  if (scan.status !== 'signed') return scan;
   const problems = [...scan.problems];
+  const sorted = (): CardSignatureProblem[] => problems.sort((a, b) => a.index - b.index);
   for (const entry of scan.verified) {
-    const p = signerBindingProblem(entry, owner, registrationOf(entry));
+    const registration = registrationOf(entry);
+    const p =
+      registration === undefined
+        ? { index: entry.index, kid: entry.kid, code: 'key_unchecked' as const, message: `CIS-8 was not read for this key: a verifier reads at most ${MAX_SIGNER_READS} signing keys per card` }
+        : signerBindingProblem(entry, owner, registration);
     // Entries after the first valid one are not checked against CIS-8: one valid signature suffices.
-    if (p === null) return { status: 'valid', signer: entry, unsignedMembers: scan.unsignedMembers, problems: problems.sort((a, b) => a.index - b.index) };
+    if (p === null) return { status: 'valid', signer: entry, unsignedMembers: scan.unsignedMembers, problems: sorted(), foreign: scan.foreign };
     problems.push(p);
   }
-  return { status: 'invalid', problems: problems.sort((a, b) => a.index - b.index) };
+  return { status: 'invalid', problems: sorted(), foreign: scan.foreign };
+}
+
+/** CIS-8 `ownerOfKey` for the exact key id; throws when it cannot be read. */
+export type OwnerOfKey = (key: KeyId) => Promise<SignerRegistration | null>;
+
+/**
+ * The CIS-8 reads a verdict needs, keyed by kid (a kid absent from the map was not read): the
+ * scan's verified entries in order, once per distinct key, stopping at the first binding that
+ * stands for `owner` and after `maxReads` keys. A read that fails throws.
+ */
+export async function readCardSigners(
+  scan: CardSignatureScan,
+  owner: string | Uint8Array,
+  ownerOfKey: OwnerOfKey,
+  maxReads: number = MAX_SIGNER_READS,
+): Promise<ReadonlyMap<string, SignerRegistration | null>> {
+  const out = new Map<string, SignerRegistration | null>();
+  if (scan.status !== 'signed') return out;
+  for (const entry of scan.verified) {
+    if (out.has(entry.kid)) continue;
+    if (out.size >= maxReads) break;
+    const registration = await ownerOfKey(entry.ref.keyId);
+    out.set(entry.kid, registration);
+    if (signerBindingProblem(entry, owner, registration) === null) break;
+  }
+  return out;
 }
 
 export interface CardSignatureReads extends CardSignatureOptions {
   /** The agent's on-chain owner (`agentOf`), Base58Check or 32 bytes. */
   readonly owner: string | Uint8Array;
-  /** CIS-8 `ownerOfKey` for the exact key id; throws when it cannot be read. */
-  readonly ownerOfKey: (key: KeyId) => Promise<SignerRegistration | null>;
+  readonly ownerOfKey: OwnerOfKey;
 }
 
 /**
- * The card's signature verdict: {@link checkCardSignatures}, then `ownerOfKey` once for each
- * distinct key that verified (in parallel), then {@link cardSignatureVerdict}. A read that fails
- * throws: the caller reports the check as unavailable, never as an invalid signature.
+ * The card's signature verdict: {@link checkCardSignatures}, then {@link readCardSigners}, then
+ * {@link cardSignatureVerdict}. A read that fails throws: the caller reports the check as
+ * unavailable, never as an invalid signature.
  */
 export async function verifyCardSignature(card: unknown, reads: CardSignatureReads): Promise<CardSignatureVerdict> {
   const scan = checkCardSignatures(card, reads);
-  if (scan.status === 'unsigned') return scan;
-  const kids = [...new Map(scan.verified.map((e) => [e.kid, e.ref.keyId] as const))];
-  const answers = await Promise.all(kids.map(([, key]) => reads.ownerOfKey(key)));
-  const registrations = new Map(kids.map(([kid], i) => [kid, answers[i] ?? null] as const));
-  return cardSignatureVerdict(scan, reads.owner, (e) => registrations.get(e.kid) ?? null);
+  const registrations = await readCardSigners(scan, reads.owner, reads.ownerOfKey);
+  return cardSignatureVerdict(scan, reads.owner, (e) => registrations.get(e.kid));
 }

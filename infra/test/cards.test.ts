@@ -9,7 +9,8 @@
  * committed files, so a card that is only on someone's disk fails there. A card that carries
  * signatures (spec §2.12) must have every one verify over it with the key its kid names, a
  * `ccdtab` key in testnet CIS-8 `<12801,0>` (whether that key is bound to the agent's owner is
- * `opentab verify agents`' check: it needs the chain).
+ * `opentab verify agents`' check: it needs the chain); a signature that names no CIS-8 key, which
+ * verifiers do not hold against a card, is still a mistake in our own.
  */
 import { createHash } from 'node:crypto';
 import { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -68,6 +69,10 @@ async function cardProblems(dir: string, role: PublicRole): Promise<string[]> {
     const scan = checkCardSignatures(parsed.card);
     if (scan.status === 'signed') {
       for (const p of scan.problems) problems.push(`${where}: signature ${p.index}: ${p.code} (${p.message})`);
+    }
+    // Our agents sign with their own CIS-8 keys only: a signature by another key here is a mistake.
+    if (scan.status !== 'unsigned') {
+      for (const f of scan.foreign) problems.push(`${where}: signature ${f.index} names no CIS-8 key (kid ${f.kid ?? 'none'})`);
     }
     // The card's own domain is its A2A endpoint's apex; each URL on that domain names this role.
     const own = parsed.card.supportedInterfaces.map((i) => new URL(i.url).hostname);
@@ -196,6 +201,13 @@ describe('the card checks themselves', () => {
     const sha = createHash('sha256').update(forged).digest('hex');
     await writeFile(path.join(dir, `${sha}.json`), forged);
     expect(await cardProblems(dir, 'meter')).toEqual([`meter/${sha}.json: signature 0: bad_signature (the signature does not verify over the card)`]);
+    // A signature by a key outside CIS-8 beside ours.
+    await rm(path.join(dir, `${sha}.json`));
+    const foreign = { protected: Buffer.from('{"alg":"ES256","kid":"k1"}').toString('base64url'), signature: Buffer.alloc(64).toString('base64url') };
+    const extra = JSON.stringify({ ...card, signatures: [...(card['signatures'] as unknown[]), foreign] });
+    const extraSha = createHash('sha256').update(extra).digest('hex');
+    await writeFile(path.join(dir, `${extraSha}.json`), extra);
+    expect(await cardProblems(dir, 'meter')).toEqual([`meter/${extraSha}.json: signature 1 names no CIS-8 key (kid k1)`]);
   });
 
   it('fail on a card filed under another role, a stray file, and a CARD_SHA256 that is not committed', async () => {

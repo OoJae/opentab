@@ -269,6 +269,19 @@ describe('registryCardSource', () => {
       expect(none?.signature).toEqual({ status: 'invalid', reason: 'signature 0: key_not_registered' });
     });
 
+    it('is unverifiable, never invalid, when every signature names a key outside CIS-8 (a stock A2A SDK)', async () => {
+      const es256 = { protected: base64urlEncode(new TextEncoder().encode('{"alg":"ES256","kid":"hs-interop-test-v1","jku":"https://seller.example/jwks.json"}')), signature: base64urlEncode(new Uint8Array(64)) };
+      const stockBytes = new TextEncoder().encode(JSON.stringify({ ...unsignedCard, signatures: [es256] }));
+      const stockUri = `data:application/json;base64,${Buffer.from(stockBytes).toString('base64')}`;
+      let reads = 0;
+      const stock = chainWith({ ...agent(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, stockUri), metadataHash: sha256(stockBytes) }, async (key) => {
+        reads++;
+        return binding(SELLER_OWNER)(key);
+      });
+      expect((await registryCardSource(stock.chain).verifiedCard(SELLER_TOKEN))?.signature).toEqual({ status: 'unverifiable' });
+      expect(reads).toBe(0);
+    });
+
     it('throws, uncached, when CIS-8 cannot be read', async () => {
       let fail = true;
       const flaky = chainWith(view, async (key) => {

@@ -438,7 +438,7 @@ describe('verifyAgent', () => {
     expect(check(await verifyAgent(w.ports, scout(w)), CHECK_SIGNATURE)).toEqual({ name: CHECK_SIGNATURE, ok: false, detail: 'CIS-8 could not be read: CIS-8.ownerOfKey: gave up after 12 attempts' });
   });
 
-  it('fails an unsigned card when the agent is listed with cardSigned, and has nothing to check without the pinned card', async () => {
+  it('fails an unsigned card when the agent is listed with cardSigned, and skips the check without the pinned card', async () => {
     const w = makeAgents();
     const strict = { ...scout(w), cardSigned: true };
     expect(check(await verifyAgent(w.ports, strict), CHECK_SIGNATURE)).toEqual({
@@ -449,7 +449,34 @@ describe('verifyAgent', () => {
     w.pinSigned(1492n);
     expect(check(await verifyAgent(w.ports, strict), CHECK_SIGNATURE)?.ok).toBe(true);
     w.cards.delete(w.views.get(1492n)!.agentUri!);
-    expect(check(await verifyAgent(w.ports, strict), CHECK_SIGNATURE)).toEqual({ name: CHECK_SIGNATURE, ok: false, detail: 'no pinned card to check' });
+    // The card check fails; the signature check is not counted against the agent a second time.
+    const r = await verifyAgent(w.ports, strict);
+    expect([r.ok, check(r, CHECK_CARD)?.ok, check(r, CHECK_SIGNATURE)]).toEqual([false, false, undefined]);
+    expect(r.facts['card signature']).toBe('not checked: no pinned card (see the card check)');
+  });
+
+  it('passes a card signed only by keys outside CIS-8 (a stock A2A SDK) without checking it, unless cardSigned', async () => {
+    const w = makeAgents();
+    const card = {
+      name: 'Agent',
+      description: 'A TEST-ONLY card.',
+      supportedInterfaces: [{ url: 'https://agent.opentab.example/a2a/v1', protocolBinding: 'JSONRPC', protocolVersion: '1.0' }],
+      version: '1.0.0',
+      capabilities: {},
+      defaultInputModes: ['application/json'],
+      defaultOutputModes: ['application/json'],
+      skills: [{ id: 's', name: 'S', description: 'S.', tags: ['t'] }],
+      signatures: [{ protected: base64urlEncode(utf8('{"alg":"ES256","kid":"hs-interop-test-v1","typ":"JOSE"}')), signature: base64urlEncode(new Uint8Array(64)) }],
+    };
+    const bytes = utf8(JSON.stringify(card));
+    const uri = `https://agent.opentab.example/cards/${toHex(sha256(bytes))}.json`;
+    w.cards.set(uri, bytes);
+    w.patch(1492n, { agentUri: uri, metadataHash: toHex(sha256(bytes)) });
+    const r = await verifyAgent(w.ports, scout(w));
+    expect(r.ok).toBe(true);
+    expect(check(r, CHECK_SIGNATURE)?.detail).toBe('signed only by keys outside CIS-8, not checked (signature 0: ES256, kid hs-interop-test-v1)');
+    expect(r.facts['card signature']).toBe('unverifiable');
+    expect(check(await verifyAgent(w.ports, { ...scout(w), cardSigned: true }), CHECK_SIGNATURE)?.ok).toBe(false);
   });
 });
 

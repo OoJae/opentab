@@ -164,7 +164,7 @@ async function liveFacts(r: RenderedCard, reader: RegistryReader, fetcher: SafeC
     owner: view.ownerAccount,
     ownerOfKey: async (k) => fromCis8Registration(await reader.ownerOfKey(externalKeyId(k.namespace, k.keyType, k.publicKey))),
   });
-  if (verdict.status !== 'valid') blockers.push(`the signature does not verify through CIS-8: ${verdict.status === 'invalid' ? verdict.problems.map((p) => p.code).join(', ') : 'unsigned'}`);
+  if (verdict.status !== 'valid') blockers.push(`the signature does not verify through CIS-8: ${verdict.status === 'invalid' ? verdict.problems.map((p) => p.code).join(', ') : verdict.status}`);
   // The badge as it will be once pinned: the new URI and hash, the new bytes.
   const badge = evaluateBadge(r.tokenId, { ...view, agentUri: r.signed.url, metadataHash: r.signed.sha256 }, { ok: true, uri: r.signed.url, body: r.signed.bytes });
   if (!badge.badgeValid || !badge.walletMatches) blockers.push(`the badge would not recompute valid: ${badge.issues.join('; ')}`);

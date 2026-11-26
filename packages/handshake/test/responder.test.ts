@@ -440,6 +440,7 @@ describe('P1 checks', () => {
     expectCode(r, 'card_signature_invalid');
     expect(RESPONDER_ERRORS.card_signature_invalid).toBe(503);
     expect((await run(world, {}, makeResponder(world, { cards: withSignature({ status: 'valid' }) }))).ok).toBe(true);
+    expect((await run(world, {}, makeResponder(world, { cards: withSignature({ status: 'unverifiable' }) }))).ok).toBe(true);
     expect((await run(world, {}, makeResponder(world, { cards: withSignature({ status: 'unsigned' }) }))).ok).toBe(true);
   });
 });

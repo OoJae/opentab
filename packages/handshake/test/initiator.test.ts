@@ -248,7 +248,7 @@ describe('preflight: nothing is sent when the chain says the tab cannot open', (
     expect(err).toBeInstanceOf(HandshakeError);
     expect(err).toMatchObject({ code: 'seller_card_signature_invalid', message: expect.stringContaining('key_revoked') });
     expect(transport.sent).toHaveLength(0);
-    for (const status of ['valid', 'unsigned'] as const) {
+    for (const status of ['valid', 'unsigned', 'unverifiable'] as const) {
       await expect(makeInitiator(world, transport, { cards: withSignature({ status }) }).open(REQUEST)).resolves.toMatchObject({ url: SELLER_URL });
     }
   });

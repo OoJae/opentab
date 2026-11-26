@@ -21,8 +21,8 @@ reads Concordium testnet only.
   have one that verifies over the card's A2A members with an ed25519 key CIS-8 `<12801,0>` binds,
   Active, to the agent's owner, the key bytes the kid names. Each failure has its own code (for
   example `bad_signature`, `key_revoked`, `key_other_owner`). An unsigned card is reported as
-  `unsigned` and passes, unless the agent's entry in `docs/deployments/testnet.json` says
-  `cardSigned: true`.
+  `unsigned`, and a card signed only by keys outside CIS-8 as `unverifiable` (not checked); both
+  pass unless the agent's entry in `docs/deployments/testnet.json` says `cardSigned: true`.
 - The verify kit checks four more calls of `tab_bureau`, and bundles accept them as transaction
   kinds: `raiseLimit` (the grant signed by the pinned seller key, the tab and line moved by exactly
   the raise), `pruneExpired` (every key left as the rule says), `clearFlag` and `resolveDefault`

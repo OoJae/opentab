@@ -16,7 +16,7 @@ import {
   toHex,
   withCardSignature,
 } from '@opentab/codec';
-import { externalKeyId, RateLimitedError, serializeExternalKeyId } from '@opentab/registry';
+import { externalKeyId, MAX_SIGNER_READS, RateLimitedError, serializeExternalKeyId } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { createNotaryPublic, type HostedBadgeCheck, type NotaryPublicOptions, notaryCard, RULE_IDS } from '../src/index.js';
 import { AGENT_URI, agentView, FakeChain, FakeHost, goodCardBytes, goodCardJson, legacyCardJson, sha, utf8 } from './fixtures.js';
@@ -57,8 +57,9 @@ describe('Notary public app: free routes', () => {
     const byToken = (await (await post(a, '/v1/lint', { token: '5' })).json()) as Record<string, unknown>;
     expect(byToken).toEqual({ pass: true, mode: 'token', failed: [], warnings: [], signature: 'unsigned' });
     const legacy = await (await post(a, '/v1/lint', { card: legacyCardJson() })).json();
-    // Its `signatures` entry is not a JWS anyone signed: the card is reported as invalid, not unsigned.
-    expect(legacy).toMatchObject({ pass: false, mode: 'card', signature: 'invalid', failed: expect.arrayContaining(['a2a.schema', 'url.https', 'badge.embedding', 'card.signature']) });
+    // Its `signatures` entry names no key (no kid): Notary cannot check it, and does not fail the card for it.
+    expect(legacy).toMatchObject({ pass: false, mode: 'card', signature: 'unverifiable', failed: expect.arrayContaining(['a2a.schema', 'url.https', 'badge.embedding']) });
+    expect((legacy as { failed: string[] }).failed).not.toContain('card.signature');
     const draft = await (await post(a, '/v1/lint', { token: '5', card: new TextDecoder().decode(goodCardBytes()) })).json();
     expect(draft).toMatchObject({ pass: true, mode: 'draft' });
   });
@@ -82,6 +83,34 @@ describe('Notary public app: free routes', () => {
     const down = await post(a, '/v1/lint', { token: '5' });
     expect(down.status).toBe(503);
     expect(await down.json()).toMatchObject({ error: 'chain_unavailable' });
+  });
+
+  it('reads CIS-8 for a few signing keys at most, and none when no owner is known', async () => {
+    const signedBy16 = (base: Record<string, unknown>): Record<string, unknown> => {
+      let card = base;
+      for (let i = 0; i < 16; i++) {
+        const seed = createHash('sha256').update(`opentab test-only seed: notary throwaway ${i}`).digest();
+        const prot = cardProtected(cardKid({ chain: TESTNET_CAIP2, cis8: TESTNET_CIS8, keyId: ed25519KeyId(ed25519PublicKey(seed)) }));
+        card = withCardSignature(card, { protected: prot, signature: base64urlEncode(ed25519Sign(cardSigningInput(prot, card), seed)) });
+      }
+      return card;
+    };
+    const bytes = utf8(JSON.stringify(signedBy16(goodCardJson())));
+    const { app: a, chain, host } = app();
+    host.files.set(AGENT_URI, bytes);
+    chain.agent = agentView({ metadataHash: sha(bytes) });
+    let reads = 0;
+    chain.ownerOfKey = async () => {
+      reads++;
+      return null;
+    };
+    expect(await (await post(a, '/v1/lint', { token: '5' })).json()).toMatchObject({ pass: false, signature: 'invalid', failed: ['card.signature'] });
+    expect(reads).toBe(MAX_SIGNER_READS);
+    // An inline card without a badge names no owner: nothing to check its signers against, nothing read.
+    reads = 0;
+    const noBadge = signedBy16(goodCardJson({ capabilities: { streaming: false } }));
+    expect(await (await post(a, '/v1/lint', { card: noBadge })).json()).toMatchObject({ signature: 'unchecked' });
+    expect(reads).toBe(0);
   });
 
   it('validates lint requests', async () => {

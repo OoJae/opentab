@@ -22,7 +22,7 @@ The edge, the card directory loader and the card-path A2A alias come from @opent
 
 | Route | Payment | Answer |
 |---|---|---|
-| `POST /v1/lint` `{ token?, card? }` | free | `{ pass, mode, failed: RuleId[], warnings: RuleId[], signature: "signed" \| "unsigned" \| "invalid" \| "unchecked" \| null }` |
+| `POST /v1/lint` `{ token?, card? }` | free | `{ pass, mode, failed: RuleId[], warnings: RuleId[], signature: "signed" \| "unsigned" \| "unverifiable" \| "invalid" \| "unchecked" \| null }` |
 | `POST /v1/lint/bulk` `{ token?, card? }` | 2 CCD per call on a tab (`NOTARY_PRICES`) | `LintReport`: every rule with status (`pass`/`fail`/`skip`), severity, message and JSON paths. One check per call; "bulk" is many calls on one tab |
 | `POST /v1/repair` `{ token, card?, hostAt? }` | 25 CCD, x402 `exact` only | `RepairResult` (below) |
 | `POST /v1/recheck/:token` | free | `{ token, lint: { pass, failed, warnings, card }, hosted: { badgeValid, issues } \| null, hostedError }` |
@@ -49,11 +49,17 @@ check-badge.
 
 `card.signature` (spec §2.12) reads the card's A2A `signatures` with `@opentab/registry`'s
 verifier: `signed` (pass) when one is a JWS over the card's A2A members by the key its kid names,
-which CIS-8 binds Active to the agent's owner (the registry's owner by token, the badge's
-`owner.account` for an inline card); `unsigned` (skip: A2A makes signatures optional); `invalid`
-(fail) otherwise, with each entry's code (`bad_signature`, `key_revoked`, `key_other_owner`, ...);
-`unchecked` (skip) when a signature verifies but no owner is known. The resolver reads `ownerOfKey`
-once for each key whose signature verifies, so the lint itself stays pure; a CIS-8 read that fails
+which CIS-8 binds Active to the agent's owner (the registry's owner by token; for an inline card,
+the owner its badge's `owner.account` claims, and the message says so); `unsigned` (skip: A2A makes
+signatures optional); `unverifiable` (skip) when every signature names a key outside CIS-8 (a stock
+A2A SDK's ES256 with a `jku`, an entry without a kid), which Notary does not check; `invalid` (fail)
+when the card carries OpenTab signatures (`urn:ccd-tab:cis8` kid) and none stands, with each entry's
+code (`bad_signature`, `key_revoked`, `key_other_owner`, ...); `unchecked` (skip) when a signature
+verifies but no owner is known. The pass message names the members the signature does not cover
+(`registrations`, `services`: outside A2A v1.0, pinned only by `metadata_hash`). The resolver reads
+`ownerOfKey` in entry order, once per key, until one binding stands, for at most 4 keys
+(`MAX_SIGNER_READS`), and not at all when no owner is known, so the lint itself stays pure and a
+card full of throwaway signatures costs the free route at most 4 reads; a CIS-8 read that fails
 answers 503 like any other chain read. A repair removes the signatures, which signed the old bytes.
 
 ### Repair

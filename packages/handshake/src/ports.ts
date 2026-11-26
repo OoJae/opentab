@@ -36,9 +36,11 @@ export interface HandshakeChain {
 
 /**
  * A card's A2A signature (spec §2.12): `unsigned`, `valid` (one signature verifies with a key CIS-8
- * binds, Active, to the agent's owner) or `invalid` (it carries signatures and none stands).
+ * binds, Active, to the agent's owner), `unverifiable` (every signature names a key outside CIS-8,
+ * such as a stock A2A SDK's: not checked, and never refused) or `invalid` (it carries OpenTab
+ * signatures and none stands).
  */
-export type CardSignatureStatus = { readonly status: 'unsigned' | 'valid' } | { readonly status: 'invalid'; readonly reason: string };
+export type CardSignatureStatus = { readonly status: 'unsigned' | 'valid' | 'unverifiable' } | { readonly status: 'invalid'; readonly reason: string };
 
 /** An agent card whose bytes hashed to the agent's on-chain `metadata_hash`. */
 export interface VerifiedCard {

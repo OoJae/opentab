@@ -166,9 +166,10 @@ async function fetchCardOrThrow(uri: string, fetch: SafeFetchOptions | undefined
 }
 
 /**
- * A card's signature (spec §2.12) through @opentab/registry's verifier: the key each signature's kid
- * names must be bound, Active, to the agent's owner in CIS-8. A CIS-8 read that fails throws, so the
- * card is answered as unavailable and read again next time.
+ * A card's signature (spec §2.12) through @opentab/registry's verifier: the key an OpenTab
+ * signature's kid names must be bound, Active, to the agent's owner in CIS-8. Signatures by keys
+ * outside CIS-8 are not checked (`unverifiable` when there are only those). A CIS-8 read that fails
+ * throws, so the card is answered as unavailable and read again next time.
  */
 async function cardSignature(chain: Pick<HandshakeChain, 'ownerOfKey'>, json: unknown, owner: Uint8Array): Promise<CardSignatureStatus> {
   const verdict = await verifyCardSignature(json, { owner, ownerOfKey: async (key) => fromCodecRegistration(await chain.ownerOfKey(key)) });

@@ -12,15 +12,17 @@
  * 5. the hosted check-badge of the Concordium Agent Registry answers `badge_valid: true`;
  * 6. the card's signature, when it carries one (spec §2.12), verifies: a JWS over the card by an
  *    ed25519 key that CIS-8 `<12801,0>` binds, Active, to the agent's owner, with the same key bytes
- *    the kid names. An unsigned card is reported as unsigned and passes, unless the agent's entry
- *    in docs/deployments/testnet.json says `cardSigned: true` (set once its signed card is pinned).
+ *    the kid names. An unsigned card, or one signed only by keys outside CIS-8 (not checked), is
+ *    reported as such and passes, unless the agent's entry in docs/deployments/testnet.json says
+ *    `cardSigned: true` (set once its signed card is pinned). Without a pinned card (check 4
+ *    failed) there is nothing to check: the agent has already failed, and this check is skipped.
  *
  * Every agent is checked even when another fails, 3 at a time, within one time limit from the
  * command's start (`--timeout`, as for `verify demo`). The node reads, the card fetches and the
  * check-badge requests retry transient failures, and none of them, nor their waits, runs past it.
  */
 import { type ExternalKeyId, sha256, toHex } from '@opentab/codec';
-import { type AgentView, agentBadge, isAccountAlias, type SignerRegistration, verifyCardSignature } from '@opentab/registry';
+import { type AgentView, agentBadge, type ForeignCardEntry, isAccountAlias, type SignerRegistration, verifyCardSignature } from '@opentab/registry';
 import { type Report, ReportBuilder } from '../report.js';
 import type { ListedAgent } from './agentList.js';
 import type { HostedBadgeVerdict } from './hostedBadge.js';
@@ -105,13 +107,17 @@ async function cardCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentV
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 
+const foreignList = (foreign: readonly ForeignCardEntry[]): string =>
+  foreign.map((f) => `signature ${f.index}: ${f.alg ?? 'no alg'}, kid ${f.kid ?? 'none'}`).slice(0, 3).join('; ') + (foreign.length > 3 ? '; …' : '');
+
 /**
- * Check 6 on the pinned card's bytes (null: there is no pinned card to read). A CIS-8 read that
- * fails is reported as such, never as an invalid signature.
+ * Check 6 on the pinned card's bytes (null: there is no pinned card to read, and check 4 already
+ * failed, so it is not counted twice). A CIS-8 read that fails is reported as such, never as an
+ * invalid signature.
  */
 async function signatureCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentView, body: Uint8Array | null, required: boolean): Promise<void> {
   if (body === null) {
-    rb.check(CHECK_SIGNATURE, false, 'no pinned card to check');
+    rb.fact('card signature', 'not checked: no pinned card (see the card check)');
     return;
   }
   let card: unknown;
@@ -133,6 +139,11 @@ async function signatureCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: A
     rb.check(CHECK_SIGNATURE, !required, required ? 'unsigned, but docs/deployments/testnet.json lists this agent with cardSigned' : 'unsigned');
     return;
   }
+  if (verdict.status === 'unverifiable') {
+    const what = `signed only by keys outside CIS-8, not checked (${foreignList(verdict.foreign)})`;
+    rb.check(CHECK_SIGNATURE, !required, required ? `${what}, but docs/deployments/testnet.json lists this agent with cardSigned` : what);
+    return;
+  }
   if (verdict.status === 'invalid') {
     const problems = verdict.problems.map((p) => `${p.index < 0 ? 'signatures' : `signature ${p.index}`}: ${p.code} (${p.message})`);
     rb.check(CHECK_SIGNATURE, false, `${problems.slice(0, 3).join('; ')}${problems.length > 3 ? '; …' : ''}`);
@@ -142,6 +153,7 @@ async function signatureCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: A
   rb.check(CHECK_SIGNATURE, true, `EdDSA by ${key.namespace} key ${short(toHex(key.publicKey))}, Active for the owner in CIS-8 <12801,0>`);
   rb.fact('card signer kid', verdict.signer.kid);
   if (verdict.unsignedMembers.length > 0) rb.fact('card members outside A2A (pinned by metadata_hash, not signed)', verdict.unsignedMembers.join(', '));
+  if (verdict.foreign.length > 0) rb.fact('card signatures by keys outside CIS-8 (not checked)', foreignList(verdict.foreign));
 }
 
 async function badgeCheck(rb: ReportBuilder, ports: AgentCheckPorts, tokenId: bigint): Promise<void> {

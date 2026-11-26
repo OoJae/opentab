@@ -174,10 +174,24 @@ describe('lint: card.signature (spec §2.12)', () => {
     const r = byToken(signed(), bound());
     expect(r.signature).toBe('signed');
     expect(status(r, 'card.signature')).toBe('pass');
-    expect(r.results.find((x) => x.id === 'card.signature')?.message).toMatch(/^signed: EdDSA by ccdtab:session-v1 key [0-9a-f]{8}…, bound Active to the owner in CIS-8$/);
+    // The message says which members the signature does not cover (spec §2.12).
+    expect(r.results.find((x) => x.id === 'card.signature')?.message).toMatch(
+      /^signed: EdDSA by ccdtab:session-v1 key [0-9a-f]{8}…, bound Active to the owner in CIS-8; not covered by the signature: registrations \(outside A2A v1\.0\)$/,
+    );
     expect(r.pass).toBe(true);
-    // An inline card is checked against the owner its badge names.
-    expect(lintSubject({ mode: 'card', bytes: signed(), signers: bound() }).signature).toBe('signed');
+    // An inline card is checked against the owner its badge names, and says that owner is a claim.
+    const inline = lintSubject({ mode: 'card', bytes: signed(), signers: bound() });
+    expect(inline.signature).toBe('signed');
+    expect(inline.results.find((x) => x.id === 'card.signature')?.message).toMatch(/, bound Active in CIS-8 to the owner the badge claims \(lint by token to check that owner\); /);
+  });
+
+  it('does not check, and does not fail, a card signed only by keys outside CIS-8 (a stock A2A SDK)', () => {
+    const es256 = { protected: base64urlEncode(utf8('{"alg":"ES256","kid":"hs-interop-test-v1","typ":"JOSE"}')), signature: base64urlEncode(new Uint8Array(64)) };
+    const r = byToken(utf8(JSON.stringify({ ...goodCardJson(), signatures: [es256] })), new Map());
+    expect([r.signature, r.pass, status(r, 'card.signature')]).toEqual(['unverifiable', true, 'skip']);
+    expect(r.results.find((x) => x.id === 'card.signature')?.message).toBe(
+      'unverifiable: every signature names a key outside CIS-8, which Notary does not check (signature 0: ES256, kid hs-interop-test-v1)',
+    );
   });
 
   it('fails a signature over other bytes, or by a key bound to no one, revoked, or another account', () => {
@@ -185,8 +199,11 @@ describe('lint: card.signature (spec §2.12)', () => {
     const tampered = byToken(utf8(JSON.stringify({ ...edited, name: 'Another' })), bound());
     expect([tampered.signature, tampered.failed]).toEqual(['invalid', ['card.signature']]);
     expect(tampered.results.find((x) => x.id === 'card.signature')?.message).toBe('no signature verifies: signature 0: bad_signature');
+    const kid = cardKid({ chain: TESTNET_CAIP2, cis8: TESTNET_CIS8, keyId });
     for (const [signers, code] of [
-      [new Map(), 'key_not_registered'],
+      [new Map([[kid, null]]), 'key_not_registered'],
+      // A key the resolver did not read (it reads at most MAX_SIGNER_READS keys).
+      [new Map(), 'key_unchecked'],
       [bound({ status: 'Revoked' }), 'key_revoked'],
       [bound({ owner: OTHER }), 'key_other_owner'],
     ] as const) {

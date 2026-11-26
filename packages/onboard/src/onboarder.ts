@@ -143,7 +143,7 @@ export async function planBadgedCard(plan: Plan, badge: Badge, keys: Pick<Sessio
   if (sessionKey === null) throw new OnboardError('step_blocked', 'bind the session key before signing the card');
   const signed = signBuiltCard(built, await keys.signCard(spec.sessionKey.name, built.card));
   const scan = checkCardSignatures(signed.card);
-  const entry = scan.status === 'signed' && scan.problems.length === 0 && scan.verified.length === 1 ? scan.verified[0] : undefined;
+  const entry = scan.status === 'signed' && scan.problems.length === 0 && scan.foreign.length === 0 && scan.verified.length === 1 ? scan.verified[0] : undefined;
   if (entry === undefined || toHex(encodeExternalKeyId(entry.ref.keyId)) !== sessionKey.keyIdHex) {
     throw new OnboardError('card_invalid', 'the card signature does not verify with the bound session key');
   }
