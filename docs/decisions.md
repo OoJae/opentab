@@ -655,3 +655,15 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   note that both tabs fit was wrong. The buyer client now computes that room before the handshake
   and opens at no more than it (next entry); Scout logged only `dry_run_failed`, without the
   contract's error name, which it now logs too.
+- 26 Nov 2026: tabs open at the room the line leaves. `codec`'s `tabLimitBounds` mirrors the bound
+  of openTab and raiseLimit (the smallest of the seller's `max_tab_limit`, the line's
+  `per_seller_max`, its headroom, and `per_seller_max` less the exposure to tabs with the same
+  seller owner or token, saturating at zero); the seller SDK's raise ceiling uses the same code.
+  `OpenTabClient.openTab` reads lineOf, sellerOf, standingOf and each open tab before it contacts
+  the seller, treats the requested limit as a maximum, and refuses with `no_room` (naming every
+  bound and every tab counted) when the room is under one call. Scout budgets, plans and reports
+  with each tab's actual limit and logs the contract's error name when a dry run fails. e2e/local's
+  fake bureau now counts same-owner tabs like the contract; it matched the token only, which is how
+  the local worlds missed this. On line 3 today Scout's Notary tab opens at 5 CCD (two lints a
+  cycle) beside Meter's 20 CCD tab 33; more room for Notary needs a line with a higher per-seller
+  maximum or a smaller Meter tab.
