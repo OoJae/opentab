@@ -138,9 +138,11 @@ is the seller's answer (the agent and the gate); "buyer" is the whole `open()`:
 | reads 150 ms, cards 650 ms, `a2a`: buyer | 618 / 622 | 618 / 621 | 1,777 / 1,784 | 618 / 623 |
 | reads 150 ms, cards 650 ms, `a2a`: seller | 309 / 311 | 309 / 310 | 964 / 968 | 309 / 312 |
 
-The A2A binding adds under half a millisecond to the seller's answer (one more JSON parse and JCS
-serialization of the envelope each way, and the JSON-RPC wrapping); with network-like delays it is
-lost in the noise. In `e2e/local` (real HTTP and keyd, `test/a2a.test.ts`) the buyer's handshake
+With no delays, the A2A binding's seller answer is within about a millisecond of `http-edge`,
+which is within run-to-run noise: +0.5, +0.4, −0.7 and +0.1 ms at p50 in the table above, and
++1.1 ms (3.0 against 4.1) for P1 warm in a rerun at a similar load (20 per cell), whose other cells
+were within 0.2 ms. Its extra work is one more JSON parse and JCS serialization of the envelope each
+way, and the JSON-RPC wrapping. With network-like delays the difference is lost in the noise. In `e2e/local` (real HTTP and keyd, `test/a2a.test.ts`) the buyer's handshake
 through the agent takes 34.0 / 38.3 cold and 31.9 / 36.1 warm over HTTP, 33.3 / 39.0 and
 32.4 / 34.1 over A2A.
 
