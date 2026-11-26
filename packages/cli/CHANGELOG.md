@@ -103,6 +103,9 @@ reads Concordium testnet only.
 - A bundle URL follows the rule of every other URL: https, or http to this machine (`localhost`,
   `127.0.0.1`). 0.1.0 accepted `OPENTAB_EVIDENCE_URL=http://localhost:…` in its configuration and
   then refused to download it.
+- `verify demo` and `verify line` report a CI run or a CI line as left out of the usage metrics,
+  not "excluded from metrics": the indexer leaves CI lines out of its line, tab and settlement
+  figures but counts their sponsored transactions.
 
 ### Fixed
 
