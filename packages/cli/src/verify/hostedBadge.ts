@@ -23,6 +23,7 @@
 import { agentBadge, HOSTED_NETWORK, HOSTED_REST_BASE, parseRetryAfter } from '@opentab/registry';
 import { z } from 'zod';
 import { fetchErrorText, type HttpAttempt, type HttpRetryOptions, retryHttp } from './httpRetry.js';
+import type { HostedBadgeVerdict } from './hostedVerdict.js';
 
 /** Largest verdict accepted, bytes (a verdict is about 2 KiB). */
 const MAX_VERDICT_BYTES = 256 * 1024;
@@ -38,15 +39,7 @@ const verdictSchema = z
   })
   .loose();
 
-export interface HostedBadgeVerdict {
-  /** The URL asked. */
-  readonly url: string;
-  readonly badgeValid: boolean;
-  /** SHA-256 of the card the service fetched (lowercase hex), when it says. */
-  readonly cardSha256: string | null;
-  /** The service's issues, as text. */
-  readonly issues: readonly string[];
-}
+export type { HostedBadgeVerdict };
 
 /** Four requests at most, each within 15 s; a Retry-After up to 10 s is waited out, else 0.5–1 s, 1–2 s, then 2–4 s. */
 export const CHECK_BADGE_RETRY = { attempts: 4, attemptTimeoutMs: 15_000, baseDelayMs: 1_000, maxDelayMs: 4_000, maxRetryAfterMs: 10_000 } as const satisfies HttpRetryOptions;

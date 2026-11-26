@@ -14,6 +14,8 @@ describe('matchRoute', () => {
     ['/line/7/', { name: 'line', agent: '7' }],
     ['/init', { name: 'init' }],
     ['/dashboard', { name: 'dashboard' }],
+    ['/agents', { name: 'agents' }],
+    ['/agents/1494', { name: 'notFound' }],
     ['/standing', { name: 'standing', key: null }],
     ['/standing/abc', { name: 'standing', key: 'abc' }],
     ['/verify', { name: 'verify' }],

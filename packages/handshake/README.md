@@ -68,6 +68,10 @@ the bindings it answers in its `urn:ccd-tab:v1` params as `handshakeBindings` (`
 absent means `["http"]`); `chooseHandshakeTarget('auto', …)` dials A2A only when a card declares it
 alone. It only ever picks a URL on the origin it is given: a card's A2A endpoint on another host is
 ignored, as the HTTP binding only ever dials `<origin>/.well-known/ccd-tab/handshake`.
+The card readers (`declaredHandshakeBindings`, `statesHandshakeBindings`, which tells a stated list
+from that default, `a2aEndpointUrl`, `declaredUrls`, `isUrlDeclared`) are pure and load on their own
+as `@opentab/handshake/card` (codec and zod only), so the web app's `/agents` page reads a card's
+A2A endpoint and bindings the way a buyer does.
 
 The seller builds the agreement from the hello: the proposed `limit`, `cycleMs` and `maxLanes`
 exactly, `seller_wallet` = its registered snapshot wallet, `price_schedule_hash` from its on-chain

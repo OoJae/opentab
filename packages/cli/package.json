@@ -25,7 +25,8 @@
     ".": "./src/index.ts",
     "./bundle": "./src/bundle.ts",
     "./receipts": "./src/verify/receiptRules.ts",
-    "./browser": "./src/verify/browser.ts"
+    "./browser": "./src/verify/browser.ts",
+    "./agents": "./src/liveAgents.ts"
   },
   "bin": {
     "opentab": "./dist/bin.js"

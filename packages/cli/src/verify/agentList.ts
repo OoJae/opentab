@@ -1,7 +1,9 @@
 /**
  * OpenTab's own agents on testnet, as committed in docs/deployments/testnet.json (`agents`). The
  * published bundle inlines that file when it is built, so `opentab verify agents` needs no
- * checkout; the list only names token ids, and everything about each agent is read on chain.
+ * checkout. The list says which tokens are OpenTab's, with their names, roles, staged labels and
+ * cardSigned flags (cardSigned makes the signature check strict); everything else about each agent
+ * is read on chain or from the card the chain pins.
  */
 import { z } from 'zod';
 import deployment from '../../../../docs/deployments/testnet.json' with { type: 'json' };

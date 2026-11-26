@@ -20,6 +20,7 @@ import {
   createHandshakeHandler,
   declaredHandshakeBindings,
   a2aEndpointUrl,
+  statesHandshakeBindings,
   gateForward,
   HANDSHAKE_PATH,
   HandshakeError,
@@ -386,6 +387,20 @@ describe('choosing a binding', () => {
     expect(declaredHandshakeBindings(card(['grpc']))).toEqual(['http']);
     expect(declaredHandshakeBindings(card('a2a'))).toEqual(['http']);
     expect(declaredHandshakeBindings(null)).toEqual(['http']);
+  });
+
+  it('tells a stated list from the default', () => {
+    expect(statesHandshakeBindings(card())).toBe(false);
+    expect(statesHandshakeBindings(card(['http']))).toBe(true);
+    expect(statesHandshakeBindings(card('a2a'))).toBe(false);
+    expect(statesHandshakeBindings({ capabilities: { extensions: [{ uri: URI }] } })).toBe(false);
+    expect(statesHandshakeBindings(null)).toBe(false);
+  });
+
+  it('the card readers load without the rest of the package (@opentab/handshake/card)', async () => {
+    const card = await import('@opentab/handshake/card');
+    expect(card.declaredHandshakeBindings).toBe(declaredHandshakeBindings);
+    expect(typeof card.a2aEndpointUrl).toBe('function');
   });
 
   it('finds the card\'s A2A 1.x JSON-RPC endpoint', () => {

@@ -1,7 +1,8 @@
 /**
  * `opentab/browser`: the part of the verify kit that runs in a browser, for the web app's /verify
- * page. It imports @opentab/codec, @concordium/web-sdk and zod only: no Node built-in and no
- * @opentab/registry (whose SSRF-safe fetch needs Node).
+ * and /agents pages. It imports @opentab/codec, @concordium/web-sdk, zod and
+ * @opentab/registry/browser only: no Node built-in, and not the rest of @opentab/registry (whose
+ * SSRF-safe fetch needs Node).
  *
  * - expectRules.ts: the rules for a bundle entry's own transaction and the order they run in
  *   (`verifyTxWith`): an expected rejection with its code and, for a `Flagged` openLine, the owner
@@ -11,6 +12,10 @@
  *   functions with every kind check.
  * - nodeReads.ts: the node reads over any web-sdk gRPC client (`NodeVerifyChain`; the CLI's
  *   `GrpcVerifyChain` adds its retries around the same reads), and `txRecordOf`.
+ * - agents.ts and agentList.ts: the six checks of `verify agents` for one agent (`verifyAgent`, over
+ *   the ports a caller gives: the web app's /agents and /verify read the registry from the node in
+ *   the browser and take the card bytes, CIS-8 registrations and hosted verdict its server read),
+ *   and OpenTab's agents as docs/deployments/testnet.json lists them.
  *
  * Inside this repository only: the published package exports no library entry points.
  */
@@ -33,3 +38,17 @@ export {
 } from './common.js';
 export type { ContractCall, TransferOut, TxLookup, TxRecord, VerifyChain } from './chain.js';
 export { type Check, type Report, ReportBuilder } from '../report.js';
+export {
+  CHECK_ACTIVE,
+  CHECK_BADGE,
+  CHECK_CARD,
+  CHECK_REGISTERED,
+  CHECK_SIGNATURE,
+  CHECK_WALLET,
+  type AgentCheckPorts,
+  type AgentRegistryReader,
+  type CardResult,
+  verifyAgent,
+} from './agents.js';
+export { type ListedAgent, listedAgents } from './agentList.js';
+export type { HostedBadgeVerdict } from './hostedVerdict.js';

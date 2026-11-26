@@ -706,6 +706,16 @@ input[type='file'] {
   max-width: 75ch;
 }
 
+/* /verify and /agents: an agent's six checks, each with where it was read */
+.agent-checks {
+  padding-left: 1.1rem;
+  margin: 0.25rem 0;
+}
+
+.agent-checks li {
+  margin: 0.25rem 0;
+}
+
 /* /build and /guides/*: long-form text, commands and byte layouts */
 .guide p,
 .guide li {

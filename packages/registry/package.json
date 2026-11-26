@@ -6,7 +6,8 @@
   "license": "Apache-2.0",
   "exports": {
     ".": "./src/index.ts",
-    "./nodeFetchFirst": "./src/nodeFetchFirst.ts"
+    "./nodeFetchFirst": "./src/nodeFetchFirst.ts",
+    "./browser": "./src/browser.ts"
   },
   "scripts": {
     "test": "vitest run",

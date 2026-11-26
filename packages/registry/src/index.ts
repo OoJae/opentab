@@ -11,6 +11,9 @@
  * - safeFetch.ts   the SSRF-safe fetch itself
  * - retry.ts       backoff and retry for node reads that fail in transit (429, deadlines)
  * - readGate.ts    concurrency, rate and shared 429 pause for background reads (badge checks)
+ *
+ * `@opentab/registry/browser` (browser.ts) is the part a browser can run: card signatures,
+ * addresses and constants, without the fetch, the gRPC client or the MCP SDK.
  */
 export * from './constants.js';
 export * from './errors.js';

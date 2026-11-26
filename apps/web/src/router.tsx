@@ -9,6 +9,8 @@ export type Route =
   | { readonly name: 'line'; readonly agent: string }
   | { readonly name: 'init' }
   | { readonly name: 'dashboard' }
+  /** `/agents`: OpenTab's agents, read from the chain and their pinned cards, and checked. */
+  | { readonly name: 'agents' }
   | { readonly name: 'standing'; readonly key: string | null }
   /** `/verify`, or `/verify/<id>` for one run record (the page checks the id). */
   | { readonly name: 'verify'; readonly run?: string }
@@ -44,6 +46,8 @@ export function matchRoute(pathname: string): Route {
       return second === undefined ? { name: 'init' } : NOT_FOUND;
     case 'dashboard':
       return second === undefined ? { name: 'dashboard' } : NOT_FOUND;
+    case 'agents':
+      return second === undefined ? { name: 'agents' } : NOT_FOUND;
     case 'verify':
       return second === undefined ? { name: 'verify' } : { name: 'verify', run: segment(second) ?? '' };
     case 'standing':

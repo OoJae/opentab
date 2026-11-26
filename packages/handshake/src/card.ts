@@ -11,6 +11,9 @@
  * The same extension's `handshakeBindings` says which bindings of the handshake the seller answers
  * (spec §5.1): `http` (the well-known route) and `a2a` (A2A `SendMessage` at the card's JSON-RPC
  * interface). A card without it answers the HTTP binding only.
+ *
+ * Pure (it imports wire.ts, which needs only @opentab/codec and zod), so the web app's /agents page
+ * reads a card with it through `@opentab/handshake/card`, as a buyer does.
  */
 import { CCD_TAB_EXTENSION_URI, HANDSHAKE_PATH } from './wire.js';
 
@@ -83,6 +86,14 @@ export function declaredHandshakeBindings(card: unknown): HandshakeBinding[] {
   );
   const unique = [...new Set(listed)];
   return unique.length === 0 ? ['http'] : unique;
+}
+
+/**
+ * True when the card's ccd-tab/v1 extension lists `handshakeBindings` at all; without the list,
+ * {@link declaredHandshakeBindings} answers the default, `['http']`.
+ */
+export function statesHandshakeBindings(card: unknown): boolean {
+  return Array.isArray(ccdTabParams(card)?.handshakeBindings);
 }
 
 /**
