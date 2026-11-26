@@ -5,8 +5,11 @@
  * before; a ladder step or none; a DRP-1 anchor and its root; an exact payment to an agent's registry
  * agentWallet; a setAgentURI's URI, hash and badge) and the order they run in (`verifyTxWith`).
  * `verifyTx` (tx.ts) runs them with every kind check; the web app's /verify page runs the same
- * functions through `opentab/browser`, so it cannot pass an expectation the CLI fails. A pinned
- * badge is decided by the context's `badges` port, which each verifier supplies.
+ * functions through `opentab/browser`, so it cannot pass an expectation the CLI fails, with one
+ * exception: a pinned badge (`expect.badgeValid`) is decided by the context's `badges` port, which
+ * each verifier supplies. The CLI recomputes it from the card served now; the page takes its
+ * indexer's verdict as of its last check, which can still say valid after the card's host stopped
+ * serving it.
  *
  * Browser-safe: @opentab/codec and the verify kit's chain port only (no Node built-in, no
  * @opentab/registry).

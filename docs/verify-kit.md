@@ -118,7 +118,10 @@ touched the same records would make these checks fail; the bureau's history has 
   The card is fetched at verify time: a pin stays checkable only while its host serves the bytes it
   pinned. The web app's `/verify` page takes its indexer's badge verdict instead, and only when that
   verdict is about this very pin (the agent's latest URI change is this transaction and the verdict
-  is newer than its block); otherwise it leaves the check unchecked.
+  is newer than its block), is the local recomputation's and names no agentWallet issue; otherwise
+  it leaves the badge alone unchecked and still checks the pin. The indexer's verdict is as of its
+  last check, so the page can show valid a badge whose card host has since stopped serving it, which
+  `verify demo` fails.
 
 The kit has no command-line flag for these expectations: they come from a bundle. `verify tx` on a
 failed transaction without a bundle reports the failure.

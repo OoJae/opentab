@@ -129,8 +129,12 @@ kit's own rules, imported from `opentab/browser` (`packages/cli/src/verify/expec
 - `agentToken`, `agentUri`, `metadataHash`: the setAgentURI's `URIUpdated` names exactly these.
   `badgeValid`: the indexer's badge verdict for the agent (`GET /v1/agents/:token`, its local
   recomputation first), taken only when it is about this very pin: the agent's latest URI change is
-  this transaction, its URI is the pinned one and the verdict is newer than the block. Otherwise the
-  row is "not checked on the node"; `opentab verify demo` recomputes the badge from the card itself.
+  this transaction, its URI is the pinned one and the verdict is newer than the block. A valid
+  verdict must also be the local recomputation's and name no agentWallet issue, because the CLI
+  requires the card's agentWallet to be the registry's and the hosted check-badge does not compare
+  them. Otherwise only the badge is "not checked on this page": the pin's agent, URI and hash are
+  still checked. The CLI's check is the stronger one: `opentab verify demo` recomputes the badge from
+  the card served now, while the indexer's verdict is as of its last check.
 - the sender, amount, tab and line expectations of the same transaction.
 
 The node must be on testnet (its genesis is checked first). Reads that hit the public node's rate

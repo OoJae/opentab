@@ -13,7 +13,10 @@
  *   before (CIS-8004 `agentOf` read from the node);
  * - a setAgentURI's `agentToken`, `agentUri` and `metadataHash` (its URIUpdated event), and
  *   `badgeValid`: the indexer's badge verdict for the agent ({@link indexerPinnedBadge}), taken only
- *   when it is about this very pin (the CLI recomputes the badge from the card instead);
+ *   when it is about this very pin and covers the card's agentWallet. The CLI recomputes the badge
+ *   from the card served now instead, so it is the stronger check: the indexer's verdict is as of its
+ *   check, and a host that stopped serving the card since is not seen here. When the page cannot
+ *   decide the badge, only the badge is left unchecked; the pin itself is still checked;
  * - and every transaction's sender, amount, tab and line expectations.
  *
  * The kind checks that need the whole kit (a settlement's close and transfer, a line's attestation,
@@ -71,25 +74,50 @@ export interface IndexedAgent {
 }
 
 /**
+ * Thrown by the page's {@link PinnedBadgeCheck} when the badge cannot be decided here: the indexer
+ * did not answer, or its verdict is not about this pin or does not cover the card's agentWallet.
+ * {@link checkOnNode} then checks the rest of the transaction and leaves only the badge unchecked.
+ */
+export class BadgeUncheckedError extends Error {
+  override readonly name = 'BadgeUncheckedError';
+}
+
+/**
+ * The reasons @opentab/registry's `evaluateBadge` gives when the card's agentWallet is not the
+ * registry's (packages/registry/src/badge.ts: no registry agent_wallet, no or a malformed badge
+ * agentWallet, or another one). The indexer records the registry's `badgeValid`, which leaves the
+ * wallet out; the CLI requires the wallet to match, and so does the page.
+ */
+const WALLET_ISSUE = /agentWallet|agent_wallet/;
+
+/**
  * The page's check of a badge a setAgentURI pinned (`expect.badgeValid`): the indexer's verdict for
  * the agent (its local recomputation first, as `/v1/agents` shows it), taken only when it is about
  * this pin: the agent's latest URI change is this transaction, its URI is the pinned one, and the
- * verdict was computed after the block. Otherwise the check cannot be made here and is left
- * unchecked (thrown), never failed: `opentab verify demo` recomputes the badge from the card itself.
+ * verdict was computed after the block. A valid verdict also needs no agentWallet issue among its
+ * reasons, and must be the local recomputation's: the hosted check-badge does not compare wallets.
+ * Otherwise the badge cannot be decided here and is left unchecked ({@link BadgeUncheckedError}),
+ * never failed: `opentab verify demo` recomputes it from the card itself.
  */
 export function indexerPinnedBadge(agent: (token: string) => Promise<IndexedAgent>): PinnedBadgeCheck {
   return async (pin) => {
-    const a = await agent(pin.tokenId.toString());
+    let a: IndexedAgent;
+    try {
+      a = await agent(pin.tokenId.toString());
+    } catch (e) {
+      throw new BadgeUncheckedError(`the indexer did not answer for agent ${pin.tokenId}: ${messageOf(e)}`);
+    }
     const latest = a.history.filter((e) => e.kind === 'uriChanged').reduce<IndexedAgent['history'][number] | null>((m, e) => (m === null || BigInt(e.blockHeight) > BigInt(m.blockHeight) ? e : m), null);
-    if (latest !== null && latest.txHash !== pin.txHash) throw new Error(`agent ${pin.tokenId} was pinned again since (${latest.txHash.slice(0, 12)}…); run opentab verify demo to check this pin`);
-    if (latest === null || a.uri !== pin.agentUri) throw new Error(`the indexer has not seen this pin of agent ${pin.tokenId} yet`);
+    if (latest !== null && latest.txHash !== pin.txHash) throw new BadgeUncheckedError(`agent ${pin.tokenId} was pinned again since (${latest.txHash.slice(0, 12)}…); run opentab verify demo to check this pin`);
+    if (latest === null || a.uri !== pin.agentUri) throw new BadgeUncheckedError(`the indexer has not seen this pin of agent ${pin.tokenId} yet`);
     const b = a.badge;
-    if (b === null || Date.parse(b.checkedAt) < Number(pin.blockTime)) throw new Error(`the indexer has not checked agent ${pin.tokenId}'s badge since this pin yet`);
-    return {
-      valid: b.valid,
-      detail: b.valid ? `valid when checked at ${b.checkedAt}` : b.reasons.join('; ') || 'not valid',
-      source: `the indexer's ${b.source} check at ${b.checkedAt}`,
-    };
+    if (b === null || Date.parse(b.checkedAt) < Number(pin.blockTime)) throw new BadgeUncheckedError(`the indexer has not checked agent ${pin.tokenId}'s badge since this pin yet`);
+    const source = `the indexer's ${b.source} check at ${b.checkedAt}`;
+    if (!b.valid) return { valid: false, detail: b.reasons.join('; ') || 'not valid', source };
+    const walletIssue = b.reasons.find((r) => WALLET_ISSUE.test(r));
+    if (walletIssue !== undefined) return { valid: false, detail: walletIssue, source };
+    if (b.source !== 'local') throw new BadgeUncheckedError(`the indexer has only the ${b.source} check-badge's verdict, which does not compare the card's agentWallet with the registry's; run opentab verify demo`);
+    return { valid: true, detail: `valid when checked at ${b.checkedAt}, agentWallet matches`, source };
   };
 }
 
@@ -127,6 +155,11 @@ export type NodeCheck =
       readonly drp: DrpView | null;
       /** A settlement's TabSettled `acked` (it carried a valid CloseAck); null for other kinds. */
       readonly acked: boolean | null;
+      /**
+       * Why the pinned badge (`expect.badgeValid`) was left unchecked while the rest of the
+       * transaction was checked ({@link BadgeUncheckedError}); null when it was checked or not expected.
+       */
+      readonly badgeUnchecked: string | null;
     }
   | { readonly status: 'unchecked'; readonly reason: string };
 
@@ -210,15 +243,27 @@ export async function checkOnNode(ctx: NodeContext, item: BundleTransaction): Pr
     genesis: fromHex(TESTNET_GENESIS_HEX, 32),
     ...(ctx.badges === undefined ? {} : { badges: ctx.badges }),
   };
-  const entry = { kind: item.kind, label: item.label, ...(item.expect === null ? {} : { expect: item.expect }) };
+  const run = (expect: BundleTransaction['expect']): Promise<Report> =>
+    verifyTxWith(vctx, item.hash, { kind: item.kind, label: item.label, ...(expect === null ? {} : { expect }) }, browserKindChecks, () => item.kind);
+  let checked: Pick<BundleTransaction, 'kind' | 'expect'> = item;
+  let badgeUnchecked: string | null = null;
   let report: Report;
   let found: TxLookup;
   try {
-    report = await verifyTxWith(vctx, item.hash, entry, browserKindChecks, () => item.kind);
+    try {
+      report = await run(item.expect);
+    } catch (e) {
+      // Only the badge cannot be decided here: check the rest of the transaction without it.
+      if (!(e instanceof BadgeUncheckedError) || item.expect === null) throw e;
+      badgeUnchecked = messageOf(e);
+      const { badgeValid: _left, ...rest } = item.expect;
+      checked = { kind: item.kind, expect: rest };
+      report = await run(rest);
+    }
     found = await ctx.chain.transaction(item.hash);
   } catch (e) {
     return { status: 'unchecked', reason: messageOf(e) };
   }
   const tx = found.status === 'finalized' ? found.tx : null;
-  return { status: 'checked', report, verdict: nodeVerdict(item, report), drp: drpView(item, tx), acked: ackedOf(vctx, item, tx) };
+  return { status: 'checked', report, verdict: nodeVerdict(checked, report), drp: drpView(item, tx), acked: ackedOf(vctx, item, tx), badgeUnchecked };
 }

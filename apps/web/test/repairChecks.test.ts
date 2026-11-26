@@ -2,7 +2,8 @@
  * The verify page's checks of a badge repair record (e2e/testnet/notary-repair.ts) with the verify
  * kit's own rules: the payment pays the seller agent's registry agentWallet at the block before
  * (`expect.payeeAgent`), setAgentURI pins the expected agent, URI and card hash, and the badge it
- * pinned is valid by the indexer's verdict, taken only when that verdict is about this very pin.
+ * pinned is valid by the indexer's verdict, taken only when that verdict is about this very pin and
+ * covers the card's agentWallet; otherwise only the badge is left unchecked.
  */
 import { accountAddressFromBase58, type AgentView, contractAddress, encodeCis8004Event, fromHex, TESTNET_CIS8004, toHex } from '@opentab/codec';
 import type { TxRecord } from '@useopentab/cli/browser';
@@ -94,7 +95,8 @@ function indexed(patch: Partial<IndexedAgent> = {}): IndexedAgent {
   };
 }
 
-const text = (r: NodeCheck): string => (r.status === 'checked' ? r.verdict.text : `unchecked: ${r.reason}`);
+const escape = (t: string): string => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const text = (r: NodeCheck): string => (r.status === 'checked' ? `${r.verdict.text}${r.badgeUnchecked === null ? '' : ` | badge unchecked: ${r.badgeUnchecked}`}` : `unchecked: ${r.reason}`);
 
 describe('which repair expectations need the node', () => {
   it('marks a payee agent and every setAgentURI pin expectation', () => {
@@ -142,13 +144,28 @@ describe('the setAgentURI pin and its badge on the verify page', () => {
     expect(text(await check(invalid))).toBe('✗ the pinned badge is valid: card not fetched: HTTP 404');
   });
 
-  it('leaves it unchecked when the indexer’s verdict is not about this pin', async () => {
+  it('fails a badge the indexer found valid while the card’s agentWallet is not the registry’s', async () => {
+    const wallet = indexed({ badge: { valid: true, source: 'local', checkedAt: new Date(Number(PIN_TIME) + 1000).toISOString(), reasons: ['card agentWallet differs from the registry wallet'] } });
+    expect(text(await check(wallet))).toBe('✗ the pinned badge is valid: card agentWallet differs from the registry wallet');
+  });
+
+  it('leaves only the badge unchecked when the indexer’s verdict is not about this pin, and still checks the pin', async () => {
+    const pinOnly = '✓ pins the expected agent_uri and card hash | badge unchecked: ';
     const later = indexed({ history: [...indexed().history, { kind: 'uriChanged', txHash: 'cc'.repeat(32), blockHeight: '120' }] });
-    expect(text(await check(later))).toMatch(/^unchecked: agent 1307 was pinned again since/);
+    expect(text(await check(later))).toMatch(new RegExp(`^${escape(pinOnly)}agent 1307 was pinned again since`));
     const stale = indexed({ badge: { valid: true, source: 'local', checkedAt: new Date(Number(PIN_TIME) - 1000).toISOString(), reasons: [] } });
-    expect(text(await check(stale))).toMatch(/^unchecked: the indexer has not checked/);
-    expect(text(await check(indexed({ history: [] })))).toMatch(/^unchecked: the indexer has not seen this pin/);
-    expect(text(await check(indexed({ badge: null })))).toMatch(/^unchecked: the indexer has not checked/);
+    expect(text(await check(stale))).toMatch(new RegExp(`^${escape(pinOnly)}the indexer has not checked`));
+    expect(text(await check(indexed({ history: [] })))).toMatch(new RegExp(`^${escape(pinOnly)}the indexer has not seen this pin`));
+    expect(text(await check(indexed({ badge: null })))).toMatch(new RegExp(`^${escape(pinOnly)}the indexer has not checked`));
+    // The hosted check-badge does not compare wallets: a valid hosted verdict is not the CLI's verdict.
+    const hosted = indexed({ badge: { valid: true, source: 'hosted', checkedAt: new Date(Number(PIN_TIME) + 1000).toISOString(), reasons: [] } });
+    expect(text(await check(hosted))).toMatch(new RegExp(`^${escape(pinOnly)}the indexer has only the hosted check-badge's verdict`));
+    expect(text(await check(new Error('HTTP 503')))).toBe(`${pinOnly}the indexer did not answer for agent 1307: HTTP 503`);
+  });
+
+  it('still fails a wrong pin when the badge is left unchecked', async () => {
+    const r = await check(indexed({ history: [] }), { ...PINNED, expect: { ...PINNED.expect, metadataHash: '00'.repeat(32) } });
+    expect(text(r)).toMatch(/^✗ pins the expected card hash: .* \| badge unchecked: the indexer has not seen this pin/);
   });
 
   it('reads the registry once per agent and block', async () => {

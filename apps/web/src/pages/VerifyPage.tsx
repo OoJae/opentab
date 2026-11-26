@@ -240,6 +240,11 @@ function NodeResult({ item, state }: { item: BundleTransaction; state: NodeState
       <p className={state.verdict.kind === 'ok' ? 'status-ok' : 'status-bad'} data-testid={id}>
         {state.verdict.text}
       </p>
+      {state.badgeUnchecked === null ? null : (
+        <p className="status-warn" data-testid={`tx-badge-${item.hash}`}>
+          ! the pinned badge is not checked on this page: {state.badgeUnchecked}
+        </p>
+      )}
       {state.acked === null ? null : (
         <p className="small" data-testid={`tx-acked-${item.hash}`}>
           {state.acked ? 'settled with a CloseAck' : 'settled without a CloseAck'}
@@ -355,7 +360,8 @@ function nodeSummary(states: readonly (NodeState | undefined)[]): NodeSummary {
   const bad = states.filter((s) => s?.status === 'checked' && s.verdict.kind === 'bad').length;
   if (bad > 0) return { kind: 'bad', text: `✗ ${bad} of ${n} expectations checked on the node fail.` };
   if (states.some((s) => s === undefined || s.status === 'loading')) return { kind: 'pending', text: `Checking ${n} expectations on the node…` };
-  const unchecked = states.filter((s) => s?.status === 'unchecked').length;
+  // A transaction whose pinned badge alone was left unchecked counts as not fully checked.
+  const unchecked = states.filter((s) => s?.status === 'unchecked' || (s?.status === 'checked' && s.badgeUnchecked !== null)).length;
   if (unchecked > 0) return { kind: 'unchecked', text: `! ${unchecked} expectations could not be checked on the node.` };
   return { kind: 'ok', text: `✓ All ${n} expectations checked on the node pass.` };
 }
