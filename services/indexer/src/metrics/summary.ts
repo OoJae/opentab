@@ -13,15 +13,21 @@
  *   agent is never counted as completed: the figure errs low.
  * - paid calls per sponsored transaction come from the team's facilitator and tab-gates (their
  *   counters cannot tell buyers apart), so they are reported under `ours` and are null under
- *   `external`, and null when no metrics source is configured.
+ *   `external`, and null when no metrics source is configured; `paidCallsSource` says which.
+ *
+ * CI accounts (docs/provenance.md labels `CI_…`) are team accounts. The metrics that count by account
+ * rather than by line (sellers, sponsored transactions, sponsor spend, Notary repairs) therefore
+ * include the nightly CI run and CI's badge repairs under `ours`; `ci` reports that part, so a
+ * reader can tell how much of `ours` it is.
  *
  * The ledger uses measured fees only (cost at the chain's CCD/EUR rate in each transaction's block)
  * and the calls each settlement's close voucher proved; a line with no measured transaction is null.
  * Its settlement lines exclude CI lines exactly as the usage metrics do (`NOT l.ci` on the tab's
  * line), so nightly CI settlements never enter the per-call figures. Exact payments are not tied to
- * a line and are counted by sponsor, as in the usage metrics.
+ * a line and are counted by sponsor, as in the usage metrics, whoever sent them; the line's basis
+ * says how many CI accounts sent.
  */
-import type { Ledger, LedgerLine, Metrics, MetricsSummary } from '@opentab/indexer-client';
+import type { Ledger, LedgerLine, Metrics, MetricsSummary, PaidCallsSource } from '@opentab/indexer-client';
 import type { Queryable } from '../db/sql.js';
 import { roundDiv } from './eur.js';
 import type { PaidCallReading } from './prometheus.js';
@@ -33,6 +39,8 @@ export interface MetricsConfig {
   readonly sponsors: readonly string[];
   /** Notary's agentWallet, or null. */
   readonly notaryWallet: string | null;
+  /** CI accounts (team accounts labelled `CI_…`): their part of the by-account metrics is reported as `ci`. */
+  readonly ci: readonly string[];
 }
 
 /** a / b with two decimals ("400.00"), or null when b is 0. */
@@ -42,33 +50,35 @@ export function ratio(a: bigint, b: bigint): string | null {
   return `${v / 100n}.${(v % 100n).toString().padStart(2, '0')}`;
 }
 
-type Split = { ours: string; ext: string };
+/** One metric's values: ours, external, and the part of ours CI accounts account for (by-account metrics only). */
+type Split = { ours: string; ext: string; ci: string };
+const SLOT = { o: 'ours', e: 'ext', c: 'ci' } as const;
 
+/** Reads one row whose columns are `<name>_o`, `<name>_e` and, where CI is counted, `<name>_c`. */
 async function pair(q: Queryable, sql: string, params: readonly unknown[]): Promise<Record<string, Split>> {
   const row = (await q.query<Record<string, string | null>>(sql, params))[0] ?? {};
   const out: Record<string, Split> = {};
   for (const [k, v] of Object.entries(row)) {
-    const m = /^(.*)_(o|e)$/.exec(k);
+    const m = /^(.*)_(o|e|c)$/.exec(k);
     if (m === null) continue;
-    const name = m[1] as string;
-    const slot = (out[name] ??= { ours: '0', ext: '0' });
-    if (m[2] === 'o') slot.ours = v ?? '0';
-    else slot.ext = v ?? '0';
+    const slot = (out[m[1] as string] ??= { ours: '0', ext: '0', ci: '0' });
+    slot[SLOT[m[2] as keyof typeof SLOT]] = v ?? '0';
   }
   return out;
 }
 
 /**
  * Paid Notary repairs ($3 is Notary's agentWallet; none without it) and the completed ones, split by
- * the payer ($1, team accounts), over transfers a team sponsor ($2) paid for. "After the payment" is
- * by (block, transaction index); a URI change in the payment's own block without a known index does
- * not count. Only paid repairs run the agent lookup.
+ * the payer ($1, team accounts; $4, CI accounts), over transfers a team sponsor ($2) paid for. "After
+ * the payment" is by (block, transaction index); a URI change in the payment's own block without a
+ * known index does not count. Only paid repairs run the agent lookup.
  */
 const REPAIRS_SQL = `
   SELECT COUNT(*) FILTER (WHERE o)::text AS paid_o, COUNT(*) FILTER (WHERE NOT o)::text AS paid_e,
-         COUNT(*) FILTER (WHERE o AND done)::text AS done_o, COUNT(*) FILTER (WHERE NOT o AND done)::text AS done_e
+         COUNT(*) FILTER (WHERE o AND done)::text AS done_o, COUNT(*) FILTER (WHERE NOT o AND done)::text AS done_e,
+         COUNT(*) FILTER (WHERE c)::text AS paid_c, COUNT(*) FILTER (WHERE c AND done)::text AS done_c
   FROM (
-    SELECT r.sender = ANY($1::text[]) AS o,
+    SELECT r.sender = ANY($1::text[]) AS o, r.sender = ANY($4::text[]) AS c,
            EXISTS (
              SELECT 1
              FROM agents a
@@ -87,11 +97,13 @@ const REPAIRS_SQL = `
 
 export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: PaidCallReading | null, nowMs: number): Promise<MetricsSummary> {
   const team = [...cfg.team];
+  const ci = [...cfg.ci];
   const sellers = await pair(
     q,
     `SELECT COUNT(*) FILTER (WHERE owner = ANY($1::text[]))::text AS sellers_o,
-            COUNT(*) FILTER (WHERE NOT owner = ANY($1::text[]))::text AS sellers_e FROM sellers`,
-    [team],
+            COUNT(*) FILTER (WHERE NOT owner = ANY($1::text[]))::text AS sellers_e,
+            COUNT(*) FILTER (WHERE owner = ANY($2::text[]))::text AS sellers_c FROM sellers`,
+    [team, ci],
   );
   const lines = await pair(
     q,
@@ -130,15 +142,16 @@ export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: 
   );
   const sponsored = await pair(
     q,
-    `SELECT COUNT(*) FILTER (WHERE o)::text AS tx_o, COUNT(*) FILTER (WHERE NOT o)::text AS tx_e,
+    `SELECT COUNT(*) FILTER (WHERE o)::text AS tx_o, COUNT(*) FILTER (WHERE NOT o)::text AS tx_e, COUNT(*) FILTER (WHERE c)::text AS tx_c,
             COALESCE(SUM(sponsor_cost_micro_ccd) FILTER (WHERE o), 0)::text AS spend_o,
-            COALESCE(SUM(sponsor_cost_micro_ccd) FILTER (WHERE NOT o), 0)::text AS spend_e
-     FROM (SELECT sponsor_cost_micro_ccd, sender = ANY($1::text[]) AS o FROM txs WHERE sponsor = ANY($2::text[])) x`,
-    [team, [...cfg.sponsors]],
+            COALESCE(SUM(sponsor_cost_micro_ccd) FILTER (WHERE NOT o), 0)::text AS spend_e,
+            COALESCE(SUM(sponsor_cost_micro_ccd) FILTER (WHERE c), 0)::text AS spend_c
+     FROM (SELECT sponsor_cost_micro_ccd, sender = ANY($1::text[]) AS o, sender = ANY($3::text[]) AS c FROM txs WHERE sponsor = ANY($2::text[])) x`,
+    [team, [...cfg.sponsors], ci],
   );
-  const repairs = await pair(q, REPAIRS_SQL, [team, [...cfg.sponsors], cfg.notaryWallet]);
+  const repairs = await pair(q, REPAIRS_SQL, [team, [...cfg.sponsors], cfg.notaryWallet, ci]);
   const pick = (s: Record<string, Split>, name: string, side: keyof Split): string => s[name]?.[side] ?? '0';
-  const build = (side: keyof Split, paidCallsPerSponsoredTx: string | null): Metrics => ({
+  const build = (side: 'ours' | 'ext', paidCallsPerSponsoredTx: string | null): Metrics => ({
     sellers: pick(sellers, 'sellers', side),
     buyers: pick(lines, 'buyers', side),
     lines: pick(lines, 'lines', side),
@@ -156,25 +169,40 @@ export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: 
     paidCallsPerSponsoredTx,
   });
   let oursRatio: string | null = null;
+  let source: PaidCallsSource | null = null;
   if (reading !== null) {
     if (reading.facilitatorPaidCalls !== null && reading.facilitatorTransactions !== null) {
       oursRatio = ratio(reading.facilitatorPaidCalls, reading.facilitatorTransactions);
+      source = 'facilitator';
     } else if (reading.gatePaidCalls !== null) {
       oursRatio = ratio(reading.gatePaidCalls, BigInt(pick(sponsored, 'tx', 'ours')));
+      source = 'tabGates';
     }
   }
-  return { ours: build('ours', oursRatio), external: build('ext', null), generatedAt: new Date(nowMs).toISOString() };
+  return {
+    ours: build('ours', oursRatio),
+    external: build('ext', null),
+    ci: {
+      sellers: pick(sellers, 'sellers', 'ci'),
+      sponsoredTx: pick(sponsored, 'tx', 'ci'),
+      sponsorSpendMicroCcd: pick(sponsored, 'spend', 'ci'),
+      notaryPaidRepairs: pick(repairs, 'paid', 'ci'),
+      notaryRepairs: pick(repairs, 'done', 'ci'),
+    },
+    paidCallsSource: oursRatio === null ? null : source,
+    generatedAt: new Date(nowMs).toISOString(),
+  };
 }
 
 const LEDGER_HASHES = 10;
 
 export async function ledger(q: Queryable, cfg: MetricsConfig): Promise<Ledger> {
   const sponsors = [...cfg.sponsors];
-  const exactAgg = (await q.query<{ n: string; eur: string }>(
-    `SELECT COUNT(*)::text AS n, COALESCE(SUM(cost_eur_micro), 0)::text AS eur FROM txs
+  const exactAgg = (await q.query<{ n: string; ci: string; eur: string }>(
+    `SELECT COUNT(*)::text AS n, COUNT(*) FILTER (WHERE sender = ANY($2::text[]))::text AS ci, COALESCE(SUM(cost_eur_micro), 0)::text AS eur FROM txs
      WHERE sponsor = ANY($1::text[]) AND kind IN ('transfer', 'tokenTransfer') AND cost_eur_micro IS NOT NULL`,
-    [sponsors],
-  ))[0] ?? { n: '0', eur: '0' };
+    [sponsors, [...cfg.ci]],
+  ))[0] ?? { n: '0', ci: '0', eur: '0' };
   const exactHashes = await q.query<{ hash: string }>(
     `SELECT hash FROM txs WHERE sponsor = ANY($1::text[]) AND kind IN ('transfer', 'tokenTransfer') AND cost_eur_micro IS NOT NULL
      ORDER BY block_height DESC, tx_index DESC LIMIT ${LEDGER_HASHES}`,
@@ -186,7 +214,7 @@ export async function ledger(q: Queryable, cfg: MetricsConfig): Promise<Ledger> 
       ? { perCallEurMicro: null, basis: 'No sponsored exact payment has been measured yet.', txHashes: [] }
       : {
           perCallEurMicro: roundDiv(BigInt(exactAgg.eur), n).toString(),
-          basis: `Mean fee of ${n} sponsored exact-payment transfers; each paid call is one transaction.`,
+          basis: `Mean fee of ${n} sponsored exact-payment transfers (${exactAgg.ci} of them sent by CI accounts); each paid call is one transaction.`,
           txHashes: exactHashes.map((r) => r.hash),
         };
 

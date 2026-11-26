@@ -19,10 +19,13 @@
  *   decide the badge, only the badge is left unchecked; the pin itself is still checked;
  * - and every transaction's sender, amount, tab and line expectations.
  *
- * The kind checks that need the whole kit (a settlement's close and transfer, a line's attestation,
- * a tab's agreement, a default's vouchers, registry events) are left to `opentab verify demo`. The
- * DRP-1 root itself cannot be recomputed here: that needs the pack and its key, which only the
- * claimant holds (`drp verify`). Loaded on demand: it pulls in the SDK's node reads.
+ * Each line the bundle lists runs the CLI's own `verifyLine` ({@link checkLineOnNode}), exactly as
+ * `verify demo` runs it: the attestation's signature and attestor, its anchors and the stored line.
+ *
+ * The kind checks that need the rest of the kit (a settlement's close and transfer, a tab's
+ * agreement, a default's vouchers, registry events) are left to `opentab verify demo`. The DRP-1
+ * root itself cannot be recomputed here: that needs the pack and its key, which only the claimant
+ * holds (`drp verify`). Loaded on demand: it pulls in the SDK's node reads.
  */
 import { type AgentView, type ContractAddress, fromHex, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
 import {
@@ -32,15 +35,17 @@ import {
   type KindChecks,
   type PinnedBadgeCheck,
   type Report,
+  TESTNET_ANCHOR_ACCOUNT,
   TESTNET_DRP_ANCHOR_ACCOUNTS,
   type TxLookup,
   type TxRecord,
   type VerifyChain,
   type VerifyContext,
   verifyDrpAnchor,
+  verifyLine,
   verifyTxWith,
 } from '@useopentab/cli/browser';
-import type { BundleTransaction } from './bundle.js';
+import type { BundleLine, BundleTransaction } from './bundle.js';
 
 /** Reads each transaction and view once: a finalized answer does not change. */
 export function memoChain(chain: VerifyChain): VerifyChain {
@@ -266,4 +271,39 @@ export async function checkOnNode(ctx: NodeContext, item: BundleTransaction): Pr
   }
   const tx = found.status === 'finalized' ? found.tx : null;
   return { status: 'checked', report, verdict: nodeVerdict(checked, report), drp: drpView(item, tx), acked: ackedOf(vctx, item, tx), badgeUnchecked };
+}
+
+/** A line's check on the node, or why it could not run. */
+export type LineCheck = { readonly status: 'checked'; readonly report: Report; readonly verdict: NodeVerdict } | { readonly status: 'unchecked'; readonly reason: string };
+
+/** One line for the page from `verifyLine`'s report: what failed, or who attested and what it anchored. */
+export function lineVerdict(report: Report): NodeVerdict {
+  if (!report.ok) {
+    const failed = failures(report);
+    return { kind: 'bad', text: `✗ ${failed.length === 0 ? 'nothing was checked' : failed.map((c) => (c.detail === '' ? c.name : `${c.name}: ${c.detail}`)).join('; ')}` };
+  }
+  // verifyLine's facts: `attestor` names the allow-list the key is on; `identity proof` is set only
+  // for a CI line that anchored no proof.
+  const attestor = report.facts['attestor']?.startsWith('CI') === true ? 'the flagged CI attestor' : 'a production attestor';
+  const anchors =
+    report.facts['identity proof'] === undefined ? 'its CCDVRA and CCDVAA anchors come from the verifier’s anchor account, before the line' : 'it anchors no identity proof (a CI line)';
+  return { kind: 'ok', text: `✓ the attestation’s signature verifies, by ${attestor} allow-listed at the block before; ${anchors}; the stored line matches its terms` };
+}
+
+/**
+ * Re-derives one line of the bundle from its openLine on the node with the CLI's `verifyLine`, the
+ * checks `opentab verify demo` runs for it: the LineOpened commitment, the terms (network, bureau,
+ * sender, session key), the ConsentAttestationV1 (for this owner and terms, its ed25519 signature,
+ * its attestor in the bureau config at the block before), its CCDVRA and CCDVAA anchors from the
+ * anchor account `verify demo` pins by default (TESTNET_ANCHOR_ACCOUNT), and the stored line. A
+ * node error leaves the line unchecked, never failed.
+ */
+export async function checkLineOnNode(ctx: Pick<NodeContext, 'chain' | 'bureau'>, line: BundleLine): Promise<LineCheck> {
+  const vctx: VerifyContext = { chain: ctx.chain, bureau: ctx.bureau, anchorAccount: TESTNET_ANCHOR_ACCOUNT, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
+  try {
+    const report = await verifyLine(vctx, BigInt(line.lineId), line.openTx);
+    return { status: 'checked', report, verdict: lineVerdict(report) };
+  } catch (e) {
+    return { status: 'unchecked', reason: messageOf(e) };
+  }
 }

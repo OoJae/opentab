@@ -90,7 +90,7 @@ function services(text = JSON.stringify(bundleJson())) {
 describe('/verify', () => {
   it('re-verifies every signature and checks every transaction against the indexer', async () => {
     renderAt('/verify', services());
-    await screen.findByText('✓ All 2 signatures verify in this browser.');
+    await screen.findByText('✓ All 2 voucher and receipt signatures verify in this browser.');
     expect(screen.getAllByTestId(/^sig-status-/).map((e) => e.textContent)).toEqual(['✓ valid', '✓ valid']);
     await waitFor(() => expect(screen.getByTestId(`tx-status-${SETTLE_TX}`).textContent).toBe('✓ on chain, expected events present'));
     expect(screen.getByTestId(`tx-status-${OPEN_TAB_TX}`).textContent).toBe('✓ on chain, expected events present');
@@ -104,7 +104,7 @@ describe('/verify', () => {
   it('fails a partial record as a whole, while still checking each item', async () => {
     const b = { ...bundleJson(), run: { id: 'ops', label: 'CI contract operations', partial: { stoppedIn: 'raise-limit', reason: 'raiseLimit dry run rejected' } } };
     renderAt('/verify', services(JSON.stringify(b)));
-    await screen.findByText('✓ All 2 signatures verify in this browser.');
+    await screen.findByText('✓ All 2 voucher and receipt signatures verify in this browser.');
     expect(screen.getByTestId('partial-summary').textContent).toBe(
       '✗ A partial record: its run stopped in raise-limit before it finished. Each item below is checked, but the record does not pass as a run.',
     );
@@ -142,7 +142,7 @@ describe('/verify', () => {
     const over = { ...receipt, charged: voucher.maxPrice + 1n, chargedCumulative: voucher.maxPrice + 1n };
     renderAt('/verify', services(JSON.stringify(bundleWithCalls([[voucher, over]]))));
     // The signatures are genuine: a signature-only check would pass this bundle.
-    await screen.findByText('✓ All 2 signatures verify in this browser.');
+    await screen.findByText('✓ All 2 voucher and receipt signatures verify in this browser.');
     expect(screen.getByTestId('receipts-summary').textContent).toBe('✗ 1 of 1 receipt logs break the rules.');
     expect(screen.getByTestId('receipts-tab-3').textContent).toMatch(/charged 50001 over max_price 50000/);
   });
@@ -181,7 +181,7 @@ describe('/verify', () => {
     const input = (await screen.findByLabelText(/Check another evidence bundle/)) as HTMLInputElement;
     const file = new File([JSON.stringify(bundleJson())], 'run.json', { type: 'application/json' });
     fireEvent.change(input, { target: { files: [file] } });
-    await screen.findByText('✓ All 2 signatures verify in this browser.');
+    await screen.findByText('✓ All 2 voucher and receipt signatures verify in this browser.');
     expect(screen.getByText('Showing run.json.')).toBeTruthy();
 
     fireEvent.change(input, { target: { files: [new File(['{'], 'bad.json')] } });

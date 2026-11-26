@@ -201,6 +201,13 @@ export async function verifyCapStep(ctx: VerifyContext, tx: TxRecord, expected: 
 }
 
 /**
+ * The verifier's anchor account that sends every CCDVRA and CCDVAA (docs/provenance.md, ANCHOR): the
+ * account `verify line` and `verify demo` require of a line's identity-proof anchors by default.
+ * Here rather than in config.ts so that the browser entry can pin it too.
+ */
+export const TESTNET_ANCHOR_ACCOUNT = '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo';
+
+/**
  * The testnet accounts that may send a DRP-1 (`OTDRP1`) anchor (docs/provenance.md): ANCHOR_DRP,
  * the deployed Bureau's own anchor account, and ANCHOR, which anchored the CI packs of 20 Nov 2026
  * before the Bureau had an account of its own.

@@ -324,7 +324,38 @@ export const metricsSchema = z.object({
 });
 export type Metrics = z.infer<typeof metricsSchema>;
 
-export const metricsSummarySchema = z.object({ ours: metricsSchema, external: metricsSchema, generatedAt: isoTimeSchema });
+/**
+ * The part of `ours` that the CI accounts (docs/provenance.md labels `CI_…`: the nightly end-to-end
+ * run and CI's badge repairs) account for, in the metrics that count by account and so include CI:
+ * sellers by owner, sponsored transactions and sponsor spend by sender, Notary repairs by payer.
+ * Every other metric leaves lines opened with the flagged CI attestor out altogether.
+ */
+export const ciShareSchema = z.object({
+  sellers: decimalSchema,
+  sponsoredTx: decimalSchema,
+  sponsorSpendMicroCcd: decimalSchema,
+  notaryPaidRepairs: decimalSchema,
+  notaryRepairs: decimalSchema,
+});
+export type CiShare = z.infer<typeof ciShareSchema>;
+
+/**
+ * Where `paidCallsPerSponsoredTx` came from: the facilitator's ledger (paid calls it recorded over
+ * every transaction it put on chain), or, without it, the tab-gates' paid calls over
+ * `ours.sponsoredTx`.
+ */
+export const paidCallsSourceSchema = z.enum(['facilitator', 'tabGates']);
+export type PaidCallsSource = z.infer<typeof paidCallsSourceSchema>;
+
+export const metricsSummarySchema = z.object({
+  ours: metricsSchema,
+  external: metricsSchema,
+  /** Absent from an indexer deployed before it. */
+  ci: ciShareSchema.optional(),
+  /** Null when there is no ratio; absent from an indexer deployed before it. */
+  paidCallsSource: paidCallsSourceSchema.nullable().optional(),
+  generatedAt: isoTimeSchema,
+});
 export type MetricsSummary = z.infer<typeof metricsSummarySchema>;
 
 export const ledgerLineSchema = z.object({

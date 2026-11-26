@@ -133,6 +133,19 @@ touched the same records would make these checks fail; the bureau's history has 
 The kit has no command-line flag for these expectations: they come from a bundle. `verify tx` on a
 failed transaction without a bundle reports the failure.
 
+**What the web app's `/verify` checks of a bundle.** Less than `verify demo`, and it says which part
+for each record (`apps/web/README.md`). In the browser, with the kit's own code: each transaction
+against the indexer's decoded events and values; the expectations above that only a node can
+answer, against the node; each line of `lines` with `verifyLine` against the node, so each
+attestation's signature and attestor and its anchors; and, when the bundle carries receipt logs,
+every voucher and receipt under the receipt rules with its signature verified (at most 2,000 signed
+messages a record; the rest are counted and left to `verify demo`). The hosted records (what
+`latest.json` serves), the repair records and the CI contract-operation records carry no receipt
+log, so the page checks no voucher or receipt of theirs; the CI golden-path records do. Left to `verify demo`: each tab's
+agreement, each settlement's close voucher, transfer and the bureau's balance after it, each
+default report's vouchers, the registry events and the views around the bureau's housekeeping and
+review calls.
+
 **receipts**: see the receipt log below.
 
 **demo**: everything in an evidence bundle, 8 checks at a time, within 60 seconds by default
@@ -287,7 +300,7 @@ strictly (unknown fields are refused), at most 16 MiB.
 |---|---|
 | `genesis` | must be the testnet genesis |
 | `bureau` | `<index,subindex>`; must be the bureau the CLI is configured for |
-| `run.ci` | true for runs that use the flagged CI attestor (excluded from metrics); false for hosted records |
+| `run.ci` | true for runs that use the flagged CI attestor (their lines, tabs and settlements are left out of the indexer's usage metrics; their sponsored transactions are counted, as CI's part of ours); false for hosted records |
 | `run.partial` | optional `{ stoppedIn, reason }` (at most 64 and 256 characters): the record of a run that stopped before it finished, listing every transaction that went out until then (`e2e/testnet/contract-ops.ts` writes `<id>-partial.json`). `verify demo` checks each item, then fails the record with `run finished (not a partial record)`; the web app's /verify labels it PARTIAL and fails it as a whole the same way |
 | `transactions[].hash` | 64 lowercase hex digits; at most 5000 entries |
 | `transactions[].kind` | `deployModule`, `initContract`, `registerAgent`, `setAgentWallet`, `setAgentURI`, `registerExternalKey`, `registerSeller`, `openLine`, `openTab`, `settleTab`, `reportDefault`, `closeTab`, `closeLine`, `raiseLimit`, `pruneExpired`, `clearFlag`, `resolveDefault`, `anchorVRA`, `anchorVAA`, `anchorDRP`, `exactPayment`, `other` |

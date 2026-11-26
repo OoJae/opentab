@@ -100,6 +100,26 @@ describe('/line/:agent', () => {
     expect(button(/open the line/i).disabled).toBe(true);
   });
 
+  it('says which dashboard figures leave out a line the flagged CI attestor signed', async () => {
+    const services = setup();
+    services.verifier.ci = true;
+    renderAt(linkPath, services);
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    // The indexer leaves CI lines out of its line, tab, settlement and default figures (and only those).
+    expect((await screen.findByTestId('ci-attestor-notice')).textContent).toBe(
+      'CI Signed by the flagged CI attestor: this line and its tabs, settlements and defaults are left out of the dashboard’s line, tab, settlement and default figures.',
+    );
+  });
+
+  it('shows no CI notice for a production attestation', async () => {
+    renderAt(linkPath, setup());
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/Eligibility attested \(tier T0\)/);
+    expect(screen.queryByTestId('ci-attestor-notice')).toBeNull();
+  });
+
   it('lets the owner choose a T1 proof', async () => {
     const services = setup();
     renderAt(linkPath, services);

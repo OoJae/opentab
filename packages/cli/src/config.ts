@@ -10,12 +10,12 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { type ContractAddress, contractAddress, parseContractAddress } from '@opentab/codec';
 import { CliError } from './errors.js';
-import { TESTNET_DRP_ANCHOR_ACCOUNTS } from './verify/expectRules.js';
+import { TESTNET_ANCHOR_ACCOUNT, TESTNET_DRP_ANCHOR_ACCOUNTS } from './verify/expectRules.js';
+
+export { TESTNET_ANCHOR_ACCOUNT };
 
 /** tab_bureau on testnet (docs/deployments/testnet.json). */
 export const TESTNET_BUREAU = contractAddress(13064n, 0n);
-/** The verifier's anchor account that sends every CCDVRA and CCDVAA (docs/provenance.md, ANCHOR). */
-export const TESTNET_ANCHOR_ACCOUNT = '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo';
 /**
  * The bundle `verify demo` reads when neither --bundle, OPENTAB_EVIDENCE_URL nor PUBLIC_BASE_URL
  * names one: the evidence of OpenTab's latest recorded run, as its web app serves it

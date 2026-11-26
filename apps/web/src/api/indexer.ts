@@ -7,11 +7,13 @@
 import {
   agentDetailSchema,
   bureauModuleSchema,
+  ciShareSchema,
   decimalSchema,
   explainSchema,
   ledgerSchema,
   lineRecordSchema,
   metricsSchema as indexerMetricsSchema,
+  paidCallsSourceSchema,
   ratioSchema,
   reviewAcceptedSchema,
   standingKeySchema,
@@ -41,9 +43,11 @@ export {
   type BureauEvent,
   type BureauModule,
   type BureauModuleEntry,
+  type CiShare,
   type Cis8Key,
   type LedgerLine,
   type LineRecord,
+  type PaidCallsSource,
   type ReviewRequest,
   type Standing,
   type TabRecord,
@@ -67,7 +71,17 @@ export const metricsSchema = indexerMetricsSchema.extend({
   registryChecksPerCall: ratioSchema.nullable().optional(),
 });
 export type Metrics = z.infer<typeof metricsSchema>;
-const metricsSummarySchema = z.object({ ours: metricsSchema, external: metricsSchema, generatedAt: z.iso.datetime() });
+/**
+ * `ci` (CI's part of the by-account metrics) and `paidCallsSource` are optional, so the page still
+ * reads an indexer deployed before them: it then says CI is included without its share.
+ */
+const metricsSummarySchema = z.object({
+  ours: metricsSchema,
+  external: metricsSchema,
+  ci: ciShareSchema.optional(),
+  paidCallsSource: paidCallsSourceSchema.nullable().optional(),
+  generatedAt: z.iso.datetime(),
+});
 export type MetricsSummary = z.infer<typeof metricsSummarySchema>;
 
 /** The calls the web app makes to the indexer. */

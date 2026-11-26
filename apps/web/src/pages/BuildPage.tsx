@@ -265,8 +265,9 @@ export function BuildPage() {
         <h2 id="verify">Check it</h2>
         <p>Your agent, with the checks OpenTab’s own agents pass (the agentWallet guide lists them):</p>
         <CommandBlock name="verifyAgent" />
-        <p>
-          OpenTab’s recorded runs, re-checked from public chain data (or on the <Link to="/verify">verify page</Link>):
+        <p data-testid="build-verify-demo">
+          OpenTab’s recorded runs, re-checked from public chain data (the <Link to="/verify">verify page</Link> runs part of these checks
+          in your browser and says which part):
         </p>
         <CommandBlock name="verifyDemo" />
       </section>

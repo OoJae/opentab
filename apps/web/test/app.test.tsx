@@ -50,6 +50,18 @@ describe('app shell', () => {
     expect(document.title).toBe('OpenTab');
   });
 
+  it('says what /verify checks of each record, and where verify demo checks more', async () => {
+    renderAt('/', fakeServices());
+    const verify = await screen.findByTestId('check-verify');
+    // Attestations are checked on the node from the browser; vouchers and receipts only where a record publishes receipt logs,
+    // and only up to the page's limit (lib/bundle.ts MAX_BROWSER_SIGNATURES).
+    expect(verify.textContent).toBe(
+      'Verify this demo: every transaction of a recorded run with its CCDExplorer link, matched against the indexer and, where only a node can tell, a Concordium node; each line’s eligibility attestation, its signature and its attestor, checked against a Concordium node from your browser; and, in the CI runs that publish their receipt logs, their voucher and receipt signatures, up to 2,000 per record, re-verified in your browser (the hosted record publishes none). opentab verify demo also checks the tab agreements, the settlements, the default proofs and any signatures past that limit.',
+    );
+    // "Of which CI" counts what CI's own accounts own, send or pay, not every transaction of a CI run.
+    expect(screen.getByTestId('check-dashboard').textContent).toMatch(/; where a figure counts the nightly CI run’s own accounts, their part is shown\.$/);
+  });
+
   it('navigates without reloading and marks the current page', async () => {
     renderAt('/', fakeServices());
     fireEvent.click(await screen.findByRole('link', { name: 'Verify' }));
@@ -116,6 +128,11 @@ describe('copy guard', () => {
     /no personal data on-chain/i,
     /unmask/i,
     /strategy|judge|competitor/i,
+    // What /verify and the CI labels used to overstate: every attestation checked alongside the
+    // vouchers (a hosted record has none), and a CI run out of every metric (its sponsored
+    // transactions are counted).
+    /voucher, receipt and attestation signature/i,
+    /excluded from metrics/i,
   ])('never says %s', (pattern) => {
     expect(text).not.toMatch(pattern);
   });

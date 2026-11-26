@@ -122,7 +122,7 @@ describe('GET /v1/events', () => {
       hub,
       log: silentLogger,
       team: new Set(TEAM),
-      metrics: { team: TEAM, sponsors: [SPONSOR], notaryWallet: null },
+      metrics: { team: TEAM, sponsors: [SPONSOR], notaryWallet: null, ci: [] },
       paidCalls: () => null,
       status: () => ({ follower: { height: null, tip: null, halted: null }, cis8004: 'done', cis8: 'done' }),
       bureauModule: () => ({ expected: null, live: null, matches: null, error: null }),

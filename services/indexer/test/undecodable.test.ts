@@ -300,7 +300,7 @@ describe('/healthz', () => {
       hub: new EventHub({ maxClients: 1, bufferSize: 8, heartbeatMs: 60_000, replay: async () => [] }),
       log: silentLogger,
       team: new Set<string>(),
-      metrics: { team: [], sponsors: [], notaryWallet: null },
+      metrics: { team: [], sponsors: [], notaryWallet: null, ci: [] },
       paidCalls: () => null,
       bureauModule: () => ({ expected: null, live: null, matches: null, error: null }),
       liveTx: null,

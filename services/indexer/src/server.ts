@@ -165,7 +165,7 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
     hub,
     log,
     team: cfg.provenance.addresses,
-    metrics: { team: [...cfg.provenance.addresses], sponsors: cfg.sponsors, notaryWallet: cfg.notaryWallet },
+    metrics: { team: [...cfg.provenance.addresses], sponsors: cfg.sponsors, notaryWallet: cfg.notaryWallet, ci: cfg.ciAccounts },
     paidCalls: () => scraper.reading(),
     status: () => ({ follower: follower.status(), cis8004: bootstrap.status(), cis8: backfill.status() }),
     undecodableCount: () => countUndecodable(sql),

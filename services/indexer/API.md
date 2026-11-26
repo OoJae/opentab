@@ -342,10 +342,13 @@ Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, settledC
             "notaryRepairs": "1", "sponsoredTx": "12",
             "sponsorSpendMicroCcd": "600000", "paidCallsPerSponsoredTx": "33.33" },
   "external": { "…": "0", "paidCallsPerSponsoredTx": null },
+  "ci": { "sellers": "1", "sponsoredTx": "8", "sponsorSpendMicroCcd": "400000", "notaryPaidRepairs": "1", "notaryRepairs": "1" },
+  "paidCallsSource": "facilitator",
   "generatedAt": "2026-11-21T12:00:00.000Z" }
 ```
 
-- Lines opened with a flagged CI attestor are excluded.
+- Lines opened with a flagged CI attestor are excluded from `buyers`, `lines`, `tabs`, the
+  settlement figures, `defaults`, `cures` and `vouchersReported`.
 - `sellers` split by seller owner; `buyers` (distinct buyer tokens), `lines`, `tabs`,
   `settledCycles`, `settledMicroCcd` (CCD forwarded by settleTab), `settledCalls` (the paid calls the
   settlements' close vouchers proved: per lane, the seq increase over the tab's previous settlement,
@@ -363,18 +366,33 @@ Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, settledC
   (`facilitator_ledger_paid_calls / facilitator_ledger_onchain_transactions`) or, without it, from the
   tab-gates (`Σ tabgate_paid_calls_total / ours.sponsoredTx`). Those counters cannot tell buyers
   apart, so the value is under `ours`; `external` is always null, and both are null when no metrics
-  source is configured or answered in the last 10 minutes.
+  source is configured or answered in the last 10 minutes. `paidCallsSource` says which source gave
+  it (`facilitator`, `tabGates`, or null with no value). The facilitator's figure is every paid call
+  it recorded (each settlement's close-voucher calls, one per exact payment) over every transaction
+  it put on chain, rejected ones included: settlements, but also openLine, openTab, closeTab,
+  relayed reportDefault and pruneExpired calls, and exact payments. It is not paid calls per
+  settlement.
+- `ci` is the part of `ours` that the CI accounts (`docs/provenance.md` labels starting `CI_`: the
+  nightly end-to-end run and CI's badge repairs) account for, in the metrics that count by account
+  and so include CI: `sellers` by owner, `sponsoredTx` and `sponsorSpendMicroCcd` by sender,
+  `notaryPaidRepairs` and `notaryRepairs` by payer. The nightly run's transactions are sponsored by
+  the team's sponsor, so they are in those totals. Every other metric leaves CI lines out. A
+  transaction of a CI run that a team account not labelled `CI_` sends is in `ours` but not in `ci`.
 
 ### `GET /v1/metrics/ledger`
 
 Per-call EUR cost from measured fees only; a line is null (with a reason) until a transaction of its
 kind has been measured. `steadyStateTab` and `firstCycleAllIn` exclude tabs on CI lines (opened with
 a flagged CI attestor), as the summary does, so the nightly CI run's settlements never enter them.
-`exact` counts sponsored transfers by sponsor; they are not tied to a line.
+`firstCycleAllIn` sums the openLine (once per line), openTab and first settleTab fees only: the
+identity proof's CCDVRA and CCDVAA anchors the verifier's anchor account sends before each line are
+not in it, whatever the name says.
+`exact` counts sponsored transfers by sponsor, whoever sent them; they are not tied to a line, so
+CI's exact payments are included, and its basis says how many CI accounts sent.
 
 ```json
 {
-  "exact": { "perCallEurMicro": "2500", "basis": "Mean fee of 2 sponsored exact-payment transfers; each paid call is one transaction.", "txHashes": ["<64 hex>"] },
+  "exact": { "perCallEurMicro": "2500", "basis": "Mean fee of 2 sponsored exact-payment transfers (1 of them sent by CI accounts); each paid call is one transaction.", "txHashes": ["<64 hex>"] },
   "steadyStateTab": { "perCallEurMicro": "3333", "basis": "Fees of 1 settleTab transactions after each tab's first cycle, divided by the 3 calls their close vouchers proved.", "txHashes": ["<64 hex>"] },
   "firstCycleAllIn": { "perCallEurMicro": "12857", "basis": "openLine, openTab and first settleTab fees of 2 tabs (each line's fee counted once), divided by the 7 calls their first settlements proved.", "txHashes": ["<64 hex>"] }
 }

@@ -9,10 +9,10 @@ The OpenTab web app (Vite 8 + React 19) and the small Hono server that serves it
 | `/init` | The onboarding companion for `opentab init`: decodes an unsigned `InitRequestV1` from the URL fragment, shows exactly what each step signs, and sends the steps through the wallet in order. `opentab init` without `--owner-key` prints one such link per owner call (`packages/cli/src/commands/initLink.ts`); the page then tells the person to run `init` again with the step and the transaction hash. |
 | `/build` | Build with OpenTab: what another team needs, a buyer's path (`opentab init`, the consent page and starter limits, keyd, the buyer SDK example `packages/client/examples/buyer.ts` shown as it is) and a seller's (`init --role seller`, tab-gate in full or passthrough mode, its variables), and the checks. Commands come from `src/guides/commands.ts`; `packages/cli/test/webCommands.test.ts` parses each with the CLI's options and against what npm has, and labels mark what is not on npm yet or runs from a checkout. |
 | `/guides/agent-wallet` | The agentWallet guide: why the agentWallet must not be the owner, the 162-byte `setAgentWallet` message and the parameter field by field, the nonce, the hosted MCP cross-check, spike S1's transaction rebuilt and its signature verified in the browser with the codec, `opentab init`, the by-hand web-sdk code (`src/guides/agentWalletByHand.ts`, shown as it is and tested against the codec), the checks, and a dated count of Active testnet agents with a separate agentWallet (`src/guides/walletCount.ts`, from `scripts/testnet/count-agent-wallets.ts`, read-only). |
-| `/dashboard` | Measured figures from the indexer, ours vs external: the three-line € ledger, paid calls per sponsored transaction, registry checks per call, paid calls settled, and Notary's badge repairs paid and completed. A null (or a figure an older indexer does not publish) is shown as "not measured yet". |
+| `/dashboard` | Measured figures from the indexer, ours vs external, each saying what it counts ([below](#dashboard-dashboard)): paid calls per settlement, the facilitator's paid calls per transaction it put on chain (not per settlement), the three-line € ledger, the usage split with CI's part, and Notary's badge repairs paid and completed. A null (or a figure an older indexer does not publish) is shown as "not measured yet"; registry checks per call, which the indexer does not publish, as "not published by the indexer yet". |
 | `/agents` | OpenTab's agents (below): for each one, its token and badge, owner and agentWallet with CCDExplorer links, the hosted check-badge's verdict, the card signature with its signer's namespace, key and CIS-8 binding, the card's A2A endpoint, its MCP endpoint (from the card's `services`) and its handshake bindings, links to the card and the hosted check-badge, and the six checks of `opentab verify agents`. |
 | `/standing`, `/standing/:key` | Payment standing of an owner account (T0) or a subject key (T1/T2), its facts and explanation, and a human review request. |
-| `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; and every signed message re-verified in the browser; and OpenTab's agents with the six checks of `opentab verify agents` (below). `/verify` shows the published bundle (the newest hosted record, else the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
+| `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; each line the record lists re-derived on the node with the CLI's `verifyLine` (its attestation's signature and attestor, its anchors); and, when the record carries receipt logs (the CI golden-path records; not the hosted, repair or contract-operation records), every voucher and receipt re-verified in the browser, up to 2,000 signed messages a record; what is left to `opentab verify demo` is named per record; and OpenTab's agents with the six checks of `opentab verify agents` (below). `/verify` shows the published bundle (the newest hosted record, else the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
 
 The page never asks for, sees or stores a key or a recovery phrase. Every signature happens in the
 wallet, after the person approves it there.
@@ -93,6 +93,13 @@ imported from `opentab/bundle`; documented in `docs/verify-kit.md`), the same fi
   (`expect.rejectCode`) logs no event, so the page does not look it up at the indexer;
 - what the indexer does not report, read from a Concordium node (below): an expected rejection, a
   ladder step or none, and every DRP-1 anchor;
+- each line the bundle lists (`lines`), re-derived from its openLine on the node with the CLI's own
+  `verifyLine` ([below](#lines-and-their-attestations));
+- what it carries in receipt logs, if any: the hosted records (`latest.json`), the repair records
+  and the CI contract-operation records (loaded from a file; the app does not serve them) carry
+  none, so no voucher or receipt of theirs is checked here, and the page says "This
+  record carries no receipt log, so no voucher or receipt signature is checked here" instead of a
+  count of zero. The CI golden-path records carry one per tab:
 - every receipt log (`opentab-receipts/v1`) under the CLI's offline receipt rules, imported from
   `opentab/receipts` (the same code `opentab verify receipts` runs): each message names the log's
   network, bureau and tab, each receipt answers its voucher, charges at most its `max_price` and
@@ -102,7 +109,32 @@ imported from `opentab/bundle`; documented in `docs/verify-kit.md`), the same fi
 - every voucher and receipt signature, re-verified in the browser: a message passes when it decodes
   as `VoucherV1` or `ReceiptV1`, names this network and bureau, and its ed25519 signature verifies
   with the log's buyer or seller key. At most 2,000 messages are checked in the page; the rest are
-  counted and left to `opentab verify demo`.
+  counted and left to `opentab verify demo`;
+- what the page leaves to `opentab verify demo` for this record, from the kinds of its
+  transactions (`leftToCli` in `src/lib/bundle.ts`): each tab's agreement and both its
+  signatures, each settlement's close voucher, its transfer and the bureau's balance after it, each
+  default report's vouchers, the registry events, and the views around closeLine, raiseLimit,
+  pruneExpired, clearFlag and resolveDefault. An openLine counts as checked only when its hash is
+  the `openTx` of a line the record lists; otherwise it is named too, with its attestation and
+  anchors, and so are the CCDVRA/CCDVAA anchor transactions (as they are when a record has more
+  anchors of a kind than lines). No committed record has such an openLine. For the hosted record of
+  25 Nov 2026 the list is the first three.
+
+### Lines and their attestations
+
+An openLine's attestation is in its parameter, which the indexer does not decode. For each line of
+`lines`, the page reads the node at `NODE_URL` and runs the CLI's own `verifyLine` (imported from
+`opentab/browser`; `packages/cli/src/verify/line.ts`), exactly as `opentab verify demo` does: the
+openLine is finalized and logged `LineOpened` with `commitment = H(terms_hash ‖ H(attestation))`;
+the terms name this network and bureau, are sent by their owner and pin the stored session key;
+the `ConsentAttestationV1` is for the same owner and terms, its ed25519 signature verifies, and its
+attestor key is in the bureau's `attestors` (or `ciAttestors`, shown as "the flagged CI attestor")
+at the block before; its CCDVRA and CCDVAA anchors are RegisterData transactions from the anchor
+account `verify demo` pins by default (`TESTNET_ANCHOR_ACCOUNT`, ANCHOR in `docs/provenance.md`)
+that decode and come before the line (a CI line that names no anchors says so); and `lineOf`
+matches the terms. Each line shows its verdict and every check; a node error leaves it "not
+checked on the node", never failed. The hosted record of 25 Nov 2026 lists lines 3 and 4 (about 5
+node reads each).
 
 ### Expectations checked against the node
 
@@ -143,12 +175,14 @@ kit's own rules, imported from `opentab/browser` (`packages/cli/src/verify/expec
 The node must be on testnet (its genesis is checked first). Reads that hit the public node's rate
 limit (HTTP 429) or a slow spell are asked again, at most 6 times with waits from about 0.5 s up to
 4 s; two transactions are checked at a time. A read that still fails marks the transaction "not
-checked on the node", never failed. The settlement, line and tab checks of the same transactions
-(the close, the transfer, the attestation and anchors) need the whole verify kit and are left to
-`opentab verify demo`. A bundle without such expectations makes no node read.
+checked on the node", never failed. The settlement and tab checks of the same transactions (the
+close, the transfer, the agreement) need the rest of the verify kit and are left to
+`opentab verify demo`; lines are checked as above. A bundle without such expectations and without
+lines makes no node read.
 
 For everything else the page relies on the indexer. `opentab verify demo` re-checks the whole bundle
-against a Concordium node, including closes, attestations, anchors and the settled totals.
+against a Concordium node, including the closes, the tab agreements, the default proofs and the
+settled totals.
 
 LOCAL, 20 Nov 2026 (read-only, the public testnet node over gRPC-web): the built app, served by
 `server.ts` under the production CSP in headless Chromium, opened
@@ -250,6 +284,31 @@ and the hosted check-badge answers `badge_valid: true` for each, from the same c
 MCP endpoint `https://meter.useopentab.com/mcp` (MCP 2025-11-25); Meter and Notary state the
 bindings `http, a2a`. The server's first refresh took 11 to 20 s on a loaded laptop (35 s under
 `vite dev`).
+
+## Dashboard (`/dashboard`)
+
+Every figure comes from the indexer's `GET /v1/metrics/summary` and `/v1/metrics/ledger`
+(`services/indexer/API.md`) and says what it counts. "Ours" is every account in
+`docs/provenance.md`, the nightly CI run's `CI_…` accounts included; "external" is everyone else.
+"Of which CI" is what the `CI_…` accounts own (sellers), send (sponsored transactions and fees) or
+pay (Notary repairs); a transaction of a CI run that another team account sends counts as plain
+ours.
+
+| Figure | What it counts | CI |
+|---|---|---|
+| Paid calls per settlement | `settledCalls / settledCycles`: calls the close vouchers proved per settleTab | CI lines left out |
+| Paid calls per transaction the facilitator put on chain | the indexer's `paidCallsPerSponsoredTx` from the hosted facilitator's ledger: its paid calls over every transaction it sponsored or relayed (openLine, openTab, closeTab, relayed reports, exact payments, settlements), rejected ones included; not per settlement. With `paidCallsSource: "tabGates"`, the tab-gates' paid calls over `ours.sponsoredTx` instead, labelled so | not split by buyer: any CI call or transaction through them is in it |
+| Sellers registered | sellers by owner account | included; "of which CI" from the indexer's `ci` |
+| Buyers, lines, tabs, cycles, CCD settled, paid calls settled, defaults, cures, vouchers reported | by line owner | lines opened with the flagged CI attestor left out |
+| Badge repairs paid and completed | sponsored transfers into Notary's agentWallet, by payer | included, with CI's part |
+| Sponsored transactions, fees paid by the sponsor | every finalized transaction a team sponsor paid the fee of, any kind, by sender | included, with CI's part (the nightly run is sponsored by the team's sponsor) |
+| € ledger: exact payment | mean whole fee of every sponsored CCD transfer, whoever sent it | included (the basis says how many CI accounts sent) |
+| € ledger: steady-state tab | settleTab fees after each tab's first cycle, over the calls their close vouchers proved | CI lines left out |
+| € ledger: first cycle (the indexer's `firstCycleAllIn`) | openLine (once per line), openTab and first settleTab fees, over the calls the first settlements proved; not the identity proof's CCDVRA/CCDVAA anchors the verifier sends before each line, so the page does not call it all-in | CI lines left out |
+
+An indexer deployed before `ci` and `paidCallsSource` gets "included, not reported" in the CI
+column and a ratio label that names both possible sources. Registry checks per call is not
+published by the indexer; the page says so rather than "not measured yet".
 
 ## Server
 

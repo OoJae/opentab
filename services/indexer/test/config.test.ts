@@ -46,6 +46,12 @@ describe('loadConfig', () => {
     expect(c.bureau).toEqual({ index: 13064n, subindex: 0n });
     expect(c.bureauInitTx).toBe('d20ff69f5a62869770c43a6a2c4372e9412a1ae179702bd44b17103e29371cd6');
     expect(c.sponsors).toContain(SPONSOR);
+    // CI's accounts are team accounts whose label starts CI_: CI_OWNER, CI_WALLET, the CI sellers' owner, …
+    expect(c.ciAccounts).toEqual(
+      expect.arrayContaining(['3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP', '4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1', '3y72KbTqDiWwxMBo2uu7ytBkEzRgpoyBjLRFmPbQmogM6akNVL']),
+    );
+    expect(c.ciAccounts.every((a) => c.provenance.addresses.has(a))).toBe(true);
+    expect(c.ciAccounts).not.toContain(SPONSOR);
     expect(c.notaryWallet).toBe(W_NOTARY);
     expect(c.anchor).toEqual({ keyFile: null, account: '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo', delayMs: 600_000 });
     expect(c.hostedIndexerUrl).toBe('https://agent-registry-indexer.concordium.com');

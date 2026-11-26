@@ -180,7 +180,7 @@ describe('GET /v1/bureau/module and /healthz', () => {
       hub: new EventHub({ maxClients: 1, bufferSize: 8, heartbeatMs: 60_000, replay: async () => [] }),
       log: silentLogger,
       team: new Set(TEAM),
-      metrics: { team: TEAM, sponsors: [SPONSOR], notaryWallet: W_NOTARY },
+      metrics: { team: TEAM, sponsors: [SPONSOR], notaryWallet: W_NOTARY, ci: [] },
       paidCalls: () => null,
       status: () => ({ follower: { height, tip: w.chain.tip, halted: null }, cis8004: 'done', cis8: 'done' }),
       bureauModule: () => status,

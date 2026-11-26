@@ -2,10 +2,14 @@
  * `/verify`: "verify this demo". Every transaction of the published evidence bundle with its
  * CCDExplorer link, matched against the events and values the indexer decoded; what only a node
  * reports (an expected rejection and its code, a ladder step or none, a DRP-1 anchor and its root)
- * checked against the node with the CLI verify kit's own rules; every receipt log checked under the
- * CLI's receipt rules, with its keys matched against the tab and line the indexer reports; and every
- * signed message re-verified in this browser with @opentab/codec. `/verify/<id>` opens one run
- * record by id, and a bundle file can also be loaded from disk. Above the bundle: the module
+ * checked against the node with the CLI verify kit's own rules; each line the bundle lists
+ * re-derived on the node with the CLI's `verifyLine` (its attestation's signature and attestor, its
+ * anchors); and, when the record carries receipt logs, each log checked under the CLI's receipt
+ * rules with its keys matched against the tab and line the indexer reports, and every voucher and
+ * receipt signature re-verified in this browser with @opentab/codec (up to MAX_BROWSER_SIGNATURES).
+ * A record without receipt logs (the hosted, repair and contract-operation records) has no voucher
+ * or receipt to check, and the page says so rather than "all 0 verify". `/verify/<id>` opens one
+ * run record by id, and a bundle file can also be loaded from disk. Above the bundle: the module
  * tab_bureau runs, compared with the verifiable build, and every module change the indexer has seen.
  */
 import { contractAddress } from '@opentab/codec';
@@ -16,21 +20,25 @@ import { ErrorNotice, Facts, Hex, Loading, Notice, TxLink } from '../components/
 import { useAsync, useTitle } from '../hooks.js';
 import {
   BundleError,
+  type BundleLine,
   type BundleTransaction,
   checkLogKeys,
   checkTransaction,
   type EvidenceBundle,
+  leftToCli,
+  MAX_BROWSER_SIGNATURES,
   MAX_BUNDLE_CHARS,
   needsNode,
   parseBundle,
   type ReceiptLogView,
+  type SignatureCheck,
   verifySignature,
 } from '../lib/bundle.js';
 import { describeError } from '../lib/errors.js';
 import { type EvidenceIndex, evidenceIndexSchema, evidenceIndexUrl, evidenceRecordUrl, isEvidenceId } from '../lib/evidence.js';
-import { formatCcd, formatUtc, shortHex } from '../lib/format.js';
+import { formatCcd, formatCount, formatUtc, shortHex } from '../lib/format.js';
 import { ApiError } from '../lib/http.js';
-import type { DrpView, NodeCheck } from '../lib/nodeChecks.js';
+import type { DrpView, LineCheck, NodeCheck } from '../lib/nodeChecks.js';
 import { VERIFIABLE_BUILD } from '../lib/verifiableBuild.js';
 import { Link } from '../router.js';
 import { useServices } from '../services.js';
@@ -164,7 +172,137 @@ function useNodeChecks(bundle: EvidenceBundle): ReadonlyMap<BundleTransaction, N
   return results;
 }
 
-type LogVerdict = { readonly kind: 'ok' | 'bad' | 'pending' | 'unchecked'; readonly text: string };
+type LineState = { readonly status: 'loading' } | LineCheck;
+
+/**
+ * Each line the bundle lists, re-derived from its openLine on the node with the CLI's `verifyLine`
+ * (lib/nodeChecks.ts `checkLineOnNode`): the node must be on testnet first. Nothing is read for a
+ * bundle that lists no line.
+ */
+function useLineChecks(bundle: EvidenceBundle): ReadonlyMap<BundleLine, LineState> {
+  const services = useServices();
+  const [results, setResults] = useState<ReadonlyMap<BundleLine, LineState>>(new Map());
+  useEffect(() => {
+    const lines = bundle.lines;
+    setResults(new Map(lines.map((l) => [l, { status: 'loading' } as const])));
+    if (lines.length === 0) return;
+    let alive = true;
+    const settle = (l: BundleLine, r: LineCheck): void => {
+      if (alive) setResults((prev) => new Map(prev).set(l, r));
+    };
+    const run = async (): Promise<void> => {
+      const lib = await import('../lib/nodeChecks.js');
+      const chain = lib.memoChain(services.node);
+      const problem = await lib.checkGenesis(chain, services.config.nodeUrl);
+      if (problem !== null) {
+        for (const l of lines) settle(l, { status: 'unchecked', reason: problem });
+        return;
+      }
+      const ctx = { chain, bureau: contractAddress(BigInt(services.config.bureauIndex), 0n) };
+      let next = 0;
+      const worker = async (): Promise<void> => {
+        while (alive && next < lines.length) {
+          const l = lines[next++] as BundleLine;
+          settle(l, await lib.checkLineOnNode(ctx, l));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(NODE_CONCURRENCY, lines.length) }, worker));
+    };
+    run().catch(() => {
+      for (const l of lines) settle(l, { status: 'unchecked', reason: 'the node checks could not be loaded' });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [bundle, services]);
+  return results;
+}
+
+/** What the page says of the lines as a whole. */
+function linesSummary(states: readonly (LineState | undefined)[]): NodeSummary {
+  const n = states.length;
+  const lines = n === 1 ? 'line' : 'lines';
+  const bad = states.filter((s) => s?.status === 'checked' && s.verdict.kind === 'bad').length;
+  if (bad > 0) return { kind: 'bad', text: `✗ ${bad} of ${n} ${lines} ${bad === 1 ? 'fails its' : 'fail their'} checks on the node.` };
+  if (states.some((s) => s === undefined || s.status === 'loading')) return { kind: 'pending', text: `Checking ${n} ${lines} and their attestations on the node…` };
+  const unchecked = states.filter((s) => s?.status === 'unchecked').length;
+  if (unchecked > 0) return { kind: 'unchecked', text: `! ${unchecked} of ${n} ${lines} could not be checked on the node.` };
+  return {
+    kind: 'ok',
+    text: n === 1 ? '✓ The line passes on the node: its attestation’s signature verifies and its attestor is allow-listed.' : `✓ All ${n} lines pass on the node: each attestation’s signature verifies and its attestor is allow-listed.`,
+  };
+}
+
+/** One line's verdict and, once checked, every check `verifyLine` ran and the facts it decoded. */
+function LineRow({ line, state }: { line: BundleLine; state: LineState | undefined }) {
+  const id = `line-node-${line.lineId}`;
+  let verdict: ReactNode;
+  if (state === undefined || state.status === 'loading') {
+    verdict = (
+      <p className="muted" data-testid={id}>
+        checking on the node…
+      </p>
+    );
+  } else if (state.status === 'unchecked') {
+    verdict = (
+      <p className="status-warn" data-testid={id}>
+        ! not checked on the node: {state.reason}
+      </p>
+    );
+  } else {
+    verdict = (
+      <p className={state.verdict.kind === 'ok' ? 'status-ok' : 'status-bad'} data-testid={id}>
+        {state.verdict.text}
+      </p>
+    );
+  }
+  return (
+    <tr>
+      <th scope="row">Line {line.lineId}</th>
+      <td>
+        <TxLink hash={line.openTx} />
+      </td>
+      <td>
+        {verdict}
+        {state?.status === 'checked' ? (
+          <details data-testid={`line-node-checks-${line.lineId}`}>
+            <summary>
+              Node checks: {state.report.checks.length}
+              {state.report.ok ? '' : `, ${state.report.checks.filter((c) => !c.ok).length} failed`}
+            </summary>
+            <ul className="events">
+              {state.report.checks.map((c, i) => (
+                <li key={`${i}-${c.name}`} className={c.ok ? undefined : 'status-bad'}>
+                  {c.ok ? '✓' : '✗'} {c.name}
+                  {c.detail === '' ? '' : `: ${c.detail}`}
+                </li>
+              ))}
+            </ul>
+            <Facts items={Object.entries(state.report.facts)} />
+          </details>
+        ) : null}
+      </td>
+    </tr>
+  );
+}
+
+export type LogVerdict = { readonly kind: 'ok' | 'bad' | 'pending' | 'unchecked'; readonly text: string };
+
+/**
+ * What the page says of a record's voucher and receipt signatures. A record without receipt logs
+ * (hosted, repair, contract operations) has none to check, and says so rather than "all 0 verify";
+ * the notice follows the receipt logs, not the signature count, so logs that hold no call say that
+ * instead. Past the browser limit it says how many of how many were checked.
+ */
+export function signatureVerdict(bundle: Pick<EvidenceBundle, 'receiptLogs' | 'omittedSignatures'>, checks: readonly Pick<SignatureCheck, 'status'>[]): LogVerdict {
+  if (bundle.receiptLogs.length === 0) return { kind: 'unchecked', text: '! This record carries no receipt log, so no voucher or receipt signature is checked here.' };
+  if (checks.length === 0) return { kind: 'unchecked', text: '! This record’s receipt logs hold no call, so no voucher or receipt signature is checked here.' };
+  const valid = checks.filter((c) => c.status === 'valid').length;
+  const failed = checks.length - valid;
+  if (failed > 0) return { kind: 'bad', text: `✗ ${failed} of ${checks.length} signed messages fail verification.` };
+  if (bundle.omittedSignatures === 0) return { kind: 'ok', text: `✓ All ${valid} voucher and receipt signatures verify in this browser.` };
+  return { kind: 'ok', text: `✓ The first ${valid} of ${valid + bundle.omittedSignatures} voucher and receipt signatures verify in this browser.` };
+}
 
 /** What the page says about one receipt log: its rule problems, then its keys against the indexer. */
 function logVerdict(log: ReceiptLogView, keys: KeyLookup | undefined): LogVerdict {
@@ -375,9 +513,11 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
   const nodeChecks = useNodeChecks(bundle);
   const nodeItems = bundle.transactions.filter(needsNode);
   const nodeVerdict = nodeSummary(nodeItems.map((t) => nodeChecks.get(t)));
+  const lineChecks = useLineChecks(bundle);
+  const linesVerdict = linesSummary(bundle.lines.map((l) => lineChecks.get(l)));
+  const notHere = leftToCli(bundle.transactions, bundle.lines);
   const keyLookups = useKeyLookups(useMemo(() => bundle.receiptLogs.map((l) => l.tabId), [bundle]));
-  const valid = checks.filter((c) => c.status === 'valid').length;
-  const failed = checks.length - valid;
+  const signatureSummary = signatureVerdict(bundle, checks);
   const verdicts = bundle.receiptLogs.map((l) => logVerdict(l, keyLookups.get(l.tabId)));
   const badLogs = verdicts.filter((v) => v.kind === 'bad').length;
   const receiptsSummary: LogVerdict =
@@ -399,8 +539,10 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
             ['Generated', formatUtc(bundle.generatedAt)],
             ['Bureau', `<${bundle.bureau.index},${bundle.bureau.subindex}> on testnet`],
             ['Transactions', String(bundle.transactions.length)],
-            ['Signed messages', String(bundle.signatures.length)],
-            ...(nodeItems.length === 0 ? [] : [['Node', <span key="n" className="mono wrap">{config.nodeUrl}</span>] as const]),
+            ['Lines', String(bundle.lines.length)],
+            ['Receipt logs', String(bundle.receiptLogs.length)],
+            ['Signed messages', String(bundle.signatures.length + bundle.omittedSignatures)],
+            ...(nodeItems.length === 0 && bundle.lines.length === 0 ? [] : [['Node', <span key="n" className="mono wrap">{config.nodeUrl}</span>] as const]),
           ]}
         />
         {bundle.labels.length === 0 ? null : (
@@ -416,12 +558,17 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
             does not pass as a run.
           </p>
         )}
-        <p data-testid="signature-summary" className={failed === 0 ? 'status-ok' : 'status-bad'}>
-          {failed === 0 ? `✓ All ${valid} signatures verify in this browser.` : `✗ ${failed} of ${checks.length} signed messages fail verification.`}
+        <p data-testid="signature-summary" className={VERDICT_CLASS[signatureSummary.kind]}>
+          {signatureSummary.text}
         </p>
         {verdicts.length === 0 ? null : (
           <p data-testid="receipts-summary" className={VERDICT_CLASS[receiptsSummary.kind]}>
             {receiptsSummary.text}
+          </p>
+        )}
+        {bundle.lines.length === 0 ? null : (
+          <p data-testid="lines-summary" className={VERDICT_CLASS[linesVerdict.kind]}>
+            {linesVerdict.text}
           </p>
         )}
         {nodeItems.length === 0 ? null : (
@@ -432,6 +579,11 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
         {bundle.omittedSignatures === 0 ? null : (
           <p className="small" data-testid="signature-omitted">
             {bundle.omittedSignatures} more signed messages are in the bundle; check all of them with <code>opentab verify demo</code>.
+          </p>
+        )}
+        {notHere.length === 0 ? null : (
+          <p className="small" data-testid="left-to-cli">
+            Not checked on this page: {notHere.join('; ')}. <code>opentab verify demo</code> checks them against a node.
           </p>
         )}
       </section>
@@ -457,6 +609,36 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
           </table>
         </div>
       </section>
+
+      {bundle.lines.length === 0 ? null : (
+        <section aria-labelledby="lines-title">
+          <h2 id="lines-title">Lines and their attestations</h2>
+          <p className="small">
+            Each line is re-derived from its openLine transaction, read from the node in this browser and checked with the CLI’s own{' '}
+            <code>verifyLine</code>, as <code>opentab verify demo</code> checks it: the LineOpened commitment, the terms (this network and
+            bureau, sent by their owner, pinning the session key), the eligibility attestation (for this owner and terms, its ed25519
+            signature, its attestor in the bureau’s allow-list at the block before), its CCDVRA and CCDVAA anchors (from the verifier’s anchor
+            account, before the line) and the stored line.
+          </p>
+          <div className="table-scroll">
+            <table className="table table-wide">
+              <caption>Every line of the bundle, checked on the node</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Line</th>
+                  <th scope="col">openLine</th>
+                  <th scope="col">Check</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bundle.lines.map((l) => (
+                  <LineRow key={`${l.lineId}-${l.openTx}`} line={l} state={lineChecks.get(l)} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {bundle.receiptLogs.length === 0 ? null : (
         <section aria-labelledby="logs-title">
@@ -495,56 +677,58 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
         </section>
       )}
 
-      <section aria-labelledby="sig-title">
-        <h2 id="sig-title">Signatures</h2>
-        <div className="table-scroll">
-          <table className="table table-wide">
-            <caption>Every voucher and receipt of the run's tabs, re-verified with the codec</caption>
-            <thead>
-              <tr>
-                <th scope="col">Message</th>
-                <th scope="col">Kind</th>
-                <th scope="col">Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              {bundle.signatures.map((s, i) => {
-                const c = checks[i];
-                if (c === undefined) return null;
-                return (
-                  <tr key={`${i}-${s.label}`} data-testid={`sig-row-${i}`}>
-                    <th scope="row">{s.label}</th>
-                    <td>{s.kind}</td>
-                    <td>
-                      <span className={c.status === 'valid' ? 'status-ok' : 'status-bad'} data-testid={`sig-status-${i}`}>
-                        {c.status === 'valid' ? '✓ valid' : '✗ failed'}
-                      </span>{' '}
-                      <span className="small">{c.reason}</span>
-                      {c.fields.length === 0 ? null : (
-                        <details>
-                          <summary>Decoded fields</summary>
-                          <table className="table fields">
-                            <tbody>
-                              {c.fields.map(([k, v]) => (
-                                <tr key={k}>
-                                  <th scope="row" className="mono">
-                                    {k}
-                                  </th>
-                                  <td className="mono wrap">{v}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </details>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      {bundle.signatures.length === 0 ? null : (
+        <section aria-labelledby="sig-title">
+          <h2 id="sig-title">Signatures</h2>
+          <div className="table-scroll">
+            <table className="table table-wide">
+              <caption>Every voucher and receipt in the bundle’s receipt logs, re-verified with the codec</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Message</th>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bundle.signatures.map((s, i) => {
+                  const c = checks[i];
+                  if (c === undefined) return null;
+                  return (
+                    <tr key={`${i}-${s.label}`} data-testid={`sig-row-${i}`}>
+                      <th scope="row">{s.label}</th>
+                      <td>{s.kind}</td>
+                      <td>
+                        <span className={c.status === 'valid' ? 'status-ok' : 'status-bad'} data-testid={`sig-status-${i}`}>
+                          {c.status === 'valid' ? '✓ valid' : '✗ failed'}
+                        </span>{' '}
+                        <span className="small">{c.reason}</span>
+                        {c.fields.length === 0 ? null : (
+                          <details>
+                            <summary>Decoded fields</summary>
+                            <table className="table fields">
+                              <tbody>
+                                {c.fields.map(([k, v]) => (
+                                  <tr key={k}>
+                                    <th scope="row" className="mono">
+                                      {k}
+                                    </th>
+                                    <td className="mono wrap">{v}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </details>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </>
   );
 }
@@ -811,12 +995,16 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
       <h1>Verify this demo</h1>
       <p className="lead">
         Every transaction of the recorded run links to CCDExplorer and is matched against the events and values the indexer decoded. What
-        the indexer does not report (an expected rejection and its reject code, a ladder step or none, a DRP-1 anchor and its root) is read
-        from a Concordium node and checked with the same rules as <code>opentab verify demo</code>. Every voucher and receipt is re-verified
-        in this browser with @opentab/codec, which matches the contract byte for byte on its golden vectors, under the same receipt rules as{' '}
-        <code>opentab verify receipts</code>, and each receipt log’s keys are matched against the tab and line the indexer reports.{' '}
-        <code>opentab verify demo</code> re-checks the whole bundle against a node, including closes, attestations, anchors and settled
-        totals.
+        the indexer does not report (an expected rejection and its reject code, a ladder step or none, a DRP-1 anchor and its root, a
+        payment to an agent’s registry wallet, a setAgentURI pin) is read from a Concordium node and checked with the same rules as{' '}
+        <code>opentab verify demo</code>. Each line the record lists is re-derived from its openLine on the node with the CLI’s own{' '}
+        <code>verifyLine</code>, which verifies the signature of its eligibility attestation and that its attestor is allow-listed. When the
+        record carries receipt logs (the CI golden-path records do; the hosted, repair and contract-operation records do not), every
+        voucher and receipt in them, up to {formatCount(String(MAX_BROWSER_SIGNATURES))} signed messages a record, is re-verified in this
+        browser with @opentab/codec, which matches the contract byte for byte on its golden vectors, under the same receipt rules as{' '}
+        <code>opentab verify receipts</code>, and each log’s keys are matched against the tab and line the indexer reports.{' '}
+        <code>opentab verify demo</code> checks more: each tab’s agreement, each settlement’s close voucher and transfer, each default
+        report’s vouchers and the registry events. Each record below says what this page leaves to it.
       </p>
       <div className="card">
         <label htmlFor="bundle-file">Check another evidence bundle (JSON file)</label>

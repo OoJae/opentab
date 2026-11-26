@@ -51,7 +51,7 @@ describe('@useopentab/cli/browser', () => {
     expect([...bare].filter((b) => !ALLOWED.has(b))).toEqual([]);
     // The rules the page applies are the verify kit's own files, not copies.
     expect(files.map((f) => f.slice(CLI_SRC.length + 1)).sort()).toEqual(
-      expect.arrayContaining(['verify/expectRules.ts', 'verify/nodeReads.ts', 'verify/common.ts', 'report.ts', 'verify/agents.ts', 'verify/agentList.ts']),
+      expect.arrayContaining(['verify/expectRules.ts', 'verify/line.ts', 'verify/nodeReads.ts', 'verify/common.ts', 'report.ts', 'verify/agents.ts', 'verify/agentList.ts']),
     );
     // Of the registry, the browser entry and what it imports: never safeFetch, the gRPC client or the MCP client.
     const registry = files.filter((f) => f.includes(`${join('registry', 'src')}`)).map((f) => f.split(join('registry', 'src'))[1]?.slice(1));

@@ -1,13 +1,28 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { commitmentId, contractAddress, encodeVoucherV1, receiptHash, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { BundleError, BUREAU_EVENTS_OF, checkExpectedEvents, checkTransaction, MAX_BROWSER_SIGNATURES, MAX_BUNDLE_CHARS, needsNode, parseBundle, verifySignature } from '../src/lib/bundle.js';
+import type { TxKind } from '@useopentab/cli/bundle';
+import {
+  BundleError,
+  type BundleTransaction,
+  BUREAU_EVENTS_OF,
+  checkExpectedEvents,
+  checkTransaction,
+  leftToCli,
+  MAX_BROWSER_SIGNATURES,
+  MAX_BUNDLE_CHARS,
+  needsNode,
+  parseBundle,
+  verifySignature,
+} from '../src/lib/bundle.js';
 import { describeFields } from '../src/lib/fields.js';
 import { bundleJson, bundleWithCalls, OPEN_TAB_TX, receipt, SETTLE_TX, voucher } from './bundles.js';
 import { DRP_ANCHOR, DRP_ROOT, extendedBundle, FLAGGED, REJECTED_OPEN_LINE, SETTLE_ACKED } from './extended.js';
 import { ANCHOR, OWNER, SPONSOR } from './fakes.js';
 
+/** What a CI run's label says: which dashboard figures leave its lines out, not that the run is out of every metric. */
+const CI_LABEL = 'CI run: its lines, opened with the flagged CI attestor, are left out of the dashboard’s line, tab, settlement and default figures; its sponsored transactions are counted there as CI’s part of ours';
 const flip = (hex: string, at = 10): string => `${hex.slice(0, at)}${hex[at] === '0' ? '1' : '0'}${hex.slice(at + 1)}`;
 
 describe('parseBundle', () => {
@@ -29,7 +44,7 @@ describe('parseBundle', () => {
   it('labels CI runs and expects no bureau event from registry transactions', () => {
     const b = { ...bundleJson(), run: { id: 'ci', ci: true }, transactions: [{ hash: OPEN_TAB_TX, kind: 'registerAgent' }] };
     const view = parseBundle(JSON.stringify(b));
-    expect(view.labels).toEqual(['CI run: lines opened with the flagged CI attestor (excluded from metrics)']);
+    expect(view.labels).toEqual([CI_LABEL]);
     expect(view.transactions).toEqual([{ hash: OPEN_TAB_TX, kind: 'registerAgent', label: 'registerAgent', expectEvents: [], expect: null }]);
   });
 
@@ -41,7 +56,7 @@ describe('parseBundle', () => {
     expect(view.labels).toEqual([
       'PARTIAL record: the run stopped in raise-limit (raiseLimit dry run rejected); it lists only what went out until then',
       'CI contract operations',
-      'CI run: lines opened with the flagged CI attestor (excluded from metrics)',
+      CI_LABEL,
     ]);
   });
 
@@ -52,7 +67,10 @@ describe('parseBundle', () => {
     expect(view.labels).toHaveLength(1);
     expect(view.labels[0]).toMatch(/^HOSTED \(not CI\): /);
     expect(view.labels[0]).toContain('STAGED');
+    // No receipt log, so the page checks no voucher or receipt of this record; its two lines are checked on the node.
     expect(view.receiptLogs).toEqual([]);
+    expect(view.signatures).toEqual([]);
+    expect(view.lines.map((l) => l.lineId)).toEqual(['3', '4']);
     const events = (kind: string): string[] => view.transactions.filter((t) => t.kind === kind).flatMap((t) => t.expectEvents.map((e) => e.kind));
     expect(events('openLine')).toEqual(['LineOpened', 'LineOpened']);
     expect(events('openTab')).toEqual(['TabOpened', 'TabOpened', 'TabOpened']);
@@ -311,5 +329,70 @@ describe('expectations the node checks (expect.rejectCode, expect.capStepped, an
       -7316,
       '18331bee068449bc702137766f59caa718a5ae9d58fa6c8657447209d6d1259a',
     ]);
+  });
+});
+
+describe('leftToCli: what the page leaves to opentab verify demo', () => {
+  const OPEN = 'a1'.repeat(32);
+  const t = (kind: TxKind, expect: BundleTransaction['expect'] = null, hash = `${kind}-tx`): Pick<BundleTransaction, 'hash' | 'kind' | 'expect'> => ({ hash, kind, expect });
+  const runsDir = join(import.meta.dirname, '..', '..', '..', 'e2e', 'runs');
+  const record = (id: string) => parseBundle(readFileSync(join(runsDir, `${id}.json`), 'utf8'));
+  const UNLISTED_LINE = 'each openLine the record does not list as a line, with its attestation and anchors';
+  const ANCHORS = 'each CCDVRA and CCDVAA anchor: a RegisterData from the verifier’s anchor account that decodes';
+
+  it('names the kind checks of the kinds the bundle has, in a fixed order', () => {
+    expect(leftToCli([], [])).toEqual([]);
+    // A listed line (and so its anchors), exact payments and the event-only kinds are checked here: nothing is left over.
+    expect(leftToCli([t('openLine', null, OPEN), t('anchorVRA'), t('anchorVAA'), t('exactPayment'), t('registerSeller'), t('closeTab')], [{ openTx: OPEN }])).toEqual([]);
+    expect(leftToCli([t('settleTab'), t('openTab'), t('reportDefault'), t('registerAgent'), t('setAgentWallet'), t('clearFlag')], [])).toEqual([
+      'each tab’s agreement and both its signatures',
+      'each settlement’s close voucher, its one transfer to the seller and the bureau’s balance after it',
+      'each default report’s vouchers, which re-prove the default',
+      'the registry event of each registerAgent, setAgentWallet',
+      'the bureau views before and after each clearFlag',
+    ]);
+  });
+
+  it('counts an openLine as checked only when the record lists its line, and anchors only alongside listed lines', () => {
+    // The record lists another line: this openLine's line, attestation and anchors are not checked here.
+    expect(leftToCli([t('openLine', null, OPEN), t('anchorVRA'), t('anchorVAA')], [{ openTx: 'b2'.repeat(32) }])).toEqual([UNLISTED_LINE, ANCHORS]);
+    // No line listed at all: the openLine and the anchors are left to verify demo.
+    expect(leftToCli([t('openLine', null, OPEN), t('anchorVRA')], [])).toEqual([UNLISTED_LINE, ANCHORS]);
+    // Anchors without any line to name them, or more of a kind than the listed lines can name.
+    expect(leftToCli([t('anchorVAA')], [])).toEqual([ANCHORS]);
+    expect(leftToCli([t('openLine', null, OPEN), t('anchorVRA', null, 'c3'.repeat(32)), t('anchorVRA', null, 'd4'.repeat(32))], [{ openTx: OPEN }])).toEqual([ANCHORS]);
+    // A rejected openLine has no line to list; its own anchors would be surplus too.
+    expect(leftToCli([t('openLine', { rejectCode: -7316 }), t('anchorVRA'), t('anchorVAA')], [])).toEqual([ANCHORS]);
+  });
+
+  it('leaves out what the node checks here: an expected rejection, a setAgentURI pin', () => {
+    expect(leftToCli([t('openLine', { rejectCode: -7316 }), t('settleTab', { rejectCode: -1 })], [])).toEqual([]);
+    expect(leftToCli([t('setAgentURI', { agentToken: '1307', agentUri: 'https://x.example/c.json' })], [])).toEqual([]);
+    expect(leftToCli([t('setAgentURI')], [])).toEqual(['the registry event of each setAgentURI']);
+  });
+
+  it('names what the committed records leave to verify demo', () => {
+    const hosted = record('2026-11-25-hosted-203920Z');
+    expect(leftToCli(hosted.transactions, hosted.lines)).toEqual([
+      'each tab’s agreement and both its signatures',
+      'each settlement’s close voucher, its one transfer to the seller and the bureau’s balance after it',
+      'each default report’s vouchers, which re-prove the default',
+    ]);
+    // The repair record's two transactions (the exact payment, the setAgentURI pin) are both checked on the node.
+    const repair = record('2026-11-26-notary-repair-071734Z');
+    expect(leftToCli(repair.transactions, repair.lines)).toEqual([]);
+    const golden = record('2026-11-26-golden-path-125152Z');
+    expect(leftToCli(golden.transactions, golden.lines)).toContain('the registry event of each registerAgent, setAgentWallet, registerExternalKey');
+  });
+
+  it('finds every successful openLine of every committed record among its lines', () => {
+    const ids = readdirSync(runsDir).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => f.slice(0, -'.json'.length));
+    expect(ids.length).toBeGreaterThan(5);
+    for (const id of ids) {
+      const r = record(id);
+      const left = leftToCli(r.transactions, r.lines);
+      expect(left, id).not.toContain(UNLISTED_LINE);
+      expect(left, id).not.toContain(ANCHORS);
+    }
   });
 });

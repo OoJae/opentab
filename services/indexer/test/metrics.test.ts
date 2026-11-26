@@ -8,11 +8,14 @@ import { silentLogger } from '../src/log.js';
 import { addr, O2, SPONSOR, TEAM, W_NOTARY, W_SCOUT } from './helpers/builders.js';
 import { txHash } from './helpers/chain.js';
 import { newDb } from './helpers/db.js';
-import { buildWorld, CI_OWNER, DEPLOYER, EXT_OWNER, followAll, worldFollower } from './helpers/world.js';
+import { buildWorld, CI_OWNER, CI_WALLET, DEPLOYER, EXT_OWNER, followAll, worldFollower } from './helpers/world.js';
 
 let sql: Sql;
 let close: () => Promise<void>;
-const CFG: MetricsConfig = { team: [...TEAM, DEPLOYER, CI_OWNER], sponsors: [SPONSOR], notaryWallet: W_NOTARY };
+/** As docs/provenance.md has them, CI's accounts are team accounts too. */
+const CFG: MetricsConfig = { team: [...TEAM, DEPLOYER, CI_OWNER, CI_WALLET], sponsors: [SPONSOR], notaryWallet: W_NOTARY, ci: [CI_OWNER, CI_WALLET] };
+/** The owner of the CI seller agents (CI_SELLER_OWNER in docs/provenance.md). */
+const CI_SELLER_OWNER = '3y72KbTqDiWwxMBo2uu7ytBkEzRgpoyBjLRFmPbQmogM6akNVL';
 const NOW = Date.parse('2026-11-20T00:00:00Z');
 
 beforeEach(async () => {
@@ -63,6 +66,40 @@ describe('metricsSummary', () => {
       sponsorSpendMicroCcd: String(4_000 + 40_000 + 10_000),
       paidCallsPerSponsoredTx: null,
     });
+    // The CI line's openLine is in ours' sponsored transactions and spend, and reported as CI's part.
+    expect(m.ci).toEqual({ sellers: '0', sponsoredTx: '1', sponsorSpendMicroCcd: '10000', notaryPaidRepairs: '0', notaryRepairs: '0' });
+    expect(m.paidCallsSource).toBeNull();
+  });
+
+  it('reports the part of the by-account metrics CI accounts account for', async () => {
+    // The nightly run's tab on its CI line: openTab and two settlements, sponsored, sent by CI_WALLET.
+    const ci = await newDb();
+    await followAll(await worldFollower(ci.sql, buildWorld({ ciTab: true })));
+    // A CI seller agent, and a badge repair CI_WALLET paid Notary (a sponsored transfer).
+    await ci.sql.query(`INSERT INTO sellers (token, owner, view, as_of_height) VALUES (1311, $1, '{}'::jsonb, 0)`, [CI_SELLER_OWNER]);
+    await ci.sql.query(
+      `INSERT INTO txs (hash, block_height, block_hash, tx_index, at_ms, kind, sender, sponsor, cost_micro_ccd, sponsor_cost_micro_ccd, cost_eur_micro, entrypoint, transfer_to, detail)
+       VALUES ($1, 5000, $2, 0, 0, 'transfer', $3, $4, 0, 5000, 2500, NULL, $5, '{}'::jsonb)`,
+      [txHash('ci repair'), 'ef'.repeat(32), CI_WALLET, SPONSOR, W_NOTARY],
+    );
+    const cfg: MetricsConfig = { ...CFG, team: [...CFG.team, CI_SELLER_OWNER], ci: [...CFG.ci, CI_SELLER_OWNER] };
+    const m = metricsSummarySchema.parse(await metricsSummary(ci.sql, cfg, null, NOW));
+    expect(m.ci).toEqual({
+      sellers: '1',
+      // ciLine, ciOpenTab, ciSettle0, ciSettle1 and the repair.
+      sponsoredTx: '5',
+      sponsorSpendMicroCcd: String(10_000 + 70_000 + 900_000 + 800_000 + 5_000),
+      notaryPaidRepairs: '1',
+      notaryRepairs: '0',
+    });
+    // CI's part is inside ours: the by-account metrics count it there, the by-line ones leave it out.
+    expect(m.ours.sellers).toBe('2');
+    expect(m.ours.sponsoredTx).toBe(String(6 + 4));
+    expect(m.ours.notaryPaidRepairs).toBe('2');
+    expect([m.ours.lines, m.ours.tabs, m.ours.settledCycles]).toEqual(['1', '1', '2']);
+    // The exact line counts every sponsored transfer, and says how many CI accounts sent.
+    expect((await ledger(ci.sql, cfg)).exact.basis).toBe('Mean fee of 3 sponsored exact-payment transfers (1 of them sent by CI accounts); each paid call is one transaction.');
+    await ci.close();
   });
 
   it('treats an unknown team as all external', async () => {
@@ -77,16 +114,20 @@ describe('metricsSummary', () => {
     const fac = await metricsSummary(sql, CFG, { facilitatorPaidCalls: 400n, facilitatorTransactions: 3n, gatePaidCalls: 999n, scrapedAt: NOW }, NOW);
     expect(fac.ours.paidCallsPerSponsoredTx).toBe('133.33');
     expect(fac.external.paidCallsPerSponsoredTx).toBeNull();
+    expect(fac.paidCallsSource).toBe('facilitator');
     const gates = await metricsSummary(sql, CFG, { facilitatorPaidCalls: null, facilitatorTransactions: null, gatePaidCalls: 600n, scrapedAt: NOW }, NOW);
     expect(gates.ours.paidCallsPerSponsoredTx).toBe('100.00');
+    expect(gates.paidCallsSource).toBe('tabGates');
     const zero = await metricsSummary(sql, CFG, { facilitatorPaidCalls: 5n, facilitatorTransactions: 0n, gatePaidCalls: null, scrapedAt: NOW }, NOW);
     expect(zero.ours.paidCallsPerSponsoredTx).toBeNull();
+    expect(zero.paidCallsSource).toBeNull();
   });
 
   it('is all zero on an empty database', async () => {
     const empty = await newDb();
     const m = await metricsSummary(empty.sql, CFG, null, NOW);
     expect(Object.values(m.ours).every((v) => v === '0' || v === null)).toBe(true);
+    expect(Object.values(m.ci ?? {}).every((v) => v === '0')).toBe(true);
     await empty.close();
   });
 });
@@ -183,7 +224,7 @@ describe('ledger', () => {
     // Exact: mean of the two sponsored transfers (6 000 and 4 000 microCCD) at 2 CCD/EUR.
     expect(l.exact).toEqual({
       perCallEurMicro: '2500',
-      basis: 'Mean fee of 2 sponsored exact-payment transfers; each paid call is one transaction.',
+      basis: 'Mean fee of 2 sponsored exact-payment transfers (0 of them sent by CI accounts); each paid call is one transaction.',
       txHashes: [txHash('externalExact'), txHash('repair')],
     });
     // Steady state: settle1 (20 000 microCCD = 10 000 microEUR) proved 3 calls.

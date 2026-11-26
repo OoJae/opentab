@@ -82,13 +82,13 @@ export async function verifyLine(ctx: VerifyContext, lineId: bigint, openTx: str
   const production = config.attestors.some((k) => bytesEqual(k, params.attestorKey));
   const ci = config.ciAttestors.some((k) => bytesEqual(k, params.attestorKey));
   rb.check('attestor is allow-listed in the bureau config', production || ci, toHex(params.attestorKey));
-  rb.fact('attestor', ci ? 'CI attestor (flagged; excluded from metrics)' : production ? 'production attestor' : 'unknown');
+  rb.fact('attestor', ci ? 'CI attestor (flagged; the line is left out of the usage metrics)' : production ? 'production attestor' : 'unknown');
 
   // A CI line (flagged CI attestor) may be opened without a verifier proof: it then names no anchors
   // at all (both hashes zero), and says so. Every other line must name both anchors.
   const zero = new Uint8Array(32);
   if (ci && !production && bytesEqual(attestation.vraTx, zero) && bytesEqual(attestation.vaaTx, zero)) {
-    rb.fact('identity proof', 'none anchored: a CI line, attested by the flagged CI attestor without a CCDVRA/CCDVAA proof (excluded from metrics)');
+    rb.fact('identity proof', 'none anchored: a CI line, attested by the flagged CI attestor without a CCDVRA/CCDVAA proof (left out of the usage metrics)');
   } else {
     await checkAnchor(ctx, rb, 'CCDVRA', toHex(attestation.vraTx), tx);
     await checkAnchor(ctx, rb, 'CCDVAA', toHex(attestation.vaaTx), tx);
