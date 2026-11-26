@@ -68,6 +68,8 @@ describe('a tool over its route', () => {
     expect(() => toolHttpRequest(AGENT, { token: '5', extra: 1 })).toThrow(/unknown argument "extra"/);
     expect(() => toolHttpRequest(AGENT, {})).toThrow(/missing argument "token"/);
     expect(() => toolHttpRequest(AGENT, { token: '' })).toThrow(/must not be empty/);
+    expect(() => toolHttpRequest(AGENT, { token: '..' })).toThrow(/dot segment/);
+    expect(toolHttpRequest(AGENT, { token: '../x' }).pathAndQuery).toBe('/v1/agents/..%2Fx');
     expect(() => toolHttpRequest(AGENT, { token: { a: 1 } })).toThrow(/must be a string/);
   });
 

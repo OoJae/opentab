@@ -39,7 +39,8 @@ export {
   timedChecks,
   type TimingObserver,
 } from './handshake.js';
+export { checkMcpTools, type McpConfig, type McpDeps, mcpHandler, toolPrice } from './mcp.js';
 export { LATENCY_BUCKETS_SECONDS, Metrics } from './metrics.js';
 export { maxPrice, parsePrices, type PriceRule, priceOf } from './prices.js';
-export { forward, INTERNAL_PAID_HEADER, PAYMENT_HEADERS, type ProxyOptions, upstreamUrl } from './proxy.js';
+export { forward, forwardRequest, INTERNAL_PAID_HEADER, PAYMENT_HEADERS, type ProxyOptions, type UpstreamRequest, upstreamUrl } from './proxy.js';
 export { TERMS_PATH, termsDocument, type TermsDocument, type TermsInput } from './terms.js';

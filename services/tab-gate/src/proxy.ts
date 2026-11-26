@@ -119,16 +119,6 @@ export function upstreamUrl(base: URL, pathAndQuery: string): URL {
 /** Forwards the request; `paid` tells whether the tab middleware admitted it. */
 export async function forward(c: Context, opts: ProxyOptions, paid: boolean): Promise<Response> {
   const url = new URL(c.req.url);
-  const headers = new Headers();
-  const stripPayment = paid || !opts.forwardUnpaidPayment;
-  for (const [name, value] of c.req.raw.headers) {
-    const n = name.toLowerCase();
-    if (HOP_BY_HOP.has(n) || n === INTERNAL_PAID_HEADER) continue;
-    if (stripPayment && PAYMENT_HEADERS.has(n)) continue;
-    headers.append(name, value);
-  }
-  headers.set('accept-encoding', 'identity');
-  if (paid && opts.passthroughSecret !== null) headers.set(INTERNAL_PAID_HEADER, opts.passthroughSecret);
   const method = c.req.method;
   const limit = opts.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
   let body: ArrayBuffer | Uint8Array | undefined;
@@ -137,9 +127,36 @@ export async function forward(c: Context, opts: ProxyOptions, paid: boolean): Pr
     if (read === null) return tooLarge(limit);
     body = read;
   }
+  return forwardRequest({ method, pathAndQuery: url.pathname + url.search, headers: c.req.raw.headers, ...(body === undefined ? {} : { body }) }, opts, paid);
+}
+
+/** A request for the upstream, already read: the path and query are the upstream's. */
+export interface UpstreamRequest {
+  readonly method: string;
+  readonly pathAndQuery: string;
+  readonly headers: Headers;
+  readonly body?: ArrayBuffer | Uint8Array;
+}
+
+/**
+ * Forwards a request built here (an MCP tool call's route) or read from the client ({@link forward}),
+ * under the same header rules.
+ */
+export async function forwardRequest(req: UpstreamRequest, opts: ProxyOptions, paid: boolean): Promise<Response> {
+  const headers = new Headers();
+  const stripPayment = paid || !opts.forwardUnpaidPayment;
+  for (const [name, value] of req.headers) {
+    const n = name.toLowerCase();
+    if (HOP_BY_HOP.has(n) || n === INTERNAL_PAID_HEADER) continue;
+    if (stripPayment && PAYMENT_HEADERS.has(n)) continue;
+    headers.append(name, value);
+  }
+  headers.set('accept-encoding', 'identity');
+  if (paid && opts.passthroughSecret !== null) headers.set(INTERNAL_PAID_HEADER, opts.passthroughSecret);
+  const { method, body } = req;
   let res: Response;
   try {
-    res = await opts.fetch(upstreamUrl(opts.upstream, url.pathname + url.search), {
+    res = await opts.fetch(upstreamUrl(opts.upstream, req.pathAndQuery), {
       method,
       headers,
       ...(body === undefined ? {} : { body }),

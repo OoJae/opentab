@@ -3,8 +3,10 @@
  * process. Secrets are never in the environment, only paths to owner-only files.
  */
 import { type ContractAddress, isAccountAddress, parseContractAddress } from '@opentab/codec';
+import { type PaidTool, parsePaidTools } from '@opentab/mcp/wire';
 import { z } from 'zod';
 import type { TabGateMode } from './app.js';
+import { checkMcpTools } from './mcp.js';
 import type { HandshakeSettings } from './handshake.js';
 import { parsePrices, type PriceRule } from './prices.js';
 
@@ -39,6 +41,8 @@ export interface TabGateEnv {
   readonly maxRequestBytes: number;
   /** The handshake's P1 checks, rate limits, client source and cache TTL (`handshake.ts`). */
   readonly handshake: HandshakeSettings;
+  /** The priced routes served as MCP tools at `POST /mcp` (`MCP_TOOLS`); null: no MCP endpoint. */
+  readonly mcpTools: readonly PaidTool[] | null;
 }
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
@@ -81,6 +85,8 @@ const schema = z.object({
   HANDSHAKE_SOURCE_PER_MINUTE: int(1, 60_000).default(60),
   HANDSHAKE_CACHE_TTL_MS: int(0, 3_600_000).default(300_000),
   TRUST_PROXY: z.enum(['0', '1']).default('0'),
+  // A JSON list of tools over priced routes (@opentab/mcp's PaidTool), e.g. Meter's meterMcpToolsJson().
+  MCP_TOOLS: z.string().min(2).max(256 * 1024).optional(),
 });
 
 /** A token bucket of `burst` requests refilled at `perMinute`; null when the burst is 0 (off). */
@@ -108,6 +114,13 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
   if (e.MODE === 'passthrough' && e.EXACT_PRICE_MICROCCD !== undefined) {
     throw new Error('in passthrough mode the upstream keeps its own x402 exact path; unset EXACT_PRICE_MICROCCD');
   }
+  const prices = parsePrices(e.PRICES);
+  let mcpTools: PaidTool[] | null = null;
+  if (e.MCP_TOOLS !== undefined) {
+    if (e.MODE !== 'full') throw new Error('MCP_TOOLS needs MODE=full');
+    mcpTools = parsePaidTools(e.MCP_TOOLS);
+    checkMcpTools(mcpTools, prices);
+  }
   return {
     host: e.HOST,
     port: e.PORT,
@@ -115,7 +128,7 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
     upstream: new URL(e.UPSTREAM_URL),
     sellerToken: e.SELLER_TOKEN,
     bureau,
-    prices: parsePrices(e.PRICES),
+    prices,
     facilitatorUrl: e.FACILITATOR_URL,
     keydSocket: e.KEYD_SOCKET ?? null,
     keydSellerKey: e.KEYD_SELLER_KEY,
@@ -138,5 +151,6 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
       trustProxy: e.TRUST_PROXY === '1',
       cacheTtlMs: e.HANDSHAKE_CACHE_TTL_MS,
     },
+    mcpTools,
   };
 }

@@ -173,6 +173,8 @@ export function toolHttpRequest(tool: PaidTool, args: ToolArguments | undefined)
   const path = tool.route.path.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
     const v = scalar(name, given[name]);
     if (v.length === 0) throw new ToolArgumentError(`"${name}" must not be empty`);
+    // A dot segment would move the URL to another route once it is normalized (another price, or none).
+    if (v === '.' || v === '..') throw new ToolArgumentError(`"${name}" must not be a dot segment`);
     return encodeURIComponent(v);
   });
   const query = new URLSearchParams();
