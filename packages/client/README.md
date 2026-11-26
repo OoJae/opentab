@@ -51,11 +51,11 @@ const resumed = await client.attach(tabId, { url, maxPricePerCall });      // af
   the `PAYMENT-RESPONSE` receipt (domain, position, commitment, `charged ≤ max_price`, cumulative,
   `response_hash` over the exact body bytes, the tab's seller key) before the lane moves on.
   Requests carry `accept-encoding: identity` because the receipt hashes the bytes as received.
-- **`Tab.priced(maxPrice)`** is `Tab.fetch` with vouchers that authorize `maxPrice` instead of the
-  tab's `maxPricePerCall`: for a seller whose routes (or MCP tools) cost different amounts, so a
-  cheap call never authorizes, and keyd never reserves against the limit and cycle budget, the
-  dearest price. A voucher under the route's price is refused `402 max_price_too_low` (nothing is
-  charged, the lane is rewound).
+- **`Tab.priced(maxPrice)`** is `Tab.fetch` with vouchers that authorize `maxPrice`, at most the
+  tab's `maxPricePerCall` (a higher one throws a `RangeError`), instead of that maximum: for a
+  seller whose routes (or MCP tools) cost different amounts, so a cheap call never authorizes, and
+  keyd never reserves against the limit and cycle budget, the dearest price. A voucher under the
+  route's price is refused `402 max_price_too_low` (nothing is charged, the lane is rewound).
 - **Refusals.** A corrective `402 lane_out_of_sync` is checked, keyd's lane is resynced from it and
   the call is retried once. A `409 voucher_in_flight` means the seller holds the voucher and will
   receipt it, so the same voucher is resent (`inFlightRetries`, default 5, from `inFlightDelayMs`

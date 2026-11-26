@@ -231,13 +231,16 @@ export class Tab {
   readonly fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => this.#pay(this.#d.maxPricePerCall, input, init);
 
   /**
-   * A fetch whose vouchers authorize at most `maxPrice` per call instead of the tab's
+   * A fetch whose vouchers authorize at most `maxPrice` per call, a price at or below the tab's
    * `maxPricePerCall`: for a seller whose routes cost different amounts (an MCP tool list with a
    * price per tool), so a cheap call never authorizes, and keyd never reserves, the dearest price.
    * The seller refuses a voucher below its route price (`402 max_price_too_low`, nothing charged).
+   * Throws a RangeError for a `maxPrice` above `maxPricePerCall`: that cap is the tab's own bound
+   * on one call, which no caller may raise.
    */
   priced(maxPrice: bigint): (input: string | URL | Request, init?: RequestInit) => Promise<Response> {
     if (maxPrice < 0n || maxPrice >= 1n << 64n) throw new RangeError('maxPrice must be a u64');
+    if (maxPrice > this.#d.maxPricePerCall) throw new RangeError(`maxPrice ${maxPrice} is above this tab's maxPricePerCall of ${this.#d.maxPricePerCall}`);
     return (input, init) => this.#pay(maxPrice, input, init);
   }
 

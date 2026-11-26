@@ -125,6 +125,9 @@ describe('paid calls', () => {
     expect(maxPrices).toEqual([PRICE, 10n * PRICE]);
     expect(tab.status()).toMatchObject({ calls: 2, receiptedTotal: 2n * PRICE });
     expect(() => tab.priced(-1n)).toThrow(RangeError);
+    // Never above the tab's own cap on one call.
+    expect(() => tab.priced(10n * PRICE + 1n)).toThrow(/above this tab's maxPricePerCall/);
+    expect(tab.priced(10n * PRICE)).toBeTypeOf('function');
   });
 
   it('refuses requests to another origin', async () => {
