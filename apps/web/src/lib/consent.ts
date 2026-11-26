@@ -70,7 +70,7 @@ export interface Eligibility {
   readonly attestation: ConsentAttestationV1;
   readonly attestationSig: Uint8Array;
   readonly attestorKey: Uint8Array;
-  /** Signed by the flagged CI attestor (its line is left out of the dashboard's line, tab and settlement figures). */
+  /** Signed by the flagged CI attestor (its line is left out of the dashboard's line, tab, settlement and default figures). */
   readonly ci: boolean;
   readonly vraTx: string;
   readonly vaaTx: string;
