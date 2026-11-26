@@ -1,6 +1,7 @@
 /**
- * `/agents`: OpenTab's own agents, as docs/deployments/testnet.json lists their tokens, with what
- * the chain and their pinned cards say about them, checked rather than taken on trust: token,
+ * `/agents`: OpenTab's own agents, as docs/deployments/testnet.json lists them (token, name, role,
+ * staged, cardSigned), with what the chain and their pinned cards say about them, checked rather
+ * than taken on trust: token,
  * owner, agentWallet, the hosted badge verdict, the card signature and its signer, the card's A2A
  * endpoint, its MCP endpoint and its handshake bindings, and the six checks of
  * `opentab verify agents` (lib/agentChecks.ts says who reads and who checks what).
@@ -195,10 +196,11 @@ export function AgentsPage() {
     <>
       <h1>OpenTab’s agents</h1>
       <p className="lead">
-        The agents OpenTab runs on testnet, each a CIS-8004 token in the Concordium Agent Registry. Only their token ids come from the
-        project’s deployment record; everything else is read from the chain and from the card each agent pinned there, and checked: the
-        card must hash to its on-chain metadata_hash, its signature must verify with a key its owner bound in CIS-8, and the hosted
-        check-badge is asked for its verdict. These are the checks of <code>opentab verify agents</code>, with the CLI’s own code;{' '}
+        The agents OpenTab runs on testnet, each a CIS-8004 token in the Concordium Agent Registry. Which tokens are OpenTab’s, with
+        their names, roles, demo labels and <code>cardSigned</code> flags, come from the project’s deployment record; <code>cardSigned</code>{' '}
+        makes the signature check strict, so an unsigned card fails. Everything else is read from the chain and from the card each agent
+        pinned there, and checked: the card must hash to its on-chain metadata_hash, its signature must verify with a key its owner bound
+        in CIS-8, and the hosted check-badge is asked for its verdict. These are the checks of <code>opentab verify agents</code>, with the CLI’s own code;{' '}
         <Link to="/verify">/verify</Link> lists them for every agent.
       </p>
       {state.status === 'loading' ? <Loading what="the agents from the node and the server" /> : null}

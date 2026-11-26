@@ -427,4 +427,6 @@ default) and the `@opentab/codec` decoders. It does not trust the bundle, the in
 service: a bundle only says which transactions to look at and what they should be. The default
 bundle URL is a convenience for the same reason: a bundle that claims something the chain does not
 show fails. `verify agents` reports the hosted check-badge's verdict as one check among the chain's
-own; the agent list names token ids only, and everything about each agent is read on chain.
+own. The agent list says which tokens are OpenTab's, with their names, roles, `staged` labels and
+`cardSigned` flags (`cardSigned` makes check 6 strict); everything else about each agent is read on
+chain or from the card the chain pins.

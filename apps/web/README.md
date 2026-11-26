@@ -188,8 +188,10 @@ note instead.
 
 ## OpenTab's agents (`/agents`, `/verify`)
 
-Both pages check OpenTab's agents, the tokens `docs/deployments/testnet.json` lists (through the
-CLI's `listedAgents`; nothing else about them is hard-coded), with the six checks of
+Both pages check OpenTab's agents as `docs/deployments/testnet.json` lists them (through the CLI's
+`listedAgents`): which tokens are OpenTab's, with their names, roles, `staged` labels and
+`cardSigned` flags, come from that record, and `cardSigned` changes the verdict (it makes the
+signature check strict). Nothing else about them is hard-coded. They run the six checks of
 `opentab verify agents`: the CLI's own `verifyAgent`, imported from `opentab/browser`
 (`packages/cli/src/verify/agents.ts`), run in the browser over ports that record where each input
 came from (`src/lib/agentChecks.ts`). Each check says where it was read:
