@@ -68,6 +68,7 @@
     "@opentab/codec": "workspace:*",
     "@opentab/indexer-client": "workspace:*",
     "@opentab/keyd": "workspace:*",
+    "@opentab/mcp": "workspace:*",
     "@opentab/onboard": "workspace:*",
     "@opentab/registry": "workspace:*",
     "@types/node": "26.6.6",

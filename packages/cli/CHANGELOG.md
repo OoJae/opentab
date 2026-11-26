@@ -7,6 +7,13 @@ reads Concordium testnet only.
 
 ### Added
 
+- `opentab mcp --seller <origin> …`: a local MCP server over stdio for an MCP host. It lists the
+  seller's paid MCP tools and pays each call from the buyer's tab (`@opentab/mcp`, spec §4.1): the
+  voucher, signed through keyd at the tool's listed price, rides in `_meta["x402/payment"]`, and the
+  seller's receipt is verified before the answer reaches the host. It attaches `--tab <id>` or the
+  tab it recorded for the seller, or opens one on the first paid call with `--open-limit`, and
+  settles finished cycles while it runs. Loaded only for this command; `verify` still loads no MCP
+  code.
 - `verify demo` takes no argument: without `--bundle` it reads `OPENTAB_EVIDENCE_URL`, else
   `<PUBLIC_BASE_URL>/evidence/latest.json`, else the evidence of OpenTab's latest recorded run,
   `https://app.useopentab.com/evidence/latest.json`. The bundle only says what to look at; every

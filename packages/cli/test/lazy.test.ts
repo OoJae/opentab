@@ -32,6 +32,14 @@ vi.mock('../src/commands/gate.js', async (real) => {
   loaded.add('commands/gate');
   return real();
 });
+vi.mock('../src/commands/mcp.js', async (real) => {
+  loaded.add('commands/mcp');
+  return real();
+});
+vi.mock('@opentab/mcp/live', async (real) => {
+  loaded.add('@opentab/mcp');
+  return real();
+});
 vi.mock('../src/commands/verify.js', async (real) => {
   loaded.add('commands/verify');
   return real();
@@ -62,7 +70,7 @@ vi.mock('@opentab/registry', async (real) => {
 });
 
 /** Not loaded by `opentab verify …`. */
-const NOT_FOR_VERIFY = ['commands/tab', 'commands/init', 'commands/line', 'commands/notary', 'commands/gate', '@opentab/client', '@opentab/onboard', '@opentab/keyd'];
+const NOT_FOR_VERIFY = ['commands/tab', 'commands/init', 'commands/line', 'commands/notary', 'commands/gate', 'commands/mcp', '@opentab/client', '@opentab/onboard', '@opentab/keyd', '@opentab/mcp'];
 
 function io(env: Record<string, string> = {}): { io: CliIo; out: string[]; err: string[] } {
   const out: string[] = [];
@@ -149,5 +157,10 @@ describe('lazy command loading', () => {
     expect(await runCli(['line', 'status', '3'], io().io, liveEnv)).toBe(1);
     expect(loaded.has('commands/line')).toBe(true);
     expect(loaded.has('@opentab/onboard')).toBe(true);
+    // `mcp` takes its own options (a usage error goes to stderr with code 2) and prints no report.
+    const mcp = io();
+    expect(await runCli(['mcp', '--seller', 'http://seller.opentab.example'], mcp.io, liveEnv)).toBe(2);
+    expect(loaded.has('commands/mcp') && loaded.has('@opentab/mcp')).toBe(true);
+    expect(mcp.out).toEqual([]);
   });
 });

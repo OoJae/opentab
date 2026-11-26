@@ -619,6 +619,9 @@ importers:
       '@opentab/keyd':
         specifier: workspace:*
         version: link:../keyd
+      '@opentab/mcp':
+        specifier: workspace:*
+        version: link:../mcp
       '@opentab/onboard':
         specifier: workspace:*
         version: link:../onboard

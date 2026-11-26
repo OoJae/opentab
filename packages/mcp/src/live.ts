@@ -23,7 +23,7 @@ import { MCP_PATH } from './wire.js';
 
 export const PROXY_VERSION = '0.1.0';
 
-export const PROXY_USAGE = `usage: opentab-mcp --seller <https origin> [options]
+export const PROXY_USAGE = `usage: opentab-mcp --seller <https origin> [options]   (or: opentab mcp --seller …)
 
 A local MCP server (stdio) that lists the seller's paid tools and pays each call from your
 ccd-tab/v1 tab. Options (each also read from the environment variable in brackets):
@@ -166,13 +166,51 @@ export const stderrLog: ProxyLog = (level, msg, fields = {}) => {
 };
 
 export interface RunningProxy {
+  /** Resolves when the host closes the MCP connection. */
+  readonly closed: Promise<void>;
   /** Settles what the options say and releases every connection. */
   close(): Promise<void>;
 }
 
 /**
+ * `opentab-mcp` and `opentab mcp`: reads the options, serves the proxy over stdio until the host
+ * ends the session, then settles and closes. Resolves with the exit code (2 for a usage error).
+ */
+export async function serveStdio(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+  log: ProxyLog = stderrLog,
+  err: (text: string) => void = (text) => void process.stderr.write(text),
+): Promise<number> {
+  if (argv.includes('--help')) {
+    err(PROXY_USAGE);
+    return 0;
+  }
+  let config: ProxyConfig;
+  try {
+    config = proxyConfig(argv, env);
+  } catch (e) {
+    if (!(e instanceof UsageError) && !(e instanceof TypeError)) throw e;
+    // parseArgs reports unknown or malformed options as TypeErrors.
+    err(`${e.message}\n\n${PROXY_USAGE}`);
+    return 2;
+  }
+  const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
+  const proxy = await runProxy(config, new StdioServerTransport(), log);
+  // The host ends the session by closing stdin, closing the connection, or a signal.
+  await Promise.race([
+    proxy.closed,
+    new Promise<void>((resolve) => process.stdin.once('end', () => resolve())),
+    new Promise<void>((resolve) => process.once('SIGTERM', () => resolve())),
+    new Promise<void>((resolve) => process.once('SIGINT', () => resolve())),
+  ]);
+  await proxy.close();
+  return 0;
+}
+
+/**
  * Connects to the seller and the buyer's keys, attaches a known tab (settling what is due), then
- * serves the proxy on `host` (the host's stdio transport).
+ * serves the proxy on `host`.
  */
 export async function runProxy(config: ProxyConfig, host: Transport, log: ProxyLog = stderrLog): Promise<RunningProxy> {
   const genesis = testnetGenesis();
@@ -233,14 +271,20 @@ export async function runProxy(config: ProxyConfig, host: Transport, log: ProxyL
     version: PROXY_VERSION,
     log,
   });
+  let hostClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    hostClosed = resolve;
+  });
+  server.onclose = () => hostClosed();
   await server.connect(host);
   log('info', 'opentab-mcp serving', { seller: config.origin, mcpUrl: config.mcpUrl, maxPricePerCall: config.maxPricePerCall.toString() });
 
-  let closed = false;
+  let closing = false;
   return {
+    closed,
     async close() {
-      if (closed) return;
-      closed = true;
+      if (closing) return;
+      closing = true;
       clearInterval(timer);
       await settle(config.settleOnExit ? 'current' : 'previous');
       await server.close().catch(() => undefined);
