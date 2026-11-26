@@ -8,7 +8,7 @@ import buyerExample from '../../../../packages/client/examples/buyer.ts?raw';
 import deployment from '../../../../docs/deployments/testnet.json' with { type: 'json' };
 import { CommandBlock, RepoLink } from '../components/guide.js';
 import { CodeBlock, Label, Notice } from '../components/ui.js';
-import { FACILITATOR, METER, WEB_APP } from '../guides/commands.js';
+import { COMMANDS, FACILITATOR, METER, WEB_APP } from '../guides/commands.js';
 import { NPM_CLI } from '../guides/links.js';
 import { useFragmentTarget, useTitle } from '../hooks.js';
 import { formatCcd } from '../lib/format.js';
@@ -44,6 +44,9 @@ const SECTIONS: readonly (readonly [string, string])[] = [
   ['reference', 'Reference'],
 ];
 
+/** Whether any command on this page needs a CLI release that npm does not have yet. */
+const ANY_UNRELEASED = Object.values(COMMANDS).some((c) => 'unreleased' in c && c.unreleased === true);
+
 export function BuildPage() {
   useTitle('Build with OpenTab');
   useFragmentTarget();
@@ -74,8 +77,13 @@ export function BuildPage() {
             <a href={NPM_CLI} target="_blank" rel="noopener noreferrer">
               <code>@useopentab/cli</code>
             </a>{' '}
-            0.1.0 is on npm (<code>npx @useopentab/cli</code>, command <code>opentab</code>, Node.js 22.19 or later). Commands marked{' '}
-            <Label kind="unreleased" /> need its next release. The buyer SDK (<code>@opentab/client</code>), keyd and tab-gate are not
+            0.1.1 is on npm (<code>npx @useopentab/cli</code>, command <code>opentab</code>, Node.js 22.19 or later).
+            {ANY_UNRELEASED ? (
+              <>
+                {' '}Commands marked <Label kind="unreleased" /> need its next release.
+              </>
+            ) : null}{' '}
+            The buyer SDK (<code>@opentab/client</code>), keyd and tab-gate are not
             published: commands marked <Label kind="checkout" /> run in a clone of the repository.
           </p>
         </Notice>
@@ -198,11 +206,11 @@ export function BuildPage() {
         </p>
         <CommandBlock name="gateBuild" />
         <CommandBlock name="gateUpFull" />
-        <Notice tone="warning" title="With 0.1.0 from npm, delete the quotes around PRICES.">
+        <Notice tone="warning" title="If tab-gate.env came from CLI 0.1.0, delete the quotes around PRICES.">
           <p>
-            0.1.0 writes <code>{`PRICES='{…}'`}</code> into <code>tab-gate.env</code>. Docker’s <code>--env-file</code> keeps the quotes
+            0.1.0 wrote <code>{`PRICES='{…}'`}</code> into <code>tab-gate.env</code>. Docker’s <code>--env-file</code> keeps the quotes
             as part of the value, and tab-gate then stops at start with <code>PRICES is not JSON</code>. Make the line{' '}
-            <code>{'PRICES={"GET /v1/*":"1000000"}'}</code> before <code>docker run</code>; the next release writes it so.
+            <code>{'PRICES={"GET /v1/*":"1000000"}'}</code> before <code>docker run</code>; 0.1.1 writes it so.
           </p>
         </Notice>
         <p>

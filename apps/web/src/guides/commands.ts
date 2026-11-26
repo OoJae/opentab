@@ -1,7 +1,7 @@
 /**
  * Every command the /build page and the agentWallet guide show, in one place so the tests can check
  * each of them: an `opentab` command must parse with the CLI's own options (and, unless it is marked
- * `unreleased`, use only what @useopentab/cli 0.1.0 on npm has); a command run from a checkout must
+ * `unreleased`, use only what @useopentab/cli 0.1.1, the latest on npm, has); a command run from a checkout must
  * name files and scripts the repository has.
  */
 
@@ -15,7 +15,7 @@ export const METER = 'https://meter.useopentab.com';
 export interface Command {
   /** Shell text, shown as is. Lines may continue with a trailing backslash. */
   readonly text: string;
-  /** Needs a CLI version that is not on npm yet (npm has 0.1.0). */
+  /** Needs a CLI version that is not on npm yet (npm has 0.1.1). */
   readonly unreleased?: boolean;
   /** Runs from a checkout of the repository (not published as a package). */
   readonly checkout?: boolean;
@@ -37,7 +37,6 @@ export const COMMANDS = {
   ${OWNER_FLAGS} \\
   --base-url https://cards.acme.example/buyer \\
   --wallet-key ~/keys/agent-wallet.export`,
-    unreleased: true,
   },
   /** Resuming after the companion page sent a step's transaction. */
   initResume: {
@@ -45,7 +44,6 @@ export const COMMANDS = {
   ${OWNER_FLAGS} \\
   --base-url https://cards.acme.example/buyer \\
   --wallet-key ~/keys/agent-wallet.export --step register --tx <transaction hash>`,
-    unreleased: true,
   },
   /**
    * setAgentWallet with a signature made elsewhere (raw ed25519 over the 162 bytes init printed). The
@@ -100,9 +98,9 @@ WALLET_KEY_FILE=~/keys/agent-wallet.export pnpm --dir packages/client exec tsx e
   --prices '{"GET /v1/*":"1000000"}' --mode passthrough`,
   },
   /** The checks `opentab verify agents` makes, for any agent. */
-  verifyAgent: { text: 'npx @useopentab/cli verify agents --token <agent token>', unreleased: true },
-  verifyAgents: { text: 'npx @useopentab/cli verify agents', unreleased: true },
-  verifyDemo: { text: 'npx @useopentab/cli verify demo --bundle https://app.useopentab.com/evidence/latest.json' },
+  verifyAgent: { text: 'npx @useopentab/cli verify agents --token <agent token>' },
+  verifyAgents: { text: 'npx @useopentab/cli verify agents' },
+  verifyDemo: { text: 'npx @useopentab/cli verify demo' },
 } as const satisfies Record<string, Command>;
 
 export type CommandName = keyof typeof COMMANDS;

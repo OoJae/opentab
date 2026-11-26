@@ -840,3 +840,14 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   author before review starts; its text says so and that the reference implementation's repository
   becomes public by 9 Dec. The mechanism (pull request 2) is rebased and signed locally and waits for
   the spec, as upstream's process asks.
+- 26 Nov 2026 (18:30 UTC): **`@useopentab/cli` 0.1.1 published to npm** by the owner, with their
+  security key, from the tarball packed and tested here (`pnpm pack` at `d502040` with the changelog
+  dated; the published `dist.shasum` `a9728d5d…c336` and `integrity` `sha512-DPKtwF7w…7BQ==` are
+  those of the tested tarball). Before publishing: the CLI suite passed (256 tests), the tarball
+  installed into an empty folder and ran `verify agents` 7 of 7, and its contents passed the secret
+  scan. After: from an empty folder, `npx @useopentab/cli@0.1.1 verify demo` (no `--bundle`) passed
+  26 of 26 and `verify agents` 7 of 7. 0.1.1 brings `verify agents`, `verify demo` without a bundle,
+  `opentab mcp`, init's companion links and checked `--step/--tx` hashes, unquoted `PRICES` from
+  `gate up`, and the CLI's own fetch guard. The web app's /build and agentWallet guide now mark no
+  command as unreleased, and every documented MCP host config pins `@useopentab/cli@0.1.1`, which
+  closes threat-model finding 17 apart from npm provenance.

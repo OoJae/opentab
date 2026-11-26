@@ -57,11 +57,15 @@ claude mcp add --transport stdio \
   --env OPENTAB_BUYER_TOKEN=<your agent token> \
   --env OPENTAB_LINE_ID=<your line id> \
   --env OPENTAB_WALLET_KEY_FILE=/path/to/agent-wallet.export \
-  meter -- npx -y @useopentab/cli mcp --seller https://meter.useopentab.com --open-limit 20000000
+  meter -- npx -y @useopentab/cli@0.1.1 mcp --seller https://meter.useopentab.com --open-limit 20000000
 ```
 
-From a checkout of this repository (before the CLI that has `mcp` is published), run the proxy
-with the workspace's tsx:
+The version is pinned on purpose: the proxy reads the agent-wallet export and reaches keyd, so a
+host should start the release it was set up with, not whatever is newest on npm (threat model
+finding 17). Raise the pin deliberately when you update.
+
+From a checkout of this repository (to run changes not yet on npm), run the proxy with the
+workspace's tsx:
 
 ```sh
 claude mcp add --transport stdio --env FACILITATOR_URL=… --env OPENTAB_BUYER_TOKEN=… \
@@ -77,7 +81,7 @@ Claude Desktop (`claude_desktop_config.json`):
   "mcpServers": {
     "meter": {
       "command": "npx",
-      "args": ["-y", "@useopentab/cli", "mcp", "--seller", "https://meter.useopentab.com", "--open-limit", "20000000"],
+      "args": ["-y", "@useopentab/cli@0.1.1", "mcp", "--seller", "https://meter.useopentab.com", "--open-limit", "20000000"],
       "env": {
         "FACILITATOR_URL": "https://pay.useopentab.com",
         "OPENTAB_BUYER_TOKEN": "<your agent token>",

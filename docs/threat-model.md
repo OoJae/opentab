@@ -91,7 +91,7 @@ every residual risk below sits inside them:
 | Railway project | Every runtime secret is a Railway variable (§5.9) | The chain and anything not hosted there | Secrets as tmpfs files, privilege separation in the container | KMS/HSM-backed signing; reviewed project access |
 | GitHub secrets of the nightly (environment `testnet-nightly`) | The nightly's CI exports, which include SPONSOR and SPONSOR2 (§5.12) | Everything else | Environment secrets, deployable from `main` only; only the two jobs that declare the environment get them: the gate job checks that they are set, and one step of `golden-path` uses them | Required reviewers on the environment; separate CI-only accounts |
 | Claude API and its key | LLM steps fail; every step falls back (templates, fixed prose, menu order) | All payment and signing paths (no model in them) | Workspace spend limit (manual, `infra/railway/README.md`) | Per-route quotas; alerting on spend |
-| The npm package `@useopentab/cli` and the account that publishes it | A malicious release runs on buyers' machines. The documented MCP host config starts the proxy with `npx -y @useopentab/cli mcp`, no version pinned (`packages/mcp/README.md`), so each host start can fetch a new release, and the proxy reads the agent-wallet export and reaches keyd (§5.14) | Everything that does not run the CLI; `verify` re-checks the chain and holds no key | 0.1.0 published 25 Nov; 0.1.1 (with `mcp`) not yet; the build pins every dependency to the tested version and refuses to publish without a dated changelog (`packages/cli/build/build.ts`) | npm provenance and 2FA on publish; a pinned version in every documented host config (finding 17) |
+| The npm package `@useopentab/cli` and the account that publishes it | A malicious release runs on buyers' machines. The documented MCP host config starts the proxy with `npx -y @useopentab/cli@0.1.1 mcp`, a pinned version (`packages/mcp/README.md`); a host config without the pin fetches the newest release at each start, and the proxy reads the agent-wallet export and reaches keyd (§5.14) | Everything that does not run the CLI; `verify` re-checks the chain and holds no key | 0.1.0 published 25 Nov, 0.1.1 (with `mcp`) 26 Nov, both with the owner's security-key confirmation; the documented host configs pin 0.1.1; the build pins every dependency to the tested version and refuses to publish without a dated changelog (`packages/cli/build/build.ts`) | npm provenance and 2FA on publish; a pinned version in every documented host config (finding 17) |
 | Hosted registry services (MCP builders, check-badge, hosted indexer for the CIS-8004 bootstrap) | Notary uses its local builders; Scout reports disagreement; the bootstrap waits | Local badge recomputation (`@opentab/registry`) | Local fallbacks, cross-checks | Same; not ours to operate |
 | The public domain and DNS | Agent card URLs are pinned on chain by `setAgentURI`; losing the domain breaks every badge, and a new holder of the name could serve other cards at the pinned URLs (they would not hash to the pinned `metadata_hash`, so badges fail) | The chain | `useopentab.com`, registered 24 Nov 2026 (Namecheap, BasicDNS); nine Railway custom domains with their CNAME and TXT records and certificates; the seven agents' cards pinned under it (decisions log, 24 and 25 Nov) | Registrar lock, DNSSEC where offered, monitored renewal |
 
@@ -511,7 +511,7 @@ Found while extending this model to wave 3 (26 Nov 2026):
     in a fresh process). That guard did not hold in the CLI's bundle: esbuild inlines it into the
     chunk that keeps `undici` as an external import, and a module's imports run before its body, so
     in the 0.1.1 build `init` and `mcp` still left undici's Agent in place. *Fixed in the CLI the
-    same day, before 0.1.1 is published:* its entry imports the guard before any command loads
+    same day, before 0.1.1 was published:* its entry imports the guard before any command loads
     (`packages/cli/src/bin.ts`; `build/build.test.ts` checks the built bundle). The guards of the
     notary-repair runner and of the CLI's pinned-badge check were redundant with these and are
     removed (`e2e/testnet/test/nodeFetch.test.ts` checks the runners). Open: any other bundle of
@@ -524,10 +524,12 @@ Found while extending this model to wave 3 (26 Nov 2026):
     2026:* the edge refuses such a call `400 malformed_payment` ("nothing was charged") without
     forwarding it, and `payerOf` reads a header as tab-gate's decoders do, checked against them
     (`agents/meter/src/askLimit.ts`, `test/askLimit.test.ts`; §5.10).
-17. **The documented MCP host config runs the newest npm release with the buyer's wallet key.**
-    `npx -y @useopentab/cli mcp` names no version (`packages/mcp/README.md`), so a compromised
-    release or publishing account reaches the wallet key and keyd of every buyer whose host starts
-    the proxy (§4, §5.14). Open.
+17. **The documented MCP host config ran the newest npm release with the buyer's wallet key.**
+    `npx -y @useopentab/cli mcp` named no version (`packages/mcp/README.md`), so a compromised
+    release or publishing account would reach the wallet key and keyd of every buyer whose host
+    starts the proxy (§4, §5.14). *Fixed 26 Nov 2026:* 0.1.1 is published and every documented host
+    config pins `@useopentab/cli@0.1.1`. Open: npm provenance for the publish, and a buyer who
+    unpins the version still runs whatever is newest.
 18. **Card members outside the A2A schema are not signed** (§5.15): Meter's MCP endpoint in
     `services`, and `registrations`, are covered by `metadata_hash` where a card is read through
     its pin, and by nothing where it is read without it. Open: OpenTab follows the A2A SDKs (A2A
@@ -581,8 +583,8 @@ Found while extending this model to wave 3 (26 Nov 2026):
     period agreed with the registry operator.
 13. ~~No charge for an answer Meter could only serve from its chain fallback.~~ Done 25 Nov 2026
     (`ccd-tab-charge: 0`).
-14. The buyer's MCP proxy: a pinned CLI version in every documented host config, npm provenance and
-    two-factor publishing, a hardware or remote signer for the agent wallet, and a per-session
+14. The buyer's MCP proxy: ~~a pinned CLI version in every documented host config~~ (done 26 Nov
+    2026), npm provenance and two-factor publishing, a hardware or remote signer for the agent wallet, and a per-session
     budget below the tab's limit (finding 17, §5.14).
 15. Card signatures that cover what a reader without the pin relies on (`services`,
     `registrations`) once A2A settles its canonical form, and a card key for the Bureau other than

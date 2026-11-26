@@ -53,14 +53,15 @@ describe('/build', () => {
     }
     // The buyer example is the SDK file itself.
     expect(shown("const offer = await client.discover(url);")).toBe(true);
-    expect(screen.getAllByText('NOT ON NPM YET').length).toBeGreaterThan(0);
+    // Every opentab command shown is in 0.1.1 on npm.
+    expect(screen.queryAllByText('NOT ON NPM YET')).toHaveLength(0);
     expect(screen.getAllByText('FROM A CHECKOUT').length).toBeGreaterThan(0);
     // Starter limits come from the deployment record: 500 CCD for T0 at k = 0, steps of 100 CCD.
     expect(shown('500 CCD for a new owner')).toBe(true);
     expect(shown('at least 100 CCD')).toBe(true);
     expect(screen.getByRole('table', { name: /tab-gate’s variables/ })).toBeTruthy();
     // 0.1.0's gate up quotes PRICES, which docker's --env-file keeps: the page says to delete them.
-    expect(shown('With 0.1.0 from npm, delete the quotes around PRICES.')).toBe(true);
+    expect(shown('If tab-gate.env came from CLI 0.1.0, delete the quotes around PRICES.')).toBe(true);
     expect(shown('PRICES={"GET /v1/*":"1000000"}')).toBe(true);
     // The socket mount needs a host where keyd runs as the container's uid.
     expect(shown('a Linux host where keyd runs as uid 1000')).toBe(true);

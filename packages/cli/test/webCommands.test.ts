@@ -2,7 +2,7 @@
  * The `opentab` commands the web app's /build page and agentWallet guide show
  * (apps/web/src/guides/commands.ts) must work: each parses with this CLI's own options, names a
  * command its usage lists, and, unless the page marks it as needing the next release, uses only
- * what @useopentab/cli 0.1.0 on npm has.
+ * what @useopentab/cli 0.1.1, the latest on npm, has.
  */
 import { describe, expect, it } from 'vitest';
 import { COMMANDS } from '../../../apps/web/src/guides/commands.js';
@@ -31,9 +31,14 @@ function shellWords(text: string): string[] {
   return out;
 }
 
-/** What @useopentab/cli 0.1.0 on npm accepts: the commands of its usage and its options (its dist/bin.js, read 26 Nov 2026). */
-const NPM_0_1_0 = {
-  commands: ['verify tx', 'verify settlement', 'verify line', 'verify tab', 'verify receipts', 'verify demo', 'init', 'line open', 'line status', 'line close', 'tab status', 'tab settle', 'notary repair', 'gate up'],
+/**
+ * What @useopentab/cli 0.1.1 on npm accepts: the commands of its usage and its options (its
+ * `--help` and dist/bin.js, read 26 Nov 2026). 0.1.0 had the same options and lacked `verify agents`
+ * and `mcp` (`mcp` parses options of its own).
+ */
+const NPM_LATEST = {
+  version: '0.1.1',
+  commands: ['verify tx', 'verify settlement', 'verify line', 'verify tab', 'verify receipts', 'verify demo', 'verify agents', 'init', 'line open', 'line status', 'line close', 'tab status', 'tab settle', 'notary repair', 'gate up', 'mcp'],
   options: [
     'json', 'help', 'version', 'tx', 'settlement', 'bundle', 'offline', 'timeout', 'role', 'name', 'description', 'owner', 'wallet', 'base-url', 'key-name', 'plan', 'cards-dir',
     'owner-key', 'wallet-key', 'step', 'wallet-signature', 'prices', 'max-tab-ccd', 'min-tier', 'min-k', 'tabs-per-day', 'admit-badge-invalid', 'yes', 'no-mcp', 'token',
@@ -80,19 +85,17 @@ describe('the commands the web pages show', () => {
     const command = lead.slice(0, lead[0] === 'init' ? 1 : 2).join(' ');
     expect(USAGE).toContain(`\n  ${command} `);
     if (c.unreleased !== true) {
-      expect(NPM_0_1_0.commands, `${command} is not in 0.1.0: mark the command unreleased`).toContain(command);
+      expect(NPM_LATEST.commands, `${command} is not in ${NPM_LATEST.version}: mark the command unreleased`).toContain(command);
       for (const option of argv.filter((w) => w.startsWith('--')).map((w) => w.slice(2))) {
-        expect(NPM_0_1_0.options, `--${option} is not in 0.1.0: mark the command unreleased`).toContain(option);
+        expect(NPM_LATEST.options, `--${option} is not in ${NPM_LATEST.version}: mark the command unreleased`).toContain(option);
       }
     }
   });
 
-  it('marks what 0.1.0 lacks as needing the next release', () => {
-    // 0.1.0 has no `verify agents`.
-    expect(COMMANDS.verifyAgent.unreleased).toBe(true);
-    expect(COMMANDS.verifyAgents.unreleased).toBe(true);
-    // Without --owner-key, 0.1.0 prints a bare payload and no companion link.
-    expect(COMMANDS.initBuyerBrowserWallet.unreleased).toBe(true);
-    expect(COMMANDS.initResume.unreleased).toBe(true);
+  it('shows what 0.1.1 brought as released: verify agents, the companion links, verify demo alone', () => {
+    for (const name of ['verifyAgent', 'verifyAgents', 'initBuyerBrowserWallet', 'initResume', 'verifyDemo'] as const) {
+      expect('unreleased' in COMMANDS[name], name).toBe(false);
+    }
+    expect(COMMANDS.verifyDemo.text).toBe('npx @useopentab/cli verify demo');
   });
 });
