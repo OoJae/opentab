@@ -116,6 +116,40 @@ export interface RunResult {
   readonly error?: { readonly code: string; readonly message: string };
 }
 
+/** The card fields of a plan: what `buildAgentCard` takes, less the badge. */
+export function planCardInput(plan: Plan): Parameters<typeof buildAgentCard>[0] {
+  const { spec } = plan;
+  return {
+    name: spec.name,
+    description: spec.description,
+    skills: spec.skills,
+    publicBaseUrl: spec.publicBaseUrl,
+    agentWallet: spec.agentWallet,
+    ccdTab: { role: spec.role, bureau: planBureau(plan), staged: spec.staged },
+    services: spec.services,
+  };
+}
+
+/**
+ * The badged card a plan pins: built from the plan and `badge`, and, when the plan says
+ * `signCard`, signed by its session key through keyd (spec §2.12). The signed card is returned
+ * only when it carries exactly one signature that verifies with the key id the plan bound
+ * (`plan.sessionKey`). Deterministic: the same plan and badge give the same bytes.
+ */
+export async function planBadgedCard(plan: Plan, badge: Badge, keys: Pick<SessionKeys, 'signCard'>): Promise<BuiltCard> {
+  const built = buildAgentCard({ ...planCardInput(plan), badge });
+  const { spec, sessionKey } = plan;
+  if (spec.signCard !== true) return built;
+  if (sessionKey === null) throw new OnboardError('step_blocked', 'bind the session key before signing the card');
+  const signed = signBuiltCard(built, await keys.signCard(spec.sessionKey.name, built.card));
+  const scan = checkCardSignatures(signed.card);
+  const entry = scan.status === 'signed' && scan.problems.length === 0 && scan.verified.length === 1 ? scan.verified[0] : undefined;
+  if (entry === undefined || toHex(encodeExternalKeyId(entry.ref.keyId)) !== sessionKey.keyIdHex) {
+    throw new OnboardError('card_invalid', 'the card signature does not verify with the bound session key');
+  }
+  return signed;
+}
+
 type Halt = { readonly halt: Exclude<RunState, 'complete' | 'failed'> };
 const AWAITING: Halt = { halt: 'awaiting_signature' };
 
@@ -696,36 +730,12 @@ export class Onboarder {
     return buildAgentCard({ ...this.#cardInput(), badge });
   }
 
-  /**
-   * The badged card, signed by the plan's session key when the plan says so (spec §2.12). keyd
-   * builds the signature; the card is used only when it carries exactly one signature that verifies
-   * with the key the sessionKey step bound (the kid names that exact key id).
-   */
   async #badgedCard(badge: Badge): Promise<BuiltCard> {
-    const built = this.#cardWith(badge);
-    const { spec, sessionKey } = this.#plan;
-    if (spec.signCard !== true) return built;
-    if (sessionKey === null) throw new OnboardError('step_blocked', 'bind the session key before signing the card');
-    const signed = signBuiltCard(built, await this.#d.keys.signCard(spec.sessionKey.name, built.card));
-    const scan = checkCardSignatures(signed.card);
-    const entry = scan.status === 'signed' && scan.problems.length === 0 && scan.verified.length === 1 ? scan.verified[0] : undefined;
-    if (entry === undefined || toHex(encodeExternalKeyId(entry.ref.keyId)) !== sessionKey.keyIdHex) {
-      throw new OnboardError('card_invalid', 'the card signature does not verify with the bound session key');
-    }
-    return signed;
+    return planBadgedCard(this.#plan, badge, this.#d.keys);
   }
 
   #cardInput(): Parameters<typeof buildAgentCard>[0] {
-    const { spec } = this.#plan;
-    return {
-      name: spec.name,
-      description: spec.description,
-      skills: spec.skills,
-      publicBaseUrl: spec.publicBaseUrl,
-      agentWallet: spec.agentWallet,
-      ccdTab: { role: spec.role, bureau: planBureau(this.#plan), staged: spec.staged },
-      services: spec.services,
-    };
+    return planCardInput(this.#plan);
   }
 
   async #storeCard(card: BuiltCard, which: 'initial' | 'badged'): Promise<{ sha256: string; url: string; stored: string }> {

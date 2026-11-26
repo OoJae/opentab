@@ -24,9 +24,16 @@
  * Plans (no secrets) go to --plan-dir, built cards to --cards-dir/<agent>/<sha256>.json; serve each
  * agent's directory at <agent URL>/cards/.
  *
+ * Every agent's badged card is signed by its session key (the Bureau's by its attestor key) through
+ * keyd's typed `signCard` (spec §2.12). A plan saved before that has no `signCard`: --execute
+ * rebuilds its card signed and pins it again with setAgentURI for the same token, but only once the
+ * signed card is already served at its URL (render it with scripts/testnet/render-cards.ts, commit
+ * it under infra/cards and deploy first), so a live agent's pinned card never points at a missing file.
+ *
  * Importing this module runs nothing: scripts/deploy/domain-day.ts reads AGENTS and the default
  * directories from it.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -40,6 +47,7 @@ import { parseContractAddress } from '../../packages/codec/src/index.js';
 import { createTestnetGrpcClient, HostedRegistry, RegistryReader } from '../../packages/registry/src/index.js';
 import {
   type AgentSpecInput,
+  type BuiltCard,
   buildAgentCard,
   checkFunding,
   createPlan,
@@ -52,9 +60,11 @@ import {
   KeydSessionKeys,
   KeyFileOwnerSigner,
   KeyFileWalletProver,
+  localBadge,
   normalizeBaseUrl,
   Onboarder,
   type Plan,
+  planBadgedCard,
   planBureau,
   planSummary,
   priceScheduleHash,
@@ -66,10 +76,17 @@ const CCD = 1_000_000n;
 const DEPLOYMENT = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'docs', 'deployments', 'testnet.json'), 'utf8')) as {
   instance: { index: string; subindex: string };
   config: { attestors: string[] };
+  agents?: { slug: string; tokenId: string }[];
 };
 export const BUREAU = parseContractAddress(`${DEPLOYMENT.instance.index},${DEPLOYMENT.instance.subindex}`);
 /** The attestor allow-listed in the bureau (docs/deployments/testnet.json `config.attestors[0]`). */
 export const ATTESTOR_PUBLIC_KEY: string | null = DEPLOYMENT.config.attestors[0] ?? null;
+
+/** The token id docs/deployments/testnet.json `agents` records for an agent, or null before it is registered. */
+export function registeredToken(slug: string): bigint | null {
+  const t = DEPLOYMENT.agents?.find((a) => a.slug === slug)?.tokenId;
+  return t === undefined ? null : BigInt(t);
+}
 
 /** Accounts from docs/provenance.md (addresses only). */
 export const ACCOUNTS = {
@@ -237,6 +254,29 @@ export const defaultCardsDir = (): string => join(homedir(), '.opentab', 'onboar
 /** The keyd key directory unless KEYD_KEY_DIR says otherwise. */
 export const defaultKeydDir = (): string => process.env.KEYD_KEY_DIR ?? join(homedir(), '.opentab', 'keyd');
 
+/** The web app (consent page) on `domain`, as the deployment serves it. */
+export const webBaseUrl = (domain: string): string => normalizeBaseUrl(publicUrl('app').replace('${{shared.PUBLIC_DOMAIN}}', domain));
+
+/**
+ * A fresh plan for agent `a` on `domain` (its subdomain unless `overrides` names another URL). Every
+ * agent's badged card is signed by its session key (spec §2.12).
+ */
+export function agentPlan(a: AgentDef, domain: string, overrides: ReadonlyMap<string, string> = new Map()): Plan {
+  const url = overrides.get(a.slug) ?? agentBaseUrl(a.slug, domain);
+  return createPlan({ ...a.spec(url, webBaseUrl(domain)), owner: ACCOUNTS[a.owner], agentWallet: ACCOUNTS[a.wallet], signCard: true }, { bureau: BUREAU });
+}
+
+/**
+ * The signed card a registered agent's plan pins, built exactly as the onboarder's badge step builds
+ * it (the local badge block, keyd's deterministic signature): `plan` must carry its token id and
+ * bound session key. Reads the session key file through keyd; sends nothing.
+ */
+export async function expectedBadgedCard(plan: Plan, keys: KeydSessionKeys): Promise<BuiltCard> {
+  if (plan.tokenId === null || plan.sessionKey === null) throw new Error('the plan has no token id or no bound session key yet');
+  const badge = localBadge({ tokenId: BigInt(plan.tokenId), owner: plan.spec.owner, agentWallet: plan.spec.agentWallet });
+  return planBadgedCard(plan, badge, keys);
+}
+
 /**
  * Before anything is sent: the Bureau's attestor key must be in keyd's directory under its keyd
  * name and be the allow-listed key, so its register and setAgentWallet are not sent for an agent
@@ -252,8 +292,8 @@ async function checkAttestorKey(keydDir: string): Promise<string | null> {
   }
 }
 
-/** The parts of a spec that go into the agent's card. */
-const CARD_FIELDS = ['name', 'description', 'skills', 'services'] as const;
+/** The parts of a spec that go into the agent's card (`signCard`: whether it is signed, spec §2.12). */
+const CARD_FIELDS = ['name', 'description', 'skills', 'services', 'signCard'] as const;
 
 /**
  * A saved plan whose card no longer matches the agent's definition (for example a skill renamed in
@@ -319,7 +359,14 @@ export function refreshCard(
     return { ok: false, reason: `its card changed (${changed.join(', ')}) while a badge transaction is in flight; run again once it has finalized` };
   }
   const at = now.toISOString();
-  const spec = { ...stored.spec, name: fresh.spec.name, description: fresh.spec.description, skills: fresh.spec.skills, services: fresh.spec.services };
+  const spec = {
+    ...stored.spec,
+    name: fresh.spec.name,
+    description: fresh.spec.description,
+    skills: fresh.spec.skills,
+    services: fresh.spec.services,
+    ...(fresh.spec.signCard === undefined ? {} : { signCard: fresh.spec.signCard }),
+  };
   return {
     ok: true,
     changed,
@@ -348,6 +395,15 @@ export function refreshCard(
   };
 }
 
+/** Null when the signed card `plan` will pin is served at its URL; otherwise why not. */
+async function servedProblem(plan: Plan, keys: KeydSessionKeys, fetcher: SafeCardFetcher): Promise<string | null> {
+  const card = await expectedBadgedCard(plan, keys);
+  const got = await fetcher.fetch(card.url);
+  if (!got.ok) return `the new card ${card.url} is not served (${got.error})`;
+  const sha = createHash('sha256').update(got.body).digest('hex');
+  return sha === card.sha256 ? null : `${card.url} serves bytes hashing to ${sha}, not the new card`;
+}
+
 async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
@@ -366,8 +422,6 @@ async function main(): Promise<number> {
     return 2;
   }
   const domain: string = domainArg;
-  /** The web app (consent page), as the deployment serves it. */
-  const webBase = normalizeBaseUrl(publicUrl('app').replace('${{shared.PUBLIC_DOMAIN}}', domain));
   const overrides = new Map((values['agent-url'] ?? []).map((kv) => {
     const at = kv.indexOf('=');
     return [kv.slice(0, at), normalizeBaseUrl(kv.slice(at + 1))] as const;
@@ -393,10 +447,7 @@ async function main(): Promise<number> {
     }
   }
 
-  const planFor = (a: AgentDef): Plan => {
-    const url = overrides.get(a.slug) ?? agentBaseUrl(a.slug, domain);
-    return createPlan({ ...a.spec(url, webBase), owner: ACCOUNTS[a.owner], agentWallet: ACCOUNTS[a.wallet] }, { bureau: BUREAU });
-  };
+  const planFor = (a: AgentDef): Plan => agentPlan(a, domain, overrides);
 
   if (!values.execute) {
     for (const a of selected) {
@@ -411,7 +462,7 @@ async function main(): Promise<number> {
         services: plan.spec.services,
       });
       console.log(`${planSummary(plan).join('\n')}\n  owner key ${a.owner}.export, wallet key ${a.wallet}.export`);
-      console.log(`  first card ${card.url} (${card.bytes.length} bytes)\n`);
+      console.log(`  first card ${card.url} (${card.bytes.length} bytes); the badged card is signed by session key ${plan.spec.sessionKey.name} (spec §2.12)\n`);
     }
     console.log('dry run: nothing loaded or sent. Re-run with --execute once the domain serves the cards.');
     return 0;
@@ -429,6 +480,8 @@ async function main(): Promise<number> {
   const reader = new RegistryReader(grpc);
   const chain = new GrpcOnboardChain(grpc, reader);
   const hosted = new HostedRegistry();
+  const keys = new KeydSessionKeys(keydDir, { bureau: BUREAU });
+  const cardFetcher = new SafeCardFetcher();
   let failures = 0;
   // One agent at a time: Meter and Notary share the owner O1, so their transactions share its nonce.
   for (const a of selected) {
@@ -438,6 +491,13 @@ async function main(): Promise<number> {
     // A plan saved before a change to the agent's session key would bind the old key name.
     if (stored !== null && stored.spec.sessionKey.name !== fresh.spec.sessionKey.name) {
       console.error(`${a.slug}: the saved plan ${store.file} names session key ${stored.spec.sessionKey.name}, expected ${fresh.spec.sessionKey.name}; check the chain and move the plan aside`);
+      failures++;
+      continue;
+    }
+    // A registered agent without its saved plan would be registered again as a new token.
+    const recorded = registeredToken(a.slug);
+    if (stored === null && recorded !== null) {
+      console.error(`${a.slug}: agent ${recorded} is registered (docs/deployments/testnet.json) but ${store.file} is missing; running on would register a new agent. Restore the plan first.`);
       failures++;
       continue;
     }
@@ -451,6 +511,16 @@ async function main(): Promise<number> {
       }
       if (refreshed.changed.length > 0) {
         console.log(`[${a.slug}:card] the card's ${refreshed.changed.join(', ')} changed since the plan was saved: it is rebuilt and pinned again (setAgentURI) for the same token`);
+        // A live agent's new card must be served before it is pinned: until then its pin would point
+        // at a missing file, and buyers' handshakes would find no card.
+        if (stored.steps.badge.status === 'done') {
+          const problem = await servedProblem(refreshed.plan, keys, cardFetcher);
+          if (problem !== null) {
+            console.error(`${a.slug}: ${problem}; render it (scripts/testnet/render-cards.ts), commit infra/cards and deploy, then run again`);
+            failures++;
+            continue;
+          }
+        }
       }
       plan = refreshed.plan;
       const policy = refreshSellerPolicy(plan, fresh);
@@ -477,9 +547,9 @@ async function main(): Promise<number> {
         mcp: new HostedRegistryMcp(hosted),
         signer,
         walletProver,
-        keys: new KeydSessionKeys(keydDir),
+        keys,
         cards: new DirCardStore(join(cardsDir, a.slug)),
-        fetchCard: new SafeCardFetcher(),
+        fetchCard: cardFetcher,
         store,
         log: (e) => console.log(`[${a.slug}:${e.step}] ${e.message}${e.txHash === undefined ? '' : ` ${explorerTx(e.txHash)}`}`),
       });
