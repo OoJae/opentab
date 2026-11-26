@@ -40,7 +40,11 @@ Reports are JSON, labelled STAGED. `run`: tab id, calls (never above the switch)
 refused calls, `stoppedBy` (`switch`, `seller_refused`, `error`, `aborted`), `settled: false`,
 receipted/settled/outstanding microCCD, the drill timeline (cycle end, grace end, report window
 opening) and any timing the opened tab does not have. `cure`: `cured`, the settleTab transaction,
-amount, status before and after. `probe`: `refused`, the code and the seller's status and code.
+amount, status before and after. `probe`: `refused` (the tab did not open), `bySeller` (the
+seller's handshake answered with the refusal, the evidence the probe is after; `false` when the tab
+stopped before or after the seller, in the buyer client's own checks such as `no_room` or
+`line_full`, the chain or the facilitator), the code and the remote status and code; or, when the
+tab opened, its id and its limit (the client opens at most at the room the line leaves for Meter).
 
 The state file (`STATE_FILE`, owner-only JSON, replaced atomically) holds the tab id, the call
 count, whether the switch has tripped and the cure transaction. Each call is counted on disk before

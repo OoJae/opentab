@@ -11,30 +11,46 @@ import type { LapseTabs } from './ports.js';
 import { type LapseAgent, type Staged, staged, stagedLogger } from './staged.js';
 
 export type ProbeReport = Staged<
-  | { readonly refused: true; readonly code: string; readonly remoteStatus: number | null; readonly remoteCode: string | null }
-  | { readonly refused: false; readonly tabId: string }
+  | {
+      readonly refused: true;
+      /**
+       * Whether the seller's handshake answered with the refusal: the evidence the probe is after.
+       * False when the tab stopped elsewhere: the buyer client's own reads and checks before the
+       * handshake (`no_room`, `line_full`, `standing_too_low`, ...), the chain or the facilitator.
+       */
+      readonly bySeller: boolean;
+      readonly code: string;
+      readonly remoteStatus: number | null;
+      readonly remoteCode: string | null;
+    }
+  | { readonly refused: false; readonly tabId: string; readonly limitMicroCcd: string }
 >;
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
-function refusalOf(e: unknown): { code: string; remoteStatus: number | null; remoteCode: string | null } {
+function refusalOf(e: unknown): { bySeller: boolean; code: string; remoteStatus: number | null; remoteCode: string | null } {
   const o = (e ?? {}) as { code?: unknown; status?: unknown; remote?: { status?: unknown; code?: unknown } };
   const code = typeof o.code === 'string' && CODE.test(o.code) ? o.code : 'error';
+  // A HandshakeError's `remote` is the seller's responder answering; a ClientError's `status` can be
+  // the facilitator's, and a refusal the buyer client raised itself has neither.
+  const bySeller = typeof o.remote === 'object' && o.remote !== null && typeof o.remote.status === 'number';
   const remoteStatus = typeof o.remote?.status === 'number' ? o.remote.status : typeof o.status === 'number' ? o.status : null;
   const remoteCode = typeof o.remote?.code === 'string' && CODE.test(o.remote.code) ? o.remote.code : null;
-  return { code, remoteStatus, remoteCode };
+  return { bySeller, code, remoteStatus, remoteCode };
 }
 
-/** Tries to open a tab and reports whether the seller refused it. */
+/** Tries to open a tab and reports whether it was refused, and whether by the seller. */
 export async function probeLapse(o: { readonly agent: LapseAgent; readonly tabs: LapseTabs; readonly log?: Logger }): Promise<ProbeReport> {
   const log = stagedLogger(o.log ?? silentLogger, o.agent);
   try {
     const tab = await o.tabs.openTab();
-    log('warn', 'the seller opened a tab; it does not read the bureau or the owner is not flagged', { tabId: tab.tabId.toString() });
-    return staged(o.agent, { refused: false, tabId: tab.tabId.toString() });
+    const opened = { tabId: tab.tabId.toString(), limitMicroCcd: tab.view.limit.toString() };
+    log('warn', 'the seller opened a tab; it does not read the bureau or the owner is not flagged', opened);
+    return staged(o.agent, { refused: false, ...opened });
   } catch (e) {
     const r = refusalOf(e);
-    log('info', 'the seller refused the tab', r);
+    if (r.bySeller) log('info', 'the seller refused the tab', r);
+    else log('warn', 'the tab did not open, but the seller did not refuse it: no evidence either way', r);
     return staged(o.agent, { refused: true, ...r });
   }
 }

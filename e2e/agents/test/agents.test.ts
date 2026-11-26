@@ -169,7 +169,7 @@ describe('agents on the local world', () => {
         },
       },
     });
-    expect(probe).toMatchObject({ staged: true, refused: true, code: 'seller_rejected', remoteStatus: 403, remoteCode: 'owner_defaulted' });
+    expect(probe).toMatchObject({ staged: true, refused: true, bySeller: true, code: 'seller_rejected', remoteStatus: 403, remoteCode: 'owner_defaulted' });
     expect(w.notary.served()).toBe(0);
     // The honest buyer's tab is unaffected.
     expect(w.bureau.checkSpend(scoutTab.tabId, 0n, BigInt(w.clock.ms))).toEqual({ go: true });

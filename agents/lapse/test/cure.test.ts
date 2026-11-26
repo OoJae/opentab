@@ -86,18 +86,30 @@ describe('probeLapse', () => {
     tabs.openError = Object.assign(new Error('seller rejected the hello'), { code: 'seller_rejected', remote: { status: 403, code: 'owner_defaulted', message: 'x' } });
     const { log, lines } = memoryLogger();
     const report = await probeLapse({ agent: 'Lapse-2', tabs, log });
-    expect(report).toEqual({ staged: true, label: STAGED_NOTICE, agent: 'Lapse-2', refused: true, code: 'seller_rejected', remoteStatus: 403, remoteCode: 'owner_defaulted' });
+    expect(report).toEqual({ staged: true, label: STAGED_NOTICE, agent: 'Lapse-2', refused: true, bySeller: true, code: 'seller_rejected', remoteStatus: 403, remoteCode: 'owner_defaulted' });
     expect(lines[0]).toMatchObject({ staged: true, agent: 'Lapse-2', remoteCode: 'owner_defaulted' });
+  });
+
+  it('does not count a refusal the buyer client raised itself as the seller refusing', async () => {
+    const tabs = new FakeTabs();
+    // OpenTabClient refuses before the handshake when the line has no room for the seller.
+    tabs.openError = Object.assign(new Error('line 3 has room for at most 0 microCCD with seller 1494'), { code: 'no_room', status: null });
+    const { log, lines } = memoryLogger();
+    expect(await probeLapse({ agent: 'Lapse-3', tabs, log })).toMatchObject({ refused: true, bySeller: false, code: 'no_room', remoteStatus: null, remoteCode: null });
+    expect(lines[0]).toMatchObject({ level: 'warn', msg: expect.stringMatching(/the seller did not refuse it/) });
+    // A facilitator's HTTP status is not the seller's answer either.
+    tabs.openError = Object.assign(new Error('submit refused'), { code: 'nonce_mismatch', status: 409 });
+    expect(await probeLapse({ agent: 'Lapse-3', tabs })).toMatchObject({ refused: true, bySeller: false, remoteStatus: 409 });
   });
 
   it('keeps only well-formed codes from an error', async () => {
     const tabs = new FakeTabs();
     tabs.openError = Object.assign(new Error('x'), { code: 'Not A Code <script>', status: 503 });
-    expect(await probeLapse({ agent: 'Lapse-2', tabs })).toMatchObject({ refused: true, code: 'error', remoteStatus: 503, remoteCode: null });
+    expect(await probeLapse({ agent: 'Lapse-2', tabs })).toMatchObject({ refused: true, bySeller: false, code: 'error', remoteStatus: 503, remoteCode: null });
   });
 
   it('reports an unexpected admission', async () => {
     const report = await probeLapse({ agent: 'Lapse-2', tabs: new FakeTabs() });
-    expect(report).toMatchObject({ staged: true, refused: false, tabId: '9' });
+    expect(report).toMatchObject({ staged: true, refused: false, tabId: '9', limitMicroCcd: '200000000' });
   });
 });
