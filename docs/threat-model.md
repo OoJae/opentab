@@ -176,8 +176,11 @@ the checks were turned on, a read-only run of the same adapters against the host
 of Scout, Meter, Notary, the Bureau and Lapse-1 to Lapse-3 recompute valid, Meter's and Notary's
 pinned cards are served at `agent_uri`, hash to `metadata_hash` and declare
 `https://<role>.useopentab.com/.well-known/ccd-tab/handshake`, and the owners of lines 3 and 4 hold
-credentials valid through December 2030. The CI buyer 1307 (lines 0 to 2) has no badge-valid card; it only
-dials the golden path's own gates. Cost: a cold P1 handshake waits for about one card fetch more at
+credentials valid through December 2030. The CI buyer 1307 (lines 0 to 2) had no badge-valid card
+until it bought Notary's repair on 26 Nov 2026
+([`e2e/runs/2026-11-26-notary-repair-071734Z`](../e2e/runs/2026-11-26-notary-repair-071734Z.md)); it
+only dials the golden path's own gates, which run the badge check on it once its badge is valid
+(`e2e/testnet/src/p1.ts`). Cost: a cold P1 handshake waits for about one card fetch more at
 the gate than a P0 one, a warm one for nothing more (`services/tab-gate/scripts/bench-handshake.ts`);
 the hosted latency is on each gate's `/metrics` (`tabgate_handshake_duration_seconds` by outcome,
 and the timings of each check and chain read).
