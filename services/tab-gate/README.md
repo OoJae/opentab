@@ -40,14 +40,18 @@ nothing) when an answer should not cost the route price, for example a partial o
 With `MCP_TOOLS` set (a JSON list of `@opentab/mcp` tool definitions, each over one priced route:
 `{ name, title?, description, inputSchema, annotations?, route: { method, path, query?, body? } }`,
 `{arg}` in the path), the gate serves those routes as MCP tools at `POST /mcp` (Streamable HTTP,
-stateless, JSON answers; GET and DELETE answer 405). `tools/list` is free and names each tool's
-price (its route's `PRICES` entry) in the description and in `_meta["ccd-tab/v1"]`. A `tools/call`:
+stateless, JSON answers; GET and DELETE answer 405; a JSON-RPC batch answers 400, so one POST is
+one call). `tools/list` is free and names each tool's price (its route's `PRICES` entry) in the
+description and in `_meta["ccd-tab/v1"]`. A `tools/call`:
 
 1. maps the arguments onto the route (an undeclared, missing or dot-segment argument is
    `invalid_arguments` before any payment is read);
 2. runs the payment in `_meta["x402/payment"]` through the same exact and tab middlewares as HTTP,
    as the request the voucher binds: `POST /mcp/tools/<name>` whose body is the JCS form of the
-   arguments. No HTTP route serves that path, so a tool voucher pays only the tool call;
+   arguments. No HTTP route serves that path, so a tool voucher pays only the tool call. The
+   payment must be a PaymentPayload object: any other value (a JSON string, base64) is refused
+   `malformed_payment` without being decoded, so an edge that reads the object (Meter's ask limit)
+   sees every payment the gate accepts;
 3. forwards the route to the upstream (no payment header reaches it), receipts the answer
    (`ccd-tab-charge` honoured, 400 and above charged 0) and answers the tool result: the body as one
    content item, the receipt in `_meta["x402/payment-response"]` as an x402 SettleResponse
@@ -58,7 +62,8 @@ price (its route's `PRICES` entry) in the description and in `_meta["ccd-tab/v1"
 Lanes, limits, PastDue, idempotent replays and exact single use are shared with the HTTP routes:
 one store, one exact payment log. Why in tab-gate and not in front of an MCP server: the payment is
 inside the JSON-RPC body, and only the process that holds the receipt store can admit a voucher.
-`tabgate_mcp_calls_total{outcome}` counts paid and refused tool calls. The buyer's side is
+`tabgate_mcp_calls_total{outcome}` counts paid and refused tool calls, each once (the unpaid run
+that reads a refusal's offer is not counted). The buyer's side is
 `@opentab/mcp`'s local proxy (`packages/mcp/README.md`). MCP needs `MODE=full`.
 
 ## Handshake checks

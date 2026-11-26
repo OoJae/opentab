@@ -21,9 +21,11 @@ answered `isError` with an x402 PaymentRequired.
   RFC 8785 (JCS) form of the arguments: `request_hash = H("POST /mcp/tools/" ‖ name ‖ "\n" ‖
   JCS(arguments))`. No HTTP route of a seller serves that path, so a voucher for a tool call cannot
   pay an HTTP request, and the reverse. Key order in the arguments does not matter.
-- **Payment.** `_meta["x402/payment"]` holds the PaymentPayload in either form tab-gate accepts in
-  `PAYMENT-SIGNATURE` (the compact `{ x402Version, scheme, network, payload }` or the x402 v2 form
-  with `accepted`); an exact payment's PaymentPayload works too, as over HTTP.
+- **Payment.** `_meta["x402/payment"]` holds the PaymentPayload, as a JSON object, in either form
+  tab-gate accepts in `PAYMENT-SIGNATURE` (the compact `{ x402Version, scheme, network, payload }`
+  or the x402 v2 form with `accepted`); an exact payment's PaymentPayload works too, as over HTTP.
+  Any other value (a string, an array) is refused `malformed_payment`, never decoded.
+- **One message per POST.** The seller endpoint refuses a JSON-RPC batch (400, -32600).
 - **Paid answer.** One content item with the route's response body (text when it is UTF-8, kept
   byte for byte, a leading byte-order mark included; otherwise an embedded base64 blob). The
   receipt's `response_hash` covers those bytes. `_meta["x402/payment-response"]` is an x402

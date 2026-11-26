@@ -801,9 +801,15 @@ A seller MAY serve its priced routes as MCP tools (Streamable HTTP, OpenTab at `
 <seller origin>/mcp`). Payment follows the x402 MCP transport; this section fixes what the tab adds.
 The reference implementation is `@opentab/mcp` with tab-gate's `MCP_TOOLS`.
 
+- **Messages.** One JSON-RPC message per POST. A seller MAY refuse a batch (OpenTab answers 400,
+  JSON-RPC error -32600, before any message in it runs): MCP dropped batching in 2025-06-18, and one
+  call per request lets an edge that reads the body (a per-buyer limit) see exactly the call served.
 - **Payment.** A paid `tools/call` carries `params._meta["x402/payment"]`: a PaymentPayload in
   either form of `PAYMENT-SIGNATURE` (§4: the compact form, or the x402 v2 form with `accepted`),
-  JSON rather than base64. An `exact` PaymentPayload is accepted where the seller offers exact.
+  as a JSON object rather than base64. A seller MUST refuse any other value (a string, an array)
+  without decoding it, as `malformed_payment` (status 400, the refusal below); it passes the object
+  on as `PAYMENT-SIGNATURE` = base64 of its JSON. An `exact` PaymentPayload is accepted where the
+  seller offers exact.
 - **Request binding.** The voucher's `request_hash` binds the tool call as the request
   `POST /mcp/tools/<name>` whose body is JCS (RFC 8785) of `params.arguments` (`{}` when absent):
   `request_hash = H("POST /mcp/tools/" ‖ name ‖ "\n" ‖ JCS(arguments))`. Tool names are 1 to 128
@@ -952,4 +958,6 @@ additions come from that work; the contract and every existing byte layout are u
   (`_meta["x402/payment"]` and `_meta["x402/payment-response"]`). A tool call's voucher binds
   `POST /mcp/tools/<name>` over JCS of its arguments; the receipt covers the bytes of the one
   content item; a refusal is an x402 PaymentRequired plus `_meta["ccd-tab/v1"]` (status, refusal
-  body). The contract and every byte layout are unchanged.
+  body). One JSON-RPC message per POST (a batch MAY be refused), and the payment MUST be a JSON
+  object (anything else is `malformed_payment`, never decoded). The contract and every byte layout
+  are unchanged.
