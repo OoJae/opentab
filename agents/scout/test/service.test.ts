@@ -214,6 +214,12 @@ describe('configuration', () => {
     expect(sellerChecks('off', adapters)).toEqual({});
   });
 
+  it('dials the handshake over HTTP unless a card or HANDSHAKE_BINDING says A2A', () => {
+    expect(loadRunEnv(RUN_ENV).HANDSHAKE_BINDING).toBe('auto');
+    for (const binding of ['http', 'a2a'] as const) expect(loadRunEnv({ ...RUN_ENV, HANDSHAKE_BINDING: binding }).HANDSHAKE_BINDING).toBe(binding);
+    expect(() => loadRunEnv({ ...RUN_ENV, HANDSHAKE_BINDING: 'grpc' })).toThrow(expect.objectContaining({ variables: ['HANDSHAKE_BINDING'] }));
+  });
+
   it('parses service variables', () => {
     const env = loadServiceEnv({ PUBLIC_BASE_URL: `${BASE}/`, SCOUT_TOKEN: '1234', SCOUT_OWNER: OWNER, SCOUT_WALLET: WALLET, PORT: '9000' });
     expect(env).toMatchObject({ PUBLIC_BASE_URL: BASE, SCOUT_TOKEN: 1234n, PORT: 9000, SETTLE_EVERY_MS: 60_000 });

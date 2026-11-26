@@ -81,6 +81,7 @@ export async function buildLiveScout(env: RunEnv, opts: { readonly dryRun: boole
       facilitator: new HttpFacilitator({ baseUrl: required(env.FACILITATOR_URL, 'FACILITATOR_URL') }),
       handshakeChain: handshake.chain,
       ...sellerChecks(env.HANDSHAKE_SELLER_CHECKS, handshake),
+      handshakeBinding: env.HANDSHAKE_BINDING,
       cycleBudget: config.policy.sellerBudget,
       maxExactAmount: config.policy.maxExactPerCall,
       fetch: guard.fetch,
