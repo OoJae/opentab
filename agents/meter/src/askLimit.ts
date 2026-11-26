@@ -9,7 +9,12 @@
  * reads it unverified, but nothing reaches the model unless tab-gate verified that same header:
  * tab-gate refuses a voucher whose `tabId` disagrees with the signed voucher, and the facilitator
  * verifies the exact payment's sender signature. A call without a payment header is not limited
- * here; tab-gate answers it with the 402 offer.
+ * here; tab-gate answers it with the 402 offer, which calls no model.
+ *
+ * The edge fails closed: a payment header that names no buyer it can read is refused (400, nothing
+ * charged) and never reaches tab-gate, over HTTP as over MCP (`mcpEdge.ts`). {@link payerOf} reads a
+ * header the way tab-gate's two decoders do, so every payment tab-gate could serve names its buyer
+ * (the test checks it against both); the ones it refuses are the ones tab-gate refuses too.
  *
  * What is counted: only answers that called the model. Meter's paid API marks them with
  * {@link MODEL_CALL_HEADER} (tab-gate passes upstream headers on); the edge consumes one call for
@@ -25,13 +30,12 @@
  * in flight at once (at most one per lane of a tab).
  */
 import { accountAddressFromBase58, accountAddressToBase58 } from '@opentab/codec';
-import { isAccountAddress } from '@opentab/registry';
 import { z } from 'zod';
 
 /** Set by the paid API on an `ask` answer that called the model; the edge counts and removes it. */
 export const MODEL_CALL_HEADER = 'x-meter-model-call';
 
-/** Longer headers name nobody (tab-gate refuses tab payments over 4096 characters). */
+/** tab-gate's `exactPayload` reads headers up to this length (the seller SDK's tab path stops at 4096). */
 const MAX_HEADER_CHARS = 16 * 1024;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const U64_RE = /^(0|[1-9][0-9]{0,19})$/;
@@ -44,43 +48,62 @@ const tabId = z.union([
     .refine((s) => BigInt(s) <= U64_MAX),
   z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
 ]);
-const headerSchema = z
-  .object({
-    x402Version: z.literal(2),
-    scheme: z.string().max(64).optional(),
-    accepted: z.object({ scheme: z.string().max(64) }).loose().optional(),
-    payload: z.unknown(),
-  })
-  .loose();
-const tabPayload = z.object({ tabId }).loose();
-const exactPayload = z.object({ signedTransaction: z.object({ header: z.object({ sender: z.string().max(64).refine(isAccountAddress) }).loose() }).loose() }).loose();
+/** What sends a header down tab-gate's exact path (`exactPayload` in services/tab-gate/src/exact.ts). */
+const exactHeaderSchema = z.object({ x402Version: z.literal(2), accepted: z.object({ scheme: z.literal('exact') }).loose(), payload: z.unknown() }).loose();
+/** The least a header on the tab path carries (the seller SDK's `decodePaymentHeader` is stricter). */
+const tabHeaderSchema = z.object({ x402Version: z.literal(2), payload: z.object({ tabId }).loose() }).loose();
+/** The sender of an exact payment's transaction (tab-gate's `exactNonceKey` reads the same member). */
+const exactSenderSchema = z.object({ signedTransaction: z.object({ header: z.object({ sender: z.string().max(64) }).loose() }).loose() }).loose();
 
-/** Aliases share an account's first 29 bytes: the alias whose last three bytes are zero names them all. */
-function accountKey(address: string): string {
-  const bytes = Uint8Array.from(accountAddressFromBase58(address));
+function base64Json(value: string): unknown {
+  try {
+    return JSON.parse(Buffer.from(value, 'base64').toString('utf8')) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Aliases share an account's first 29 bytes: the alias whose last three bytes are zero names them all. Null for no account address. */
+function accountKey(address: string): string | null {
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(accountAddressFromBase58(address));
+  } catch {
+    return null;
+  }
   bytes.fill(0, 29);
   return accountAddressToBase58(bytes);
 }
 
-/** The buyer a `PAYMENT-SIGNATURE` header names (`tab:<id>` or `payer:<account>`, every alias of an account as one), or null. */
+/**
+ * The buyer a `PAYMENT-SIGNATURE` header names (`tab:<id>` or `payer:<account>`, every alias of an
+ * account as one), or null when it names none, read the way tab-gate reads it:
+ *
+ * - tab-gate's exact path takes the header when its `exactPayload` reads it: at most 16 KiB, base64
+ *   (padding optional, as Node decodes it), JSON with `x402Version: 2` and `accepted.scheme` =
+ *   `"exact"`. That path serves only a transaction whose header names a sender account
+ *   (`exactNonceKey`; `invalid_transaction_format` otherwise), so the payer is that sender.
+ * - Every other header goes to the seller SDK's tab path (`decodePaymentHeader`, `parseTabPayment`:
+ *   padded base64 of at most 4096 characters, scheme `batch-settlement`, a u64 `tabId` that the
+ *   signed voucher repeats), so the buyer is that tab.
+ *
+ * The checks here are the same as tab-gate's where they choose the path and looser where they only
+ * refuse, so a header tab-gate would serve always names its buyer. A null header names nobody.
+ */
 export function payerOf(header: string | undefined): string | null {
-  const value = header?.trim() ?? '';
-  if (value.length === 0 || value.length > MAX_HEADER_CHARS || value.length % 4 !== 0 || !BASE64_RE.test(value)) return null;
-  let json: unknown;
-  try {
-    json = JSON.parse(Buffer.from(value, 'base64').toString('utf8'));
-  } catch {
-    return null;
+  if (header === undefined) return null;
+  const value = header.trim();
+  if (value.length === 0 || !BASE64_RE.test(value)) return null;
+  const json = base64Json(value);
+  if (header.length <= MAX_HEADER_CHARS && exactHeaderSchema.safeParse(json).success) {
+    const p = exactSenderSchema.safeParse((json as { payload: unknown }).payload);
+    const key = p.success ? accountKey(p.data.signedTransaction.header.sender) : null;
+    return key === null ? null : `payer:${key}`;
   }
-  const h = headerSchema.safeParse(json);
-  if (!h.success) return null;
-  // The same choice as tab-gate: an `exact` scheme takes the exact path, anything else the tab path.
-  if ((h.data.accepted?.scheme ?? h.data.scheme) === 'exact') {
-    const p = exactPayload.safeParse(h.data.payload);
-    return p.success ? `payer:${accountKey(p.data.signedTransaction.header.sender)}` : null;
-  }
-  const p = tabPayload.safeParse(h.data.payload);
-  return p.success ? `tab:${BigInt(p.data.tabId)}` : null;
+  // The tab path wants padded base64 of at most 4096 characters: longer or unpadded headers are refused there.
+  if (value.length > MAX_HEADER_CHARS || value.length % 4 !== 0) return null;
+  const h = tabHeaderSchema.safeParse(json);
+  return h.success ? `tab:${BigInt(h.data.payload.tabId)}` : null;
 }
 
 export interface BuyerRateLimitOptions {
