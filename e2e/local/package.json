@@ -17,6 +17,7 @@
   "dependencies": {
     "@concordium/web-sdk": "12.0.2",
     "@hono/node-server": "2.1.9",
+    "@opentab/agent-kit": "workspace:*",
     "@opentab/client": "workspace:*",
     "@opentab/codec": "workspace:*",
     "@opentab/facilitator": "workspace:*",

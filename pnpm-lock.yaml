@@ -130,6 +130,9 @@ importers:
       '@opentab/codec':
         specifier: workspace:*
         version: link:../../packages/codec
+      '@opentab/handshake':
+        specifier: workspace:*
+        version: link:../../packages/handshake
       '@opentab/indexer-client':
         specifier: workspace:*
         version: link:../../packages/indexer-client
@@ -146,9 +149,6 @@ importers:
       '@opentab/client':
         specifier: workspace:*
         version: link:../../packages/client
-      '@opentab/handshake':
-        specifier: workspace:*
-        version: link:../../packages/handshake
       '@opentab/keyd':
         specifier: workspace:*
         version: link:../../packages/keyd
@@ -182,6 +182,9 @@ importers:
       '@opentab/codec':
         specifier: workspace:*
         version: link:../../packages/codec
+      '@opentab/handshake':
+        specifier: workspace:*
+        version: link:../../packages/handshake
       '@opentab/onboard':
         specifier: workspace:*
         version: link:../../packages/onboard
@@ -414,6 +417,9 @@ importers:
       '@hono/node-server':
         specifier: 2.1.9
         version: 2.1.9(hono@4.13.19)
+      '@opentab/agent-kit':
+        specifier: workspace:*
+        version: link:../../packages/agent-kit
       '@opentab/client':
         specifier: workspace:*
         version: link:../../packages/client
@@ -1073,6 +1079,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@opentab/agent-kit':
+        specifier: workspace:*
+        version: link:../../packages/agent-kit
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
