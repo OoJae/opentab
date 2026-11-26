@@ -9,8 +9,9 @@
  * 3. `sessionKey`: a keyd key for the role, its CIS-8 canonical binding signature, and
  *    `registerExternalKey` from the owner (`solana-ed25519`).
  * 4. `badge`: MCP `build_agent_badge` with `agent_wallet` = W (cross-checked with the local
- *    block), the content-addressed card, `setAgentURI`; done once the hosted card passes the local
- *    badge recomputation and the hosted check-badge, `pending_hosting` until then.
+ *    block), the content-addressed card (signed by the session key through keyd's `signCard` when
+ *    the plan's `signCard` is set, spec §2.12), `setAgentURI`; done once the hosted card passes the
+ *    local badge recomputation and the hosted check-badge, `pending_hosting` until then.
  * 5. `role`: `registerSeller` for sellers; the openLine consent URL for buyers (the human step).
  *
  * Every transaction is dry-run first with execution energy = used + 20 %, recorded in the plan
@@ -45,9 +46,9 @@ import {
   toHex,
   verifyCis8Canonical,
 } from '@opentab/codec';
-import { agentBadge, type AgentView, evaluateBadge } from '@opentab/registry';
+import { agentBadge, type AgentView, checkCardSignatures, evaluateBadge } from '@opentab/registry';
 import { badgeDifferences, badgeFromMcpCard, badgeIssues, localBadge, type Badge } from './badge.js';
-import { buildAgentCard, type BuiltCard } from './card.js';
+import { buildAgentCard, type BuiltCard, signBuiltCard } from './card.js';
 import { encodeRegisterAgentParams, encodeSetAgentUriParams, RECEIVE } from './cis8004.js';
 import { consentUrl } from './consent.js';
 import { errorCode, errorMessage, OnboardError } from './errors.js';
@@ -387,7 +388,7 @@ export class Onboarder {
       const agent = await this.#agent(tokenId);
       if (agent.agentWallet !== spec.agentWallet) throw new OnboardError('step_blocked', 'set the agent wallet before the badge (agentOf shows another wallet)');
       const badge = await this.#buildBadge(rec, tokenId);
-      card = await this.#storeCard(this.#cardWith(badge), 'badged');
+      card = await this.#storeCard(await this.#badgedCard(badge), 'badged');
     }
     if (rec.status !== 'pending_hosting') {
       const agent = rec.status === 'submitted' ? null : await this.#agent(tokenId);
@@ -691,6 +692,25 @@ export class Onboarder {
 
   #cardWith(badge: Badge): BuiltCard {
     return buildAgentCard({ ...this.#cardInput(), badge });
+  }
+
+  /**
+   * The badged card, signed by the plan's session key when the plan says so (spec §2.12). keyd
+   * builds the signature; the card is used only when it carries exactly one signature that verifies
+   * with the key the sessionKey step bound (the kid names that exact key id).
+   */
+  async #badgedCard(badge: Badge): Promise<BuiltCard> {
+    const built = this.#cardWith(badge);
+    const { spec, sessionKey } = this.#plan;
+    if (spec.signCard !== true) return built;
+    if (sessionKey === null) throw new OnboardError('step_blocked', 'bind the session key before signing the card');
+    const signed = signBuiltCard(built, await this.#d.keys.signCard(spec.sessionKey.name, built.card));
+    const scan = checkCardSignatures(signed.card);
+    const entry = scan.status === 'signed' && scan.problems.length === 0 && scan.verified.length === 1 ? scan.verified[0] : undefined;
+    if (entry === undefined || toHex(encodeExternalKeyId(entry.ref.keyId)) !== sessionKey.keyIdHex) {
+      throw new OnboardError('card_invalid', 'the card signature does not verify with the bound session key');
+    }
+    return signed;
   }
 
   #cardInput(): Parameters<typeof buildAgentCard>[0] {

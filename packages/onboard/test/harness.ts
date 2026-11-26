@@ -68,7 +68,7 @@ export async function harness(role: 'buyer' | 'seller' | 'operator', patch: Part
   const dir = await tempDir();
   const ownerSigner = await KeyFileOwnerSigner.fromFile(await walletExportFile(dir, 'owner', OWNER, OWNER_SEED));
   const walletProver = await KeyFileWalletProver.fromFile(await walletExportFile(dir, 'wallet', WALLET, WALLET_SEED));
-  const keys = new KeydSessionKeys(path.join(dir, 'keyd'));
+  const keys = new KeydSessionKeys(path.join(dir, 'keyd'), { bureau: BUREAU });
   const cards = new MemoryCards();
   const mcp = new FakeMcp(chain);
   const plan = createPlan(specFor(role, patch), { bureau: BUREAU, now: new Date(START) });

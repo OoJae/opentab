@@ -85,6 +85,11 @@ export const agentSpecSchema = z
     /** Registers with this URI and hash instead of the pre-badge card (CI probes). */
     register: z.object({ uri: z.string().min(1).max(2048), metadataHash: hex32.nullable() }).strict().nullable(),
     services: z.array(agentServiceSchema).max(32),
+    /**
+     * Sign the badged card with the session key (spec §2.12). Absent in plans saved before card
+     * signatures, which read as unsigned.
+     */
+    signCard: z.boolean().optional(),
     /** Which steps run; the others are skipped. */
     steps: z.array(z.enum(STEP_NAMES)).min(1).max(STEP_NAMES.length),
   })

@@ -4,7 +4,7 @@
  * SSRF-safe card fetch); the tests use fakes.
  */
 import type { AgentWalletProof, AgentWalletProofInput } from '@opentab/keyd';
-import type { ContractAddress, ExternalKeyId, SellerView } from '@opentab/codec';
+import type { AgentCardSignatureJson, ContractAddress, ExternalKeyId, SellerView } from '@opentab/codec';
 import type { AgentView } from '@opentab/registry';
 
 /** One contract update, as dry-run and as sent. */
@@ -101,6 +101,11 @@ export interface SessionKeys {
   ensure(name: string, role: SessionKeyRole, opts: { readonly mustExist: boolean }): Promise<SessionKeyInfo>;
   /** The key's raw ed25519 signature over the CIS-8 canonical bytes (solana-ed25519). */
   signCis8(name: string, canonical: Uint8Array): Promise<Uint8Array>;
+  /**
+   * The agent's A2A card signature by the key (spec §2.12), through keyd's typed `signCard`: keyd
+   * checks the card and builds the JWS signing input itself.
+   */
+  signCard(name: string, card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson>;
 }
 
 export type SessionKeyRole = 'buyer' | 'seller' | 'attestor' | 'ci-attestor';

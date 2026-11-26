@@ -51,6 +51,14 @@ returns `{ card, bytes, sha256, url }`:
 `build_agent_badge` does (a test checks it against a recorded MCP answer), `badgeFromMcpCard` parses
 the MCP answer strictly, and `badgeIssues` lists what would fail the registry's badge checks.
 
+**Signed cards** (spec §2.12). With `signCard: true` in the spec, the badge step signs the badged
+card with the agent's session key (the attestor key for the operator) before it is stored and
+pinned: `KeydSessionKeys.signCard` runs keyd's typed `signCard` on an in-process keyd core holding
+that one key (`new KeydSessionKeys(dir, { bureau })`), and `signBuiltCard` appends the returned
+`AgentCardSignature` to `signatures`. The onboarder uses the card only when its one signature
+verifies with the key id the sessionKey step bound. Plans saved before this have no `signCard`
+and keep unsigned cards.
+
 ### The onboarding plan and state machine
 
 `createPlan(spec, { bureau })` makes a plan; `FilePlanStore` keeps it as one JSON file, replaced
