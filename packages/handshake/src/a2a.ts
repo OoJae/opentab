@@ -189,14 +189,20 @@ export interface HandshakeTarget {
 
 /**
  * Which binding to dial and where. `http` dials `<origin>/.well-known/ccd-tab/handshake`. `a2a`
- * dials the card's A2A endpoint, else `<origin>/a2a/v1`. `auto` dials HTTP, unless `card` (the
- * seller's verified card, when the buyer read it) declares the A2A binding alone and an A2A endpoint.
+ * dials the card's A2A endpoint at `origin`, else `<origin>/a2a/v1`. `auto` dials HTTP, unless
+ * `card` (the seller's verified card, when the buyer read it) declares the A2A binding alone and an
+ * A2A endpoint at `origin`.
+ *
+ * Either way the URL dialled is on `origin`, the seller origin the buyer was given, as the HTTP
+ * binding's is: a card naming its A2A endpoint on another host does not make the buyer dial that
+ * host (only `assertDialable` would guard it, which resolves no name). Under the P1 card check, a
+ * fallback `<origin>/a2a/v1` the card does not declare is refused `url_not_in_card` before any dial.
  */
 export function chooseHandshakeTarget(choice: HandshakeBindingChoice, origin: string, card: unknown): HandshakeTarget {
   const base = new URL(origin).origin;
   const http: HandshakeTarget = { binding: 'http', url: `${base}${HANDSHAKE_PATH}` };
   if (choice === 'http') return http;
-  const endpoint = card === null || card === undefined ? null : a2aEndpointUrl(card);
+  const endpoint = card === null || card === undefined ? null : a2aEndpointUrl(card, base);
   if (choice === 'a2a') return { binding: 'a2a', url: endpoint ?? `${base}${DEFAULT_A2A_PATH}` };
   if (endpoint === null) return http;
   const bindings = declaredHandshakeBindings(card);
@@ -221,8 +227,10 @@ export function isA2aHello(message: A2aMessageLike): boolean {
 }
 
 /**
- * The request body the HTTP binding would carry: `JCS(data)` of the message's one data part.
- * Anything else is refused `invalid_hello`, as the responder refuses a body that is not an envelope.
+ * The request body the HTTP binding would carry: `JCS(data)` of the message's one data part, whose
+ * media type is absent or exactly `application/json` (spec §5.1: no parameters, a data part holds
+ * a JSON value, not text). Anything else is refused `invalid_hello`, as the responder refuses a
+ * body that is not an envelope.
  */
 export function a2aHelloBody(message: A2aMessageLike): Uint8Array | HandshakeError {
   const [part, ...rest] = message.parts;

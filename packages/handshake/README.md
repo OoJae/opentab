@@ -63,7 +63,8 @@ hello, passing `X-Forwarded-For` on unchanged, so the gate's per-source limit co
 client; a gate that does not answer gives the edge's own `502 gate_unavailable`. A card declares
 the bindings it answers in its `urn:ccd-tab:v1` params as `handshakeBindings` (`["http", "a2a"]`;
 absent means `["http"]`); `chooseHandshakeTarget('auto', …)` dials A2A only when a card declares it
-alone.
+alone. It only ever picks a URL on the origin it is given: a card's A2A endpoint on another host is
+ignored, as the HTTP binding only ever dials `<origin>/.well-known/ccd-tab/handshake`.
 
 The seller builds the agreement from the hello: the proposed `limit`, `cycleMs` and `maxLanes`
 exactly, `seller_wallet` = its registered snapshot wallet, `price_schedule_hash` from its on-chain

@@ -147,8 +147,11 @@ describe('openTab: the handshake binding', () => {
     capabilities: { extensions: [{ uri: 'urn:ccd-tab:v1', params: { binding: 'ccd-tab/v1', ...(bindings === undefined ? {} : { handshakeBindings: bindings }) } }] },
   });
 
-  /** Opens a tab with the transports recording where they were dialled (the seller refuses, 503). */
-  async function dialled(over: Partial<OpenTabClientOptions>): Promise<string[]> {
+  /**
+   * Opens a tab with the transports recording where they were dialled (the seller refuses, 503), and
+   * expects the open to fail with `refusal`.
+   */
+  async function dialled(over: Partial<OpenTabClientOptions>, refusal = 'seller_rejected'): Promise<string[]> {
     const seen: string[] = [];
     const refuse = (name: string): HandshakeTransport => ({
       post: async (url) => {
@@ -173,7 +176,7 @@ describe('openTab: the handshake binding', () => {
       ...over,
     });
     await expect(c.openTab({ url: `${ORIGIN}/v1/a`, sellerToken: 77n, limit: 1_000_000n, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE })).rejects.toMatchObject({
-      code: 'seller_rejected',
+      code: refusal,
     });
     return seen;
   }
@@ -235,8 +238,16 @@ describe('openTab: the handshake binding', () => {
   it('dials the binding it is told to', async () => {
     expect(await dialled({ handshakeBinding: 'a2a' })).toEqual([`a2a ${A2A_URL}`]);
     expect(await dialled({ handshakeBinding: 'http', cards: cardsOf(sellerCard(['a2a'])) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
-    const other = { ...sellerCard(), supportedInterfaces: [{ protocolBinding: 'JSONRPC', protocolVersion: '1.0', url: 'https://a2a.seller.example/rpc' }] };
-    expect(await dialled({ handshakeBinding: 'a2a', cards: cardsOf(other) })).toEqual(['a2a https://a2a.seller.example/rpc']);
+  });
+
+  it('never dials a host the seller card alone names', async () => {
+    // The card declares the seller's origin and an A2A endpoint on another host, and A2A alone.
+    const other = { ...sellerCard(['a2a']), url: ORIGIN, supportedInterfaces: [{ protocolBinding: 'JSONRPC', protocolVersion: '1.0', url: 'https://a2a.seller.example/rpc' }] };
+    // `auto` keeps the HTTP binding at the origin the buyer was given.
+    expect(await dialled({ cards: cardsOf(other) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+    // Told to use A2A, it would dial the origin's /a2a/v1, which the card does not declare: refused
+    // before any dial.
+    expect(await dialled({ handshakeBinding: 'a2a', cards: cardsOf(other) }, 'url_not_in_card')).toEqual([]);
   });
 });
 

@@ -832,9 +832,13 @@ signed with ed25519 over `"CCD-TAB/v1/hello" ‖ JCS(body)` or `"CCD-TAB/v1/acce
 
 The handshake may also run over A2A v1.0 JSON-RPC (A2A specification §9) to the seller agent's A2A
 endpoint: the first `supportedInterfaces` entry of its card with `protocolBinding: "JSONRPC"` and
-A2A major version 1. Only the transport changes. The `hello` and `accept`, what each signs,
-`handshake_hash`, the seller's checks (times, audience, signature, replay, chain reads, the P1
-checks above) and the error codes are those of the HTTP binding above.
+A2A major version 1 at the seller origin the buyer addresses (the origin of the seller URL it was
+given, whose well-known path the HTTP binding dials). A buyer never dials an A2A endpoint the card
+names on another origin: without one at its origin it dials HTTP, or `<origin>/a2a/v1` when it was
+told to use A2A, which the P1 card check refuses unless the card declares it. Only the transport
+changes. The `hello` and `accept`, what each signs, `handshake_hash`, the seller's checks (times,
+audience, signature, replay, chain reads, the P1 checks above) and the error codes are those of the
+HTTP binding above.
 
 - Request: `POST <A2A endpoint>` with `Content-Type: application/json`, `A2A-Version: 1.0` and
   `A2A-Extensions: urn:ccd-tab:v1`, which activates the ccd-tab/v1 extension (A2A §3.2.6, §9.2):
@@ -848,8 +852,11 @@ checks above) and the error codes are those of the HTTP binding above.
       "parts": [ { "data": { "hello": {}, "sig": "<hex>" }, "mediaType": "application/json" } ] } } }
   ```
 
-  The one data part is the HTTP binding's request body `{ hello, sig }`. A2A 0.3 names the method
-  `message/send`; a seller may accept it as an alias.
+  The one data part is the HTTP binding's request body `{ hello, sig }`. Its `mediaType` is
+  absent or exactly `application/json`, without parameters (the part's value is a JSON value, not
+  text, and RFC 8259 defines no `charset` for the type); another value, such as
+  `application/json; charset=utf-8`, a second part or a part that is not a data part is refused
+  `invalid_hello`. A2A 0.3 names the method `message/send`; a seller may accept it as an alias.
 - `aud.url` is the A2A endpoint URL dialled. A seller that answers both bindings accepts a hello
   addressed to either of its URLs, and keeps one nonce store for both, so a hello is accepted once,
   whichever binding carries it.
@@ -969,5 +976,6 @@ additions come from that work; the contract and every existing byte layout are u
 - **The handshake's A2A JSON-RPC binding** (§5.1): the same `hello` and `accept` as the one data part
   of an A2A v1.0 `SendMessage` to the seller agent's A2A endpoint, with the `urn:ccd-tab:v1`
   extension activated, answered with an agent Message carrying the accept, or the HTTP binding's
-  error code with its status; `aud.url` is the A2A endpoint. Cards may name their bindings in
-  `handshakeBindings`. No signed byte, check or error code changes, and the contract is unchanged.
+  error code with its status; `aud.url` is the A2A endpoint, on the seller origin the buyer
+  addresses. Cards may name their bindings in `handshakeBindings`. No signed byte, check or error
+  code changes, and the contract is unchanged.

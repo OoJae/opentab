@@ -233,6 +233,8 @@ describe('A2A binding: refusals', () => {
       [],
       [{ text: 'hello' }],
       [{ data: envelope, mediaType: 'text/plain' }],
+      // Exactly application/json (spec §5.1): no parameters.
+      [{ data: envelope, mediaType: 'application/json; charset=utf-8' }],
       [{ data: envelope }, { data: envelope }],
     ]) {
       const reply = await ext.handle({ message: { parts, metadata: meta }, headers: new Headers() });
@@ -380,6 +382,15 @@ describe('choosing a binding', () => {
     expect(a2aEndpointUrl({ supportedInterfaces: [{ protocolBinding: 'JSONRPC', protocolVersion: '1.0', url: 'ftp://seller.example/x' }] })).toBeNull();
   });
 
+  it('finds only an endpoint at the origin given', () => {
+    const elsewhere = { protocolBinding: 'JSONRPC', protocolVersion: '1.0', url: OTHER_SELLER_A2A_URL };
+    const here = { protocolBinding: 'JSONRPC', protocolVersion: '1.0', url: SELLER_A2A_URL };
+    expect(a2aEndpointUrl({ supportedInterfaces: [elsewhere] }, origin)).toBeNull();
+    expect(a2aEndpointUrl({ supportedInterfaces: [elsewhere, here] }, origin)).toBe(SELLER_A2A_URL);
+    expect(a2aEndpointUrl({ supportedInterfaces: [here] }, 'http://seller.example')).toBeNull();
+    expect(a2aEndpointUrl({ supportedInterfaces: [here] }, 'not a url')).toBeNull();
+  });
+
   it('dials HTTP by default, A2A when the card declares it alone or when told to', () => {
     const http = { binding: 'http', url: `${origin}${HANDSHAKE_PATH}` };
     expect(chooseHandshakeTarget('auto', `${origin}/v1/x?y=1`, null)).toEqual(http);
@@ -391,6 +402,14 @@ describe('choosing a binding', () => {
     expect(chooseHandshakeTarget('http', origin, card(['a2a']))).toEqual(http);
     expect(chooseHandshakeTarget('a2a', origin, card())).toEqual({ binding: 'a2a', url: SELLER_A2A_URL });
     expect(chooseHandshakeTarget('a2a', origin, null)).toEqual({ binding: 'a2a', url: `${origin}/a2a/v1` });
+  });
+
+  it('never dials a host the card alone names', () => {
+    const http = { binding: 'http', url: `${origin}${HANDSHAKE_PATH}` };
+    // The card's only A2A endpoint is on another host: `auto` keeps HTTP, `a2a` dials the origin's.
+    expect(chooseHandshakeTarget('auto', origin, card(['a2a'], OTHER_SELLER_A2A_URL))).toEqual(http);
+    expect(chooseHandshakeTarget('a2a', origin, card(['a2a'], OTHER_SELLER_A2A_URL))).toEqual({ binding: 'a2a', url: `${origin}/a2a/v1` });
+    expect(chooseHandshakeTarget('a2a', `${origin}/v1/x`, card(['a2a'], 'https://seller.example:8443/a2a/v1'))).toEqual({ binding: 'a2a', url: `${origin}/a2a/v1` });
   });
 });
 

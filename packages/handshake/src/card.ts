@@ -87,15 +87,19 @@ export function declaredHandshakeBindings(card: unknown): HandshakeBinding[] {
 
 /**
  * The card's A2A endpoint: the URL of its first JSON-RPC interface of A2A major version 1, in
- * WHATWG canonical form, or null.
+ * WHATWG canonical form, or null. With `origin`, only an interface at that origin counts: a buyer
+ * dials the seller's origin it was given, never a host the card alone names (spec §5.1).
  */
-export function a2aEndpointUrl(card: unknown): string | null {
+export function a2aEndpointUrl(card: unknown, origin?: string): string | null {
   if (!isRecord(card)) return null;
+  const only = origin === undefined ? null : parseHttpUrl(origin)?.origin;
+  if (only === undefined) return null;
   for (const i of entries(card.supportedInterfaces)) {
     if (!isRecord(i) || i.protocolBinding !== 'JSONRPC' || typeof i.protocolVersion !== 'string') continue;
     if (i.protocolVersion.split('.')[0] !== '1') continue;
     const url = parseHttpUrl(i.url);
-    if (url !== null && url.username === '' && url.password === '' && url.hash === '') return url.href;
+    if (url === null || url.username !== '' || url.password !== '' || url.hash !== '') continue;
+    if (only === null || url.origin === only) return url.href;
   }
   return null;
 }

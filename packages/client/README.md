@@ -47,9 +47,10 @@ const resumed = await client.attach(tabId, { url, maxPricePerCall });      // af
 - **The handshake binding** (spec §5.1). `openTab` dials the HTTP binding,
   `<origin>/.well-known/ccd-tab/handshake`, unless the seller's card (read through the `cards` P1
   option) declares the A2A binding alone (`handshakeBindings: ["a2a"]` in its `urn:ccd-tab:v1`
-  params): then it sends the hello as an A2A `SendMessage` to the card's JSON-RPC endpoint. Set
-  `handshakeBinding: 'a2a'` to always use A2A (at the card's endpoint, else `<origin>/a2a/v1`), or
-  `'http'` to never. Unless `'http'`, the card is read before the handshake, alongside the terms,
+  params): then it sends the hello as an A2A `SendMessage` to the card's JSON-RPC endpoint on the
+  seller's origin. Set `handshakeBinding: 'a2a'` to always use A2A (at the card's endpoint on that
+  origin, else `<origin>/a2a/v1`), or `'http'` to never. Either binding dials only the origin of
+  the URL given to `openTab`: an A2A endpoint the card names on another host is never dialled. Unless `'http'`, the card is read before the handshake, alongside the terms,
   and the seller's badge check starts with it, so the two P1 fetches still overlap; the handshake's
   own checks reuse both reads and report their failures. Transports: `handshakeTransport` (HTTP)
   and `a2aHandshakeTransport` (A2A), both https only by default. `OpenedTab.handshakeBinding` says
