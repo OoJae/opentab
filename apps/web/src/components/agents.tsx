@@ -1,0 +1,125 @@
+/**
+ * OpenTab's agents as the /agents and /verify pages show them: the loading hook and the pieces both
+ * pages use (the six checks with where each was read, the signer and its CIS-8 binding).
+ */
+import { useAsync } from '../hooks.js';
+import type { AgentCheck, AgentResult, AgentsReport, CheckStatus, SignerView } from '../lib/agentChecks.js';
+import { describeError } from '../lib/errors.js';
+import { formatUtc, shortHex } from '../lib/format.js';
+import { useServices } from '../services.js';
+
+/**
+ * Checks OpenTab's agents: the server's reads and this browser's node reads in parallel, then the
+ * CLI's checks (lib/agentChecks.ts, loaded on demand).
+ */
+export function useOpenTabAgents() {
+  const services = useServices();
+  return useAsync(async () => {
+    const lib = await import('../lib/agentChecks.js');
+    const server = services.agentReads().then(
+      (reads) => ({ ok: true as const, reads }),
+      (e: unknown) => ({ ok: false as const, reason: describeError(e).title }),
+    );
+    return lib.checkOpenTabAgents({ node: services.registry, nodeUrl: services.config.nodeUrl, server });
+  }, [services]);
+}
+
+export const STATUS_CLASS: Readonly<Record<CheckStatus, string>> = { ok: 'status-ok', bad: 'status-bad', unchecked: 'status-warn' };
+export const STATUS_ICON: Readonly<Record<CheckStatus, string>> = { ok: '✓', bad: '✗', unchecked: '!' };
+/** An agent's verdict in words, after its icon. */
+export const VERDICT_TEXT: Readonly<Record<CheckStatus, string>> = { ok: 'passes the six checks', bad: 'fails a check', unchecked: 'not checked in full' };
+
+/** One line for all the agents. */
+export function agentsSummary(report: AgentsReport): { readonly status: CheckStatus; readonly text: string } {
+  const n = report.agents.length;
+  const bad = report.agents.filter((a) => a.verdict === 'bad').length;
+  const unchecked = report.agents.filter((a) => a.verdict === 'unchecked').length;
+  if (bad > 0) return { status: 'bad', text: `✗ ${bad} of ${n} agents fail a check.` };
+  if (unchecked > 0) return { status: 'unchecked', text: `! ${unchecked} of ${n} agents could not be checked in full; none fails a check.` };
+  return { status: 'ok', text: `✓ All ${n} agents pass the six checks of opentab verify agents.` };
+}
+
+/** Where the reads came from: this browser's node read and the server's reads. */
+export function AgentSources({ report }: { report: AgentsReport }) {
+  const { config } = useServices();
+  return (
+    <ul className="small" data-testid="agents-sources">
+      <li>
+        {report.node.ok ? (
+          <>
+            Registry records read from the node in this browser (<span className="mono wrap">{config.nodeUrl}</span>), every agent at
+            its last finalized block <span className="mono" title={report.node.block}>{shortHex(report.node.block)}</span>.
+          </>
+        ) : (
+          <span className="status-warn">! This browser could not read the node ({report.node.reason}); the server’s registry reads are shown instead, and labelled so.</span>
+        )}
+      </li>
+      <li>
+        {report.server.ok ? (
+          <>
+            Cards, CIS-8 registrations and the hosted check-badge read by this site’s server at {formatUtc(report.server.readAt)}: a browser
+            cannot read them across origins. This browser hashes the card bytes and checks the signature and its binding itself.
+          </>
+        ) : (
+          <span className="status-warn">! This site’s server did not answer ({report.server.reason}): the card, its signature and the hosted check-badge are not checked.</span>
+        )}
+      </li>
+    </ul>
+  );
+}
+
+function SignerLine({ signer, owner }: { signer: SignerView; owner: string | null }) {
+  const binding = !signer.bindingRead
+    ? 'CIS-8 registration not read'
+    : signer.registration === null
+      ? 'no CIS-8 registration'
+      : `${signer.registration.status} in CIS-8 <12801,0>, bound to ${signer.registration.owner === owner ? 'the agent’s owner' : signer.registration.owner}`;
+  return (
+    <span className="small" data-testid="agent-signer">
+      Signer: <span className="mono">{signer.namespace}</span> {signer.keyType} key{' '}
+      <span className="mono wrap" title={signer.kid}>
+        {signer.publicKey}
+      </span>
+      ; {binding}.
+    </span>
+  );
+}
+
+/** The signer of the agent's card, its key and its CIS-8 binding. */
+export function Signer({ result }: { result: AgentResult }) {
+  if (result.signer === null) return null;
+  return <SignerLine signer={result.signer} owner={result.view?.ownerAccount ?? null} />;
+}
+
+function CheckItem({ check, result }: { check: AgentCheck; result: AgentResult }) {
+  return (
+    <li>
+      <span className={STATUS_CLASS[check.status]}>
+        {STATUS_ICON[check.status]} {check.name}
+      </span>
+      : {check.detail} <span className="muted small">({check.where})</span>
+      {check.key === 'signature' && result.signer !== null ? (
+        <>
+          <br />
+          <Signer result={result} />
+        </>
+      ) : null}
+    </li>
+  );
+}
+
+/** The six checks of one agent, each with its verdict, detail and where it was read. */
+export function AgentCheckList({ result }: { result: AgentResult }) {
+  return (
+    <ul className="agent-checks" data-testid={`agent-checks-${result.agent.tokenId}`}>
+      {result.checks.map((c) => (
+        <CheckItem key={c.name} check={c} result={result} />
+      ))}
+    </ul>
+  );
+}
+
+/** One of an agent's six checks, by key. */
+export function checkOf(result: AgentResult, key: AgentCheck['key']): AgentCheck | undefined {
+  return result.checks.find((c) => c.key === key);
+}

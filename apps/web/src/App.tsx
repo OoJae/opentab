@@ -1,5 +1,6 @@
 /** Routes to pages inside the shared layout. */
 import { Layout } from './components/Layout.js';
+import { AgentsPage } from './pages/AgentsPage.js';
 import { AgentWalletGuide } from './pages/AgentWalletGuide.js';
 import { BuildPage } from './pages/BuildPage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
@@ -24,6 +25,8 @@ function Routes() {
       return <InitPage hash={location.hash} />;
     case 'dashboard':
       return <DashboardPage />;
+    case 'agents':
+      return <AgentsPage />;
     case 'standing':
       return <StandingPage standingKey={route.key} />;
     case 'verify':

@@ -11,6 +11,7 @@
 import { contractAddress } from '@opentab/codec';
 import { type ChangeEvent, type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { BureauModule, LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
+import { AgentCheckList, AgentSources, agentsSummary, STATUS_CLASS, STATUS_ICON, useOpenTabAgents, VERDICT_TEXT } from '../components/agents.js';
 import { ErrorNotice, Facts, Hex, Loading, Notice, TxLink } from '../components/ui.js';
 import { useAsync, useTitle } from '../hooks.js';
 import {
@@ -668,6 +669,71 @@ function BureauModuleSection() {
   );
 }
 
+/**
+ * OpenTab's agents with the six checks of `opentab verify agents` (lib/agentChecks.ts): the registry
+ * read from the node here, the card hashed and its signature verified here, and what a browser cannot
+ * read (the cards on other origins, CIS-8 registrations, the hosted check-badge) read by this site's
+ * server and labelled so. /agents shows each agent's fields.
+ */
+function OpenTabAgentsSection() {
+  const state = useOpenTabAgents();
+  let body: ReactNode;
+  if (state.status === 'loading') body = <Loading what="OpenTab’s agents" />;
+  else if (state.status === 'error') body = <ErrorNotice error={state.error} onRetry={state.reload} />;
+  else {
+    const summary = agentsSummary(state.data);
+    body = (
+      <>
+        <p data-testid="agents-summary" className={STATUS_CLASS[summary.status]}>
+          {summary.text}
+        </p>
+        <AgentSources report={state.data} />
+        <div className="table-scroll">
+          <table className="table table-wide">
+            <caption>Each of OpenTab’s agents in docs/deployments/testnet.json, with the checks of opentab verify agents and where each was read</caption>
+            <thead>
+              <tr>
+                <th scope="col">Agent</th>
+                <th scope="col">Checks</th>
+              </tr>
+            </thead>
+            <tbody>
+              {state.data.agents.map((a) => (
+                <tr key={a.agent.tokenId.toString()}>
+                  <th scope="row">
+                    {a.agent.name}
+                    <br />
+                    <span className="small muted">agent {a.agent.tokenId.toString()}</span>
+                    <br />
+                    <span className={STATUS_CLASS[a.verdict]} data-testid={`agent-verdict-${a.agent.tokenId}`}>
+                      {STATUS_ICON[a.verdict]} {VERDICT_TEXT[a.verdict]}
+                    </span>
+                  </th>
+                  <td>
+                    <AgentCheckList result={a} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>
+    );
+  }
+  return (
+    <section className="card" aria-labelledby="agents-title">
+      <h2 id="agents-title">OpenTab’s agents</h2>
+      <p className="small">
+        The checks of <code>opentab verify agents</code>, run in this browser with the CLI’s own code: each agent is in the registry, Active,
+        with an agentWallet that is not its owner; its card hashes to the on-chain metadata_hash; the hosted check-badge finds its badge
+        valid; and its card signature verifies with a key its owner bound in CIS-8 (strict for an agent listed with{' '}
+        <code>cardSigned</code>: its card fails unsigned). Each check says where it was read. Each agent’s endpoints, signer and links are on <Link to="/agents">/agents</Link>.
+      </p>
+      {body}
+    </section>
+  );
+}
+
 const RUN_KIND_TEXT: Readonly<Record<EvidenceIndex['records'][number]['kind'], string>> = {
   hosted: 'hosted agents, not CI',
   default: 'CI golden path',
@@ -769,6 +835,7 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
       {local === null && published.status === 'error' ? <ErrorNotice error={published.error} onRetry={published.reload} /> : null}
       {index.status === 'ready' && index.data !== null ? <RunRecords index={index.data} current={shownRun} /> : null}
       <BureauModuleSection />
+      <OpenTabAgentsSection />
       {bundle === null ? null : <BundleReport bundle={bundle} />}
     </>
   );

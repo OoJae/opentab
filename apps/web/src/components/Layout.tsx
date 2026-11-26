@@ -39,6 +39,7 @@ function ThemeSwitch() {
 
 const NAV: readonly (readonly [string, string])[] = [
   ['/dashboard', 'Dashboard'],
+  ['/agents', 'Agents'],
   ['/standing', 'Standing'],
   ['/verify', 'Verify'],
   ['/build', 'Build'],
