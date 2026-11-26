@@ -134,24 +134,31 @@ between them:
   answer and is never retried. The hosted check-badge is asked again on the same failures, and when
   its verdict only says that the service could not read the chain itself ("on-chain lookup failed"):
   up to 4 requests of up to 15 s each. Each attempt gets at most the time left, and a wait that would
-  reach the deadline is not started, so the check fails with the last error, for example `TIMEOUT: no
-  complete response within 9500 ms; out of time after 2 attempts in 25.0 s`. A request that has not
-  ended a quarter of a second after its own time limit is aborted and counted as a timeout.
+  reach the deadline is not started. A card or verdict the deadline cut that way was not answered,
+  so the agent is "not checked" with the last error, for example `not checked: card at https://…:
+  TIMEOUT: no complete response within 9500 ms; out of time after 2 attempts in 25.0 s`. A request
+  whose 4 attempts, or whose own 60 s, ran out before the deadline fails its check. A request that
+  has not ended a quarter of a second after its own time limit is aborted and counted as a timeout.
 
 So the deadline is hard: whatever the node or a host does (accepts the connection and never answers,
 stops halfway through an answer, resets every connection, answers after the deadline), the command
 reports and exits by `--timeout` plus one second. Anything still pending a second after the deadline
 is abandoned: before the items, the command fails with `opentab: timeout: no result within the 60 s
 limit while <step>`; an item still running is reported `not checked: still running at the 60 s limit,
-abandoned`. Items not started, and items whose reads ran out of time, are "not checked" too, never a
-failed check: the report counts them (`not checked in time: 3 of 26`), and its `checked in under 60 s`
-line fails with what to do, for example `61.0 s; 3 items not checked in time: the node or a host was
-slow; run it again, or allow more time with --timeout 120` (twice the limit it had).
+abandoned`. Items not started are "not checked" too, and so is an item one of whose node reads ran
+out of time, or one of whose card fetches or check-badge requests the deadline cut (in `verify
+agents`, the agent's CIS-8 signer read included; in `verify demo`, a pinned badge's card). A read
+or request that got no answer in time proves nothing, so such an item is never a failed check. It
+says which read or request it was, the report counts them (`not checked in time: 3 of 26`), and its
+`checked in under 60 s` line fails with what to do, for example `61.0 s; 3 items not checked in
+time: the node or a host was slow; run it again, or allow more time with --timeout 120` (twice the
+limit it had). An answer still fails its item, even one that came after the deadline.
 
 If the machine sleeps during a run (a laptop's lid closed), nothing runs until it wakes, and the reads
 in flight then fail as out of time minutes later. The report says so, with `process paused: this
 process did not run for 1054 s during the check (the machine slept, or the process was suspended)
-…`, and so does an error that ends the command before its items.
+…`, adding that what was in flight then ran out of time when something did, and so does an error
+that ends the command before its items.
 
 `init` checks the agent's hosted card with the same fetch and the same retries. It has no
 `--timeout`, so a card host that cannot be reached halts it at `pending_hosting` after up to 60 s;
@@ -161,8 +168,8 @@ LOCAL, 20 Nov 2026 (laptop, public node, read-only): 8 consecutive `verify demo 
 e2e/runs/<id>.json` runs over the four recorded bundles all passed in 3.8–26.6 s (as the report
 measures it); three of them retried 36–68 reads. LOCAL, 26 Nov 2026 (a loaded laptop, public node,
 read-only, default bundle and agent list): `verify demo` (26 items) and `verify agents` (7 agents),
-four runs each, alone and two at once, all passed: demo in 9.5–28.0 s, agents in 5.4–21.9 s, with
-0–12 node reads retried. So 60 s stays the default. Details: [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md#when-the-node-is-busy).
+four runs each (one alone, three with both started together), all passed: demo in 9.5–28.0 s,
+agents in 5.4–21.9 s, with 0–12 node reads retried. So 60 s stays the default. Details: [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md#when-the-node-is-busy).
 
 ## Run
 

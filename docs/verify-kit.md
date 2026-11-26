@@ -198,14 +198,19 @@ By default the kit reads the public testnet node, which rate-limits (HTTP 429, w
   by `--timeout` plus one second, whatever the node or a host does: accept the connection and never
   answer, stop halfway through an answer, reset every connection, or answer after the deadline (each
   is tested against a local server, `packages/cli/test/deadline.test.ts`). Before the items, the
-  command fails with `opentab: timeout: no result within the 60 s limit while <step>`. Items not
-  started, items whose reads ran out of time, and items abandoned are reported "not checked", never
-  as a failed check: the report counts them (`not checked in time: 3 of 26`) and its `checked in
-  under 60 s` line says to run it again, or to allow twice the time (`--timeout 120`).
+  command fails with `opentab: timeout: no result within the 60 s limit while <step>`. Reported
+  "not checked", never as a failed check: items not started; items one of whose node reads ran out
+  of time, or one of whose card fetches or check-badge requests the deadline cut (in `verify
+  agents`, the CIS-8 read of the card's signer included; in `verify demo`, a pinned badge's card);
+  and items abandoned. Each says which read or request it was; the report counts them (`not checked
+  in time: 3 of 26`) and its `checked in under 60 s` line says to run it again, or to allow twice
+  the time (`--timeout 120`). An answer still fails its item, even one that came after the
+  deadline.
 - **A machine that sleeps mid-run** (a laptop's lid closed) runs nothing until it wakes, and the
   reads in flight then fail as out of time minutes later. The report says so (`process paused: this
   process did not run for 1054 s during the check (the machine slept, or the process was
-  suspended) …`), as does an error that ends the command before its items.
+  suspended) …`, adding that what was in flight then ran out of time when something did), as does
+  an error that ends the command before its items.
 - **HTTP**: `verify demo` downloads its bundle once, within 20 s or the time left; offline, it says
   so (`bundle_unavailable`, with the cause, such as `getaddrinfo ENOTFOUND`). `verify agents` asks
   again for a card after a timeout, a refused, dropped or unresolved connection, or HTTP 429 or 5xx
@@ -214,7 +219,9 @@ By default the kit reads the public testnet node, which rate-limits (HTTP 429, w
   hosted check-badge is asked again on the same failures, and when its verdict only says the service
   could not read the chain itself ("on-chain lookup failed"), up to 4 requests. Each attempt gets at
   most the time left before the deadline, and no wait reaches it; one that has not ended a quarter
-  of a second after its time limit is aborted and counted as a timeout.
+  of a second after its time limit is aborted and counted as a timeout. A card or verdict that the
+  deadline cut leaves its agent "not checked" (above); one whose 4 attempts, or whose own 60 s, ran
+  out before the deadline fails its check.
 - **Final error**: when the retries run out, the read fails with `node_unavailable`, naming the read,
   the attempts, the time and the last error, for example
   `opentab: node_unavailable: getConsensusStatus: gave up after 12 attempts in 50.1 s; last error: Received HTTP status code 429 (UNAVAILABLE)`
@@ -230,10 +237,10 @@ the process adds a few seconds). Three of them retried 36–68 reads. With at mo
 the limit is 12 attempts within the 60 s budget.
 
 LOCAL, 26 Nov 2026 (a loaded laptop, the public testnet node, read-only, the default bundle of 26
-items and the 7 listed agents): four runs of each command, two alone and the rest with both
-commands started together, all passed. As the report measures it, `verify demo` took 12.2, 28.0,
-9.5 and 25.1 s (0–12 reads retried) and `verify agents` 10.8, 5.4, 5.4 and 21.9 s (0–9 retried);
-starting the process from source added about a second. With `--timeout 3`, `verify agents` reported
+items and the 7 listed agents): four runs of each command, one alone and three with both commands
+started together, all passed. As the report measures it, `verify demo` took 12.2 s alone and 28.0,
+9.5 and 25.1 s together (0–12 reads retried), and `verify agents` 10.8 s alone and 5.4, 5.4 and
+21.9 s together (0–9 retried); starting the process from source added about a second. With `--timeout 3`, `verify agents` reported
 all 7 agents "not checked" at 3.0 s, and its process exited 3.7 s after it was started; with
 `--timeout 4`, `verify demo` spent 3.6 s downloading its bundle and loading the node client, failed
 its genesis read with `node_unavailable` at the deadline, and its process exited 5.0 s after it was
