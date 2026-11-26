@@ -45,6 +45,8 @@ const U64_RE = /^(0|[1-9][0-9]{0,19})$/;
  * bound ({@link AnswerContext.maxAnswerBytes}), or a receipted answer would fail to translate.
  */
 export const DEFAULT_MAX_ANSWER_BYTES = 8 << 20;
+/** HTTP statuses whose response has no body (fetch refuses one). */
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
 
 export type ToolArguments = Readonly<Record<string, unknown>>;
 
@@ -372,11 +374,17 @@ export function paymentRequiredOf(result: Pick<ToolResult, 'structuredContent' |
   }
 }
 
-function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+/** A response with `body`, or none for a status that has no body (204, 205, 304). */
+function httpAnswer(status: number, body: string | Uint8Array, headers: Record<string, string>): Response {
+  return new Response(NULL_BODY_STATUSES.has(status) ? null : body, { status, headers });
 }
 
-const ccdTabMetaSchema = z.object({ status: z.number().int().min(100).max(599), refusal: z.unknown().optional() }).loose();
+function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return httpAnswer(status, JSON.stringify(body), { 'content-type': 'application/json', ...headers });
+}
+
+// 200..599: the statuses a fetch Response can carry (a 1xx is never a final answer).
+const ccdTabMetaSchema = z.object({ status: z.number().int().min(200).max(599), refusal: z.unknown().optional() }).loose();
 
 /**
  * The buyer's side: an MCP tool result as the HTTP answer @opentab/client's `Tab` reads (the same
@@ -396,10 +404,7 @@ export function answerFromToolResult(result: ToolResult): Response {
     const status = notRetained ? 409 : tabMeta.success ? tabMeta.data.status : result.isError === true ? 500 : 200;
     const item = result.content[0] as { resource?: { mimeType?: unknown } } | undefined;
     const contentType = typeof item?.resource?.mimeType === 'string' ? item.resource.mimeType : 'application/json';
-    return new Response(status === 204 || status === 304 ? null : bytes, {
-      status,
-      headers: { 'content-type': contentType, [PAYMENT_RESPONSE_HEADER]: Buffer.from(JSON.stringify(header), 'utf8').toString('base64') },
-    });
+    return httpAnswer(status, bytes, { 'content-type': contentType, [PAYMENT_RESPONSE_HEADER]: Buffer.from(JSON.stringify(header), 'utf8').toString('base64') });
   }
   const required = paymentRequiredOf(result);
   if (required !== null) {
@@ -408,8 +413,8 @@ export function answerFromToolResult(result: ToolResult): Response {
     return json(status, refusal, { [PAYMENT_REQUIRED_HEADER]: Buffer.from(JSON.stringify(required), 'utf8').toString('base64') });
   }
   const text = result.content.map((c) => (c.type === 'text' && typeof c['text'] === 'string' ? c['text'] : '')).join('');
-  if (tabMeta.success) return new Response(text, { status: tabMeta.data.status, headers: { 'content-type': 'application/json' } });
-  return new Response(text, { status: result.isError === true ? 400 : 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  if (tabMeta.success) return httpAnswer(tabMeta.data.status, text, { 'content-type': 'application/json' });
+  return httpAnswer(result.isError === true ? 400 : 200, text, { 'content-type': 'text/plain; charset=utf-8' });
 }
 
 function pick(value: unknown, keys: readonly string[]): Record<string, unknown> | null {

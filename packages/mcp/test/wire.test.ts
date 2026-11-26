@@ -184,6 +184,16 @@ describe('the buyer: a tool result as the HTTP answer the tab reads', () => {
     expect(JSON.parse(Buffer.from(res.headers.get('PAYMENT-REQUIRED') ?? '', 'base64').toString('utf8'))).toMatchObject({ error: 'voucher_in_flight', accepts: OFFER });
   });
 
+  it('answers a status that has no body without one, and ignores a status no response can carry', async () => {
+    const reset = answerFromToolResult({ content: [{ type: 'text', text: '{}' }], _meta: { [MCP_PAYMENT_RESPONSE_META_KEY]: { success: true, extra: RECEIPT }, [CCD_TAB_META_KEY]: { status: 205 } } });
+    expect([reset.status, reset.body]).toEqual([205, null]);
+    const informational = answerFromToolResult({ content: [{ type: 'text', text: 'x' }], isError: true, _meta: { [CCD_TAB_META_KEY]: { status: 101 } } });
+    expect(informational.status).toBe(400);
+    const required = { x402Version: 2, error: 'past_due', resource: { url: 'mcp://tool/x' }, accepts: [] };
+    const refused = answerFromToolResult({ content: [{ type: 'text', text: JSON.stringify(required) }], isError: true, _meta: { [CCD_TAB_META_KEY]: { status: 100 } } });
+    expect(refused.status).toBe(402);
+  });
+
   it('reads a result without ccd-tab/v1 fields as a plain answer', async () => {
     expect((await answerFromToolResult({ content: [{ type: 'text', text: 'hi' }] }).text())).toBe('hi');
     expect(answerFromToolResult({ content: [{ type: 'text', text: 'no' }], isError: true }).status).toBe(400);
