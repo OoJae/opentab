@@ -58,7 +58,7 @@ export function testnetClientOptions(timeoutMs = 15_000): Partial<GrpcClientOpti
  * Closes the channel of a web-sdk 12 Node client, so no connection, keepalive or pending connect
  * outlives the work that needed it; calls still open end with CANCELLED. The web-sdk keeps its
  * transport private, so this reaches `GrpcTransport.close()` (grpc-js `Client.close()`) through the
- * fields web-sdk 12.0.2 has (test/grpcClient.test.ts pins them), and does nothing on any other shape
+ * fields web-sdk 12.0.2 has (test/grpcCancel.test.ts pins them), and does nothing on any other shape
  * (a fake client, another version).
  */
 export function closeGrpcClient(client: unknown): void {
