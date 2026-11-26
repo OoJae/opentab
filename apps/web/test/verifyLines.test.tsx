@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { signatureVerdict } from '../src/pages/VerifyPage.js';
 import { bundleJson } from './bundles.js';
 import { fakeServices, type FakeServices } from './fakes.js';
 import { LINE_OPEN, LINE_VAA, LINE_VRA, type LineWorldOptions, setLine } from './lineWorld.js';
@@ -118,6 +119,17 @@ describe('/verify: a record without receipt logs', () => {
     expect(screen.queryByTestId('receipts-summary')).toBeNull();
   });
 
+  it('says a receipt log that holds no call has no signature to check, not that the record has no log', async () => {
+    const s = fakeServices();
+    const b = bundleJson();
+    s.evidence.set('/evidence/demo.json', JSON.stringify({ ...b, receipts: [{ ...b.receipts[0], calls: [] }] }));
+    renderAt('/verify', s);
+    await screen.findByText('! This record’s receipt logs hold no call, so no voucher or receipt signature is checked here.');
+    expect(screen.queryByText(NO_RECEIPTS)).toBeNull();
+    const card = within(screen.getByRole('region', { name: 'The evidence bundle' }));
+    expect(card.getByText('Receipt logs').nextSibling?.textContent).toBe('1');
+  });
+
   it('reads the committed hosted record: two lines for the node, no receipt log, and what verify demo checks beyond it', async () => {
     const text = readFileSync(join(import.meta.dirname, '..', '..', '..', 'e2e', 'runs', '2026-11-25-hosted-203920Z.json'), 'utf8');
     const s = fakeServices();
@@ -131,5 +143,23 @@ describe('/verify: a record without receipt logs', () => {
     await waitFor(() => expect(screen.getByTestId('lines-summary').textContent).toBe('! 2 of 2 lines could not be checked on the node.'));
     expect(screen.getByTestId('line-node-3').textContent).toBe('! not checked on the node: offline');
     expect(screen.getByTestId('line-node-4').textContent).toBe('! not checked on the node: offline');
+  });
+});
+
+describe('signatureVerdict', () => {
+  const valid = { status: 'valid' } as const;
+  /** The two fields the verdict reads: how many receipt logs, and how many signed messages were left past the limit. */
+  const view = (logs: number, omitted = 0) => ({ receiptLogs: Array.from({ length: logs }, () => ({ tabId: '3', buyerKey: '', sellerKey: '', calls: 1, problems: [] })), omittedSignatures: omitted });
+
+  it('follows the receipt logs, not the signature count', () => {
+    expect(signatureVerdict(view(0), [])).toEqual({ kind: 'unchecked', text: NO_RECEIPTS });
+    expect(signatureVerdict(view(1), []).text).toBe('! This record’s receipt logs hold no call, so no voucher or receipt signature is checked here.');
+  });
+
+  it('says "all" only when every signed message was checked', () => {
+    expect(signatureVerdict(view(1), [valid, valid])).toEqual({ kind: 'ok', text: '✓ All 2 voucher and receipt signatures verify in this browser.' });
+    // Past MAX_BROWSER_SIGNATURES the rest are counted and left to verify demo.
+    expect(signatureVerdict(view(1, 6), [valid, valid]).text).toBe('✓ The first 2 of 8 voucher and receipt signatures verify in this browser.');
+    expect(signatureVerdict(view(1), [valid, { status: 'invalid' }])).toEqual({ kind: 'bad', text: '✗ 1 of 2 signed messages fail verification.' });
   });
 });

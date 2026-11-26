@@ -30,6 +30,7 @@ import {
   needsNode,
   parseBundle,
   type ReceiptLogView,
+  type SignatureCheck,
   verifySignature,
 } from '../lib/bundle.js';
 import { describeError } from '../lib/errors.js';
@@ -284,7 +285,23 @@ function LineRow({ line, state }: { line: BundleLine; state: LineState | undefin
   );
 }
 
-type LogVerdict = { readonly kind: 'ok' | 'bad' | 'pending' | 'unchecked'; readonly text: string };
+export type LogVerdict = { readonly kind: 'ok' | 'bad' | 'pending' | 'unchecked'; readonly text: string };
+
+/**
+ * What the page says of a record's voucher and receipt signatures. A record without receipt logs
+ * (hosted, repair, contract operations) has none to check, and says so rather than "all 0 verify";
+ * the notice follows the receipt logs, not the signature count, so logs that hold no call say that
+ * instead. Past the browser limit it says how many of how many were checked.
+ */
+export function signatureVerdict(bundle: Pick<EvidenceBundle, 'receiptLogs' | 'omittedSignatures'>, checks: readonly Pick<SignatureCheck, 'status'>[]): LogVerdict {
+  if (bundle.receiptLogs.length === 0) return { kind: 'unchecked', text: '! This record carries no receipt log, so no voucher or receipt signature is checked here.' };
+  if (checks.length === 0) return { kind: 'unchecked', text: '! This record’s receipt logs hold no call, so no voucher or receipt signature is checked here.' };
+  const valid = checks.filter((c) => c.status === 'valid').length;
+  const failed = checks.length - valid;
+  if (failed > 0) return { kind: 'bad', text: `✗ ${failed} of ${checks.length} signed messages fail verification.` };
+  if (bundle.omittedSignatures === 0) return { kind: 'ok', text: `✓ All ${valid} voucher and receipt signatures verify in this browser.` };
+  return { kind: 'ok', text: `✓ The first ${valid} of ${valid + bundle.omittedSignatures} voucher and receipt signatures verify in this browser.` };
+}
 
 /** What the page says about one receipt log: its rule problems, then its keys against the indexer. */
 function logVerdict(log: ReceiptLogView, keys: KeyLookup | undefined): LogVerdict {
@@ -499,15 +516,7 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
   const linesVerdict = linesSummary(bundle.lines.map((l) => lineChecks.get(l)));
   const notHere = leftToCli(bundle.transactions, bundle.lines);
   const keyLookups = useKeyLookups(useMemo(() => bundle.receiptLogs.map((l) => l.tabId), [bundle]));
-  const valid = checks.filter((c) => c.status === 'valid').length;
-  const failed = checks.length - valid;
-  // A record without receipt logs (hosted, repair) has no voucher or receipt to check: say so, never "all 0 verify".
-  const signatureSummary: LogVerdict =
-    checks.length === 0
-      ? { kind: 'unchecked', text: '! This record carries no receipt log, so no voucher or receipt signature is checked here.' }
-      : failed === 0
-        ? { kind: 'ok', text: `✓ All ${valid} voucher and receipt signatures verify in this browser.` }
-        : { kind: 'bad', text: `✗ ${failed} of ${checks.length} signed messages fail verification.` };
+  const signatureSummary = signatureVerdict(bundle, checks);
   const verdicts = bundle.receiptLogs.map((l) => logVerdict(l, keyLookups.get(l.tabId)));
   const badLogs = verdicts.filter((v) => v.kind === 'bad').length;
   const receiptsSummary: LogVerdict =
