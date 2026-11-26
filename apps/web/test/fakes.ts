@@ -6,6 +6,7 @@
  */
 import {
   accountAddressToBase58,
+  type AgentView,
   type ConsentAttestationV1,
   decodeLineTermsV1,
   decodeOpenLineParams,
@@ -382,6 +383,8 @@ export class FakeIndexer implements IndexerClient {
 export class FakeNode implements VerifyChain {
   readonly txs = new Map<string, TxLookup>();
   readonly views = new Map<string, Uint8Array>();
+  /** CIS-8004 agents by `token@block`. */
+  readonly agents = new Map<string, AgentView | null>();
   genesisHex = TESTNET_GENESIS;
   fail: Error | null = null;
   reads: string[] = [];
@@ -419,6 +422,14 @@ export class FakeNode implements VerifyChain {
     this.guard(`view ${key}`);
     const v = this.views.get(key);
     if (v === undefined) throw new Error(`tab_bureau.${entrypoint} view failed`);
+    return v;
+  }
+
+  async registryAgent(tokenId: bigint, block: string): Promise<AgentView | null> {
+    const key = `${tokenId}@${block}`;
+    this.guard(`agentOf ${key}`);
+    const v = this.agents.get(key);
+    if (v === undefined) throw new Error('CIS-8004.agentOf view failed');
     return v;
   }
 }

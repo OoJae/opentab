@@ -93,5 +93,11 @@ export function createNodeChain(nodeUrl: string, bureau: ContractAddress, opts: 
     transaction: async (hash) => (await get()).transaction(hash),
     instanceBalance: async (contract, blockHash) => (await get()).instanceBalance(contract, blockHash),
     bureauView: async (entrypoint, parameter, blockHash) => (await get()).bureauView(entrypoint, parameter, blockHash),
+    // NodeVerifyChain always reads the registry; the port marks it optional for other chains.
+    registryAgent: async (tokenId, blockHash) => {
+      const c = await get();
+      if (c.registryAgent === undefined) throw new Error('this node client reads no CIS-8004 registry');
+      return c.registryAgent(tokenId, blockHash);
+    },
   };
 }

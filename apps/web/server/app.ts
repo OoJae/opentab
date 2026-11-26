@@ -5,6 +5,7 @@
  *   GET /healthz        { status: "ok" }
  *   GET /config.json    the runtime configuration (no-store)
  *   GET /evidence/*     run records from the evidence directory, when it exists (server/evidence.ts)
+ *   GET /ci/cards/*     CI agent cards from the CI card directory, when it exists (server/ciCards.ts)
  *   GET /assets/*       hashed build assets (immutable)
  *   GET /<file>         other files from the build (1 hour)
  *   GET /<route>        index.html (no-store) for any extension-less path
@@ -15,6 +16,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
 import type { RuntimeConfig } from '../src/runtimeConfig.js';
 import { connectOrigins } from './config.js';
+import { ciCardRoutes } from './ciCards.js';
 import { evidenceRoutes } from './evidence.js';
 import type { Logger } from './log.js';
 
@@ -27,6 +29,11 @@ export interface WebServerOptions {
    * `/evidence/*` is served from the build like any other file.
    */
   readonly evidenceDir?: string | null;
+  /**
+   * Directory of the CI agent cards served under `/ci/cards/` (the bytes CI agents pin with
+   * setAgentURI). When it is unset or does not exist, `/ci/cards/*` is 404 like any missing file.
+   */
+  readonly ciCardsDir?: string | null;
   readonly logger: Logger;
   readonly now?: () => number;
 }
@@ -69,7 +76,7 @@ export function securityHeaders(runtime: RuntimeConfig): Readonly<Record<string,
   };
 }
 
-const ROUTE_CLASSES: ReadonlySet<string> = new Set(['', 'assets', 'line', 'init', 'dashboard', 'standing', 'verify', 'evidence', 'config.json', 'healthz']);
+const ROUTE_CLASSES: ReadonlySet<string> = new Set(['', 'assets', 'line', 'init', 'dashboard', 'standing', 'verify', 'evidence', 'ci', 'config.json', 'healthz']);
 
 /** The first path segment, for logs: paths can carry account addresses, which are not logged. */
 export function routeClass(path: string): string {
@@ -94,6 +101,7 @@ export function createWebServer(opts: WebServerOptions): Hono {
   const now = opts.now ?? Date.now;
   const indexHtml = readFileSync(join(opts.distDir, 'index.html'), 'utf8');
   const evidenceDir = opts.evidenceDir !== undefined && opts.evidenceDir !== null && isDirectory(opts.evidenceDir) ? opts.evidenceDir : null;
+  const ciCardsDir = opts.ciCardsDir !== undefined && opts.ciCardsDir !== null && isDirectory(opts.ciCardsDir) ? opts.ciCardsDir : null;
   const headers = securityHeaders(opts.runtime);
   const configBody = JSON.stringify(opts.runtime);
   const app = new Hono();
@@ -125,6 +133,7 @@ export function createWebServer(opts: WebServerOptions): Hono {
   app.get('/index.html', spa);
 
   if (evidenceDir !== null) evidenceRoutes(app, evidenceDir);
+  if (ciCardsDir !== null) ciCardRoutes(app, ciCardsDir);
 
   app.use('*', serveStatic({ root: opts.distDir }));
 

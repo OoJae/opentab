@@ -14,6 +14,8 @@ export interface ServerConfig {
   readonly distDir: string;
   /** Directory of the run records served under `/evidence/` (server/evidence.ts). */
   readonly evidenceDir: string;
+  /** Directory of the CI agent cards served under `/ci/cards/` (server/ciCards.ts). */
+  readonly ciCardsDir: string;
   /** Served as `/config.json`. */
   readonly runtime: RuntimeConfig;
 }
@@ -23,6 +25,9 @@ export const DEFAULT_DIST_DIR = fileURLToPath(new URL('../dist', import.meta.url
 
 /** The default run records: the repository's e2e/runs (the image holds the whole repository). */
 export const DEFAULT_EVIDENCE_DIR = fileURLToPath(new URL('../../../e2e/runs', import.meta.url));
+
+/** The default CI agent cards: the repository's e2e/testnet/cards (the image holds the whole repository). */
+export const DEFAULT_CI_CARDS_DIR = fileURLToPath(new URL('../../../e2e/testnet/cards', import.meta.url));
 
 /** The public testnet node, over gRPC-web (the CLI's default node, OPENTAB_GRPC_HOST/PORT). */
 export const DEFAULT_NODE_URL = 'https://grpc.testnet.concordium.com:20000';
@@ -37,6 +42,7 @@ const envSchema = z.object({
   HOST: z.string().min(1).max(255).default('0.0.0.0'),
   DIST_DIR: z.string().min(1).max(4096).optional(),
   EVIDENCE_DIR: z.string().min(1).max(4096).optional(),
+  CI_CARDS_DIR: z.string().min(1).max(4096).optional(),
   NETWORK: z.literal('testnet', { error: 'NETWORK must be testnet' }).default('testnet'),
   INDEXER_URL: z.string({ error: 'INDEXER_URL is required' }),
   FACILITATOR_URL: z.string({ error: 'FACILITATOR_URL is required' }),
@@ -85,7 +91,14 @@ export function loadServerConfig(env: Readonly<Record<string, string | undefined
     });
     throw new ConfigError(`invalid environment: ${names.join('; ')}`);
   }
-  return { port: e.PORT, host: e.HOST, distDir: e.DIST_DIR ?? DEFAULT_DIST_DIR, evidenceDir: e.EVIDENCE_DIR ?? DEFAULT_EVIDENCE_DIR, runtime: runtime.data };
+  return {
+    port: e.PORT,
+    host: e.HOST,
+    distDir: e.DIST_DIR ?? DEFAULT_DIST_DIR,
+    evidenceDir: e.EVIDENCE_DIR ?? DEFAULT_EVIDENCE_DIR,
+    ciCardsDir: e.CI_CARDS_DIR ?? DEFAULT_CI_CARDS_DIR,
+    runtime: runtime.data,
+  };
 }
 
 /** The distinct origins the browser may call (CSP `connect-src`), from the runtime configuration. */

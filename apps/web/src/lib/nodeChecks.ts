@@ -9,6 +9,11 @@
  *   after the block, or no CapStepped at all;
  * - `anchorDRP` / `expect.drpRoot`: a RegisterData of exactly `"OTDRP1" ‖ root` from the anchor
  *   account, carrying the root the bundle names;
+ * - `expect.payeeAgent`: a CCD transfer to the registry agentWallet of that agent at the block
+ *   before (CIS-8004 `agentOf` read from the node);
+ * - a setAgentURI's `agentToken`, `agentUri` and `metadataHash` (its URIUpdated event), and
+ *   `badgeValid`: the indexer's badge verdict for the agent ({@link indexerPinnedBadge}), taken only
+ *   when it is about this very pin (the CLI recomputes the badge from the card instead);
  * - and every transaction's sender, amount, tab and line expectations.
  *
  * The kind checks that need the whole kit (a settlement's close and transfer, a line's attestation,
@@ -16,12 +21,13 @@
  * DRP-1 root itself cannot be recomputed here: that needs the pack and its key, which only the
  * claimant holds (`drp verify`). Loaded on demand: it pulls in the SDK's node reads.
  */
-import { type ContractAddress, fromHex, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
+import { type AgentView, type ContractAddress, fromHex, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
 import {
   bureauEvents,
   type Check,
   drpAnchorRoot,
   type KindChecks,
+  type PinnedBadgeCheck,
   type Report,
   TESTNET_DRP_ANCHOR_ACCOUNTS,
   type TxLookup,
@@ -37,6 +43,7 @@ import type { BundleTransaction } from './bundle.js';
 export function memoChain(chain: VerifyChain): VerifyChain {
   const txs = new Map<string, Promise<TxLookup>>();
   const views = new Map<string, Promise<Uint8Array>>();
+  const agents = new Map<string, Promise<AgentView | null>>();
   let genesis: Promise<string> | null = null;
   const once = <T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> => {
     const hit = cache.get(key);
@@ -50,6 +57,39 @@ export function memoChain(chain: VerifyChain): VerifyChain {
     transaction: (hash) => once(txs, hash, () => chain.transaction(hash)),
     instanceBalance: (contract, blockHash) => chain.instanceBalance(contract, blockHash),
     bureauView: (entrypoint, parameter, blockHash) => once(views, `${entrypoint}:${toHex(parameter)}@${blockHash ?? ''}`, () => chain.bureauView(entrypoint, parameter, blockHash)),
+    ...(chain.registryAgent === undefined
+      ? {}
+      : { registryAgent: (tokenId: bigint, blockHash: string) => once(agents, `${tokenId}@${blockHash}`, () => chain.registryAgent!(tokenId, blockHash)) }),
+  };
+}
+
+/** What the page reads of an agent from its indexer (`GET /v1/agents/:token`). */
+export interface IndexedAgent {
+  readonly uri: string | null;
+  readonly badge: { readonly valid: boolean; readonly source: string; readonly checkedAt: string; readonly reasons: readonly string[] } | null;
+  readonly history: readonly { readonly kind: string; readonly txHash: string; readonly blockHeight: string }[];
+}
+
+/**
+ * The page's check of a badge a setAgentURI pinned (`expect.badgeValid`): the indexer's verdict for
+ * the agent (its local recomputation first, as `/v1/agents` shows it), taken only when it is about
+ * this pin: the agent's latest URI change is this transaction, its URI is the pinned one, and the
+ * verdict was computed after the block. Otherwise the check cannot be made here and is left
+ * unchecked (thrown), never failed: `opentab verify demo` recomputes the badge from the card itself.
+ */
+export function indexerPinnedBadge(agent: (token: string) => Promise<IndexedAgent>): PinnedBadgeCheck {
+  return async (pin) => {
+    const a = await agent(pin.tokenId.toString());
+    const latest = a.history.filter((e) => e.kind === 'uriChanged').reduce<IndexedAgent['history'][number] | null>((m, e) => (m === null || BigInt(e.blockHeight) > BigInt(m.blockHeight) ? e : m), null);
+    if (latest !== null && latest.txHash !== pin.txHash) throw new Error(`agent ${pin.tokenId} was pinned again since (${latest.txHash.slice(0, 12)}…); run opentab verify demo to check this pin`);
+    if (latest === null || a.uri !== pin.agentUri) throw new Error(`the indexer has not seen this pin of agent ${pin.tokenId} yet`);
+    const b = a.badge;
+    if (b === null || Date.parse(b.checkedAt) < Number(pin.blockTime)) throw new Error(`the indexer has not checked agent ${pin.tokenId}'s badge since this pin yet`);
+    return {
+      valid: b.valid,
+      detail: b.valid ? `valid when checked at ${b.checkedAt}` : b.reasons.join('; ') || 'not valid',
+      source: `the indexer's ${b.source} check at ${b.checkedAt}`,
+    };
   };
 }
 
@@ -100,6 +140,8 @@ export interface NodeContext {
    * default). The verifier's published account is accepted as well when it is known.
    */
   readonly drpAnchorAccounts?: readonly string[];
+  /** Decides a pinned badge (`expect.badgeValid`); {@link indexerPinnedBadge} on the page. */
+  readonly badges?: PinnedBadgeCheck;
 }
 
 /** The kind checks a browser runs: a DRP-1 anchor's own. The rest need the whole kit (see above). */
@@ -134,6 +176,9 @@ export function nodeVerdict(item: Pick<BundleTransaction, 'kind' | 'expect'>, re
   if (e?.capStepped === false) return { kind: 'ok', text: '✓ no CapStepped, as expected' };
   if (e?.drpRoot !== undefined) return { kind: 'ok', text: '✓ the anchor carries the expected DRP-1 root' };
   if (item.kind === 'anchorDRP') return { kind: 'ok', text: '✓ a DRP-1 anchor from a DRP-1 anchor account' };
+  if (e?.payeeAgent !== undefined) return { kind: 'ok', text: `✓ pays agent ${e.payeeAgent}'s registry agentWallet${report.facts['its registry agentWallet at the block before'] === undefined ? '' : ` (${report.facts['its registry agentWallet at the block before']})`}` };
+  if (e?.badgeValid === true) return { kind: 'ok', text: `✓ pins the expected card, and its badge is valid (${report.facts['badge verdict'] ?? ''})` };
+  if (e?.metadataHash !== undefined || e?.agentUri !== undefined) return { kind: 'ok', text: '✓ pins the expected agent_uri and card hash' };
   return { kind: 'ok', text: `✓ ${report.checks.length} checks pass on the node` };
 }
 
@@ -163,6 +208,7 @@ export async function checkOnNode(ctx: NodeContext, item: BundleTransaction): Pr
     // A DRP-1 anchor passes from a pinned account whether or not the verifier answers.
     drpAnchorAccounts: ctx.anchorAccount.ok ? [...pinned, ctx.anchorAccount.value] : pinned,
     genesis: fromHex(TESTNET_GENESIS_HEX, 32),
+    ...(ctx.badges === undefined ? {} : { badges: ctx.badges }),
   };
   const entry = { kind: item.kind, label: item.label, ...(item.expect === null ? {} : { expect: item.expect }) };
   let report: Report;

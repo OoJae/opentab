@@ -141,7 +141,9 @@ function useNodeChecks(bundle: EvidenceBundle): ReadonlyMap<BundleTransaction, N
             (e: unknown) => ({ ok: false as const, reason: describeError(e).title }),
           )
         : { ok: false as const, reason: 'not needed' };
-      const ctx = { chain, bureau: contractAddress(BigInt(services.config.bureauIndex), 0n), anchorAccount };
+      // A pinned badge is the indexer's verdict, taken only when it is about that very pin.
+      const badges = lib.indexerPinnedBadge((token) => services.indexer.agent(token));
+      const ctx = { chain, bureau: contractAddress(BigInt(services.config.bureauIndex), 0n), anchorAccount, badges };
       let next = 0;
       const worker = async (): Promise<void> => {
         while (alive && next < items.length) {
@@ -664,6 +666,7 @@ const RUN_KIND_TEXT: Readonly<Record<EvidenceIndex['records'][number]['kind'], s
   hosted: 'hosted agents, not CI',
   default: 'CI golden path',
   extended: 'CI golden path with optional legs',
+  repair: 'CI badge repair bought from Notary',
 };
 
 /** The run records the server publishes next to the configured bundle (`index.json`), newest first. */
@@ -675,8 +678,9 @@ function RunRecords({ index, current }: { index: EvidenceIndex; current: string 
       <p className="small">
         Recorded runs on testnet, newest first. A hosted record is the deployed agents’ own activity on lines their owners opened, not
         CI; it is the one shown by default. A default-path record is a run of the CI golden path without optional legs, the path the
-        nightly workflow runs; an extended record adds optional legs (a rejected openLine, a cap step, a DRP-1 anchor). Each record’s own
-        label says how it ran and what in it is CI-flagged or staged.
+        nightly workflow runs; an extended record adds optional legs (a rejected openLine, a cap step, a DRP-1 anchor). A repair record is
+        a CI agent’s badge repair paid to Notary and pinned with setAgentURI. Each record’s own label says how it ran and what in it is
+        CI-flagged or staged.
       </p>
       <ul className="runs" data-testid="run-records">
         {index.records.map((r) => (
