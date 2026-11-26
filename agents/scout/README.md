@@ -81,7 +81,13 @@ Settlement is separate: paid calls make no chain transactions. The CLI settles a
   `maxPricePerCallMicroCcd` (Notary's lint costs 2 CCD a call); exact payments at most
   `MAX_EXACT_MICROCCD`; no exact payment while a tab is held with the seller;
 - every call reserves its worst case against `SELLER_BUDGET_MICROCCD`, `RUN_BUDGET_MICROCCD` and
-  `MAX_PAID_CALLS` before it is made;
+  `MAX_PAID_CALLS` before it is made, and a tab call also against the tab's credit: the limit the tab
+  actually has, less what is outstanding on it. A tab can hold less than `TAB_LIMIT_MICROCCD` (see
+  `SELLERS`), so Scout budgets, plans and reports with the tab's own limit: `choose_payment`
+  answers `tabLimitMicroCcd` and `remainingMicroCcd`, `meter_catalog` shows a held tab's
+  `limitMicroCcd` and `creditMicroCcd`, a call past the credit is `tab_limit_reached` (not
+  attempted), a held tab with less than one call of credit is refused `tab_limit_reached`, and
+  the report's decisions show each tab's limit;
 - an exact payment is only made for a 402 whose CCD accepts all pay the vetted wallet within the
   cap (`ExactGuard`); a seller that changes `payTo` after vetting gets a local `409 offer_changed`;
 - keyd also enforces the per-seller budget as each tab's cycle budget (`over_cycle_budget`), and the
@@ -121,13 +127,13 @@ settlements every `SETTLE_EVERY_MS`.
 |---|---|---|
 | `ANTHROPIC_API_KEY` | | read by the SDK at runtime; set it in the Railway service variables |
 | `INDEXER_URL` | required | the indexer / standing API |
-| `SELLERS` | `[]` | JSON: `[{ "id": "meter", "origin": "https://…", "token": "1253", "probePath": "/v1/agents?limit=1" }, { "id": "notary", "origin": "https://…", "token": "1495", "api": "notary", "maxPricePerCallMicroCcd": "2000000" }]` (https, or http on localhost). `api` is `meter` (default: registry data, `meter_query`) or `notary` (detailed lints, `notary_bulk_lint`); `probePath` defaults to a priced path of that API and `probeMethod` to `GET` for Meter and `POST` for Notary; `maxPricePerCallMicroCcd` replaces `MAX_PRICE_PER_CALL_MICROCCD` for that seller. Each seller gets its own tab of `TAB_LIMIT_MICROCCD` and its own `settleTab` each cycle |
+| `SELLERS` | `[]` | JSON: `[{ "id": "meter", "origin": "https://…", "token": "1253", "probePath": "/v1/agents?limit=1" }, { "id": "notary", "origin": "https://…", "token": "1495", "api": "notary", "maxPricePerCallMicroCcd": "2000000" }]` (https, or http on localhost). `api` is `meter` (default: registry data, `meter_query`) or `notary` (detailed lints, `notary_bulk_lint`); `probePath` defaults to a priced path of that API and `probeMethod` to `GET` for Meter and `POST` for Notary; `maxPricePerCallMicroCcd` replaces `MAX_PRICE_PER_CALL_MICROCCD` for that seller. Each seller gets its own tab and its own `settleTab` each cycle. A tab holds at most `TAB_LIMIT_MICROCCD`, and at most the room Scout's line leaves for the seller: the line's `per_seller_max` is shared by all sellers with the same owner (`tab_bureau` counts the line's open tabs with the same seller owner or the same seller token), so two sellers registered by one account, such as Meter and Notary, share one `per_seller_max` (with 20 CCD open with Meter and 25 CCD `per_seller_max`, Notary's tab opens at 5 CCD). The client opens at that room and refuses `no_room` under room for one call; the `open tab failed` log line carries the code, the message (every bound and the tabs counted) and, for a refused dry run, the bureau error name |
 | `NOTARY_URL` | unset | Notary's public origin; the free lint is `POST /v1/lint {token}` → `{ pass, mode, failed, warnings }` |
 | `SCOPE_OWNERS` | every Active agent | comma-separated owner accounts checked in detail |
 | `MAX_AGENTS`, `RECENT_DAYS` | 200, 30 | `MAX_AGENTS` up to 5000: set it above the Active population to cover every agent; the report states its scope |
 | `MAX_PRICE_PER_CALL_MICROCCD`, `MAX_EXACT_MICROCCD` | 1 CCD, 25 CCD | |
 | `SELLER_BUDGET_MICROCCD`, `RUN_BUDGET_MICROCCD`, `MAX_PAID_CALLS` | 500 CCD, 600 CCD, 600 | |
-| `TAB_LIMIT_MICROCCD`, `TAB_CYCLE_MS`, `TAB_LANES` | 500 CCD, 1 day, 16 | terms Scout proposes |
+| `TAB_LIMIT_MICROCCD`, `TAB_CYCLE_MS`, `TAB_LANES` | 500 CCD, 1 day, 16 | terms Scout proposes; the limit is a maximum (a tab opens at less when its line has less room for the seller) |
 | `PLANNER_MAX_TURNS` | 40 | |
 | `OUTPUT_DIR` | `./var/scout` | reports and `tabs.json` (the held tabs, 0600) |
 | `BUREAU`, `GRPC_HOST`, `GRPC_PORT` | `13064,0`, testnet node, 20000 | |
