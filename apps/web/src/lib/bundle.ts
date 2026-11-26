@@ -20,7 +20,11 @@
  * `expect.drpRoot`) and the registry event of a setAgentURI with the badge it pinned
  * (`agentToken`, `agentUri`, `metadataHash`, `badgeValid`). {@link needsNode} marks those
  * transactions; the page checks them against a node with the verify kit's own rules
- * (lib/nodeChecks.ts).
+ * (lib/nodeChecks.ts). So is each line the bundle lists (`lines`): its attestation is only in the
+ * openLine parameter, which the indexer does not decode.
+ *
+ * A record need not carry receipt logs: the hosted records and the repair records list none, so no
+ * voucher or receipt of theirs is checked here, and the page says so.
  */
 import { bytesEqual, contractAddressEqual, ed25519Verify, formatContractAddress, fromHex, MESSAGE_CODECS, parseContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { EVIDENCE_FORMAT, evidenceBundleSchema, MAX_BUNDLE_BYTES, type TxKind } from '@useopentab/cli/bundle';
@@ -93,6 +97,12 @@ export interface BundleSignature {
   readonly publicKey: string;
 }
 
+/** A line the bundle lists, by the transaction that opened it. */
+export interface BundleLine {
+  readonly lineId: string;
+  readonly openTx: string;
+}
+
 /** The view of one bundle the verify page renders. */
 export interface EvidenceBundle {
   readonly format: typeof EVIDENCE_FORMAT;
@@ -110,6 +120,8 @@ export interface EvidenceBundle {
    */
   readonly partial: { readonly stoppedIn: string; readonly reason: string } | null;
   readonly transactions: readonly BundleTransaction[];
+  /** The lines to re-derive from their openLine on the node (`verify line`), attestation included. */
+  readonly lines: readonly BundleLine[];
   readonly receiptLogs: readonly ReceiptLogView[];
   readonly signatures: readonly BundleSignature[];
   /** Signed messages in the bundle beyond {@link MAX_BROWSER_SIGNATURES}. */
@@ -163,7 +175,10 @@ export function parseBundle(textValue: string): EvidenceBundle {
     labels.push(`PARTIAL record: the run stopped in ${b.run.partial.stoppedIn} (${b.run.partial.reason}); it lists only what went out until then`);
   }
   if (b.run.label !== undefined) labels.push(b.run.label);
-  if (b.run.ci === true) labels.push('CI run: lines opened with the flagged CI attestor (excluded from metrics)');
+  // The dashboard leaves CI lines out of its line, tab, settlement and default figures, but counts
+  // CI's sponsored transactions and repairs (as CI's part of ours): saying the run is left out of
+  // the metrics as a whole would overstate it.
+  if (b.run.ci === true) labels.push('CI run: lines opened with the flagged CI attestor, left out of the dashboard’s line, tab, settlement and default figures');
 
   const transactions = b.transactions.map((t): BundleTransaction => {
     const events = t.expect?.rejectCode === undefined ? (BUREAU_EVENTS_OF[t.kind] ?? []) : [];
@@ -214,6 +229,7 @@ export function parseBundle(textValue: string): EvidenceBundle {
     labels,
     partial: b.run.partial ?? null,
     transactions,
+    lines: b.lines.map((l) => ({ lineId: l.lineId, openTx: l.openTx })),
     receiptLogs,
     signatures,
     omittedSignatures: total - signatures.length,
@@ -230,6 +246,28 @@ export function needsNode(t: Pick<BundleTransaction, 'kind' | 'expect'>): boolea
   if (t.kind === 'anchorDRP') return true;
   if (e === null) return false;
   return [e.rejectCode, e.capStepped, e.drpRoot, e.payeeAgent, e.agentToken, e.agentUri, e.metadataHash, e.badgeValid].some((v) => v !== undefined);
+}
+
+/**
+ * The kind checks `opentab verify demo` runs on this bundle's transactions that the page does not
+ * (packages/cli/src/verify/tx.ts `verifyKind` needs the rest of the kit), in plain words, in a fixed
+ * order; empty when it has none of those kinds. A transaction the bundle expects rejected has no
+ * kind check. Lines are not here: the page runs `verifyLine` for each.
+ */
+export function leftToCli(transactions: readonly Pick<BundleTransaction, 'kind' | 'expect'>[]): string[] {
+  // A setAgentURI with pin expectations has its URIUpdated checked on the node here.
+  const checkedHere = (t: Pick<BundleTransaction, 'kind' | 'expect'>): boolean =>
+    t.expect?.rejectCode !== undefined || (t.kind === 'setAgentURI' && [t.expect?.agentToken, t.expect?.agentUri, t.expect?.metadataHash].some((v) => v !== undefined));
+  const has = (...kinds: TxKind[]): TxKind[] => kinds.filter((k) => transactions.some((t) => t.kind === k && !checkedHere(t)));
+  const out: string[] = [];
+  if (has('openTab').length > 0) out.push('each tab’s agreement and both its signatures');
+  if (has('settleTab').length > 0) out.push('each settlement’s close voucher, its one transfer to the seller and the bureau’s balance after it');
+  if (has('reportDefault').length > 0) out.push('each default report’s vouchers, which re-prove the default');
+  const registry = has('registerAgent', 'setAgentWallet', 'registerExternalKey', 'setAgentURI');
+  if (registry.length > 0) out.push(`the registry event of each ${registry.join(', ')}`);
+  const ops = has('closeLine', 'raiseLimit', 'pruneExpired', 'clearFlag', 'resolveDefault');
+  if (ops.length > 0) out.push(`the bureau views before and after each ${ops.join(', ')}`);
+  return out;
 }
 
 export type SignatureStatus = 'valid' | 'invalid' | 'malformed' | 'wrong_domain';

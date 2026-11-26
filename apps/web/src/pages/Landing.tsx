@@ -64,13 +64,16 @@ export function Landing() {
       <section aria-labelledby="check-title">
         <h2 id="check-title">Check it yourself</h2>
         <ul className="link-list">
-          <li>
-            <Link to="/verify">Verify this demo</Link>: every transaction of the recorded run with its CCDExplorer link, and every voucher,
-            receipt and attestation signature re-checked in your browser.
+          <li data-testid="check-verify">
+            <Link to="/verify">Verify this demo</Link>: every transaction of a recorded run with its CCDExplorer link, matched against the
+            indexer and, where only a node can tell, a Concordium node; each line’s eligibility attestation, its signature and its attestor,
+            checked on the node from your browser; and, in the CI runs that publish their receipt logs, every voucher and receipt signature
+            re-verified in your browser (the hosted record publishes none). <code>opentab verify demo</code> also checks the tab agreements,
+            the settlements and the default proofs.
           </li>
-          <li>
+          <li data-testid="check-dashboard">
             <Link to="/dashboard">Dashboard</Link>: measured costs per paid call and usage, split between team-controlled accounts and
-            everyone else.
+            everyone else, with the nightly CI run’s share shown wherever it is counted.
           </li>
           <li>
             <Link to="/standing">Payment standing</Link>: look up an owner account or verified subject, read why it stands where it does,

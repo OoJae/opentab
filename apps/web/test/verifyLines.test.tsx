@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+/**
+ * `/verify` says only what it checks of each record: each line the record lists is re-derived on the
+ * node with the CLI's `verifyLine` (the attestation's signature and attestor, its anchors, the stored
+ * line); a record without receipt logs, like the hosted one, has no voucher or receipt to check and
+ * says so; and the page names what it leaves to `opentab verify demo`.
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { bundleJson } from './bundles.js';
+import { fakeServices, type FakeServices } from './fakes.js';
+import { LINE_OPEN, LINE_VAA, LINE_VRA, type LineWorldOptions, setLine } from './lineWorld.js';
+import { renderAt } from './render.js';
+
+const NO_RECEIPTS = '! This record carries no receipt log, so no voucher or receipt signature is checked here.';
+
+/** A record that lists line 3, opened by its one transaction, and carries no receipt log (as a hosted record). */
+function services(opts: LineWorldOptions = {}): FakeServices {
+  const s = fakeServices();
+  const line = setLine(s.node, 3n, opts);
+  const record = { ...bundleJson(), transactions: [{ hash: LINE_OPEN, kind: 'openLine' as const, label: 'openLine 3' }], lines: [line], tabs: [], receipts: [] };
+  s.evidence.set('/evidence/demo.json', JSON.stringify(record));
+  return s;
+}
+
+const lineText = (): string => screen.getByTestId('line-node-3').textContent ?? '';
+const settled = async (): Promise<void> => {
+  await waitFor(() => expect(lineText()).toMatch(/^[✓✗!]/));
+};
+
+describe('/verify: the lines a record lists', () => {
+  it('re-derives a production line on the node: its attestation’s signature and attestor, its anchors, the stored line', async () => {
+    const s = services();
+    renderAt('/verify', s);
+    await settled();
+    expect(lineText()).toBe(
+      '✓ the attestation’s signature verifies, by a production attestor allow-listed at the block before; its CCDVRA and CCDVAA anchors come from the verifier’s anchor account, before the line; the stored line matches its terms',
+    );
+    expect(screen.getByTestId('line-node-3').className).toBe('status-ok');
+    expect(screen.getByTestId('lines-summary').textContent).toBe('✓ All 1 lines pass on the node: each attestation’s signature verifies and its attestor is allow-listed.');
+    const details = within(screen.getByTestId('line-node-checks-3'));
+    for (const check of ['attestation signature verifies', 'attestor is allow-listed in the bureau config', 'commitment = H(terms_hash ‖ H(attestation))', 'CCDVRA sent by the verifier’s anchor account', 'stored line matches the terms']) {
+      expect(details.getByText(new RegExp(`✓ ${check.replace(/[()‖]/g, '.')}`)), check).toBeTruthy();
+    }
+    // Everything came from the node: the openLine, both anchors, the config at the block before, the stored line.
+    expect(s.node.reads).toEqual(expect.arrayContaining([`tx ${LINE_OPEN}`, `tx ${LINE_VRA}`, `tx ${LINE_VAA}`]));
+    expect(s.node.reads.some((r) => r.startsWith('view config:'))).toBe(true);
+    expect(s.node.reads.some((r) => r.startsWith('view lineOf:'))).toBe(true);
+  });
+
+  it('reports a CI line as attested by the flagged CI attestor, with no identity proof anchored', async () => {
+    renderAt('/verify', services({ ci: true }));
+    await settled();
+    expect(lineText()).toBe(
+      '✓ the attestation’s signature verifies, by the flagged CI attestor allow-listed at the block before; it anchors no identity proof (a CI line); the stored line matches its terms',
+    );
+  });
+
+  it('fails a line whose attestation is signed by a key the bureau does not allow-list', async () => {
+    renderAt('/verify', services({ signer: new Uint8Array(32).fill(0x44) }));
+    await settled();
+    expect(lineText()).toMatch(/^✗ attestor is allow-listed in the bureau config: [0-9a-f]{64}$/);
+    expect(screen.getByTestId('line-node-3').className).toBe('status-bad');
+    expect(screen.getByTestId('lines-summary').textContent).toBe('✗ 1 of 1 lines fail their checks on the node.');
+  });
+
+  it('leaves a line unchecked, never failed, when the node cannot be read', async () => {
+    const s = services();
+    s.node.fail = new Error('UNAVAILABLE: Received HTTP status code 429');
+    renderAt('/verify', s);
+    await settled();
+    expect(lineText()).toBe('! not checked on the node: UNAVAILABLE: Received HTTP status code 429');
+    expect(screen.getByTestId('lines-summary').textContent).toBe('! 1 of 1 lines could not be checked on the node.');
+  });
+
+  it('reads nothing from the node for a record that lists no line', async () => {
+    const s = fakeServices();
+    s.evidence.set('/evidence/demo.json', JSON.stringify(bundleJson()));
+    renderAt('/verify', s);
+    await screen.findByText('✓ All 2 voucher and receipt signatures verify in this browser.');
+    expect(screen.queryByTestId('lines-summary')).toBeNull();
+    expect(s.node.reads).toEqual([]);
+  });
+});
+
+describe('/verify: a record without receipt logs', () => {
+  it('says no voucher or receipt is checked, rather than "all 0 verify", and shows no signature table', async () => {
+    renderAt('/verify', services());
+    await screen.findByText(NO_RECEIPTS);
+    expect(screen.getByTestId('signature-summary').className).toBe('status-warn');
+    expect(screen.queryByText(/All 0/)).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Signatures' })).toBeNull();
+    expect(screen.queryByTestId('receipts-summary')).toBeNull();
+  });
+
+  it('reads the committed hosted record: two lines for the node, no receipt log, and what verify demo checks beyond it', async () => {
+    const text = readFileSync(join(import.meta.dirname, '..', '..', '..', 'e2e', 'runs', '2026-11-25-hosted-203920Z.json'), 'utf8');
+    const s = fakeServices();
+    s.evidence.set('/evidence/demo.json', text);
+    s.node.fail = new Error('offline');
+    renderAt('/verify', s);
+    await screen.findByText(NO_RECEIPTS);
+    expect(screen.getByTestId('left-to-cli').textContent).toBe(
+      'Not checked on this page: each tab’s agreement and both its signatures; each settlement’s close voucher, its one transfer to the seller and the bureau’s balance after it; each default report’s vouchers, which re-prove the default. opentab verify demo checks them against a node.',
+    );
+    await waitFor(() => expect(screen.getByTestId('lines-summary').textContent).toBe('! 2 of 2 lines could not be checked on the node.'));
+    expect(screen.getByTestId('line-node-3').textContent).toBe('! not checked on the node: offline');
+    expect(screen.getByTestId('line-node-4').textContent).toBe('! not checked on the node: offline');
+  });
+});

@@ -50,6 +50,16 @@ describe('app shell', () => {
     expect(document.title).toBe('OpenTab');
   });
 
+  it('says what /verify checks of each record, and where verify demo checks more', async () => {
+    renderAt('/', fakeServices());
+    const verify = await screen.findByTestId('check-verify');
+    // Attestations are checked on the node from the browser; vouchers and receipts only where a record publishes receipt logs.
+    expect(verify.textContent).toBe(
+      'Verify this demo: every transaction of a recorded run with its CCDExplorer link, matched against the indexer and, where only a node can tell, a Concordium node; each line’s eligibility attestation, its signature and its attestor, checked on the node from your browser; and, in the CI runs that publish their receipt logs, every voucher and receipt signature re-verified in your browser (the hosted record publishes none). opentab verify demo also checks the tab agreements, the settlements and the default proofs.',
+    );
+    expect(screen.getByTestId('check-dashboard').textContent).toMatch(/with the nightly CI run’s share shown wherever it is counted\.$/);
+  });
+
   it('navigates without reloading and marks the current page', async () => {
     renderAt('/', fakeServices());
     fireEvent.click(await screen.findByRole('link', { name: 'Verify' }));
@@ -116,6 +126,11 @@ describe('copy guard', () => {
     /no personal data on-chain/i,
     /unmask/i,
     /strategy|judge|competitor/i,
+    // What /verify and the CI labels used to overstate: every attestation checked alongside the
+    // vouchers (a hosted record has none), and a CI run out of every metric (its sponsored
+    // transactions are counted).
+    /voucher, receipt and attestation signature/i,
+    /excluded from metrics/i,
   ])('never says %s', (pattern) => {
     expect(text).not.toMatch(pattern);
   });

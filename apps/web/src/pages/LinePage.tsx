@@ -399,7 +399,8 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
             />
             {proof.value.ci ? (
               <p>
-                <Label kind="ci" /> Signed by the flagged CI attestor: this line is excluded from metrics.
+                <Label kind="ci" /> Signed by the flagged CI attestor: this line, its tabs and its settlements are left out of the dashboard’s
+                line, tab and settlement figures.
               </p>
             ) : null}
           </Notice>

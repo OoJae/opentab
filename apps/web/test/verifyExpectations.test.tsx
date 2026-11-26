@@ -232,7 +232,7 @@ describe('/verify: the node', () => {
     const s = fakeServices();
     s.evidence.set('/evidence/demo.json', JSON.stringify(bundleJson()));
     renderAt('/verify', s);
-    await screen.findByText('✓ All 2 signatures verify in this browser.');
+    await screen.findByText('✓ All 2 voucher and receipt signatures verify in this browser.');
     expect(screen.queryByTestId('node-summary')).toBeNull();
     expect(s.node.reads).toEqual([]);
   });
