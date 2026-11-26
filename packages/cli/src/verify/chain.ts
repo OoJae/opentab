@@ -3,7 +3,7 @@
  * logged events, transfers and registered data), contract balances, and tab_bureau views at a
  * block. `grpc.ts` reads them from a node; tests use a fake.
  */
-import type { ContractAddress } from '@opentab/codec';
+import type { AgentView, ContractAddress } from '@opentab/codec';
 
 /** One `Updated` step of a contract call. */
 export interface ContractCall {
@@ -66,6 +66,12 @@ export interface VerifyChain {
   instanceBalance(contract: ContractAddress, blockHash: string): Promise<bigint>;
   /** Raw return value of a tab_bureau view, at `blockHash` (default: last finalized). */
   bureauView(entrypoint: string, parameter: Uint8Array, blockHash?: string): Promise<Uint8Array>;
+  /**
+   * CIS-8004 `agentOf(token)` on the testnet registry `<12802,0>` at the end of `blockHash`, strictly
+   * parsed; null when no agent has that id. Optional: a chain without it cannot check a payee agent
+   * or a pinned badge, and says so.
+   */
+  registryAgent?(tokenId: bigint, blockHash: string): Promise<AgentView | null>;
   /** Reads asked again after a transient node error so far (a live node only). */
   retries?(): number;
 }

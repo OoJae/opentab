@@ -15,7 +15,7 @@ import {
   TransactionSummaryType,
   type BlockItemSummary,
 } from '@concordium/web-sdk';
-import { contractAddress, TESTNET_GENESIS_HEX, toHex, utf8 } from '@opentab/codec';
+import { contractAddress, encodeAgentOfResult, TESTNET_GENESIS_HEX, toHex, utf8 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { EVIDENCE_FORMAT, MAX_BUNDLE_BYTES, parseEvidenceBundle, parseReceiptLog } from '../src/bundle.js';
 import { HttpIndexer } from '../src/indexer.js';
@@ -114,6 +114,28 @@ describe('GrpcVerifyChain', () => {
   it('fails closed on a failed view', async () => {
     const chain = new GrpcVerifyChain({ invokeContract: async () => ({ tag: 'failure' }) } as unknown as VerifyGrpc, contractAddress(13064n, 0n));
     await expect(chain.bureauView('config', new Uint8Array())).rejects.toThrow(/view failed/);
+    await expect(chain.registryAgent(1307n, BLOCK.blockHash)).rejects.toThrow(/agentOf view failed/);
+  });
+
+  it('reads CIS-8004 agentOf on the testnet registry at the block asked, strictly parsed', async () => {
+    const asked: { contract: string; method: string; block: string | undefined }[] = [];
+    const view = { tokenId: 1307n, ownerAccount: new Uint8Array(32).fill(1), agentUri: 'https://a.example/c.json', metadataHash: new Uint8Array(32).fill(2), externalReference: null, agentWallet: new Uint8Array(32).fill(3), status: 'Active' as const, registeredAt: 1n, revokedAt: null, revocationReason: null, onChainMetadata: [] };
+    const answer = (v: typeof view | null) => ({ tag: 'success', returnValue: { buffer: encodeAgentOfResult(v) } });
+    let next: ReturnType<typeof answer> = answer(view);
+    const client = {
+      invokeContract: async (ctx: { contract: { index: bigint; subindex: bigint }; method: { value: string } }, block?: { toJSON?: () => string }) => {
+        asked.push({ contract: `<${ctx.contract.index},${ctx.contract.subindex}>`, method: String(ctx.method.value), block: block === undefined ? undefined : BlockHash.toHexString(block as never) });
+        return next;
+      },
+    } as unknown as VerifyGrpc;
+    const chain = new GrpcVerifyChain(client, contractAddress(13064n, 0n));
+    const got = await chain.registryAgent(1307n, BLOCK.blockHash);
+    expect(got?.agentUri).toBe('https://a.example/c.json');
+    expect(asked).toEqual([{ contract: '<12802,0>', method: 'CIS-8004.agentOf', block: BLOCK.blockHash }]);
+    next = answer(null);
+    expect(await chain.registryAgent(1307n, BLOCK.blockHash)).toBeNull();
+    next = answer({ ...view, tokenId: 1308n });
+    await expect(chain.registryAgent(1307n, BLOCK.blockHash)).rejects.toThrow(/does not decode/);
   });
 });
 

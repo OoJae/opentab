@@ -104,7 +104,8 @@ imported from `opentab/bundle`; documented in `docs/verify-kit.md`), the same fi
 ### Expectations checked against the node
 
 The indexer reports no reject codes, no views at a past block and no RegisterData payloads. For a
-transaction with `expect.rejectCode`, `expect.capStepped` or `expect.drpRoot`, and for every
+transaction with `expect.rejectCode`, `expect.capStepped`, `expect.drpRoot`, `expect.payeeAgent`
+or a setAgentURI pin (`agentToken`, `agentUri`, `metadataHash`, `badgeValid`), and for every
 `anchorDRP`, the page reads the node at `NODE_URL` directly over gRPC-web and applies the CLI verify
 kit's own rules, imported from `opentab/browser` (`packages/cli/src/verify/expectRules.ts` and
 `nodeReads.ts`: the functions and node reads `opentab verify demo` runs, not copies):
@@ -123,6 +124,17 @@ kit's own rules, imported from `opentab/browser` (`packages/cli/src/verify/expec
   account the verifier publishes (`GET /config`), carrying the root the bundle names. The row shows
   the payload, the root in it and the expected root. The page cannot recompute the root: that needs
   the DRP-1 pack and its key, which only the claimant holds (`drp verify` in `services/drp`).
+- `expect.payeeAgent`: a CCD transfer to the registry agentWallet of that agent at the block
+  before (CIS-8004 `agentOf` at the parent block), as a paid Notary repair must be.
+- `agentToken`, `agentUri`, `metadataHash`: the setAgentURI's `URIUpdated` names exactly these.
+  `badgeValid`: the indexer's badge verdict for the agent (`GET /v1/agents/:token`, its local
+  recomputation first), taken only when it is about this very pin: the agent's latest URI change is
+  this transaction, its URI is the pinned one and the verdict is newer than the block. A valid
+  verdict must also be the local recomputation's and name no agentWallet issue, because the CLI
+  requires the card's agentWallet to be the registry's and the hosted check-badge does not compare
+  them. Otherwise only the badge is "not checked on this page": the pin's agent, URI and hash are
+  still checked. The CLI's check is the stronger one: `opentab verify demo` recomputes the badge from
+  the card served now, while the indexer's verdict is as of its last check.
 - the sender, amount, tab and line expectations of the same transaction.
 
 The node must be on testnet (its genesis is checked first). Reads that hit the public node's rate
@@ -150,8 +162,8 @@ The server serves the run records of one directory (`EVIDENCE_DIR`, by default t
 | Path | What it serves |
 |---|---|
 | `GET /evidence/latest.json` | the newest hosted record (`YYYY-MM-DD-hosted-HHMMSSZ`: the deployed agents' own activity, not CI, built by `scripts/evidence/hosted-bundle.ts`), else the newest default-path record (`YYYY-MM-DD-golden-path-HHMMSSZ`, the one the nightly workflow verifies); never an extended record, even a newer one (`no-cache`) |
-| `GET /evidence/index.json` | `{ "format": "opentab-evidence-index/v1", "latest": "<id>" \| null, "records": [{ "id", "kind": "default" \| "extended" \| "hosted", "bytes" }] }`, newest first (`no-cache`) |
-| `GET /evidence/<id>.json` | one record by run id, extended ones (`YYYY-MM-DD-golden-path-extended-HHMMSSZ`) and hosted ones included (one hour) |
+| `GET /evidence/index.json` | `{ "format": "opentab-evidence-index/v1", "latest": "<id>" \| null, "records": [{ "id", "kind": "default" \| "extended" \| "hosted" \| "repair", "bytes" }] }`, newest first (`no-cache`) |
+| `GET /evidence/<id>.json` | one record by run id, extended ones (`YYYY-MM-DD-golden-path-extended-HHMMSSZ`), hosted ones and badge repairs (`YYYY-MM-DD-notary-repair-HHMMSSZ`, e2e/testnet/notary-repair.ts) included (one hour) |
 
 An id must match the runner's pattern and name a regular file found by listing the directory (not a
 link, not a directory, at most 16 MiB); the file is opened without following links. Anything else
@@ -179,6 +191,11 @@ note instead.
 - `GET /config.json` → the runtime configuration, from the environment (`no-store`), so one build
   serves any domain;
 - `/evidence/*`: run records from the evidence directory, when it exists (above);
+- `GET /ci/cards/agent-<token>-<YYYY-MM-DD>-<HHMMSS>Z.json`: a CI agent's card, the exact bytes a
+  run pinned with setAgentURI (e2e/testnet/notary-repair.ts), from `CI_CARDS_DIR` (by default the
+  repository's `e2e/testnet/cards`, which the image contains). One file per repair run, never
+  rewritten, so a pinned URL keeps serving what it pinned; the name must match that pattern and be
+  a regular file found by listing the directory (at most 64 KiB), else 404 (one hour);
 - `/assets/*` immutable for a year; other build files for an hour; any extension-less path gets
   `index.html` (`no-store`); a missing file is 404; other methods are 405;
 - on every response: a Content-Security-Policy with scripts and styles from this origin only (no
@@ -200,6 +217,7 @@ note instead.
 | `NETWORK` | `testnet` | only testnet is accepted |
 | `EVIDENCE_URL` | unset | the published evidence bundle: an https URL or a same-origin path such as `/evidence/latest.json`; the record list and `/verify/<id>` read `index.json` and `<id>.json` next to it |
 | `EVIDENCE_DIR` | the repository's `e2e/runs` | the run records served under `/evidence/` |
+| `CI_CARDS_DIR` | the repository's `e2e/testnet/cards` | the CI agent cards served under `/ci/cards/` |
 | `NODE_URL` | `https://grpc.testnet.concordium.com:20000` | the Concordium node the verify page reads over gRPC-web (its origin; https, with the port) |
 | `PORT`, `HOST` | `8080`, `0.0.0.0` | listen address |
 | `DIST_DIR` | `apps/web/dist` | the Vite build |

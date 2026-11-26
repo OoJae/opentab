@@ -6,6 +6,7 @@
 import {
   accountAddressFromBase58,
   accountAddressToBase58,
+  type AgentView,
   attestationHash,
   type BureauConfig,
   closeAckFor,
@@ -121,6 +122,8 @@ export class FakeVerifyChain implements VerifyChain {
   readonly txs = new Map<string, TxLookup>();
   readonly views = new Map<string, Uint8Array>();
   readonly balances = new Map<string, bigint>();
+  /** CIS-8004 agents by `token:block` (`*` = every block). */
+  readonly agents = new Map<string, AgentView | null>();
   genesisHex = TESTNET_GENESIS_HEX;
   calls = 0;
 
@@ -143,6 +146,10 @@ export class FakeVerifyChain implements VerifyChain {
     if (v === undefined && ['lineOf', 'tabOf', 'sellerOf'].includes(entrypoint)) return Uint8Array.of(0);
     if (v === undefined) throw new Error(`no view ${entrypoint} ${toHex(parameter)} at ${block ?? 'latest'}`);
     return v;
+  }
+
+  async registryAgent(tokenId: bigint, block: string): Promise<AgentView | null> {
+    return this.agents.get(`${tokenId}:${block}`) ?? this.agents.get(`${tokenId}:*`) ?? null;
   }
 
   setTx(tx: TxRecord): void {

@@ -206,6 +206,103 @@ What `--execute` reads, by path at runtime (the golden path's locations and over
 it starts with their own state under `<GP_STATE_DIR>/contract-ops/`. About five transactions at
 testnet fees (closeLine, pruneExpired, openTab, raiseLimit, closeTab), each paid by its sender.
 
+## Badge repair (local runs only)
+
+`notary-repair.ts` buys a repair of the CI buyer's card from the hosted Notary and pins it, CI
+accounts only, CI-labelled throughout. Agent 1307 was registered with a placeholder `agent_uri`
+(`https://ci.opentab.invalid/cards/probe.json`) and no metadata hash, so its badge could not verify.
+The run does what any owner would:
+
+1. **Lint** (free): Notary's `POST /v1/lint` of the registered card (it cannot be fetched) and of the
+   owner's draft card (`draftCard()`, the onboarding card of a buyer without a badge), sent inline.
+2. **Pay and repair**: an unpaid `POST /v1/repair {token, card, hostAt}` must answer 402 with an exact
+   accept of 25 CCD in CCD to Notary's registry agentWallet (`payTo`, `extra.sellerToken` 1495), the
+   fee paid by a team sponsor. The run signs the sponsored transfer from `CI_WALLET` (the agent's own
+   wallet: the indexer counts a repair only when the payer controls the agent) and sends the request
+   again with `PAYMENT-SIGNATURE`. Notary verifies the payment with the facilitator, repairs the card
+   (its prose model edits text only) and settles only when it delivers.
+3. **Check, then keep**: the run re-checks the answer instead of trusting it: the bytes hash to the
+   stated SHA-256, they are hosted where it asked, the setAgentURI parameter is the local encoding of
+   (1307, URI, hash) for `CI_OWNER`'s zero-amount call, and the badge recomputes valid over the bytes.
+   It checks the payment on chain (a sponsored transfer of 25 CCD from `CI_WALLET` to agent 1495's
+   registry agentWallet at the block before), writes the bytes to
+   `e2e/testnet/cards/agent-1307-<date>-<time>Z.json` and the CI record's `buyerCard`
+   (`docs/deployments/testnet-ci.json`), and **pauses** (exit code 3).
+4. **Host**: commit the card and the CI record and deploy the web app. It serves the committed file
+   at `https://app.useopentab.com/ci/cards/agent-1307-<date>-<time>Z.json` (`apps/web/server/ciCards.ts`):
+   one file per run, never rewritten, so the URL keeps serving what it pinned and needs no new service.
+5. **Pin and check** (`--execute` again resumes): the URL must serve the exact bytes; `setAgentURI`
+   from `CI_OWNER`; the badge recomputes valid locally; the hosted check-badge answers
+   `badge_valid: true` (polled up to 10 minutes); the indexer's badge verdict, made after the pin, is
+   valid and `notaryPaidRepairs` and `notaryRepairs` (ours) both rose (polled up to `--indexer-wait`
+   minutes, default 45: the indexer re-checks an agent whose URI changed, oldest check first). Then
+   the record is written and `opentab verify demo` must pass on it.
+
+The record is `e2e/runs/<date>-notary-repair-<time>Z.json` (`opentab-evidence/v1`, `run.ci = true`)
+with a `.md` companion; the web app lists it as a repair record. Its two transactions carry the verify
+kit's repair expectations: the payment `expect.payeeAgent = "1495"`, the pin `agentToken`,
+`agentUri`, `metadataHash` and `badgeValid: true` (docs/verify-kit.md). contract-ops' journal keeps
+it: the partial record (`-partial.json`) is rewritten when a transaction goes out, when the run
+pauses and when it fails, and setAgentURI is noted after it is signed and before it is sent. The
+facilitator, not the run, submits the payment, so its hash is known only from the answer: the signed
+payment is written to the run's state before it is sent, and a run that lost the answer asks the
+facilitator, which answers a settled payment presented again with its transaction.
+
+It never pays twice for one repair (`repairNext` and `lostPaymentNext` in `src/notaryRepair/plan.ts`).
+Each value a resumed run needs is saved the moment it is known: the signed payment before it is sent,
+the settlement hash from `PAYMENT-RESPONSE`, and Notary's answer as soon as its body is read, before
+the run checks it or reads the node. A run that fails after that, in the payment's on-chain check, in
+the answer's checks or while writing the card, resumes on the next `--execute` from the kept answer
+without paying again. A settled payment whose answer was not kept (lost in transit, cut off while
+being read, or a run killed in between) cannot be delivered again, because Notary delivers one repair
+per payment: every later `--execute` stops with the payment's hash, and only `--new` buys another
+repair (another 25 CCD). A payment whose outcome is unknown is asked of the facilitator first; it is
+paid again only when no answer was kept, its nonce is still unused and it has expired, so it can never
+execute. `--new` moves the state it replaces aside (`<GP_STATE_DIR>/notary-repair/agent-1307-<run>.json`)
+and warns when that run had paid for a repair it never pinned.
+
+```sh
+pnpm exec tsx e2e/testnet/notary-repair.ts                # dry run: reads only, signs and sends nothing
+pnpm exec tsx e2e/testnet/notary-repair.ts --execute      # phase 1: pays 25 CCD, keeps the card, pauses (exit 3)
+git add e2e/testnet/cards docs/deployments/testnet-ci.json e2e/runs && git commit   # then deploy the web app
+pnpm exec tsx e2e/testnet/notary-repair.ts --execute      # phase 2: setAgentURI, badge checks, record, verify demo
+```
+
+The dry run checks the testnet genesis, agent 1307 (owner `CI_OWNER`, agentWallet `CI_WALLET`) and
+Notary (1495); runs both free lints; reads Notary's 402 offer and checks it; reads the facilitator's
+`/supported`; builds the real payment with a placeholder where the payer's signature goes and asks
+the facilitator's `/verify`, which runs every policy rule (payTo = the registry agentWallet of the
+sellerToken, our sponsor, CCD, the energy cap, the budgets) and must stop only at the signature; reads
+the balances of `CI_WALLET`, `CI_OWNER` and the fee payer; checks that both key files exist without
+opening them; dry-runs setAgentURI as `CI_OWNER`; and reads the indexer's counts and the hosted
+check-badge. It exits 1 with `BLOCKER` notes when a run could not go ahead, for example when the
+badge is already valid, or when a paused run would stop without paying (`--new` buys another repair).
+
+What `--execute` reads by path at runtime: the `CI_WALLET` and `CI_OWNER` exports (the golden path's
+locations and overrides). It keeps its state (public values only) in `<GP_STATE_DIR>/notary-repair/`.
+`NOTARY_URL`, `CI_CARD_BASE_URL`, `INDEXER_URL` and `FACILITATOR_URL` override the hosted services
+(https only). The script imports `src/nodeFetch.ts` first: undici, which `@opentab/registry` imports,
+otherwise takes over Node's fetch dispatcher, and Node 26's fetch then returns https responses
+without headers (x402's `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` included).
+
+## Handshake P1 checks in the golden path
+
+Each run decides whether its local tab-gates run the handshake's P1 checks (`src/p1.ts`), with the
+adapters the deployed gates use, each gate with adapters of its own. Once the CI buyer's badge is
+valid (after the badge repair above), the gates check the buyer's badge on every handshake (each
+gate's first check is cold and fetches the card from the web app), the line owners' credentials when
+they outlast every line of the run, and the deployed rate limits; the gates' own-card check stays
+off, because a local gate answers on `http://127.0.0.1` URLs no registered card can declare. While
+the badge is not valid, the run falls back to the P0 handshake, as before, with one log line saying
+so (`handshake P1 checks OFF at the CI tab-gates: ...`). The CI sellers' policy admits invalid
+badges, so the badge check never refuses the CI buyer and the nightly stays green either way. The run
+checks that rather than assuming it: it reads each of its sellers' policies from the bureau
+(`sellerOf`) and keeps the badge check off unless every one admits invalid badges. It records what
+the gates' checks found (the companion's "Handshake P1 checks" line, and "handshake P1 checks on" in
+the record's label) and warns, without failing, if seller 1's check did not find the badge valid.
+The dry run says which way a run would go; with no usable CI line yet, it says the credential check
+would stay off, and the run decides again once it has opened the line.
+
 ## Run it locally
 
 ```sh
@@ -302,6 +399,13 @@ when a tab's settlements do not chain), the labels, the refusals and the Markdow
 rtk proxy pnpm --dir e2e/testnet exec vitest run
 rtk proxy pnpm --dir e2e/testnet typecheck
 ```
+
+`test/notaryRepair.test.ts` covers the badge repair run's pure parts: its arguments and endpoints,
+the card's file and URL, the offer and answer checks, the facilitator's answer to a placeholder
+signature, the lost-payment rule, what a resumed run does next (it never pays twice for one repair),
+the indexer's count, the state between phases and the record.
+`test/ciCards.test.ts` checks every committed CI card against the CI record's `buyerCard`, byte for
+byte (that test is skipped until the repair run's phase 1 commits a card). `test/p1.test.ts` covers the P1 decision.
 
 `test/contractOps.test.ts` covers the contract-ops run's pure parts: its arguments, the stale-line
 rules and preference, the standing after closeLine and pruneExpired, the raise it plans on the tab

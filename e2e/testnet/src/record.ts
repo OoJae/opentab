@@ -80,6 +80,25 @@ export type ExtraLinePurpose = (typeof EXTRA_LINE_PURPOSES)[number];
 export const extraLineRecordSchema = lineRecordSchema.extend({ purpose: z.enum(EXTRA_LINE_PURPOSES) }).strict();
 export type ExtraLineRecord = z.infer<typeof extraLineRecordSchema>;
 
+/**
+ * The CI buyer's card (agent 1307), as e2e/testnet/notary-repair.ts repaired it: the committed file
+ * the web app serves at `agentUri`, the hash it pins, the repair run, its payment and the
+ * setAgentURI that pinned it (null until the card is hosted and pinned).
+ */
+export const buyerCardRecordSchema = z
+  .object({
+    tokenId: u64,
+    /** Repository-relative, under e2e/testnet/cards. */
+    file: z.string().regex(/^e2e\/testnet\/cards\/agent-[0-9]{1,20}-\d{4}-\d{2}-\d{2}-\d{6}Z\.json$/),
+    agentUri: z.string().url().max(2048),
+    sha256: hex32,
+    repairRun: z.string().max(128),
+    payment: txRef,
+    setAgentUri: txRef.nullable(),
+  })
+  .strict();
+export type BuyerCardRecord = z.infer<typeof buyerCardRecordSchema>;
+
 export const ciRecordSchema = z
   .object({
     format: z.literal(CI_RECORD_FORMAT),
@@ -94,6 +113,8 @@ export const ciRecordSchema = z
     buyers: z.array(buyerRecordSchema).max(8).optional(),
     /** The optional legs' CI lines. */
     extraLines: z.array(extraLineRecordSchema).max(8).optional(),
+    /** The CI buyer's repaired card (absent until notary-repair.ts bought one). */
+    buyerCard: buyerCardRecordSchema.optional(),
   })
   .strict();
 export type CiRecord = z.infer<typeof ciRecordSchema>;

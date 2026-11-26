@@ -2,9 +2,14 @@
  * The verify kit's rules for one transaction of a bundle entry: the facts every report starts with,
  * the entrypoint each kind calls, the values a bundle can expect of it (sender, amount, tab, line;
  * an on-chain rejection with its code, and for a `Flagged` openLine an owner flagged at the block
- * before; a ladder step or none; a DRP-1 anchor and its root) and the order they run in
- * (`verifyTxWith`). `verifyTx` (tx.ts) runs them with every kind check; the web app's /verify page
- * runs the same functions through `opentab/browser`, so it cannot pass an expectation the CLI fails.
+ * before; a ladder step or none; a DRP-1 anchor and its root; an exact payment to an agent's registry
+ * agentWallet; a setAgentURI's URI, hash and badge) and the order they run in (`verifyTxWith`).
+ * `verifyTx` (tx.ts) runs them with every kind check; the web app's /verify page runs the same
+ * functions through `opentab/browser`, so it cannot pass an expectation the CLI fails, with one
+ * exception: a pinned badge (`expect.badgeValid`) is decided by the context's `badges` port, which
+ * each verifier supplies. The CLI recomputes it from the card served now; the page takes its
+ * indexer's verdict as of its last check, which can still say valid after the card's host stopped
+ * serving it.
  *
  * Browser-safe: @opentab/codec and the verify kit's chain port only (no Node built-in, no
  * @opentab/registry).
@@ -31,6 +36,8 @@ import type { BundleTx, TxKind } from '../bundle.js';
 import { type Report, ReportBuilder } from '../report.js';
 import type { ContractCall, TxRecord } from './chain.js';
 import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, HASH_RE, lineOf, standingOf, tabOf, type VerifyContext } from './common.js';
+
+type Expect = NonNullable<BundleTx['expect']>;
 
 export const REGISTRY_ENTRYPOINTS: Partial<Record<TxKind, string>> = {
   registerAgent: 'CIS-8004.register',
@@ -223,14 +230,73 @@ export function verifyDrpRoot(tx: TxRecord, expected: string, rb: ReportBuilder)
   rb.check('anchors the expected DRP-1 root', root === expected, root ?? 'no DRP-1 root');
 }
 
+/**
+ * `expect.payeeAgent`: the transaction is a CCD transfer to an account, and that account is the
+ * registry agentWallet of agent `tokenId` at the block before (the state the payment was made in).
+ */
+export async function verifyPayeeAgent(ctx: VerifyContext, tx: TxRecord, tokenId: bigint, rb: ReportBuilder): Promise<void> {
+  const transfer = tx.accountTransfer;
+  if (!rb.check('is a CCD transfer to an account', transfer !== null, tx.type) || transfer === null) return;
+  const read = ctx.chain.registryAgent?.bind(ctx.chain);
+  if (!rb.check(`agent ${tokenId}'s registry wallet can be read`, read !== undefined, 'this verifier reads no CIS-8004 registry') || read === undefined) return;
+  const agent = await read(tokenId, tx.parentBlock);
+  const wallet = agent?.agentWallet === null || agent === null ? null : accountAddressToBase58(agent.agentWallet);
+  rb.fact('payee agent', tokenId);
+  rb.fact('its registry agentWallet at the block before', wallet ?? 'none');
+  rb.check(`pays agent ${tokenId}'s registry agentWallet`, wallet !== null && wallet === transfer.to, transfer.to);
+}
+
+/** The `URIUpdated` a setAgentURI logged on the testnet CIS-8004 registry, if any. */
+export function uriUpdatedOf(tx: TxRecord): { tokenId: bigint; agentUri: string | null; metadataHash: string | null } | null {
+  for (const e of registryCall(tx, 'setAgentURI')?.events ?? []) {
+    try {
+      const ev = decodeCis8004Event(e);
+      if (ev.type === 'URIUpdated') return { tokenId: ev.tokenId, agentUri: ev.agentUri, metadataHash: ev.metadataHash === null ? null : toHex(ev.metadataHash) };
+    } catch {
+      // Not an event of the registry's that this kit decodes.
+    }
+  }
+  return null;
+}
+
+/** `expect.agentToken`, `agentUri`, `metadataHash`: the URIUpdated names exactly these. */
+export function verifyUriPin(tx: TxRecord, expect: Pick<Expect, 'agentToken' | 'agentUri' | 'metadataHash'>, rb: ReportBuilder): void {
+  const ev = uriUpdatedOf(tx);
+  if (!rb.check('logged URIUpdated on CIS-8004 <12802,0>', ev !== null) || ev === null) return;
+  if (expect.agentToken !== undefined) rb.check('pins the expected agent', ev.tokenId.toString() === expect.agentToken, `token ${ev.tokenId}`);
+  if (expect.agentUri !== undefined) rb.check('pins the expected agent_uri', ev.agentUri === expect.agentUri, ev.agentUri ?? 'none');
+  if (expect.metadataHash !== undefined) rb.check('pins the expected card hash', ev.metadataHash === expect.metadataHash, ev.metadataHash ?? 'none');
+}
+
+/**
+ * `expect.badgeValid`: the badge this setAgentURI pinned, decided by `ctx.badges` (the CLI recomputes
+ * it from the card served at the pinned URI and the agent at the block; the web app asks its indexer).
+ */
+export async function verifyPinnedBadge(ctx: VerifyContext, tx: TxRecord, expected: boolean, rb: ReportBuilder): Promise<void> {
+  const ev = uriUpdatedOf(tx);
+  const name = expected ? 'the pinned badge is valid' : 'the pinned badge is not valid';
+  if (ev === null || ev.agentUri === null || ev.metadataHash === null) {
+    rb.check(name, false, 'the transaction pinned no URI and hash');
+    return;
+  }
+  if (ctx.badges === undefined) {
+    rb.check(name, false, 'not checked: this verifier has no badge check (run opentab verify demo)');
+    return;
+  }
+  const verdict = await ctx.badges({ tokenId: ev.tokenId, agentUri: ev.agentUri, metadataHash: ev.metadataHash, txHash: tx.hash, blockHash: tx.blockHash, blockTime: tx.blockTime });
+  rb.fact('badge verdict', `${verdict.valid ? 'valid' : 'not valid'} (${verdict.source})`);
+  rb.check(name, verdict.valid === expected, verdict.detail);
+}
+
 /** The checks of a transaction's own kind, run after it is found finalized and succeeded. */
 export type KindChecks = (ctx: VerifyContext, tx: TxRecord, kind: TxKind, rb: ReportBuilder) => Promise<void>;
 
 /**
  * One transaction, alone or as a bundle entry (`entry` fixes the kind and the expected values): an
  * expected rejection (`expect.rejectCode`), else finalized and succeeded with `kindChecks` for its
- * kind (`inferKind` names the kind without an entry); then `expect.capStepped`, `expect.drpRoot`
- * and the sender, amount, tab and line expectations. `verifyTx` passes every kind check of the
+ * kind (`inferKind` names the kind without an entry); then `expect.capStepped`, `expect.drpRoot`,
+ * `expect.payeeAgent`, the setAgentURI pin (`agentToken`, `agentUri`, `metadataHash`) and
+ * `expect.badgeValid`, and the sender, amount, tab and line expectations. `verifyTx` passes every kind check of the
  * verify kit; the web app's /verify page passes the ones it can run in a browser.
  */
 export async function verifyTxWith(
@@ -257,6 +323,9 @@ export async function verifyTxWith(
   const expect = entry?.expect;
   if (expect?.capStepped !== undefined) await verifyCapStep(ctx, tx, expect.capStepped, rb);
   if (expect?.drpRoot !== undefined) verifyDrpRoot(tx, expect.drpRoot, rb);
+  if (expect?.payeeAgent !== undefined) await verifyPayeeAgent(ctx, tx, BigInt(expect.payeeAgent), rb);
+  if (expect?.agentToken !== undefined || expect?.agentUri !== undefined || expect?.metadataHash !== undefined) verifyUriPin(tx, expect, rb);
+  if (expect?.badgeValid !== undefined) await verifyPinnedBadge(ctx, tx, expect.badgeValid, rb);
   expectations(ctx, tx, kind, expect, rb);
   return rb.build();
 }

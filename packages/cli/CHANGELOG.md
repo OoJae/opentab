@@ -14,6 +14,12 @@ reads Concordium testnet only.
   tab it recorded for the seller, or opens one on the first paid call with `--open-limit`, and
   settles finished cycles while it runs. Loaded only for this command; `verify` still loads no MCP
   code.
+- Bundles can expect a paid badge repair: `expect.payeeAgent` (an exact payment pays that agent's
+  registry agentWallet as at the block before), `expect.agentToken`, `agentUri` and `metadataHash`
+  (the `URIUpdated` a setAgentURI logged) and `expect.badgeValid` (the badge it pinned recomputes
+  valid from the card its host serves now). A bundle that uses them is refused by 0.1.0, whose
+  schema is strict.
+
 - `verify demo` takes no argument: without `--bundle` it reads `OPENTAB_EVIDENCE_URL`, else
   `<PUBLIC_BASE_URL>/evidence/latest.json`, else the evidence of OpenTab's latest recorded run,
   `https://app.useopentab.com/evidence/latest.json`. The bundle only says what to look at; every

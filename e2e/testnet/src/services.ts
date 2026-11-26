@@ -7,7 +7,8 @@
  * - a small upstream API (`GET /v1/quote`);
  * - one tab-gate per CI seller (services/tab-gate, full mode, x402 `exact` offered too), each with
  *   its own SQLite receipt store, its seller key in keyd, the finalized-block watcher on the public
- *   node, and the default reporter relaying through the facilitator;
+ *   node, and the default reporter relaying through the facilitator; with the handshake's P1 checks
+ *   when the run turns them on (p1.ts);
  * - the buyer client (@opentab/client) of the CI line, signing through keyd and paying from CI_WALLET.
  */
 import path from 'node:path';
@@ -21,7 +22,7 @@ import { fetchTransport, type HandshakeTransport, registryChain } from '@opentab
 import { type KeydBuyerSigner, KeyFileAccountSigner, type SellerSigner } from '@opentab/keyd';
 import { RegistryReader } from '@opentab/registry';
 import { FinalizedBlockWatcher, GrpcBureauReader, HttpRelayClient, type ReportOutcome, SqliteSellerStore } from '@opentab/seller';
-import { createTabGate, parsePrices, type TabGate } from '@opentab/tab-gate';
+import { createTabGate, type HandshakeChecks, type HandshakeLimits, parsePrices, type TabGate } from '@opentab/tab-gate';
 import { Hono } from 'hono';
 import { ACCOUNTS, BUREAU, BUYER, EXACT_PRICE, PRICES } from './config.js';
 import type { WireRecord } from './evidence.js';
@@ -132,6 +133,8 @@ export async function startGate(o: {
   readonly storePath: string;
   readonly upstreamUrl: string;
   readonly facilitatorUrl: string;
+  /** The handshake's P1 checks and rate limits (p1.ts); absent: the P0 handshake only. */
+  readonly p1?: { readonly checks: HandshakeChecks; readonly limits: HandshakeLimits };
 }): Promise<GateHandle> {
   const server = await listen();
   const store = new SqliteSellerStore(o.storePath);
@@ -146,12 +149,14 @@ export async function startGate(o: {
       upstream: new URL(o.upstreamUrl),
       prices: parsePrices(JSON.stringify(o.prices ?? PRICES)),
       mode: 'full',
+      ...(o.p1 === undefined ? {} : { handshake: o.p1.limits }),
     },
     signer: o.signer,
     bureau: new GrpcBureauReader(o.grpc, BUREAU),
     store,
     relay: new HttpRelayClient({ baseUrl: o.facilitatorUrl, timeoutMs: 180_000 }),
     handshakeChain: registryChain({ client: o.grpc, bureau: BUREAU }),
+    ...(o.p1 === undefined ? {} : { handshakeChecks: o.p1.checks }),
     events: new FinalizedBlockWatcher(o.streamGrpc, { bureau: BUREAU, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }, {
       onError: (e) => log('watcher reconnect', { seller: o.sellerToken, error: e instanceof Error ? e.message : String(e) }),
     }),

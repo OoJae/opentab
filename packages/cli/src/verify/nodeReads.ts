@@ -26,7 +26,16 @@ import {
   TransactionStatusEnum,
   TransactionSummaryType,
 } from '@concordium/web-sdk';
-import { BUREAU_CONTRACT_NAME, type ContractAddress, contractAddress, fromHex } from '@opentab/codec';
+import {
+  type AgentView,
+  BUREAU_CONTRACT_NAME,
+  type ContractAddress,
+  contractAddress,
+  decodeAgentOfResult,
+  encodeAgentOfParams,
+  fromHex,
+  TESTNET_CIS8004,
+} from '@opentab/codec';
 import { CliError } from '../errors.js';
 import type { ContractCall, TransferOut, TxLookup, TxRecord, VerifyChain } from './chain.js';
 
@@ -171,5 +180,26 @@ export class NodeVerifyChain implements VerifyChain {
     );
     if (res.tag === 'failure' || res.returnValue === undefined) throw new CliError('chain_unreadable', `tab_bureau.${entrypoint} view failed`);
     return Uint8Array.from(ReturnValue.toBuffer(res.returnValue));
+  }
+
+  /** CIS-8004 `agentOf` on the testnet registry at the end of `blockHash`, strictly parsed. */
+  async registryAgent(tokenId: bigint, blockHash: string): Promise<AgentView | null> {
+    const res = await this.#readFn(`CIS-8004.agentOf ${tokenId}`, () =>
+      this.#client.invokeContract(
+        {
+          contract: SdkContractAddress.create(TESTNET_CIS8004.index, TESTNET_CIS8004.subindex),
+          method: ReceiveName.fromString('CIS-8004.agentOf'),
+          parameter: Parameter.fromBuffer(buffer(encodeAgentOfParams(tokenId))),
+          energy: Energy.create(500_000n),
+        },
+        BlockHash.fromHexString(blockHash),
+      ),
+    );
+    if (res.tag === 'failure' || res.returnValue === undefined) throw new CliError('chain_unreadable', 'CIS-8004.agentOf view failed');
+    try {
+      return decodeAgentOfResult(Uint8Array.from(ReturnValue.toBuffer(res.returnValue)), tokenId);
+    } catch (e) {
+      throw new CliError('chain_unreadable', `CIS-8004.agentOf answer does not decode: ${(e as Error).message}`);
+    }
   }
 }

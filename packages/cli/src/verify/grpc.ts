@@ -9,7 +9,7 @@
  * absent transaction and a failed view fails at once. When the retries run out the read fails with
  * `node_unavailable`, naming the read, the attempts and the last error.
  */
-import type { ContractAddress } from '@opentab/codec';
+import type { AgentView, ContractAddress } from '@opentab/codec';
 import { ReadRetryExhaustedError, type ReadRetryOptions, retryRead } from '@opentab/registry';
 import { CliError } from '../errors.js';
 import type { TxLookup, VerifyChain } from './chain.js';
@@ -84,5 +84,9 @@ export class GrpcVerifyChain implements VerifyChain {
 
   bureauView(entrypoint: string, parameter: Uint8Array, blockHash?: string): Promise<Uint8Array> {
     return this.#node.bureauView(entrypoint, parameter, blockHash);
+  }
+
+  registryAgent(tokenId: bigint, blockHash: string): Promise<AgentView | null> {
+    return this.#node.registryAgent(tokenId, blockHash);
   }
 }

@@ -141,7 +141,9 @@ function useNodeChecks(bundle: EvidenceBundle): ReadonlyMap<BundleTransaction, N
             (e: unknown) => ({ ok: false as const, reason: describeError(e).title }),
           )
         : { ok: false as const, reason: 'not needed' };
-      const ctx = { chain, bureau: contractAddress(BigInt(services.config.bureauIndex), 0n), anchorAccount };
+      // A pinned badge is the indexer's verdict, taken only when it is about that very pin.
+      const badges = lib.indexerPinnedBadge((token) => services.indexer.agent(token));
+      const ctx = { chain, bureau: contractAddress(BigInt(services.config.bureauIndex), 0n), anchorAccount, badges };
       let next = 0;
       const worker = async (): Promise<void> => {
         while (alive && next < items.length) {
@@ -238,6 +240,11 @@ function NodeResult({ item, state }: { item: BundleTransaction; state: NodeState
       <p className={state.verdict.kind === 'ok' ? 'status-ok' : 'status-bad'} data-testid={id}>
         {state.verdict.text}
       </p>
+      {state.badgeUnchecked === null ? null : (
+        <p className="status-warn" data-testid={`tx-badge-${item.hash}`}>
+          ! the pinned badge is not checked on this page: {state.badgeUnchecked}
+        </p>
+      )}
       {state.acked === null ? null : (
         <p className="small" data-testid={`tx-acked-${item.hash}`}>
           {state.acked ? 'settled with a CloseAck' : 'settled without a CloseAck'}
@@ -353,7 +360,8 @@ function nodeSummary(states: readonly (NodeState | undefined)[]): NodeSummary {
   const bad = states.filter((s) => s?.status === 'checked' && s.verdict.kind === 'bad').length;
   if (bad > 0) return { kind: 'bad', text: `✗ ${bad} of ${n} expectations checked on the node fail.` };
   if (states.some((s) => s === undefined || s.status === 'loading')) return { kind: 'pending', text: `Checking ${n} expectations on the node…` };
-  const unchecked = states.filter((s) => s?.status === 'unchecked').length;
+  // A transaction whose pinned badge alone was left unchecked counts as not fully checked.
+  const unchecked = states.filter((s) => s?.status === 'unchecked' || (s?.status === 'checked' && s.badgeUnchecked !== null)).length;
   if (unchecked > 0) return { kind: 'unchecked', text: `! ${unchecked} expectations could not be checked on the node.` };
   return { kind: 'ok', text: `✓ All ${n} expectations checked on the node pass.` };
 }
@@ -664,6 +672,7 @@ const RUN_KIND_TEXT: Readonly<Record<EvidenceIndex['records'][number]['kind'], s
   hosted: 'hosted agents, not CI',
   default: 'CI golden path',
   extended: 'CI golden path with optional legs',
+  repair: 'CI badge repair bought from Notary',
 };
 
 /** The run records the server publishes next to the configured bundle (`index.json`), newest first. */
@@ -675,8 +684,9 @@ function RunRecords({ index, current }: { index: EvidenceIndex; current: string 
       <p className="small">
         Recorded runs on testnet, newest first. A hosted record is the deployed agents’ own activity on lines their owners opened, not
         CI; it is the one shown by default. A default-path record is a run of the CI golden path without optional legs, the path the
-        nightly workflow runs; an extended record adds optional legs (a rejected openLine, a cap step, a DRP-1 anchor). Each record’s own
-        label says how it ran and what in it is CI-flagged or staged.
+        nightly workflow runs; an extended record adds optional legs (a rejected openLine, a cap step, a DRP-1 anchor). A repair record is
+        a CI agent’s badge repair paid to Notary and pinned with setAgentURI. Each record’s own label says how it ran and what in it is
+        CI-flagged or staged.
       </p>
       <ul className="runs" data-testid="run-records">
         {index.records.map((r) => (

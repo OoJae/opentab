@@ -32,7 +32,36 @@ export interface VerifyContext {
   readonly drpAnchorAccounts?: readonly string[];
   /** 32-byte testnet genesis. */
   readonly genesis: Uint8Array;
+  /**
+   * Checks the badge a setAgentURI pinned (`expect.badgeValid`). The CLI recomputes it (verifyTx
+   * supplies pinnedBadge.ts when this is absent); the web app asks its indexer. Absent in a verifier
+   * that can do neither, which then fails that expectation as unchecked.
+   */
+  readonly badges?: PinnedBadgeCheck;
 }
+
+/** What a setAgentURI pinned: the agent, its URI and the card hash, at the transaction's block. */
+export interface PinnedCard {
+  readonly tokenId: bigint;
+  readonly agentUri: string;
+  /** Lowercase hex SHA-256. */
+  readonly metadataHash: string;
+  readonly txHash: string;
+  readonly blockHash: string;
+  /** Block slot time, ms. */
+  readonly blockTime: bigint;
+}
+
+/** A badge verdict for a {@link PinnedCard}: whether it is valid, why, and who decided. */
+export interface PinnedBadgeVerdict {
+  readonly valid: boolean;
+  /** The card's hash and URI, or the reasons it is not valid. */
+  readonly detail: string;
+  /** Who computed the verdict, e.g. `recomputed locally (card fetched now)`. */
+  readonly source: string;
+}
+
+export type PinnedBadgeCheck = (pin: PinnedCard) => Promise<PinnedBadgeVerdict>;
 
 export const HASH_RE = /^[0-9a-f]{64}$/;
 

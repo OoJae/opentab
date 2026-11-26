@@ -15,9 +15,12 @@
  * {@link checkLogKeys} against the indexer's decoded views.
  *
  * Some expectations need what only a node reports: a reject code (`expect.rejectCode`), views at a
- * block (`expect.capStepped`, and the owner flagged before a `Flagged` openLine) and a RegisterData
- * payload (`anchorDRP`, `expect.drpRoot`). {@link needsNode} marks those transactions; the page
- * checks them against a node with the verify kit's own rules (lib/nodeChecks.ts).
+ * block (`expect.capStepped`, the owner flagged before a `Flagged` openLine, and the registry
+ * agentWallet a repair payment must pay, `expect.payeeAgent`), a RegisterData payload (`anchorDRP`,
+ * `expect.drpRoot`) and the registry event of a setAgentURI with the badge it pinned
+ * (`agentToken`, `agentUri`, `metadataHash`, `badgeValid`). {@link needsNode} marks those
+ * transactions; the page checks them against a node with the verify kit's own rules
+ * (lib/nodeChecks.ts).
  */
 import { bytesEqual, contractAddressEqual, ed25519Verify, formatContractAddress, fromHex, MESSAGE_CODECS, parseContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { EVIDENCE_FORMAT, evidenceBundleSchema, MAX_BUNDLE_BYTES, type TxKind } from '@useopentab/cli/bundle';
@@ -46,6 +49,14 @@ export interface TxExpectation {
   readonly capStepped?: boolean | undefined;
   /** anchorDRP: the DRP-1 root the RegisterData carries. */
   readonly drpRoot?: string | undefined;
+  /** exactPayment: pays this agent's registry agentWallet (as at the block before). */
+  readonly payeeAgent?: string | undefined;
+  /** setAgentURI: the agent, URI and card hash URIUpdated names. */
+  readonly agentToken?: string | undefined;
+  readonly agentUri?: string | undefined;
+  readonly metadataHash?: string | undefined;
+  /** setAgentURI: whether the badge it pinned is valid. */
+  readonly badgeValid?: boolean | undefined;
 }
 
 export interface BundleTransaction {
@@ -211,11 +222,14 @@ export function parseBundle(textValue: string): EvidenceBundle {
 
 /**
  * Whether a transaction's expectations need a node (the indexer does not report them): an expected
- * rejection, a ladder step or none, and every DRP-1 anchor (its payload and sender).
+ * rejection, a ladder step or none, every DRP-1 anchor (its payload and sender), a payment to an
+ * agent's registry agentWallet, and a setAgentURI's pin and badge.
  */
 export function needsNode(t: Pick<BundleTransaction, 'kind' | 'expect'>): boolean {
   const e = t.expect;
-  return t.kind === 'anchorDRP' || (e !== null && (e.rejectCode !== undefined || e.capStepped !== undefined || e.drpRoot !== undefined));
+  if (t.kind === 'anchorDRP') return true;
+  if (e === null) return false;
+  return [e.rejectCode, e.capStepped, e.drpRoot, e.payeeAgent, e.agentToken, e.agentUri, e.metadataHash, e.badgeValid].some((v) => v !== undefined);
 }
 
 export type SignatureStatus = 'valid' | 'invalid' | 'malformed' | 'wrong_domain';

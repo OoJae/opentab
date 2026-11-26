@@ -103,6 +103,23 @@ export const bundleTxSchema = z
         capStepped: z.boolean().optional(),
         /** anchorDRP: the DRP-1 pack root the RegisterData anchors (`"OTDRP1" ‖ root`). */
         drpRoot: hex32.optional(),
+        /**
+         * exactPayment: the CCD transfer pays the registry agentWallet of this CIS-8004 agent (token
+         * id) as it was at the block before the payment (a paid Notary repair pays Notary's).
+         */
+        payeeAgent: u64.optional(),
+        /** setAgentURI: the agent (token id) whose URI and metadata hash `URIUpdated` must name. */
+        agentToken: u64.optional(),
+        /** setAgentURI: the agent_uri `URIUpdated` must name. */
+        agentUri: z.string().min(1).max(2048).optional(),
+        /** setAgentURI: the metadata hash (SHA-256 of the card) `URIUpdated` must name. */
+        metadataHash: hex32.optional(),
+        /**
+         * setAgentURI: whether the badge it pinned recomputes valid: the card served at the URI
+         * hashes to the pinned hash, its badge block passes for the agent at that block, and its
+         * agentWallet is the registry's.
+         */
+        badgeValid: z.boolean().optional(),
       })
       .strict()
       .optional(),
