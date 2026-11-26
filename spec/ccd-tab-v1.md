@@ -828,6 +828,62 @@ signed with ed25519 over `"CCD-TAB/v1/hello" ‖ JCS(body)` or `"CCD-TAB/v1/acce
   - a card that cannot be fetched says nothing about the badge: it is reported as unavailable and
     fetched again next time, never taken as an invalid badge.
 
+### 5.1 A2A JSON-RPC binding
+
+The handshake may also run over A2A v1.0 JSON-RPC (A2A specification §9) to the seller agent's A2A
+endpoint: the first `supportedInterfaces` entry of its card with `protocolBinding: "JSONRPC"` and
+A2A major version 1. Only the transport changes. The `hello` and `accept`, what each signs,
+`handshake_hash`, the seller's checks (times, audience, signature, replay, chain reads, the P1
+checks above) and the error codes are those of the HTTP binding above.
+
+- Request: `POST <A2A endpoint>` with `Content-Type: application/json`, `A2A-Version: 1.0` and
+  `A2A-Extensions: urn:ccd-tab:v1`, which activates the ccd-tab/v1 extension (A2A §3.2.6, §9.2):
+
+  ```json
+  { "jsonrpc": "2.0", "id": "<id>", "method": "SendMessage",
+    "params": { "message": {
+      "messageId": "<id>", "role": "ROLE_USER",
+      "extensions": ["urn:ccd-tab:v1"],
+      "metadata": { "urn:ccd-tab:v1": { "handshake": "hello" } },
+      "parts": [ { "data": { "hello": {}, "sig": "<hex>" }, "mediaType": "application/json" } ] } } }
+  ```
+
+  The one data part is the HTTP binding's request body `{ hello, sig }`. A2A 0.3 names the method
+  `message/send`; a seller may accept it as an alias.
+- `aud.url` is the A2A endpoint URL dialled. A seller that answers both bindings accepts a hello
+  addressed to either of its URLs, and keeps one nonce store for both, so a hello is accepted once,
+  whichever binding carries it.
+- The seller checks `JCS(data)` as it would an HTTP request body. The signatures cover `JCS(hello)`
+  and `JCS(accept)`, never the JSON-RPC text around them, so the HTTP binding's rule that a body be
+  its own JCS serialization applies to the data part's value here, not to the request bytes. A
+  seller may serve its A2A endpoint and its responder in different processes: a relay that hands
+  `JCS(data)` to the responder's HTTP route, with the client's address for its rate limits, keeps
+  every check.
+- Answer: a JSON-RPC result holding an agent `Message` (never a `Task`) with `role: "ROLE_AGENT"`,
+  `extensions: ["urn:ccd-tab:v1"]`, one data part (`mediaType: "application/json"`) and
+  `metadata["urn:ccd-tab:v1"]`:
+  - `{ "handshake": "accept" }`, the data being `{ accept, sig }`, the HTTP binding's `200` body;
+  - `{ "handshake": "error", "status": <n>, "retryAfterSec"?: <s> }`, the data being
+    `{ error, message, explain? }`: `status` is the HTTP status the HTTP binding answers that code
+    with, and `retryAfterSec` its `Retry-After`. The codes are the HTTP binding's;
+    `method_not_allowed` and `unsupported_media_type` do not arise, since the JSON-RPC envelope has
+    its own errors.
+
+  The response SHOULD carry `A2A-Extensions: urn:ccd-tab:v1`.
+- JSON-RPC errors (A2A §9.5) belong to the envelope: a parse error, an unsupported `A2A-Version`,
+  invalid params. A request that does not activate the extension is an ordinary A2A message for the
+  agent's skills. A buyer takes a JSON-RPC error, a `Task` or any other answer as a failed transport,
+  never as the seller's refusal of the hello.
+- A card names the bindings its seller answers in its `urn:ccd-tab:v1` params as
+  `handshakeBindings`: `["http"]`, `["a2a"]` or `["http", "a2a"]`; absent means `["http"]`. A buyer
+  dials HTTP unless the card names `a2a` alone or the buyer chooses A2A. For the P1 checks, the A2A
+  endpoint is declared by the card's `supportedInterfaces` entry.
+- Compared with x402's A2A transport (`specs/transports-v2/a2a.md` upstream): that transport rides
+  A2A tasks (`input-required`, then `completed` or `failed`) and carries its payloads in message
+  metadata under `x402.payment.*` keys. The handshake is one request and one answer, so it uses a
+  direct Message; it activates its extension with A2A v1.0's `A2A-Extensions` header, keys its
+  metadata by the extension URI, and carries the signed envelope in a data part.
+
 ## 6. Golden vectors
 
 - `spec/vectors/<message>.json` holds `{ "name", "fields": {...}, "bytes": hex, "hash": hex,
@@ -907,3 +963,11 @@ additions come from that work; the contract and every existing byte layout are u
   first, when the seller sets an exact price. A tabs-only 402 lists `batch-settlement` alone and
   refuses other schemes with `402 unsupported_scheme`. Draft 0.4 said every 402 carries both, which
   no gate without an exact price did. Wire formats and the contract are unchanged.
+
+### From draft 0.5 to 0.6
+
+- **The handshake's A2A JSON-RPC binding** (§5.1): the same `hello` and `accept` as the one data part
+  of an A2A v1.0 `SendMessage` to the seller agent's A2A endpoint, with the `urn:ccd-tab:v1`
+  extension activated, answered with an agent Message carrying the accept, or the HTTP binding's
+  error code with its status; `aud.url` is the A2A endpoint. Cards may name their bindings in
+  `handshakeBindings`. No signed byte, check or error code changes, and the contract is unchanged.
