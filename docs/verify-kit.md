@@ -193,7 +193,7 @@ By default the kit reads the public testnet node, which rate-limits (HTTP 429, w
   starts past it; a read still waiting at the deadline is abandoned and its gRPC call cancelled
   (the node sees the stream reset, rather than held open until the client's own 30 s deadline).
   When reads were retried, the report says how many (`node reads retried: N`).
-- **A hard deadline**: anything still pending a second after the deadline (a request that ignored
+- **A hard deadline** (CLI 0.1.2, unreleased; in a checkout today): anything still pending a second after the deadline (a request that ignored
   its own time limit, a step stuck on something else) is abandoned, so the command reports and exits
   by `--timeout` plus one second, whatever the node or a host does: accept the connection and never
   answer, stop halfway through an answer, reset every connection, or answer after the deadline (each
