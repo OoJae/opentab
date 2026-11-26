@@ -28,6 +28,14 @@ npx @useopentab/cli verify tx <hash>
 npx @useopentab/cli --help
 ```
 
+`verify agents` and `verify demo` without `--bundle` are new in 0.1.1
+([CHANGELOG.md](https://github.com/OoJae/opentab/blob/main/packages/cli/CHANGELOG.md)); 0.1.0 has
+neither, so with it pass `verify demo --bundle https://app.useopentab.com/evidence/latest.json`.
+
+To onboard an agent of your own (`init`), open its line and put an API on tabs, see "Build with
+OpenTab" (`https://app.useopentab.com/build`) and the agentWallet guide
+(`https://app.useopentab.com/guides/agent-wallet`).
+
 `verify demo` with no argument downloads the evidence bundle of OpenTab's latest recorded run from
 its web app and re-checks every transaction, line, tab, settlement and receipt log in it on chain.
 The bundle only says what to look at: a bundle that claims something the chain does not show fails.
@@ -59,15 +67,15 @@ published package exports no library entry points.
 | `verify tab <id> [--tx <openTab>] [--settlement <hash>]…` | `TabOpened`; agreement hash = tab's; buyer and seller signatures; tabOf matches the agreement; then each settlement |
 | `verify receipts <file> [--offline]` | Every voucher (buyer key) and receipt (seller key) signature; receipt answers its voucher; charged ≤ max_price; cumulative arithmetic; per-lane seq 1, 2, 3…, ack and `prev_receipt_hash` chain; request/response hashes; on chain: the keys are the line's and the tab's, settled lanes are covered |
 | `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `OPENTAB_EVIDENCE_URL`, else `<PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below). A bundle can also expect an on-chain rejection (`expect.rejectCode`: failed, rejected by that entrypoint with that code; for a `Flagged` openLine, the owner flagged at the block before), a ladder step or none (`expect.capStepped`) and a DRP-1 anchor's root (`expect.drpRoot`); see [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md) |
-| `verify agents [--timeout <s>]` | For each agent listed in `docs/deployments/testnet.json` (built in): `agentOf` on the CIS-8004 registry `<12802,0>` (both registries' module refs checked against the pinned ones) finds it, Active; agentWallet set, not the owner and not an alias of it; the card at the on-chain `agent_uri` (SSRF-safe fetch, https only) hashes to the on-chain `metadata_hash`; the hosted check-badge answers `badge_valid: true`. 3 agents at a time within `--timeout` (default 60 s) from the command's start; node reads, card fetches and check-badge requests are retried as below |
-| `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. Checks the owner's balance and prompts for the faucet before any transaction, then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`; without `--owner-key` it prints unsigned payloads, and `--step <s> --tx <hash>` (or `--wallet-signature <hex>`) resumes |
-| `line open --token --owner --session-key` | Prints the web consent URL (`<PUBLIC_BASE_URL>/line/<token>#p=<LineProposalV1>`, default terms 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days); the owner signs openLine in Browser Wallet there |
+| `verify agents [--token <id>] [--timeout <s>]` | For each agent listed in `docs/deployments/testnet.json` (built in), or for the one agent `--token` names (any team's; not in 0.1.0): `agentOf` on the CIS-8004 registry `<12802,0>` (both registries' module refs checked against the pinned ones) finds it, Active; agentWallet set, not the owner and not an alias of it; the card at the on-chain `agent_uri` (SSRF-safe fetch, https only) hashes to the on-chain `metadata_hash`; the hosted check-badge answers `badge_valid: true`. 3 agents at a time within `--timeout` (default 60 s) from the command's start; node reads, card fetches and check-badge requests are retried as below |
+| `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. `--base-url` is where the cards will be served (a seller's: an origin with no path, the one tab-gate answers on). Checks the owner's balance (in CCD) and prompts for the faucet before any transaction; with `--owner-key` it then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`. Without `--owner-key` it sends nothing: each owner call is printed as a link to the web app's onboarding companion (`<web>/init#p=…`), with the payload and the `--step <s> --tx <hash>` to resume with; without `--wallet-key`, the 162 bytes the agent wallet signs (then `--wallet-signature <hex>`). The plan file wins over the options: options naming another agent are refused (`plan_mismatch`). A finished seller is shown its `gate up` command |
+| `line open --token --owner --session-key` | Prints the web consent URL (`<web>/line/<token>#p=<LineProposalV1>`, where `<web>` is `PUBLIC_BASE_URL`, else `https://app.useopentab.com`; default terms 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days); the owner signs openLine in Browser Wallet there |
 | `line status <id>` | lineOf and the standing of its key |
 | `line close <id> --owner <acct> [--owner-key <export>]` | closeLine from the owner (key file), or the unsigned payload |
 | `tab status <id>` | tabOf: status, totals, cycle, lanes |
 | `tab settle <id> --url <seller> --wallet-key <export> --key <keyd buyer key>` | Resyncs lanes from the seller (`GET /tab/:id`), signs the close through keyd, collects the CloseAck and sends one sponsored settleTab through the facilitator (`@opentab/client`) |
 | `notary repair <badge> [--host-at <url>] [--out <file>]` | Calls Notary's `POST /v1/repair {token, hostAt?}` and re-checks the answer: bytes hash to the stated SHA-256, A2A v1.0, badge valid for the on-chain owner and agent wallet; prints the field diff, what could not be fixed, the hosting steps and the setAgentURI parameter. The repair is an x402 exact payment: a 402 is reported with its price |
-| `gate up --seller-token --upstream [--public-url] [--prices] [--mode]` | Prints the tab-gate env file and `docker run` line (no secrets) |
+| `gate up --seller-token --upstream [--public-url] [--key] [--prices] [--mode]` | Prints the tab-gate env file and `docker run` line (no secrets). `--key` is the seller key's name in keyd (default `seller`; `init` names it after the agent) |
 
 ## Configuration (environment)
 
@@ -79,7 +87,7 @@ published package exports no library entry points.
 | `OPENTAB_DRP_ANCHOR_ACCOUNTS` | ANCHOR_DRP,ANCHOR (comma-separated) | DRP-1 anchors (`anchorDRP`) |
 | `OPENTAB_EVIDENCE_URL` | `<PUBLIC_BASE_URL>/evidence/latest.json` when `PUBLIC_BASE_URL` is set, else `https://app.useopentab.com/evidence/latest.json` | `verify demo` without `--bundle` |
 | `INDEXER_URL` | none | `verify line`/`tab` without `--tx` (locator only, read with @opentab/indexer-client) |
-| `PUBLIC_BASE_URL` | none | `verify demo` default bundle (when `OPENTAB_EVIDENCE_URL` is unset), `line open`, `init` defaults |
+| `PUBLIC_BASE_URL` | none (links: `https://app.useopentab.com`) | `verify demo` default bundle (when `OPENTAB_EVIDENCE_URL` is unset); the web app the links of `line open` and `init` point at (consent page, onboarding companion, guides) |
 | `NOTARY_URL` | none | `notary repair` |
 | `FACILITATOR_URL` | none | `tab settle`, `gate up` |
 | `KEYD_SOCKET` | `~/.opentab/run/keyd.sock` | `tab settle`, `gate up` |

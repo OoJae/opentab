@@ -516,4 +516,23 @@ describe('opentab verify agents', () => {
     expect(await usage.code).toBe(2);
     expect(usage.err.join('')).toMatch(/verify agents takes no argument/);
   });
+
+  it('--token checks one agent of any team with the same checks', async () => {
+    const w = makeAgents();
+    const one = run(['verify', 'agents', '--token', '1494', '--json'], w);
+    expect(await one.code).toBe(0);
+    const report = JSON.parse(one.out.join('')) as { subject: string; facts: Record<string, string>; children: { subject: string; checks: { name: string; ok: boolean }[] }[] };
+    expect(report.subject).toBe('agent 1494 on testnet');
+    expect(report.facts['passed']).toBe('1 of 1');
+    // Named by its token only: no name or role is claimed for it.
+    expect(report.children.map((c) => c.subject)).toEqual(['agent 1494']);
+    expect(report.children[0]?.checks.map((c) => c.name)).toEqual([CHECK_REGISTERED, CHECK_ACTIVE, CHECK_WALLET, CHECK_CARD, CHECK_BADGE]);
+    w.patch(1494n, { agentWallet: w.views.get(1494n)!.ownerAccount });
+    const same = run(['verify', 'agents', '--token', '1494'], w);
+    expect(await same.code).toBe(1);
+    expect(same.out.join('')).toMatch(/FAIL agentWallet is set and is not the owner: it is the owner/);
+    const bad = run(['verify', 'agents', '--token', 'x'], w);
+    expect(await bad.code).toBe(2);
+    expect(bad.err.join('')).toMatch(/--token must be a u64 decimal id/);
+  });
 });

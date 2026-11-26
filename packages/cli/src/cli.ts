@@ -29,10 +29,12 @@ export const USAGE = `usage: opentab <command> [options] [--json]
   verify demo [--bundle <path-or-url>] [--timeout <s>]
                                          every item of an evidence bundle; without --bundle, the one at
                                          OPENTAB_EVIDENCE_URL (default https://app.useopentab.com/evidence/latest.json)
-  verify agents [--timeout <s>]          OpenTab's own agents: registered and Active, agentWallet not the owner,
-                                         card at agent_uri = on-chain metadata_hash, hosted check-badge valid
+  verify agents [--token <id>] [--timeout <s>]
+                                         OpenTab's own agents, or the agent --token names: registered and Active,
+                                         agentWallet not the owner, card at agent_uri = on-chain metadata_hash,
+                                         hosted check-badge valid
 
-  init --role buyer|seller --name <n> --owner <acct> --wallet <acct> [--base-url <https>]
+  init --role buyer|seller --name <n> --owner <acct> --wallet <acct> --base-url <https>
        [--owner-key <export>] [--wallet-key <export>] [--step <s> --tx <hash>] [--wallet-signature <hex>]
        [--prices <json>] [--max-tab-ccd <n>] [--min-tier <0-2>] [--min-k <n>] [--tabs-per-day <n>]
        [--admit-badge-invalid] [--key-name <k>] [--plan <file>] [--cards-dir <dir>] [--no-mcp] [--yes]
@@ -42,7 +44,8 @@ export const USAGE = `usage: opentab <command> [options] [--json]
   tab status <id>
   tab settle <id> --url <seller origin> --wallet-key <export> --key <keyd buyer key> [--max-price <microCCD>] [--through auto|previous|current]
   notary repair <badge> [--host-at <url>] [--out <file>]
-  gate up --seller-token <id> --upstream <url> [--public-url <https>] [--prices <json>] [--mode full|passthrough] [--exact-price <microCCD>]
+  gate up --seller-token <id> --upstream <url> [--public-url <https>] [--key <keyd seller key>] [--prices <json>]
+          [--mode full|passthrough] [--exact-price <microCCD>]
 
   --help                                 this text
   --version                              the version of this CLI
@@ -124,7 +127,7 @@ async function dispatch(env: CommandEnv, positionals: string[], v: Values): Prom
       const timeoutS = Number(v.timeout);
       if (!Number.isInteger(timeoutS) || timeoutS < 1 || timeoutS > 3600) throw new CliError('usage', '--timeout must be whole seconds');
       const { runVerify } = await import('./commands/verify.js');
-      return { report: await runVerify(env, { sub, target, tx: v.tx, settlements: v.settlement ?? [], bundle: v.bundle, offline: v.offline, timeoutS }) };
+      return { report: await runVerify(env, { sub, target, tx: v.tx, settlements: v.settlement ?? [], bundle: v.bundle, offline: v.offline, timeoutS, token: v.token }) };
     }
     case 'init': {
       if (sub !== undefined) throw new CliError('usage', 'init takes options only');

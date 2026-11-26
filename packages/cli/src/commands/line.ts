@@ -18,14 +18,12 @@ import {
   toHex,
 } from '@opentab/codec';
 import { consentUrl, explorerTx, KeyFileOwnerSigner, submitUpdate } from '@opentab/onboard';
-import { CliError } from '../errors.js';
 import { type Report, ReportBuilder } from '../report.js';
 import { ccd, lineOf, type VerifyContext } from '../verify/common.js';
 import type { CommandEnv } from './env.js';
 
 export function lineOpen(env: CommandEnv, a: { tokenId: bigint; owner: string; sessionKeyHex: string }): Report {
-  const web = env.config.publicBaseUrl;
-  if (web === null) throw new CliError('usage', 'set PUBLIC_BASE_URL (the web app that serves the consent page)');
+  const web = env.config.webUrl;
   const rb = new ReportBuilder(`open a line for agent ${a.tokenId}`);
   const url = consentUrl(web, { tokenId: a.tokenId, owner: a.owner, sessionKeyHex: a.sessionKeyHex, bureau: env.config.bureau });
   rb.check('consent URL built', true, 'the owner opens it, approves the terms and signs openLine in Browser Wallet');

@@ -97,6 +97,8 @@ export interface VerifyArgs {
   readonly bundle: string | undefined;
   readonly offline: boolean;
   readonly timeoutS: number;
+  /** `verify agents --token <id>`: that one agent instead of OpenTab's list. */
+  readonly token?: string | undefined;
 }
 
 export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report> {
@@ -138,7 +140,8 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
       return verifyDemo(await context(env, { deadlineAt }), bundle, { deadlineMs, startedAt, now: () => env.io.now() });
     }
     case 'agents': {
-      if (a.target !== undefined) throw new CliError('usage', 'verify agents takes no argument: it checks the agents listed in docs/deployments/testnet.json');
+      if (a.target !== undefined) throw new CliError('usage', 'verify agents takes no argument: it checks the agents listed in docs/deployments/testnet.json, or the one --token <id> names');
+      const token = a.token === undefined ? null : id(a.token, '--token');
       // One clock for the whole command, as for `verify demo`: the node reads, the card fetches and
       // the check-badge requests, retries and waits included, all end by the deadline. The modules
       // are loaded here so the other verify commands do not load the agent list, the card fetch or
@@ -146,12 +149,13 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
       const startedAt = env.io.now();
       const deadlineMs = a.timeoutS * 1000;
       const deadlineAt = startedAt + deadlineMs;
-      const [{ verifyAgents }, { listedAgents }, { hostedCheckBadge }] = await Promise.all([
+      const [{ verifyAgents }, { listedAgents, unlistedAgent }, { hostedCheckBadge }] = await Promise.all([
         import('../verify/agents.js'),
         import('../verify/agentList.js'),
         import('../verify/hostedBadge.js'),
       ]);
-      const agents = listedAgents();
+      // Any team's agent gets the same checks as OpenTab's own: --token names it.
+      const agents = token === null ? listedAgents() : [unlistedAgent(token)];
       const registry = await env.agentRegistry({ deadlineAt });
       const genesis = await registry.genesis();
       if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
@@ -159,10 +163,10 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
       return verifyAgents(
         { registry, fetchCard: (url) => cards.fetch(url), checkBadge: (tokenId) => hostedCheckBadge(env.io.fetch, tokenId, { now: () => env.io.now(), deadlineAt }) },
         agents,
-        { deadlineMs, startedAt, now: () => env.io.now() },
+        { deadlineMs, startedAt, now: () => env.io.now(), ...(token === null ? {} : { title: `agent ${token} on testnet` }) },
       );
     }
     default:
-      throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>] | agents');
+      throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>] | agents [--token <id>]');
   }
 }

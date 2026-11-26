@@ -35,9 +35,27 @@ reads Concordium testnet only.
   service could not read the chain itself ("on-chain lookup failed"): up to 4 requests of up to
   15 s each.
 - `CHANGELOG.md` is in the package.
+- `verify agents --token <id>`: the same five checks for any team's agent, not only OpenTab's.
+- `init` without `--owner-key` prints, for each call the owner signs, a link to the web app's
+  onboarding companion (`<web>/init#p=<InitRequestV1>`; `<web>` is `PUBLIC_BASE_URL`, else
+  `https://app.useopentab.com`), where Browser Wallet sends it, and the exact `--step <step> --tx
+  <transaction hash>` to run again with. 0.1.0 printed the bare payload, which no page took.
+- `init` waiting for the agent wallet's proof says how to make it (raw ed25519 with the wallet's own
+  key; a wallet's message signing does not fit) and links the agentWallet guide. A finished seller
+  is shown the `gate up` command for its token and its keyd key, and `gate up`'s usage lists `--key`.
 
 ### Changed
 
+- `init` and `line open` link to `https://app.useopentab.com` when `PUBLIC_BASE_URL` is unset. Without
+  it, 0.1.0's `init` put the owner's consent link on the agent's card host (the origin of
+  `--base-url`), which serves no consent page, and 0.1.0's `line open` refused to run.
+- `init` needs `--base-url` for a new plan. 0.1.0 fell back to `<PUBLIC_BASE_URL>/agents/<name>`,
+  which the web app does not serve. A seller's `--base-url` must be an origin with no path: tab-gate
+  answers the handshake at its origin plus `/.well-known/ccd-tab/handshake`, which the card names.
+- `init` without `--owner-key` sends nothing, so it no longer asks to confirm sending.
+- `init` names every missing option at once (0.1.0, run with no options, said "the agent name needs
+  letters or digits"), shows balances in CCD instead of microCCD, and refuses options that name
+  another agent than its saved plan (`plan_mismatch`); 0.1.0 used the plan and ignored them.
 - "checked in under N s" (`verify demo` and `verify agents`) is strict: it passes only when the run
   took less than N s. Every read shares the deadline, so a run that reached it had a read cut there.
 - One deadline, `--timeout` seconds from the command's start, bounds every network request of

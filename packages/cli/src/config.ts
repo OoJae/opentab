@@ -24,6 +24,13 @@ export const TESTNET_ANCHOR_ACCOUNT = '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9
  */
 export const DEFAULT_EVIDENCE_URL = 'https://app.useopentab.com/evidence/latest.json';
 
+/**
+ * The web app `init` and `line open` link to when PUBLIC_BASE_URL names none: OpenTab's own, which
+ * serves the consent page (`/line/<token>`), the onboarding companion (`/init`) and the guides. A
+ * link only carries unsigned data in its fragment; the owner signs in Browser Wallet there.
+ */
+export const DEFAULT_WEB_URL = 'https://app.useopentab.com';
+
 export interface CliConfig {
   readonly grpcHost: string;
   readonly grpcPort: number;
@@ -35,6 +42,8 @@ export interface CliConfig {
   readonly indexerUrl: string | null;
   /** The web app (consent page, demo evidence). */
   readonly publicBaseUrl: string | null;
+  /** The web app the links of `init` and `line open` point at: PUBLIC_BASE_URL, else {@link DEFAULT_WEB_URL}. */
+  readonly webUrl: string;
   /**
    * The bundle `verify demo` reads without --bundle: OPENTAB_EVIDENCE_URL, else
    * `<PUBLIC_BASE_URL>/evidence/latest.json`, else {@link DEFAULT_EVIDENCE_URL}.
@@ -103,6 +112,7 @@ export function cliConfig(env: Readonly<Record<string, string | undefined>>): Cl
     drpAnchorAccounts: accountList(env, 'OPENTAB_DRP_ANCHOR_ACCOUNTS') ?? TESTNET_DRP_ANCHOR_ACCOUNTS,
     indexerUrl: optionalUrl(env, 'INDEXER_URL'),
     publicBaseUrl,
+    webUrl: publicBaseUrl ?? DEFAULT_WEB_URL,
     evidenceUrl: optionalUrl(env, 'OPENTAB_EVIDENCE_URL') ?? (publicBaseUrl === null ? DEFAULT_EVIDENCE_URL : `${publicBaseUrl}/evidence/latest.json`),
     notaryUrl: optionalUrl(env, 'NOTARY_URL'),
     facilitatorUrl: optionalUrl(env, 'FACILITATOR_URL'),

@@ -36,10 +36,17 @@ const listSchema = z
 
 export interface ListedAgent {
   readonly slug: string;
+  /** Empty for an agent named only by its token (`verify agents --token`). */
   readonly name: string;
-  readonly role: 'buyer' | 'seller' | 'operator';
+  /** Null for an agent named only by its token: its role is not known. */
+  readonly role: 'buyer' | 'seller' | 'operator' | null;
   readonly tokenId: bigint;
   readonly staged: boolean;
+}
+
+/** Any agent, named by its token id only (`verify agents --token <id>`): checked like OpenTab's own. */
+export function unlistedAgent(tokenId: bigint): ListedAgent {
+  return { slug: `token-${tokenId}`, name: '', role: null, tokenId, staged: false };
 }
 
 /** Parses an `agents` list (by default the committed one); throws `bad_config` when it is malformed. */
