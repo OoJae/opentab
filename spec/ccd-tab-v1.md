@@ -795,6 +795,44 @@ order.
 - tab-gate's reporter calls `reportDefault` for each such cycle once the report window opens. It
   keeps reporting later cycles while the tab stays Defaulted.
 
+### 4.1 MCP transport
+
+A seller MAY serve its priced routes as MCP tools (Streamable HTTP, OpenTab at `POST
+<seller origin>/mcp`). Payment follows the x402 MCP transport; this section fixes what the tab adds.
+The reference implementation is `@opentab/mcp` with tab-gate's `MCP_TOOLS`.
+
+- **Payment.** A paid `tools/call` carries `params._meta["x402/payment"]`: a PaymentPayload in
+  either form of `PAYMENT-SIGNATURE` (§4: the compact form, or the x402 v2 form with `accepted`),
+  JSON rather than base64. An `exact` PaymentPayload is accepted where the seller offers exact.
+- **Request binding.** The voucher's `request_hash` binds the tool call as the request
+  `POST /mcp/tools/<name>` whose body is JCS (RFC 8785) of `params.arguments` (`{}` when absent):
+  `request_hash = H("POST /mcp/tools/" ‖ name ‖ "\n" ‖ JCS(arguments))`. Tool names are 1 to 128
+  characters of `A-Z a-z 0-9 _ - .`. A seller MUST NOT serve that path over HTTP, so a voucher for a
+  tool call pays no HTTP request, and the reverse.
+- **Verification and price.** The seller runs the checks of a tab call (§4 and the binding's
+  verification rules) on that request, at the price of the route the tool calls. Lanes, the limit,
+  PastDue, idempotent replays and an exact payment's single use are shared with the seller's HTTP
+  routes: one tab, one receipt store.
+- **Paid answer.** The result has one content item holding the response body: `text` when the body
+  is UTF-8 (decoded keeping a leading byte-order mark, so its UTF-8 encoding is the receipted
+  bytes), otherwise an embedded resource with the bytes in `blob` (base64). `response_hash` is H of
+  those bytes. `_meta["x402/payment-response"]` is an x402 SettleResponse `{ success: true,
+  transaction: "", network, amount: "", extra: { commitmentId, charged, receipt, sig } }`, with
+  `"retained": false` in `extra` for a replay whose response was not kept. An answer of status 400
+  or more is `isError: true` and is receipted at the charge §4 gives it (0).
+- **Refusal or no payment.** `isError: true` with an x402 PaymentRequired in `structuredContent` and,
+  JSON-encoded, in `content[0].text`: `error` = the refusal code (§4, `payment_required` without a
+  payment), `resource.url` = `mcp://tool/<name>`, `accepts` = the route's offer as in its 402,
+  `extensions` as in `PAYMENT-REQUIRED` (the corrective lane of `lane_out_of_sync`). Unknown
+  arguments are refused before any payment is read (`invalid_arguments`).
+- **Status.** Every answer of a paid tool carries `_meta["ccd-tab/v1"].status`, the HTTP status the
+  same answer has over HTTP; a refusal adds `_meta["ccd-tab/v1"].refusal`, the JSON refusal body
+  (message and details). A client uses them to apply §4's rules (a corrective resync, a resend of a
+  voucher in flight, a rewind) as it does over HTTP.
+- **Listing.** `tools/list` is free. Each paid tool states its price in
+  `_meta["ccd-tab/v1"] = { asset: "CCD", priceMicroCcd, exactPriceMicroCcd? }`; a client SHOULD
+  sign each voucher with `max_price` = that price, not the dearest of the seller's.
+
 ## 5. Handshake (agent to agent)
 
 `POST /.well-known/ccd-tab/handshake`. Messages are JSON, canonicalized with RFC 8785 (JCS), and
@@ -907,3 +945,11 @@ additions come from that work; the contract and every existing byte layout are u
   first, when the seller sets an exact price. A tabs-only 402 lists `batch-settlement` alone and
   refuses other schemes with `402 unsupported_scheme`. Draft 0.4 said every 402 carries both, which
   no gate without an exact price did. Wire formats and the contract are unchanged.
+
+### From draft 0.5 to 0.6
+
+- **MCP transport** (§4.1): paid MCP tools on tabs, as the x402 MCP transport carries payments
+  (`_meta["x402/payment"]` and `_meta["x402/payment-response"]`). A tool call's voucher binds
+  `POST /mcp/tools/<name>` over JCS of its arguments; the receipt covers the bytes of the one
+  content item; a refusal is an x402 PaymentRequired plus `_meta["ccd-tab/v1"]` (status, refusal
+  body). The contract and every byte layout are unchanged.
