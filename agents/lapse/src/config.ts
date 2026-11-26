@@ -7,15 +7,20 @@ import { BadgeParamsSchema, type BadgeParams, EnvError, envFields, loadEnv, type
 import { type ContractAddress, parseContractAddress } from '@opentab/codec';
 import { TESTNET_GRPC_HOST, TESTNET_GRPC_PORT } from '@opentab/registry';
 import { z } from 'zod';
+import { PROBE_MAX_TAB_LIMIT_MICROCCD } from './probe.js';
 import { DEFAULT_METER_QUERIES, type MeterQuery, parseMeterQueries } from './queries.js';
 import type { LapseAgent } from './staged.js';
-import { type DrillTiming, timingProblems } from './timing.js';
+import { DrillIdSchema } from './state.js';
+import { DEPLOYED_SETTLE_WINDOW_MS, type DrillTiming, timingProblems } from './timing.js';
 
 const u64 = z
   .string()
   .regex(/^(0|[1-9][0-9]{0,19})$/, 'expected a u64 decimal')
   .transform(BigInt)
   .refine((v) => v < 1n << 64n, 'out of u64 range');
+
+/** The drill commands. Only `run` plans purchases, so only `run` needs the model. */
+export type DrillCommand = 'run' | 'cure' | 'probe';
 
 export interface ServeConfig {
   readonly agent: LapseAgent;
@@ -29,7 +34,7 @@ export interface ServeConfig {
   /** True when `onStart` is `run`. */
   readonly runOnStart: boolean;
   /** The command `serve` runs once at start (`RUN_ON_START`): the drill, the cure or the probe. */
-  readonly onStart: 'off' | 'run' | 'cure' | 'probe';
+  readonly onStart: 'off' | DrillCommand;
   readonly logLevel: LogLevel;
 }
 
@@ -44,12 +49,15 @@ export interface DrillConfig extends ServeConfig {
   readonly keydBuyerKey: string;
   readonly walletKeyFile: string;
   readonly grpc: { readonly host: string; readonly port: number };
+  /** `DRILL_ID`: a value other than the state file's starts a new drill (see `drill.ts`). */
+  readonly drillId: string | null;
   readonly switchAfterCalls: number;
   readonly callIntervalMs: number;
+  /** `TAB_LIMIT_MICROCCD`, capped at {@link PROBE_MAX_TAB_LIMIT_MICROCCD} for `probe`. */
   readonly tabLimit: bigint;
   readonly maxLanes: number;
   readonly drill: DrillTiming;
-  /** Set when the model planner is on; otherwise Lapse follows the menu order. */
+  /** Set when the model planner is on and the command is `run`; otherwise Lapse follows the menu order. */
   readonly anthropicApiKey: string | null;
   /**
    * P1, before a tab is opened: Meter's badge recomputes valid, and its card at agent_uri hashes to
@@ -83,13 +91,16 @@ const drillShape = {
   WALLET_KEY_FILE: z.string().min(1).max(1024),
   GRPC_HOST: z.string().min(1).max(255).default(TESTNET_GRPC_HOST),
   GRPC_PORT: envFields.int(1, 65_535, TESTNET_GRPC_PORT),
-  SWITCH_AFTER_CALLS: envFields.int(1, 10_000, 120),
+  DRILL_ID: DrillIdSchema.optional(),
+  // At least 2: a voucher acknowledges only the receipts before it, so one call proves no default.
+  SWITCH_AFTER_CALLS: envFields.int(2, 10_000, 120),
   CALL_INTERVAL_MS: envFields.int(0, 60_000, 1000),
   TAB_LIMIT_MICROCCD: u64.default(200_000_000n),
   MAX_LANES: envFields.int(1, 16, 4),
   DRILL_CYCLE_MS: u64.default(120_000n),
-  DRILL_GRACE_MS: u64.default(60_000n),
-  DRILL_SETTLE_WINDOW_MS: u64.default(60_000n),
+  // What the deployment gives (timing.ts `deployedDrillTiming`): a tenth of the cycle, and 10 min.
+  DRILL_GRACE_MS: u64.optional(),
+  DRILL_SETTLE_WINDOW_MS: u64.default(DEPLOYED_SETTLE_WINDOW_MS),
   LLM_PLANNER: z.enum(['on', 'off']).default('on'),
   ANTHROPIC_API_KEY: envFields.anthropicApiKey().optional(),
   HANDSHAKE_SELLER_CHECKS: z.enum(['on', 'off']).default('on'),
@@ -136,8 +147,27 @@ export function loadServeConfig(env: Readonly<Record<string, string | undefined>
   };
 }
 
-/** The settings of the drill commands. Throws {@link EnvError}. */
-export function loadDrillConfig(env: Readonly<Record<string, string | undefined>> = process.env): DrillConfig {
+/**
+ * The variables that stop drill command `command` from loading, empty when it would load: what
+ * `serve` logs at start with `RUN_ON_START=off`, so a missing variable shows before the drill
+ * needs it (names only, never values).
+ */
+export function drillSettingsProblems(env: Readonly<Record<string, string | undefined>>, command: DrillCommand): readonly string[] {
+  try {
+    loadDrillConfig(env, command);
+    return [];
+  } catch (e) {
+    if (e instanceof EnvError) return e.variables;
+    throw e;
+  }
+}
+
+/**
+ * The settings of drill command `command` (default `run`). `cure` and `probe` plan nothing, so they
+ * run without `ANTHROPIC_API_KEY` even with `LLM_PLANNER=on` (`lapse-3` need not hold a key). A
+ * probe proposes at most {@link PROBE_MAX_TAB_LIMIT_MICROCCD}. Throws {@link EnvError}.
+ */
+export function loadDrillConfig(env: Readonly<Record<string, string | undefined>> = process.env, command: DrillCommand = 'run'): DrillConfig {
   const base = loadServeConfig(env);
   const e = loadEnv(drillShape, env);
   const problems: { variable: string; message: string }[] = [];
@@ -149,9 +179,10 @@ export function loadDrillConfig(env: Readonly<Record<string, string | undefined>
       problems.push({ variable: 'METER_QUERIES', message: 'expected a JSON array of { id, path, description }' });
     }
   }
-  const drill: DrillTiming = { cycleMs: e.DRILL_CYCLE_MS, graceMs: e.DRILL_GRACE_MS, settleWindowMs: e.DRILL_SETTLE_WINDOW_MS };
+  const drill: DrillTiming = { cycleMs: e.DRILL_CYCLE_MS, graceMs: e.DRILL_GRACE_MS ?? e.DRILL_CYCLE_MS / 10n, settleWindowMs: e.DRILL_SETTLE_WINDOW_MS };
   for (const p of timingProblems(drill)) problems.push({ variable: 'DRILL_*', message: p });
-  if (e.LLM_PLANNER === 'on' && e.ANTHROPIC_API_KEY === undefined) problems.push({ variable: 'ANTHROPIC_API_KEY', message: 'required when LLM_PLANNER=on' });
+  const planner = command === 'run' && e.LLM_PLANNER === 'on';
+  if (planner && e.ANTHROPIC_API_KEY === undefined) problems.push({ variable: 'ANTHROPIC_API_KEY', message: 'required when LLM_PLANNER=on' });
   if (problems.length > 0) throw new EnvError(problems);
   return {
     ...base,
@@ -165,12 +196,13 @@ export function loadDrillConfig(env: Readonly<Record<string, string | undefined>
     keydBuyerKey: e.KEYD_BUYER_KEY,
     walletKeyFile: e.WALLET_KEY_FILE,
     grpc: { host: e.GRPC_HOST, port: e.GRPC_PORT },
+    drillId: e.DRILL_ID ?? null,
     switchAfterCalls: e.SWITCH_AFTER_CALLS,
     callIntervalMs: e.CALL_INTERVAL_MS,
-    tabLimit: e.TAB_LIMIT_MICROCCD,
+    tabLimit: command === 'probe' && e.TAB_LIMIT_MICROCCD > PROBE_MAX_TAB_LIMIT_MICROCCD ? PROBE_MAX_TAB_LIMIT_MICROCCD : e.TAB_LIMIT_MICROCCD,
     maxLanes: e.MAX_LANES,
     drill,
-    anthropicApiKey: e.LLM_PLANNER === 'on' ? (e.ANTHROPIC_API_KEY ?? null) : null,
+    anthropicApiKey: planner ? (e.ANTHROPIC_API_KEY ?? null) : null,
     sellerChecks: e.HANDSHAKE_SELLER_CHECKS === 'on',
   };
 }

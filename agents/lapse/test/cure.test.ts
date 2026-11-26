@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { cureLapse, MemoryStateStore, probeLapse, STAGED_NOTICE } from '../src/index.js';
+import { cureLapse, INITIAL_STATE, MemoryStateStore, STAGED_NOTICE } from '../src/index.js';
 import { FakeTab, FakeTabs, memoryLogger, tabView } from './fixtures.js';
 
 const defaulted = () => new FakeTab(9n, tabView({ status: 'Defaulted', reportedTotal: 90_000_000n, settledTotal: 0n }));
-const storeWithTab = () => new MemoryStateStore({ version: 1, tabId: '9', calls: 120, tripped: true, cureTx: null });
+const storeWithTab = () => new MemoryStateStore({ ...INITIAL_STATE, drillId: 'd1', tabId: '9', calls: 120, tripped: true, past: [{ drillId: null, tabId: '31', calls: 6, cureTx: null, tabStatus: 'Active', retiredAt: '2026-11-27T10:00:00.000Z' }] });
 
 describe('cureLapse', () => {
   it('cures the Defaulted tab with one settleTab through the client and records it', async () => {
@@ -28,8 +28,15 @@ describe('cureLapse', () => {
       reportedMicroCcd: '90000000',
       settledMicroCcd: '90000000',
     });
-    expect((await store.load()).cureTx).toBe('cd'.repeat(32));
+    // The cure is recorded on this drill; the drill id and the earlier drills stay as they were.
+    expect(await store.load()).toMatchObject({ drillId: 'd1', tabId: '9', tripped: true, cureTx: 'cd'.repeat(32), past: [{ tabId: '31' }] });
     for (const l of lines) expect(l).toMatchObject({ staged: true, label: 'STAGED' });
+  });
+
+  it('marks a drill that stopped short of its switch finished, so it never pays again', async () => {
+    const store = new MemoryStateStore({ ...INITIAL_STATE, drillId: 'd1', tabId: '9', calls: 3, tripped: false });
+    expect(await cureLapse({ agent: 'Lapse-1', tabs: new FakeTabs(defaulted()), store })).toMatchObject({ cured: true });
+    expect(await store.load()).toMatchObject({ calls: 3, tripped: true, cureTx: 'cd'.repeat(32) });
   });
 
   it('does nothing to a tab that is not Defaulted', async () => {
@@ -77,39 +84,5 @@ describe('cureLapse', () => {
       throw Object.assign(new Error('redeem refused'), { code: 'dry_run_failed' });
     };
     await expect(cureLapse({ agent: 'Lapse-1', tabs: new FakeTabs(tab), store: storeWithTab() })).rejects.toThrow('redeem refused');
-  });
-});
-
-describe('probeLapse', () => {
-  it('records the seller refusing Lapse-2 (403 owner_defaulted)', async () => {
-    const tabs = new FakeTabs();
-    tabs.openError = Object.assign(new Error('seller rejected the hello'), { code: 'seller_rejected', remote: { status: 403, code: 'owner_defaulted', message: 'x' } });
-    const { log, lines } = memoryLogger();
-    const report = await probeLapse({ agent: 'Lapse-2', tabs, log });
-    expect(report).toEqual({ staged: true, label: STAGED_NOTICE, agent: 'Lapse-2', refused: true, bySeller: true, code: 'seller_rejected', remoteStatus: 403, remoteCode: 'owner_defaulted' });
-    expect(lines[0]).toMatchObject({ staged: true, agent: 'Lapse-2', remoteCode: 'owner_defaulted' });
-  });
-
-  it('does not count a refusal the buyer client raised itself as the seller refusing', async () => {
-    const tabs = new FakeTabs();
-    // OpenTabClient refuses before the handshake when the line has no room for the seller.
-    tabs.openError = Object.assign(new Error('line 3 has room for at most 0 microCCD with seller 1494'), { code: 'no_room', status: null });
-    const { log, lines } = memoryLogger();
-    expect(await probeLapse({ agent: 'Lapse-3', tabs, log })).toMatchObject({ refused: true, bySeller: false, code: 'no_room', remoteStatus: null, remoteCode: null });
-    expect(lines[0]).toMatchObject({ level: 'warn', msg: expect.stringMatching(/the seller did not refuse it/) });
-    // A facilitator's HTTP status is not the seller's answer either.
-    tabs.openError = Object.assign(new Error('submit refused'), { code: 'nonce_mismatch', status: 409 });
-    expect(await probeLapse({ agent: 'Lapse-3', tabs })).toMatchObject({ refused: true, bySeller: false, remoteStatus: 409 });
-  });
-
-  it('keeps only well-formed codes from an error', async () => {
-    const tabs = new FakeTabs();
-    tabs.openError = Object.assign(new Error('x'), { code: 'Not A Code <script>', status: 503 });
-    expect(await probeLapse({ agent: 'Lapse-2', tabs })).toMatchObject({ refused: true, bySeller: false, code: 'error', remoteStatus: 503, remoteCode: null });
-  });
-
-  it('reports an unexpected admission', async () => {
-    const report = await probeLapse({ agent: 'Lapse-2', tabs: new FakeTabs() });
-    expect(report).toMatchObject({ staged: true, refused: false, tabId: '9', limitMicroCcd: '200000000' });
   });
 });

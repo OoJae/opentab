@@ -1,7 +1,20 @@
 import { EnvError, parseAgentCard } from '@opentab/agent-kit';
 import { contractAddress } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { clientTabs, createLapseApp, lapseCard, loadDrillConfig, loadServeConfig, MemoryStateStore, STAGED_NOTICE } from '../src/index.js';
+import {
+  clientTabs,
+  COMPRESSED_DRILL,
+  createLapseApp,
+  drillSettingsProblems,
+  INITIAL_STATE,
+  LapseStatusSchema,
+  lapseCard,
+  loadDrillConfig,
+  loadServeConfig,
+  MemoryStateStore,
+  PROBE_MAX_TAB_LIMIT_MICROCCD,
+  STAGED_NOTICE,
+} from '../src/index.js';
 import { AGENT_TOKEN, FakeTab, memoryLogger } from './fixtures.js';
 
 const BASE = 'https://lapse.opentab.example';
@@ -20,13 +33,30 @@ describe('lapseCard', () => {
 });
 
 describe('createLapseApp', () => {
-  const store = new MemoryStateStore({ version: 1, tabId: '9', calls: 120, tripped: true, cureTx: null });
+  const past = [{ drillId: null, tabId: '31', calls: 6, cureTx: 'ab'.repeat(32), tabStatus: 'Active' as const, retiredAt: '2026-11-27T10:00:00.000Z' }];
+  const store = new MemoryStateStore({ ...INITIAL_STATE, drillId: '2026-11-27', tabId: '9', calls: 120, tripped: true, past });
   const { log } = memoryLogger();
   const app = createLapseApp({ agent: 'Lapse-1', card: lapseCard({ agent: 'Lapse-1', publicBaseUrl: BASE, bureau: BUREAU }), publicBaseUrl: BASE, store, switchAfterCalls: 120, log });
 
-  it('GET /v1/status is labelled STAGED', async () => {
+  it('GET /v1/status is labelled STAGED and shows the drill, the probe tab and the earlier drills', async () => {
     const res = await app.request('/v1/status');
-    expect(await res.json()).toEqual({ staged: true, label: STAGED_NOTICE, agent: 'Lapse-1', tabId: '9', calls: 120, switchAfterCalls: 120, switchTripped: true, cureTx: null, settlesInRun: false });
+    const body = await res.json();
+    expect(body).toEqual({
+      staged: true,
+      label: STAGED_NOTICE,
+      agent: 'Lapse-1',
+      drillId: '2026-11-27',
+      tabId: '9',
+      calls: 120,
+      switchAfterCalls: 120,
+      switchTripped: true,
+      cureTx: null,
+      probeTabId: null,
+      pastDrills: past,
+      settlesInRun: false,
+    });
+    // The drill preflight reads this document, the earlier drills included.
+    expect(LapseStatusSchema.parse(body).pastDrills).toEqual(past);
   });
 
   it('the A2A status skill answers the same STAGED document', async () => {
@@ -108,16 +138,19 @@ describe('configuration', () => {
     expect(() => loadServeConfig({ ...serve, RUN_ON_START: 'settle' })).toThrow();
   });
 
-  it('the drill defaults to the compressed cycle and a 120-call switch', () => {
+  it('the drill defaults to a 2 min cycle with the deployed grace and window, and a 120-call switch', () => {
     expect(loadDrillConfig(drill)).toMatchObject({
       switchAfterCalls: 120,
-      drill: { cycleMs: 120_000n, graceMs: 60_000n, settleWindowMs: 60_000n },
+      drill: { cycleMs: 120_000n, graceMs: 12_000n, settleWindowMs: 600_000n },
       tabLimit: 200_000_000n,
       maxLanes: 4,
       agentToken: 41n,
+      drillId: null,
       anthropicApiKey: 'sk-ant-test',
       sellerChecks: true,
     });
+    expect(loadDrillConfig({ ...drill, DRILL_CYCLE_MS: '60000' }).drill).toEqual({ cycleMs: 60_000n, graceMs: 6_000n, settleWindowMs: 600_000n });
+    expect(loadDrillConfig({ ...drill, DRILL_GRACE_MS: '60000', DRILL_SETTLE_WINDOW_MS: '60000' }).drill).toEqual(COMPRESSED_DRILL);
     expect(loadDrillConfig({ ...drill, HANDSHAKE_SELLER_CHECKS: 'off' }).sellerChecks).toBe(false);
     expect(() => loadDrillConfig({ ...drill, HANDSHAKE_SELLER_CHECKS: 'yes' })).toThrow(EnvError);
   });
@@ -142,5 +175,45 @@ describe('configuration', () => {
     }
     expect(loadDrillConfig({ ...drill, ANTHROPIC_API_KEY: undefined, LLM_PLANNER: 'off' }).anthropicApiKey).toBeNull();
     expect(() => loadDrillConfig({ ...drill, METER_QUERIES: '[]' })).toThrow(/METER_QUERIES/);
+  });
+
+  it('only run needs the model: cure and probe start without ANTHROPIC_API_KEY (lapse-3 need not hold one)', () => {
+    const noKey = { ...drill, ANTHROPIC_API_KEY: undefined };
+    expect(() => loadDrillConfig(noKey, 'run')).toThrow(/ANTHROPIC_API_KEY/);
+    for (const command of ['cure', 'probe'] as const) {
+      expect(loadDrillConfig(noKey, command).anthropicApiKey).toBeNull();
+      // A key that is set is not handed to a command that plans nothing.
+      expect(loadDrillConfig(drill, command).anthropicApiKey).toBeNull();
+    }
+  });
+
+  it('a probe proposes at most 1 CCD, whatever TAB_LIMIT_MICROCCD says; the other commands keep it', () => {
+    expect(PROBE_MAX_TAB_LIMIT_MICROCCD).toBe(1_000_000n);
+    expect(loadDrillConfig(drill, 'probe').tabLimit).toBe(1_000_000n);
+    expect(loadDrillConfig({ ...drill, TAB_LIMIT_MICROCCD: '250000' }, 'probe').tabLimit).toBe(250_000n);
+    expect(loadDrillConfig(drill, 'run').tabLimit).toBe(200_000_000n);
+    expect(loadDrillConfig({ ...drill, TAB_LIMIT_MICROCCD: '10000000' }, 'cure').tabLimit).toBe(10_000_000n);
+  });
+
+  it('reads DRILL_ID, and refuses one that cannot go in a log line', () => {
+    expect(loadDrillConfig({ ...drill, DRILL_ID: '2026-11-27.a' }).drillId).toBe('2026-11-27.a');
+    for (const bad of ['drill one', '-x', 'x'.repeat(65), 'a/b']) {
+      expect(() => loadDrillConfig({ ...drill, DRILL_ID: bad })).toThrow(/DRILL_ID/);
+    }
+  });
+
+  it('names the variables a drill command still lacks, never their values', () => {
+    expect(drillSettingsProblems(drill, 'run')).toEqual([]);
+    // lapse-3 before its line: LINE_ID still the placeholder; no ANTHROPIC_API_KEY, which probe does not need.
+    const lapse3 = { ...drill, LAPSE_AGENT: 'Lapse-3', LINE_ID: '<set after the owner opens the line>', ANTHROPIC_API_KEY: undefined };
+    expect(drillSettingsProblems(lapse3, 'probe')).toEqual(['LINE_ID']);
+    expect(drillSettingsProblems({ ...lapse3, LINE_ID: '5' }, 'probe')).toEqual([]);
+    expect(drillSettingsProblems({ ...lapse3, LINE_ID: '5' }, 'run')).toEqual(['ANTHROPIC_API_KEY']);
+    expect(drillSettingsProblems({ ...drill, AGENT_TOKEN: undefined, WALLET_KEY_FILE: 'sk-secret-path' }, 'probe')).toEqual(['AGENT_TOKEN']);
+  });
+
+  it('a switch of one call is refused: one voucher acknowledges nothing, so no default could be proven', () => {
+    expect(() => loadDrillConfig({ ...drill, SWITCH_AFTER_CALLS: '1' })).toThrow(/SWITCH_AFTER_CALLS/);
+    expect(loadDrillConfig({ ...drill, SWITCH_AFTER_CALLS: '2' }).switchAfterCalls).toBe(2);
   });
 });

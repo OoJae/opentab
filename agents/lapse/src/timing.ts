@@ -11,8 +11,21 @@ export interface DrillTiming {
   readonly settleWindowMs: bigint;
 }
 
-/** 2 min cycle, 1 min grace, 1 min settle window. */
+/** 2 min cycle, 1 min grace, 1 min settle window: the fastest drill, but the deployment does not give it (below). */
 export const COMPRESSED_DRILL: DrillTiming = Object.freeze({ cycleMs: 120_000n, graceMs: 60_000n, settleWindowMs: 60_000n });
+
+/** `Config.settle_window_ms` of the deployed bureau `<13064,0>` (docs/deployments/testnet.json). */
+export const DEPLOYED_SETTLE_WINDOW_MS = 600_000n;
+
+/**
+ * The timing a tab opened with `cycleMs` gets from the deployment: tab-gate's handshake responder
+ * picks a tenth of the cycle as grace (no setting overrides it), and the bureau snapshots its
+ * 10 min settle window at openTab. Shortening the window needs an admin `setParams`, which applies
+ * to every tab opened afterwards (Scout's and the nightly's too), so the drill does not ask for it.
+ */
+export function deployedDrillTiming(cycleMs: bigint): DrillTiming {
+  return { cycleMs, graceMs: cycleMs / 10n, settleWindowMs: DEPLOYED_SETTLE_WINDOW_MS };
+}
 
 /** `tab_bureau`: 1 min ≤ cycle_ms ≤ 366 days, grace_ms ≤ cycle_ms; 1 min ≤ settle_window_ms ≤ 7 days. */
 export const MIN_CYCLE_MS = 60_000n;
