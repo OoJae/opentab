@@ -756,3 +756,13 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   a minute after the pin, and `verify demo` passes on the record. The dry run had asked the hosted
   facilitator's `/verify` about the real payment with a placeholder signature; it passed every policy
   rule and refused only the signature.
+- 26 Nov 2026 (07:21–07:58 UTC): Scout run `20261126T072147Z-7caa0c`, the first with signed cards on
+  both sides and Scout's `HANDSHAKE_BINDING=a2a`. 1,231 agents, 1,315 paid calls, none failed;
+  report hash `240c0d60…de54`, anchored `186e92ed…4fa05`. Meter's tab 33 settled cycle 32 on time
+  (`1332b9c1…d52e`, 5.5 CCD, acked). Scout opened its Notary tab, **tab 35, over the handshake's A2A
+  binding**: a `SendMessage` to `https://notary.useopentab.com/a2a/v1` (200 in 562 ms), relayed by
+  Notary to its tab-gate, then openTab from Scout's wallet at the room the line leaves (5 CCD of the
+  20 asked; `fbc9ff55…7e37`). Its first cycle settled on time 10 s after it ended (`1f7edcbb…a99d`,
+  2 bulk lints, 4 CCD, acked). About $13.94 of Claude (planner $3.68, extraction $10.19 over 883
+  cards, synthesis $0.07). Scout's binding is back to the default `auto`, which dials HTTP while
+  the sellers' cards state both bindings.
