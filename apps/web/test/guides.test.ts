@@ -22,8 +22,17 @@ import {
   testnetGenesis,
   toHex,
 } from '@opentab/codec';
+import { serializeTypeValue } from '@concordium/web-sdk';
 import { describe, expect, it } from 'vitest';
-import { proveWallet, setAgentWalletMessage, setAgentWalletParameter, walletSetNonce } from '../src/guides/agentWalletByHand.js';
+import {
+  dryRunSetAgentWallet,
+  proveWallet,
+  sendSetAgentWallet,
+  setAgentWalletMessage,
+  setAgentWalletParameter,
+  walletSetNonce,
+  walletSignKey,
+} from '../src/guides/agentWalletByHand.js';
 import { COMMANDS } from '../src/guides/commands.js';
 import { agentBadge, checkBadgeUrl } from '../src/guides/links.js';
 import { S1 } from '../src/guides/s1Example.js';
@@ -92,6 +101,64 @@ describe('the by-hand code (agentWalletByHand.ts)', () => {
     expect(await walletSetNonce(client('010500000000000000'), 1307n)).toBe(5n);
     await expect(walletSetNonce(client('00'), 9n)).rejects.toThrow(/no agent 9/);
     expect(asked[1]).toBe('CIS-8004.getAgentWalletNonce 081b05000000000000');
+  });
+
+  it('takes credential 0, key 0 from the new wallet’s testnet key export, and its signature verifies', async () => {
+    // A Browser Wallet key export's shape (web-sdk WalletExportFormat), for a made-up key.
+    const exported = (environment: string, address: string) =>
+      JSON.stringify({
+        type: 'concordium-browser-wallet-account',
+        v: 0,
+        environment,
+        value: {
+          address,
+          accountKeys: { keys: { 0: { keys: { 0: { signKey: toHex(seed(9)), verifyKey: toHex(ed25519PublicKey(seed(9))) } }, threshold: 1 } }, threshold: 1 },
+          credentials: { 0: 'ab'.repeat(48) },
+        },
+      });
+    const key = walletSignKey(exported('testnet', input.newWallet), input.newWallet);
+    expect(key).toBe(toHex(seed(9)));
+    const message = setAgentWalletMessage(input);
+    expect(ed25519Verify(fromHex(await proveWallet(key, message)), message, ed25519PublicKey(seed(9)))).toBe(true);
+    expect(() => walletSignKey(exported('mainnet', input.newWallet), input.newWallet)).toThrow(/for mainnet, not testnet/);
+    expect(() => walletSignKey(exported('testnet', input.owner), input.newWallet)).toThrow(/not the new wallet/);
+  });
+
+  it('dry-runs the call as the owner with no CCD, and adds onboarding’s 20% energy margin', async () => {
+    const asked: { invoker: string; method: string; parameter: string; amount: bigint }[] = [];
+    const client = (answer: object) => ({
+      invokeContract: async (q: { invoker?: unknown; method: unknown; parameter?: unknown; amount?: unknown }) => {
+        asked.push({
+          invoker: String(q.invoker),
+          method: String(q.method),
+          parameter: toHex(new Uint8Array((q.parameter as { buffer: ArrayBuffer }).buffer)),
+          amount: (q.amount as { microCcdAmount: bigint }).microCcdAmount,
+        });
+        return answer as never;
+      },
+    });
+    const parameter = fromHex(S1.parameterHex) as Uint8Array<ArrayBuffer>;
+    expect(await dryRunSetAgentWallet(client({ tag: 'success', usedEnergy: { value: 1001n } }), S1.agent.owner, parameter)).toBe(1202n);
+    expect(asked[0]).toEqual({ invoker: S1.agent.owner, method: 'CIS-8004.setAgentWallet', parameter: S1.parameterHex, amount: 0n });
+    const rejected = { tag: 'failure', usedEnergy: { value: 500n }, reason: { tag: 'RejectedReceive', rejectReason: -3 } };
+    await expect(dryRunSetAgentWallet(client(rejected), S1.agent.owner, parameter)).rejects.toThrow('setAgentWallet would be rejected (RejectedReceive, reject code -3)');
+  });
+
+  it('sends the parameter from Browser Wallet byte for byte, through a ByteArray schema', async () => {
+    const calls: unknown[][] = [];
+    const wallet = { sendTransaction: async (...args: unknown[]) => (calls.push(args), 'ab'.repeat(32)) };
+    expect(await sendSetAgentWallet(wallet as never, S1.agent.owner, fromHex(S1.parameterHex), 1202n)).toBe('ab'.repeat(32));
+    const [sender, type, payload, json, schema] = calls[0] as [unknown, number, Record<string, unknown>, string, { type: string; value: string }];
+    expect(String(sender)).toBe(S1.agent.owner);
+    expect(type).toBe(2); // AccountTransactionType.Update
+    expect((payload.amount as { microCcdAmount: bigint }).microCcdAmount).toBe(0n);
+    expect(payload.address).toMatchObject({ index: 12802n, subindex: 0n });
+    expect(String(payload.receiveName)).toBe('CIS-8004.setAgentWallet');
+    expect((payload.maxContractExecutionEnergy as { value: bigint }).value).toBe(1202n);
+    // What the wallet makes of the JSON and the schema is S1's on-chain parameter.
+    expect(schema.type).toBe('parameter');
+    const schemaBytes = Uint8Array.from(Buffer.from(schema.value, 'base64'));
+    expect(toHex(new Uint8Array(serializeTypeValue(json, schemaBytes.buffer).buffer))).toBe(S1.parameterHex);
   });
 });
 

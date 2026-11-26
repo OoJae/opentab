@@ -342,10 +342,19 @@ export function AgentWalletGuide() {
       <section aria-labelledby="by-hand">
         <h2 id="by-hand">Do it by hand with @concordium/web-sdk</h2>
         <p>
-          The same four steps with web-sdk 12 alone. This is <RepoLink path="apps/web/src/guides/agentWalletByHand.ts" /> as it is; its tests
-          compare every function with the codec and with S1’s transaction. Dry-run the call (<code>invokeContract</code> with the owner as
-          invoker) before the owner signs it.
+          The same steps with web-sdk 12, from the new wallet’s key export to the owner’s send in Browser Wallet. This is{' '}
+          <RepoLink path="apps/web/src/guides/agentWalletByHand.ts" /> as it is; its tests compare every function with the codec and with
+          S1’s transaction, and turn the send’s JSON parameter and schema back into S1’s bytes with web-sdk’s{' '}
+          <code>serializeTypeValue</code>. OpenTab’s onboarding companion sends owner calls with the same <code>ByteArray</code> schema; we have not yet tried
+          that in a real Browser Wallet for an unsponsored call.
         </p>
+        <Notice tone="warning" title="Keep the wallet’s sign key on the machine that holds its export.">
+          <p>
+            Steps 0 and 3 read the new wallet’s private key. Run them in a script of your own where the key export already is: never paste
+            the export or the key into a web page, a browser console, a chat or a hosted tool, this site included. Only the 64-byte signature
+            needs to leave that machine; the owner’s steps (5 and 6) need no key.
+          </p>
+        </Notice>
         <CodeBlock label="agentWalletByHand.ts">{byHandSource}</CodeBlock>
       </section>
 
@@ -373,8 +382,10 @@ export function AgentWalletGuide() {
         </ol>
         <CommandBlock name="verifyAgent" />
         <p>
-          <code>opentab init</code> finishes its badge step only when the served card hashes to the pinned hash, the local badge recomputation
-          passes with the registry’s wallet, and the hosted check-badge answers <code>badge_valid</code>.
+          <code>opentab init</code> finishes its badge step only when the served card hashes to the pinned hash and the local badge
+          recomputation passes with the registry’s wallet. It also asks the hosted check-badge, when it can reach it, and waits while that
+          answers <code>badge_valid: false</code>. When the service cannot be reached the step finishes without its verdict (the plan
+          notes the skip), and <code>--no-mcp</code> skips it. Run <code>verify agents --token</code> afterwards for the hosted verdict.
         </p>
       </section>
 

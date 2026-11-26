@@ -59,6 +59,11 @@ describe('/build', () => {
     expect(shown('500 CCD for a new owner')).toBe(true);
     expect(shown('at least 100 CCD')).toBe(true);
     expect(screen.getByRole('table', { name: /tab-gate’s variables/ })).toBeTruthy();
+    // 0.1.0's gate up quotes PRICES, which docker's --env-file keeps: the page says to delete them.
+    expect(shown('With 0.1.0 from npm, delete the quotes around PRICES.')).toBe(true);
+    expect(shown('PRICES={"GET /v1/*":"1000000"}')).toBe(true);
+    // The socket mount needs a host where keyd runs as the container's uid.
+    expect(shown('a Linux host where keyd runs as uid 1000')).toBe(true);
   });
 
   it('links only to things that exist', async () => {
@@ -85,6 +90,11 @@ describe('/guides/agent-wallet', () => {
     );
     // The by-hand code is the tested file itself.
     expect(shown('export function setAgentWalletMessage(m: WalletMessageInput)')).toBe(true);
+    // From the key export to the owner's send, with the key kept off the web.
+    for (const fn of ['export function walletSignKey(', 'export async function dryRunSetAgentWallet(', 'export async function sendSetAgentWallet(']) expect(shown(fn), fn).toBe(true);
+    expect(shown('Keep the wallet’s sign key on the machine that holds its export.')).toBe(true);
+    // The hosted check-badge is asked when it can be reached, not required.
+    expect(shown('when it can reach it')).toBe(true);
     for (const name of ['initBuyerKeyFiles', 'initWalletSignature', 'keydWalletProof', 'verifyAgent'] as const) expect(shown(COMMANDS[name].text), name).toBe(true);
   });
 

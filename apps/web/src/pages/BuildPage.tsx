@@ -198,6 +198,21 @@ export function BuildPage() {
         </p>
         <CommandBlock name="gateBuild" />
         <CommandBlock name="gateUpFull" />
+        <Notice tone="warning" title="With 0.1.0 from npm, delete the quotes around PRICES.">
+          <p>
+            0.1.0 writes <code>{`PRICES='{…}'`}</code> into <code>tab-gate.env</code>. Docker’s <code>--env-file</code> keeps the quotes
+            as part of the value, and tab-gate then stops at start with <code>PRICES is not JSON</code>. Make the line{' '}
+            <code>{'PRICES={"GET /v1/*":"1000000"}'}</code> before <code>docker run</code>; the next release writes it so.
+          </p>
+        </Notice>
+        <p>
+          The docker line mounts keyd’s socket from the host. The image runs tab-gate as uid 1000, and keyd makes its socket readable only
+          by the user that started it, so it expects a Linux host where keyd runs as uid 1000; in passthrough mode the secret file (mode 600)
+          must belong to uid 1000 too. Docker Desktop on macOS runs containers in a VM and generally cannot reach a host Unix socket through
+          a bind mount. We have not run this docker line ourselves: OpenTab’s own gates run keyd inside the container instead (
+          <RepoLink path="infra/entrypoint.mjs" />
+          ).
+        </p>
         <ul>
           <li>
             <strong>full</strong>: every priced call is paid at the gate, by a voucher on a tab or, with <code>--exact-price</code>, by one x402{' '}

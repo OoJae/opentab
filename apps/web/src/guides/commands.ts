@@ -85,6 +85,10 @@ WALLET_KEY_FILE=~/keys/agent-wallet.export pnpm --dir packages/client exec tsx e
   --owner-key ~/keys/owner.export --wallet-key ~/keys/agent-wallet.export`,
   },
   gateBuild: { text: 'docker build -f services/tab-gate/Dockerfile -t opentab-tab-gate .', checkout: true },
+  /**
+   * 0.1.0 parses both gate up lines but writes PRICES in single quotes, which docker's --env-file
+   * keeps; the page says to delete them (fixed in the next release).
+   */
   gateUpFull: {
     text: `FACILITATOR_URL=${FACILITATOR} npx @useopentab/cli gate up --seller-token <seller token> \\
   --key acme-data --upstream http://api:8080 --public-url https://api.acme.example \\

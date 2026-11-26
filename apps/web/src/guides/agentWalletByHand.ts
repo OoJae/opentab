@@ -1,12 +1,32 @@
 /**
- * The CIS-8004 setAgentWallet proof by hand, with @concordium/web-sdk 12 and nothing else. The
- * agentWallet guide (/guides/agent-wallet) shows this file as it is, and its tests run it against
- * @opentab/codec and the spike S1 transaction, so the code on the page is code that works.
+ * The CIS-8004 setAgentWallet proof by hand, with @concordium/web-sdk 12 (and Browser Wallet's API
+ * for the owner's send). The agentWallet guide (/guides/agent-wallet) shows this file as it is, and
+ * its tests run it against @opentab/codec, the spike S1 transaction and a stand-in wallet, so the
+ * code on the page is code that works.
  *
- * Steps: read the wallet nonce, build the 162 bytes, have the new wallet's account key sign them
- * with raw ed25519, wrap the signature, and send `CIS-8004.setAgentWallet` from the owner.
+ * Steps: take the new wallet's sign key from its key export, read the wallet nonce, build the 162
+ * bytes, sign them with raw ed25519, wrap the signature, dry-run the call as the owner, and send
+ * `CIS-8004.setAgentWallet` from the owner in Browser Wallet.
+ *
+ * Steps 0 and 3 hold the new wallet's private key: run them on the machine that keeps the export,
+ * in a script of your own, never in a web page, a browser console or a shared or hosted tool. Only
+ * the signature (64 bytes) leaves that machine.
  */
-import { AccountAddress, buildBasicAccountSigner, type ConcordiumGRPCClient, ContractAddress, Parameter, ReceiveName, ReturnValue } from '@concordium/web-sdk';
+import type { WalletApi } from '@concordium/browser-wallet-api-helpers';
+import {
+  AccountAddress,
+  AccountTransactionType,
+  buildBasicAccountSigner,
+  CcdAmount,
+  type ConcordiumGRPCClient,
+  ContractAddress,
+  Energy,
+  Parameter,
+  parseWallet,
+  ReceiveName,
+  RejectReasonTag,
+  ReturnValue,
+} from '@concordium/web-sdk';
 
 /** The CIS-8004 Agent Registry on testnet, and the testnet genesis block hash. */
 export const REGISTRY = ContractAddress.create(12802n, 0n);
@@ -39,6 +59,20 @@ const account = (base58: string): Uint8Array => AccountAddress.toBuffer(AccountA
 
 /** CIS-2 `TokenIdU64`, the form parameters use: the byte 8, then the id as u64. */
 const tokenIdU64 = (tokenId: bigint): Uint8Array => concat(Uint8Array.of(8), u64(tokenId));
+
+/**
+ * 0. The new wallet W's sign key, from its Browser Wallet key export (the JSON file Browser Wallet
+ * saves when you export the account's private key): credential 0, key 0, as hex. The registry
+ * checks the proof against that key of W's on-chain credential.
+ */
+export function walletSignKey(exportJson: string, newWallet: string): string {
+  const exported = parseWallet(exportJson);
+  if (exported.environment !== 'testnet') throw new Error(`the key export is for ${exported.environment}, not testnet`);
+  if (exported.value.address !== newWallet) throw new Error(`the key export is for ${exported.value.address}, not the new wallet`);
+  const key = exported.value.accountKeys.keys[0]?.keys[0];
+  if (key === undefined) throw new Error('the key export has no credential 0, key 0');
+  return key.signKey;
+}
 
 /**
  * 1. The nonce the message must carry: `CIS-8004.getAgentWalletNonce(token)`. The live module
@@ -107,4 +141,48 @@ export function setAgentWalletParameter(p: { readonly tokenId: bigint; readonly 
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, accountSignatures.length, true);
   return concat(tokenIdU64(p.tokenId), account(p.newWallet), u64(p.deadlineMs), length, accountSignatures);
+}
+
+const SET_AGENT_WALLET = ReceiveName.fromString('CIS-8004.setAgentWallet');
+
+/**
+ * 5. Dry-run the call as the owner, with no CCD attached, and take its energy with a 20% margin, as
+ * onboarding does. A rejection names the registry's reject code: a proof that does not verify, a
+ * stale nonce, a past deadline or a sender that is not the owner fails here, before anything is
+ * signed in the wallet.
+ */
+export async function dryRunSetAgentWallet(client: Pick<ConcordiumGRPCClient, 'invokeContract'>, owner: string, parameter: Uint8Array<ArrayBuffer>): Promise<bigint> {
+  const result = await client.invokeContract({
+    contract: REGISTRY,
+    invoker: AccountAddress.fromBase58(owner),
+    method: SET_AGENT_WALLET,
+    parameter: Parameter.fromBuffer(parameter.buffer),
+    amount: CcdAmount.zero(),
+  });
+  if (result.tag !== 'success') {
+    const reason = result.reason;
+    const code = reason !== null && reason.tag === RejectReasonTag.RejectedReceive ? `, reject code ${reason.rejectReason}` : '';
+    throw new Error(`setAgentWallet would be rejected (${reason?.tag ?? 'unknown reason'}${code})`);
+  }
+  return (result.usedEnergy.value * 120n + 99n) / 100n;
+}
+
+/**
+ * 6. The owner sends it from Browser Wallet. `sendTransaction` takes a parameter as JSON plus a
+ * schema, not as raw bytes; with the schema `ByteArray(n)` (type tag 30, then n as u32
+ * little-endian, base64) the JSON is the hex of exactly n bytes, which the wallet sends unchanged.
+ * OpenTab's onboarding companion (/init) sends owner calls the same way. Resolves to the
+ * transaction hash.
+ */
+export async function sendSetAgentWallet(wallet: Pick<WalletApi, 'sendTransaction'>, owner: string, parameter: Uint8Array, maxEnergy: bigint): Promise<string> {
+  const schema = new Uint8Array(5);
+  schema[0] = 30;
+  new DataView(schema.buffer).setUint32(1, parameter.length, true);
+  return wallet.sendTransaction(
+    AccountAddress.fromBase58(owner),
+    AccountTransactionType.Update,
+    { amount: CcdAmount.zero(), address: REGISTRY, receiveName: SET_AGENT_WALLET, maxContractExecutionEnergy: Energy.create(maxEnergy) },
+    Array.from(parameter, (b) => b.toString(16).padStart(2, '0')).join(''),
+    { type: 'parameter', value: btoa(String.fromCharCode(...schema)) },
+  );
 }
