@@ -49,6 +49,18 @@ describe('planDrillStart', () => {
     expect(plan.kind === 'refuse' && plan.message).toMatch(/the drill before drill ids has 2 paid call/);
   });
 
+  it('refuses a DRILL_ID an earlier drill used, without reading its tab', () => {
+    const used = { drillId: 'a', tabId: '31', calls: 6, cureTx: CURE, tabStatus: 'Active' as const, retiredAt: '2026-11-27T10:00:00.000Z' };
+    const state = at({ drillId: 'b', tabId: '40', calls: 6, tripped: true, cureTx: CURE, past: [used] });
+    expect(previousTabToRead(state, 'a')).toBeNull();
+    const plan = planDrillStart(state, 'a', undefined, now);
+    expect(plan).toMatchObject({ kind: 'refuse', code: 'drill_id_used' });
+    expect(plan.kind === 'refuse' && plan.message).toBe('drill a already ran (tab 31, retired 2026-11-27T10:00:00.000Z): name a DRILL_ID no earlier drill used');
+    // The state's own id re-attaches as before, and a fresh id still starts a drill.
+    expect(planDrillStart(state, 'b', undefined, now)).toEqual({ kind: 'attach', tabId: 40n });
+    expect(planDrillStart(state, 'c', tabView(), now)).toMatchObject({ kind: 'renew' });
+  });
+
   it('wants the previous tab read before it decides', () => {
     expect(() => planDrillStart(at({ tabId: '31', calls: 2 }), 'b', undefined, now)).toThrow(RangeError);
   });

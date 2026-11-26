@@ -62,7 +62,9 @@ export async function cureLapse(o: CureOptions): Promise<CureReport> {
   const settlement = await tab.settle({ through: 'current' });
   if (settlement === null) return refusal('nothing_due', before.status, null, before.settledTotal);
   const after = await tab.refresh();
-  if (state.tabId === tabId.toString()) await o.store.save({ ...state, cureTx: settlement.txHash });
+  // The drill is over once a cure is sent: `tripped` too, so a later `run` with the same DRILL_ID
+  // re-attaches and pays nothing, even when the drill stopped before its switch tripped.
+  if (state.tabId === tabId.toString()) await o.store.save({ ...state, tripped: true, cureTx: settlement.txHash });
   if (after.status === 'Defaulted' || after.settledTotal < after.reportedTotal) {
     log('error', 'settled, but less than the reported total', { tabId: tabId.toString(), txHash: settlement.txHash });
     return refusal('still_short', after.status, settlement.txHash, after.settledTotal);

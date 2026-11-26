@@ -118,7 +118,7 @@ function standingDetail(s: Standing, nowMs: number): string {
 
 /** Lapse-1's state as far as its status page shows it (what `planDrillStart` needs). */
 function stateFromStatus(s: LapseStatus): LapseState {
-  return { ...INITIAL_STATE, drillId: s.drillId ?? null, tabId: s.tabId, calls: s.calls, tripped: s.switchTripped, cureTx: s.cureTx };
+  return { ...INITIAL_STATE, drillId: s.drillId ?? null, tabId: s.tabId, calls: s.calls, tripped: s.switchTripped, cureTx: s.cureTx, past: s.pastDrills ?? [] };
 }
 
 function freshTabCheck(f: DrillFacts): PreflightCheck {

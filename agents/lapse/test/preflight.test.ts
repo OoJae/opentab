@@ -223,6 +223,17 @@ describe('drill preflight: start', () => {
     expect(failing(await check(reads, { nextDrillId: 'a' }))).toEqual(['lapse1-state-opens-fresh-tab']);
   });
 
+  it('fails a DRILL_ID an earlier drill used, read from the status page', async () => {
+    const reads = new FakeReads();
+    const past = [{ drillId: '2026-11-27', tabId: '40', calls: 6, cureTx: 'cd'.repeat(32), tabStatus: 'Active', retiredAt: '2026-11-28T10:00:00.000Z' }];
+    reads.status = { ...(reads.status as object), drillId: '2026-11-28', tabId: '41', pastDrills: past };
+    reads.tabs.set(41n, { ...tab31, limit: 5_000_000n });
+    const c = await check(reads, { nextDrillId: '2026-11-27' });
+    expect(failing(c)).toEqual(['lapse1-state-opens-fresh-tab']);
+    expect(c['lapse1-state-opens-fresh-tab']?.detail).toMatch(/drill 2026-11-27 already ran \(tab 40, .*name a DRILL_ID no earlier drill used$/);
+    expect(failing(await check(reads, { nextDrillId: '2026-11-29' }))).toEqual([]);
+  });
+
   it('fails until the owner opens Lapse-3\'s line, and finds it by scanning when no id is given', async () => {
     const reads = new FakeReads();
     reads.lines.pop();

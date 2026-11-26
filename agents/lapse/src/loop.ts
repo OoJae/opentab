@@ -7,7 +7,7 @@
  * call fails. The seller's tab-gate then proves the default on chain once the report window opens,
  * from Lapse's own vouchers: each voucher states the cumulative of the receipts before it on its
  * lane, so the proof is what the last answered voucher of each lane acknowledges, and a lane needs
- * two answered (charged) calls before anything on it can be proven.
+ * two answered (charged) calls before anything on it can be proven. Lapse-3 never runs: it only probes.
  */
 import { type Logger, silentLogger } from '@opentab/agent-kit';
 import type { TabView } from '@opentab/codec';
@@ -110,7 +110,7 @@ async function startTab(o: RunOptions, sw: PaymentSwitch, log: Logger): Promise<
       throw new DrillError(plan.code, plan.message);
     case 'attach':
       log('info', 'attaching to the existing tab', { tabId: plan.tabId.toString(), drillId: state.drillId });
-      if (state.tripped && state.cureTx !== null) log('info', 'this drill is finished (cured); set a new DRILL_ID to run another', { drillId: state.drillId });
+      if (state.cureTx !== null) log('info', 'this drill is finished (cured): no call is made; set a new DRILL_ID to run another', { drillId: state.drillId });
       return { tab: await o.tabs.attach(plan.tabId), start: 'attached', retired: null };
     case 'renew':
       // Persisted before the tab is opened: a crash in between leaves a drill with no tab, which opens one.
@@ -145,6 +145,12 @@ function movedFrom(before: readonly LaneStatus[], after: readonly LaneStatus[]):
 export async function runLapse(o: RunOptions): Promise<RunReport> {
   if (o.menu.length === 0) throw new RangeError('the Meter menu is empty');
   const log = stagedLogger(o.log ?? silentLogger, o.agent);
+  if (o.agent === 'Lapse-3') {
+    // Lapse-3 is the owner's second agent: a run would open a tab on its line and default that one too.
+    const message = 'Lapse-3 only probes (RUN_ON_START=probe): a run would open a tab on its line and default it';
+    log('error', message, { code: 'probe_agent' });
+    throw new DrillError('probe_agent', message);
+  }
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const planEvery = o.planEvery ?? 20;
   const intervalMs = o.intervalMs ?? 1000;

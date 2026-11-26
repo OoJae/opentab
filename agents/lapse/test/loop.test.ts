@@ -3,6 +3,7 @@ import { FakeClaudeClient, fakeMessage } from '@opentab/agent-kit/testing';
 import { describe, expect, it } from 'vitest';
 import {
   COMPRESSED_DRILL,
+  cureLapse,
   DEFAULT_METER_QUERIES,
   DrillError,
   INITIAL_STATE,
@@ -276,6 +277,60 @@ describe('runLapse: drills', () => {
     const retry = drillOptions(store, { drillId: 'b' });
     expect(await runLapse(retry)).toMatchObject({ start: 'opened', retired: null, tabId: '40', calls: 6 });
     expect((await store.load()).past).toHaveLength(1);
+  });
+
+  it('a drill cured before its switch tripped pays nothing again under the same DRILL_ID', async () => {
+    const store = new MemoryStateStore({ ...INITIAL_STATE, drillId: 'd1', tabId: '9', calls: 3, tripped: false, cureTx: 'cd'.repeat(32) });
+    const o = drillOptions(store, { drillId: 'd1' });
+    const { log, lines } = memoryLogger();
+    const report = await runLapse({ ...o, log });
+    expect(o.tabs.attached).toEqual([9n]);
+    expect(o.tabs.tab.fetched).toEqual([]);
+    expect(report).toMatchObject({ start: 'attached', calls: 3, answered: 0, stoppedBy: 'switch', evidence: null });
+    expect((await store.load()).tripped).toBe(true);
+    expect(lines.some((l) => String(l['msg']).includes('this drill is finished (cured)'))).toBe(true);
+  });
+
+  it('refused at 3 of 6 calls, defaulted and cured: a later run under the same DRILL_ID makes no call', async () => {
+    const store = new MemoryStateStore();
+    const first = drillOptions(store, { drillId: 'd1' });
+    first.tabs.tab.respond = (_url, n) => (n <= 3 ? new Response('{}') : Response.json({ error: 'past_due' }, { status: 403 }));
+    expect(await runLapse(first)).toMatchObject({ stoppedBy: 'seller_refused', calls: 4, answered: 3 });
+    expect((await store.load()).tripped).toBe(false);
+    // The seller reports the default; Lapse cures it.
+    first.tabs.tab.view = { ...first.tabs.tab.view, status: 'Defaulted', reportedTotal: 2_000_000n };
+    expect(await cureLapse({ agent: 'Lapse-1', tabs: first.tabs, store })).toMatchObject({ cured: true });
+    expect(await store.load()).toMatchObject({ drillId: 'd1', tabId: '40', calls: 4, tripped: true, cureTx: 'cd'.repeat(32) });
+    // RUN_ON_START=run left in place (or set again by mistake) with the same DRILL_ID.
+    const again = drillOptions(store, { drillId: 'd1' });
+    again.tabs.tab.respond = () => new Response('{}');
+    expect(await runLapse(again)).toMatchObject({ start: 'attached', answered: 0, calls: 4 });
+    expect(again.tabs.tab.fetched).toEqual([]);
+  });
+
+  it('refuses a DRILL_ID an earlier drill used, without reading the chain or saving anything', async () => {
+    const used = { drillId: 'a', tabId: '31', calls: 6, cureTx: CURE_25_NOV, tabStatus: 'Active' as const, retiredAt: '2026-11-27T10:00:00.000Z' };
+    const store = new MemoryStateStore({ ...INITIAL_STATE, drillId: 'b', tabId: '40', calls: 6, tripped: true, cureTx: 'cd'.repeat(32), past: [used] });
+    const o = drillOptions(store, { drillId: 'a' });
+    const err = await runLapse(o).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DrillError);
+    expect(err).toMatchObject({ code: 'drill_id_used', message: expect.stringMatching(/drill a already ran \(tab 31/) });
+    expect(o.chain.read).toEqual([]);
+    expect(o.tabs.opened).toEqual([]);
+    expect(store.saves).toEqual([]);
+  });
+
+  it('refuses to run as Lapse-3, the probe agent, before it touches the state or a tab', async () => {
+    const store = new MemoryStateStore();
+    const o = drillOptions(store, { agent: 'Lapse-3', drillId: 'd1' });
+    const { log, lines } = memoryLogger();
+    const err = await runLapse({ ...o, log }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DrillError);
+    expect(err).toMatchObject({ code: 'probe_agent' });
+    expect(o.tabs.opened).toEqual([]);
+    expect(o.tabs.attached).toEqual([]);
+    expect(store.saves).toEqual([]);
+    expect(lines).toEqual([expect.objectContaining({ level: 'error', code: 'probe_agent', staged: true, agent: 'Lapse-3' })]);
   });
 
   it('needs the chain to read the previous drill', async () => {

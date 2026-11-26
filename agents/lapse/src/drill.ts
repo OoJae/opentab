@@ -1,8 +1,10 @@
 /**
  * Which tab a `run` uses. A state file names one drill and its tab; restarts re-attach to that tab
- * (and do nothing once the switch has tripped), so a hosted `RUN_ON_START=run` left in place can
- * never open a second tab or default twice. A new drill starts only when the operator sets a new
- * `DRILL_ID`, and only once the previous drill can no longer flag the owner:
+ * (and pay nothing once the switch has tripped or the drill is cured), so a hosted
+ * `RUN_ON_START=run` left in place does not open a second tab or default twice. (The one gap: an
+ * openTab that lands on chain while the client fails before Lapse saves the tab id; see `state.ts`.)
+ * A new drill starts only when the operator sets a new `DRILL_ID`, never one an earlier drill used,
+ * and only once the previous drill can no longer flag the owner:
  *
  * - its tab is cured (the state holds the cure, or the chain shows `curedAt`), Closed or gone, or
  * - no paid call was ever started on it (no voucher exists, so nothing can be reported).
@@ -14,7 +16,11 @@
 import type { TabView } from '@opentab/codec';
 import type { LapseState, PastDrill } from './state.js';
 
-export type DrillRefusal = 'previous_drill_defaulted' | 'previous_drill_unfinished';
+/**
+ * Why a run does not start: the previous drill is Defaulted or unfinished, the `DRILL_ID` names an
+ * earlier drill (`drill_id_used`), or the agent is Lapse-3, which only probes (`probe_agent`).
+ */
+export type DrillRefusal = 'previous_drill_defaulted' | 'previous_drill_unfinished' | 'drill_id_used' | 'probe_agent';
 
 export type DrillStart =
   /** This drill has no tab yet: open one. */
@@ -42,9 +48,14 @@ export function isNewDrill(state: Pick<LapseState, 'drillId'>, drillId: string |
   return drillId !== null && drillId !== state.drillId;
 }
 
+/** The earlier drill that used `drillId`, if any: reusing its id would mix two drills in the records. */
+export function usedBy(state: Pick<LapseState, 'past'>, drillId: string): PastDrill | undefined {
+  return state.past.find((p) => p.drillId === drillId);
+}
+
 /** The tab whose chain record {@link planDrillStart} needs, or null when it needs none. */
-export function previousTabToRead(state: Pick<LapseState, 'drillId' | 'tabId'>, drillId: string | null): bigint | null {
-  return isNewDrill(state, drillId) && state.tabId !== null ? BigInt(state.tabId) : null;
+export function previousTabToRead(state: Pick<LapseState, 'drillId' | 'tabId' | 'past'>, drillId: string | null): bigint | null {
+  return isNewDrill(state, drillId) && usedBy(state, drillId) === undefined && state.tabId !== null ? BigInt(state.tabId) : null;
 }
 
 const label = (id: string | null): string => (id === null ? 'the drill before drill ids' : `drill ${id}`);
@@ -55,6 +66,14 @@ const label = (id: string | null): string => (id === null ? 'the drill before dr
  */
 export function planDrillStart(state: LapseState, drillId: string | null, previous: TabView | null | undefined, nowMs: number): DrillStart {
   if (!isNewDrill(state, drillId)) return state.tabId === null ? { kind: 'open' } : { kind: 'attach', tabId: BigInt(state.tabId) };
+  const used = usedBy(state, drillId);
+  if (used !== undefined) {
+    return {
+      kind: 'refuse',
+      code: 'drill_id_used',
+      message: `drill ${drillId} already ran (tab ${used.tabId}, retired ${used.retiredAt}): name a DRILL_ID no earlier drill used`,
+    };
+  }
   if (state.tabId === null) return { kind: 'renew', retired: null };
   if (previous === undefined) throw new RangeError(`tab ${state.tabId} must be read before drill ${drillId} can start`);
   const retired: PastDrill = {

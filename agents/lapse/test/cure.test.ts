@@ -29,8 +29,14 @@ describe('cureLapse', () => {
       settledMicroCcd: '90000000',
     });
     // The cure is recorded on this drill; the drill id and the earlier drills stay as they were.
-    expect(await store.load()).toMatchObject({ drillId: 'd1', tabId: '9', cureTx: 'cd'.repeat(32), past: [{ tabId: '31' }] });
+    expect(await store.load()).toMatchObject({ drillId: 'd1', tabId: '9', tripped: true, cureTx: 'cd'.repeat(32), past: [{ tabId: '31' }] });
     for (const l of lines) expect(l).toMatchObject({ staged: true, label: 'STAGED' });
+  });
+
+  it('marks a drill that stopped short of its switch finished, so it never pays again', async () => {
+    const store = new MemoryStateStore({ ...INITIAL_STATE, drillId: 'd1', tabId: '9', calls: 3, tripped: false });
+    expect(await cureLapse({ agent: 'Lapse-1', tabs: new FakeTabs(defaulted()), store })).toMatchObject({ cured: true });
+    expect(await store.load()).toMatchObject({ calls: 3, tripped: true, cureTx: 'cd'.repeat(32) });
   });
 
   it('does nothing to a tab that is not Defaulted', async () => {

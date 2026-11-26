@@ -54,8 +54,8 @@ describe('createLapseApp', () => {
       pastDrills: past,
       settlesInRun: false,
     });
-    // The drill preflight reads this document.
-    expect(LapseStatusSchema.safeParse(body).success).toBe(true);
+    // The drill preflight reads this document, the earlier drills included.
+    expect(LapseStatusSchema.parse(body).pastDrills).toEqual(past);
   });
 
   it('the A2A status skill answers the same STAGED document', async () => {

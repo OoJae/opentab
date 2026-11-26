@@ -9,7 +9,7 @@ export { createLapseApp, type LapseAppOptions, type LapseStatus, LapseStatusSche
 export { type LapseCardInput, lapseCard, STATUS_SKILL_ID } from './card.js';
 export { type DrillCommand, type DrillConfig, drillSettingsProblems, loadDrillConfig, loadServeConfig, type ServeConfig } from './config.js';
 export { type CureOptions, type CureReport, cureLapse } from './cure.js';
-export { DrillError, type DrillRefusal, type DrillStart, isNewDrill, planDrillStart, previousTabToRead } from './drill.js';
+export { DrillError, type DrillRefusal, type DrillStart, isNewDrill, planDrillStart, previousTabToRead, usedBy } from './drill.js';
 export { provableFrom, type RunOptions, type RunReport, type RunStart, runLapse, type StopReason } from './loop.js';
 export { fallbackPlan, PLAN_SYSTEM, type Plan, type PlanInput, type PlanModel, type PlannedStep, planPurchases, type PurchaseOutcome } from './planner.js';
 export type { CureSettlement, LaneStatus, LapseChain, LapseTab, LapseTabs, LineStanding } from './ports.js';

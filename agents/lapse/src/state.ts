@@ -5,8 +5,11 @@
  *
  * The state belongs to one drill (`drillId`, set from `DRILL_ID`). A new drill starts only when the
  * configured id changes and the previous drill is finished (`drill.ts`); its tab, call count and
- * cure then move to `past`, so a restart can never open a second tab for the same drill and a cured
- * tab is never reused.
+ * cure then move to `past`, so a cured tab is never reused. Once the drill's tab id is saved, a
+ * restart re-attaches to it instead of opening a second tab. The id is saved right after `openTab`
+ * returns: an openTab that lands on chain while the client fails before returning leaves the drill
+ * with no tab id, and the next start opens another (the first holds no voucher, so nothing on it can
+ * be reported). A cured drill is finished: its switch counts as tripped, so it never pays again.
  */
 import { open, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
@@ -156,8 +159,12 @@ export class PaymentSwitch {
     return this.#state.calls;
   }
 
+  /**
+   * Tripped for good at the limit, and once the drill is cured even if it stopped short of the
+   * limit (a refusal or an error): paying again would default a cured tab a second time.
+   */
   get tripped(): boolean {
-    return this.#state.tripped || this.#state.calls >= this.limit;
+    return this.#state.tripped || this.#state.cureTx !== null || this.#state.calls >= this.limit;
   }
 
   get state(): LapseState {

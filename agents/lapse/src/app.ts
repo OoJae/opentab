@@ -6,11 +6,11 @@ import { type AgentApp, createAgentApp, type Logger } from '@opentab/agent-kit';
 import { z } from 'zod';
 import { STATUS_SKILL_ID } from './card.js';
 import { type LapseAgent, staged } from './staged.js';
-import type { LapseStateStore } from './state.js';
+import { type LapseStateStore, PastDrillSchema } from './state.js';
 
 /**
  * The status document as a reader (the drill preflight) takes it, leniently: a page served before
- * drill ids has no `drillId`, and fields this reader does not use are kept, not refused.
+ * drill ids has no `drillId` or `pastDrills`, and fields this reader does not use are kept, not refused.
  */
 export const LapseStatusSchema = z
   .object({
@@ -20,6 +20,8 @@ export const LapseStatusSchema = z
     calls: z.number().int().min(0),
     switchTripped: z.boolean(),
     cureTx: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+    /** The earlier drills: a `DRILL_ID` one of them used does not start a new drill. */
+    pastDrills: z.array(PastDrillSchema).optional(),
   })
   .loose();
 export type LapseStatus = z.infer<typeof LapseStatusSchema>;

@@ -87,6 +87,14 @@ describe('PaymentSwitch', () => {
     await expect(PaymentSwitch.open(0, new MemoryStateStore())).rejects.toThrow(RangeError);
   });
 
+  it('counts a cured drill as tripped even below its limit, and persists that at the next take', async () => {
+    const store = new MemoryStateStore({ ...INITIAL_STATE, tabId: '9', calls: 3, cureTx: 'cd'.repeat(32) });
+    const sw = await PaymentSwitch.open(6, store);
+    expect(sw.tripped).toBe(true);
+    expect(await sw.take()).toBe(false);
+    expect(await store.load()).toMatchObject({ calls: 3, tripped: true });
+  });
+
   it('records the tab and the cure without touching the count', async () => {
     const store = new MemoryStateStore();
     const sw = await PaymentSwitch.open(2, store);
