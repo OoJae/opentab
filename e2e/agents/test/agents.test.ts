@@ -32,7 +32,7 @@ const LAPSE_CALLS = 12;
 
 let w: AgentsWorld;
 let scoutTab: { tabId: bigint; openTx: string; settleTx: string };
-let lapseTab: { tabId: bigint; openTx: string };
+let lapseTab: { tabId: bigint; openTx: string; provable: bigint };
 
 beforeAll(async () => {
   w = await startAgentsWorld();
@@ -129,10 +129,12 @@ describe('agents on the local world', () => {
       intervalMs: 0,
       sleep: async () => {},
     });
-    expect(report).toMatchObject({ staged: true, settled: false, stoppedBy: 'switch', calls: LAPSE_CALLS });
+    expect(report).toMatchObject({ staged: true, settled: false, stoppedBy: 'switch', calls: LAPSE_CALLS, start: 'opened' });
+    // The last voucher acknowledges every receipt before it: all calls but the last are provable.
+    expect(report.evidence).toEqual({ provableMicroCcd: (BigInt(LAPSE_CALLS - 1) * METER_PRICE).toString(), defaultProvable: true });
     const open = w.node.sent.filter((t) => t.receiveName === 'tab_bureau.openTab' && t.sender === w.lapse.wallet.address);
     expect(open).toHaveLength(1);
-    lapseTab = { tabId: BigInt(report.tabId), openTx: open[0]?.hash ?? '' };
+    lapseTab = { tabId: BigInt(report.tabId), openTx: open[0]?.hash ?? '', provable: BigInt(report.evidence?.provableMicroCcd ?? '0') };
     expect(w.bureau.tabOf(lapseTab.tabId)).toMatchObject({ status: 'Active', settledTotal: 0n });
   }, 60_000);
 
@@ -154,7 +156,8 @@ describe('agents on the local world', () => {
     const params = decodeReportDefaultParams(tx?.parameter ?? new Uint8Array());
     expect(params.tabId).toBe(lapseTab.tabId);
     for (const { voucher, sig } of params.vouchers) expect(ed25519Verify(sig, encodeVoucherV1(voucher), w.lapse.publicKey, { strict: true })).toBe(true);
-    expect(w.bureau.tabOf(lapseTab.tabId)).toMatchObject({ status: 'Defaulted' });
+    // The run's evidence estimate is what the seller proved on chain.
+    expect(w.bureau.tabOf(lapseTab.tabId)).toMatchObject({ status: 'Defaulted', reportedTotal: lapseTab.provable });
     expect(w.bureau.standingOf({ kind: 'account', account: w.lapse.owner.raw }).openDefaults).toBe(1);
   }, 60_000);
 
@@ -162,6 +165,10 @@ describe('agents on the local world', () => {
     const client = w.lapseClient();
     const probe = await probeLapse({
       agent: 'Lapse-1',
+      // The probe reads the line's standing first and dials only while the owner is flagged.
+      chain: { lineStanding: async () => ({ own: w.bureau.standingOf({ kind: 'account', account: w.lapse.owner.raw }), linked: null }) },
+      store: new MemoryStateStore(),
+      now: () => w.clock.ms,
       tabs: {
         openTab: async () => (await client.openTab({ url: w.notary.url, sellerToken: w.notary.party.token, limit: 10n * CCD, cycleMs: 3_600_000n, maxLanes: 1, maxPricePerCall: 2n * CCD })).tab,
         attach: async () => {
@@ -169,7 +176,7 @@ describe('agents on the local world', () => {
         },
       },
     });
-    expect(probe).toMatchObject({ staged: true, refused: true, bySeller: true, code: 'seller_rejected', remoteStatus: 403, remoteCode: 'owner_defaulted' });
+    expect(probe).toMatchObject({ staged: true, verdict: 'owner_defaulted', refused: true, bySeller: true, code: 'seller_rejected', remoteStatus: 403, remoteCode: 'owner_defaulted' });
     expect(w.notary.served()).toBe(0);
     // The honest buyer's tab is unaffected.
     expect(w.bureau.checkSpend(scoutTab.tabId, 0n, BigInt(w.clock.ms))).toEqual({ go: true });
