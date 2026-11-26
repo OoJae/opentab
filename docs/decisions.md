@@ -766,3 +766,51 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   2 bulk lints, 4 CCD, acked). About $13.94 of Claude (planner $3.68, extraction $10.19 over 883
   cards, synthesis $0.07). Scout's binding is back to the default `auto`, which dials HTTP while
   the sellers' cards state both bindings.
+- 26 Nov 2026: wave 4 merged: the nightly covers wave 3, the web app shows it, and wave 3's
+  surfaces are hardened and documented. Three branches, each reviewed and fixed; the full suite and
+  every typecheck pass.
+  - **The nightly opens tab B over the A2A binding and pays MCP calls.** CI seller 1's local gate
+    gets a TEST ONLY agent front (agent-kit's app, JSON-RPC at `/a2a/v1`, `handshakeBindings
+    ["a2a"]`, the A2A extension relaying to the gate) and an MCP tool `quote` over `GET /v1/quote`;
+    its price table and `price_schedule_hash` are unchanged. Tab B opens over A2A (the front's
+    origin refuses an HTTP hello with `wrong_audience_url`), pays 4 calls over HTTP through the edge
+    and 4 over MCP through `@opentab/mcp`'s buyer proxy in process, and settles on time and acked
+    for exactly those 8 calls before seller 1 closes it. It runs inside tab D's ten-minute report
+    wait, so a run takes no longer, and adds about 100 CCD of SPONSOR's testnet fees. The binding is
+    an off-chain fact, so it appears in labels and the companion; the MCP calls are in the receipt
+    log as `POST /mcp/tools/quote` over JCS of their arguments, which `verify demo` recomputes. The
+    run uses `a2a` rather than `auto` because a client reads a seller's card from the registry, and
+    the CI sellers' cards are placeholders; it checks that `auto` would pick A2A from the front's card.
+    The dry run on the merged code says P1 checks will be on (1307's badge is valid since its
+    repair) and that A2A and MCP will run.
+  - **`/agents` and `/verify` run `verify agents`' six checks in the browser** with the CLI's own
+    `verifyAgent` (exported for the browser through `@opentab/registry/browser`, which carries no
+    safeFetch, gRPC or MCP SDK; a test walks its imports). The browser reads `agentOf` itself over
+    gRPC-web at one finalized block, hashes each card against it and verifies the JWS. The server
+    (`GET /agents.json`) reads what a browser cannot: the cards (no CORS), CIS-8 and the hosted
+    check-badge, with the CLI's reads, 3 agents at a time, a 45 s deadline, one refresh at a time,
+    cached for 2 minutes (15 s after a failed read). The page says which values it takes on the
+    server's word: a lying server could make a signature by a key the owner never bound pass the
+    binding rules, but cannot pass off other card bytes. Which tokens are OpenTab's, with their names,
+    roles, staged labels and `cardSigned` flags, come from `docs/deployments/testnet.json`.
+  - **Hardening.** Meter's HTTP ask limit now fails closed like the MCP path: a `PAYMENT-SIGNATURE`
+    that names no buyer gets 400 `malformed_payment` ("nothing was charged") without reaching the
+    model, and `payerOf` reads a header as tab-gate's decoders do (it wanted padded base64, so an
+    unpadded exact payment had escaped the limit). The CLI bundle needed its own fetch guard: esbuild
+    put registry's guard after the external undici import, so `init`, `line`, `notary`, `tab settle`
+    and `mcp` would have lost https headers on Node 26; `bin.ts` now imports
+    `@opentab/registry/nodeFetchFirst` first, and the bundle test probes the dispatcher. 0.1.1 must
+    be built from this commit or later.
+  - **Uptime** also checks Meter's and Notary's A2A endpoints (an empty hello answered in-band with
+    `invalid_hello`), Meter's MCP `tools/list`, the `/build` and agentWallet guide pages, and that each
+    served card carries exactly one `urn:ccd-tab:cis8:` signature (shape only; `verify agents`
+    verifies it on chain).
+  - **Threat model**: the MCP surface (§5.13), the buyer's MCP proxy (§5.14), the A2A binding (§5.4)
+    and card signatures (§5.15); findings 15 (fetch dispatcher, fixed), 16 (HTTP ask limit, fixed),
+    17 (MCP host configs run `npx -y` unpinned with the buyer's wallet key, open until 0.1.1 is on
+    npm) and 18 (card members outside the A2A schema are not signed, by design, open). The root
+    README says what runs on testnet today.
+  - Deployed 26 Nov 2026 08:50 UTC (`6640eb7`): meter and web. Live: a `POST /v1/ask` with an
+    unreadable `PAYMENT-SIGNATURE` gets 400 `malformed_payment`, an unpaid one still gets the 402;
+    `/agents.json` reads all seven agents with every check passing; `/agents` and `/verify` answer
+    200; the uptime script passes on all nine hosts with the new checks.
