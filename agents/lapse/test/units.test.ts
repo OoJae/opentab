@@ -7,11 +7,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   COMPRESSED_DRILL,
   DEFAULT_METER_QUERIES,
+  DEPLOYED_SETTLE_WINDOW_MS,
+  deployedDrillTiming,
   drillTimeline,
   fallbackPlan,
   FileStateStore,
   INITIAL_STATE,
   MemoryStateStore,
+  parseLapseState,
   parseMeterQueries,
   PaymentSwitch,
   planPurchases,
@@ -42,6 +45,16 @@ describe('drill timing', () => {
     expect([t.cycleEndsAt - OPENED_AT, t.graceEndsAt - OPENED_AT, t.reportOpensAt - OPENED_AT]).toEqual([120_000, 180_000, 240_000]);
     const c2 = drillTimeline(tabView(), 2n);
     expect(c2.reportOpensAt - OPENED_AT).toBe(3 * 120_000 + 120_000);
+  });
+
+  it('the deployed timing: a tenth of the cycle as grace (tab-gate) and the bureau\'s 10 min window', () => {
+    expect(deployedDrillTiming(120_000n)).toEqual({ cycleMs: 120_000n, graceMs: 12_000n, settleWindowMs: DEPLOYED_SETTLE_WINDOW_MS });
+    expect(DEPLOYED_SETTLE_WINDOW_MS).toBe(600_000n);
+    // Tab 31 of the 25 Nov drill had exactly this timing, and its default was reportable 12 min 12 s after openTab.
+    const t = drillTimeline(tabView({ ...deployedDrillTiming(120_000n) }));
+    expect(t.reportOpensAt - OPENED_AT).toBe(732_000);
+    expect(timingMismatches(tabView({ ...deployedDrillTiming(120_000n) }), deployedDrillTiming(120_000n))).toEqual([]);
+    expect(drillTimeline(tabView({ ...deployedDrillTiming(60_000n) })).reportOpensAt - OPENED_AT).toBe(666_000);
   });
 
   it('names each timing the opened tab does not have', () => {
@@ -79,7 +92,33 @@ describe('PaymentSwitch', () => {
     const sw = await PaymentSwitch.open(2, store);
     await sw.take();
     await sw.update({ tabId: '9' });
-    expect(await store.load()).toEqual({ version: 1, tabId: '9', calls: 1, tripped: false, cureTx: null });
+    expect(await store.load()).toEqual({ ...INITIAL_STATE, tabId: '9', calls: 1 });
+  });
+
+  it('renews for a new drill from a zero count, so the new drill gets its own N calls', async () => {
+    const store = new MemoryStateStore({ ...INITIAL_STATE, tabId: '9', calls: 2, tripped: true });
+    const sw = await PaymentSwitch.open(2, store);
+    expect(sw.tripped).toBe(true);
+    await sw.renew('next', null);
+    expect(sw.tripped).toBe(false);
+    expect([await sw.take(), await sw.take(), await sw.take()]).toEqual([true, true, false]);
+    expect(await store.load()).toMatchObject({ drillId: 'next', tabId: null, calls: 2, tripped: true });
+  });
+});
+
+describe('parseLapseState', () => {
+  it("upgrades the 25 Nov version 1 file: its drill has no id, no probe tab and no past", () => {
+    const v1 = { version: 1, tabId: '31', calls: 6, tripped: true, cureTx: 'ab'.repeat(32) };
+    expect(parseLapseState(v1)).toEqual({ ...v1, version: 2, drillId: null, probeTabId: null, past: [] });
+  });
+
+  it.each([
+    ['an unknown field in version 1', { version: 1, tabId: null, calls: 0, tripped: false, cureTx: null, drillId: 'a' }],
+    ['an unknown version', { ...INITIAL_STATE, version: 3 }],
+    ['a drill id with spaces', { ...INITIAL_STATE, drillId: 'drill one' }],
+    ['a past drill without retiredAt', { ...INITIAL_STATE, past: [{ drillId: null, tabId: '1', calls: 0, cureTx: null, tabStatus: null }] }],
+  ])('refuses %s', (_name, json) => {
+    expect(() => parseLapseState(json)).toThrow();
   });
 });
 
@@ -95,10 +134,20 @@ describe('FileStateStore', () => {
   it('starts from the initial state and round-trips owner-only JSON', async () => {
     const store = new FileStateStore(path.join(dir, 'state.json'));
     expect(await store.load()).toEqual(INITIAL_STATE);
-    await store.save({ version: 1, tabId: '9', calls: 3, tripped: false, cureTx: null });
-    expect(await store.load()).toEqual({ version: 1, tabId: '9', calls: 3, tripped: false, cureTx: null });
+    await store.save({ ...INITIAL_STATE, drillId: 'd1', tabId: '9', calls: 3 });
+    expect(await store.load()).toEqual({ ...INITIAL_STATE, drillId: 'd1', tabId: '9', calls: 3 });
     expect((await stat(path.join(dir, 'state.json'))).mode & 0o077).toBe(0);
-    expect(JSON.parse(await readFile(path.join(dir, 'state.json'), 'utf8'))).toMatchObject({ calls: 3 });
+    expect(JSON.parse(await readFile(path.join(dir, 'state.json'), 'utf8'))).toMatchObject({ version: 2, calls: 3 });
+  });
+
+  it('reads a version 1 file as version 2 and writes version 2 back', async () => {
+    const file = path.join(dir, 'state.json');
+    await writeFile(file, '{"version":1,"tabId":"31","calls":6,"tripped":true,"cureTx":null}\n');
+    const store = new FileStateStore(file);
+    const state = await store.load();
+    expect(state).toEqual({ ...INITIAL_STATE, tabId: '31', calls: 6, tripped: true });
+    await store.save(state);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ version: 2, drillId: null, past: [] });
   });
 
   it('refuses a corrupt or foreign state file', async () => {

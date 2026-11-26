@@ -4,26 +4,30 @@
  * ```
  * lapse serve   card, A2A status and GET /v1/status (and, with RUN_ON_START=run|cure|probe, that
  *               command once at start: what a hosted service without a shell can run)
- * lapse run     open or attach the tab, buy until the switch trips, never settle
+ * lapse run     open (or re-attach to) the drill's tab, buy until the switch trips, never settle;
+ *               a new DRILL_ID retires a finished drill and opens a fresh tab
  * lapse cure    one settleTab on the Defaulted tab
- * lapse probe   try to open a tab (Lapse-3, the defaulted owner's second agent: expect 403 owner_defaulted)
+ * lapse probe   try to open a tab while the owner is flagged (Lapse-3, the defaulted owner's second
+ *               agent: expect 403 owner_defaulted)
  * ```
  *
  * Every report printed is labelled STAGED. Signing keys stay in keyd (`KEYD_SOCKET`); the wallet
- * key file is loaded by path at runtime (`WALLET_KEY_FILE`).
+ * key file is loaded by path at runtime (`WALLET_KEY_FILE`). The read-only drill preflight is
+ * `scripts/preflight.ts`.
  */
 import { agentCards, createClaude, createLogger, EnvError, type Logger, startServer } from '@opentab/agent-kit';
 import { GrpcClientChain, HttpFacilitator, OpenTabClient } from '@opentab/client';
 import { testnetGenesis } from '@opentab/codec';
-import { registryAdapters } from '@opentab/handshake';
+import { linkedStandingKey, registryAdapters } from '@opentab/handshake';
 import { KeydClient, KeyFileAccountSigner } from '@opentab/keyd';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { clientTabs } from './adapters/client.js';
 import { createLapseApp } from './app.js';
 import { lapseCard } from './card.js';
-import { type DrillConfig, loadDrillConfig, loadServeConfig } from './config.js';
+import { type DrillCommand, type DrillConfig, loadDrillConfig, loadServeConfig } from './config.js';
 import { cureLapse } from './cure.js';
 import { runLapse } from './loop.js';
+import type { LapseChain } from './ports.js';
 import { probeLapse } from './probe.js';
 import { queryUrl } from './queries.js';
 import { stagedLogger } from './staged.js';
@@ -33,6 +37,7 @@ async function drillDeps(config: DrillConfig, log: Logger) {
   const grpc = createTestnetGrpcClient({ host: config.grpc.host, port: config.grpc.port });
   const keyd = new KeydClient({ socketPath: config.keydSocket });
   const handshake = registryAdapters({ client: grpc, bureau: config.bureau });
+  const clientChain = new GrpcClientChain(grpc, { bureau: config.bureau });
   const client = new OpenTabClient({
     genesis: testnetGenesis(),
     bureau: config.bureau,
@@ -40,7 +45,7 @@ async function drillDeps(config: DrillConfig, log: Logger) {
     lineId: config.lineId,
     signer: keyd.buyer(config.keydBuyerKey),
     wallet: await KeyFileAccountSigner.fromFile(config.walletKeyFile),
-    chain: new GrpcClientChain(grpc, { bureau: config.bureau }),
+    chain: clientChain,
     facilitator: new HttpFacilitator({ baseUrl: config.facilitatorUrl }),
     handshakeChain: handshake.chain,
     // Meter's badge and card are checked before every handshake (HANDSHAKE_SELLER_CHECKS).
@@ -56,12 +61,26 @@ async function drillDeps(config: DrillConfig, log: Logger) {
     cycleMs: config.drill.cycleMs,
     maxLanes: config.maxLanes,
   });
+  // The same reads a seller's handshake makes for the line (lineSpendDecision's OwnerDefaulted).
+  const chain: LapseChain = {
+    tabOf: (tabId) => clientChain.tabOf(tabId),
+    async lineStanding() {
+      const line = await handshake.chain.lineOf(config.lineId);
+      if (line === null) throw Object.assign(new Error(`line ${config.lineId} does not exist`), { code: 'line_not_found' });
+      const linked = linkedStandingKey(line);
+      const [own, linkedStanding] = await Promise.all([handshake.chain.standingOf(line.standingKey), linked === null ? null : handshake.chain.standingOf(linked)]);
+      return { own, linked: linkedStanding };
+    },
+  };
   const model = config.anthropicApiKey === null ? undefined : createClaude({ apiKey: config.anthropicApiKey, onUsage: (u) => log('info', 'claude usage', { ...u }) });
-  return { tabs, model, store: new FileStateStore(config.stateFile) };
+  return { tabs, chain, model, store: new FileStateStore(config.stateFile) };
 }
 
-async function run(config: DrillConfig, log: Logger, signal?: AbortSignal) {
-  const { tabs, model, store } = await drillDeps(config, log);
+/** Runs drill command `name` once and returns its (STAGED) report. */
+async function drillCommand(name: DrillCommand, config: DrillConfig, log: Logger, signal?: AbortSignal): Promise<unknown> {
+  const { tabs, chain, model, store } = await drillDeps(config, log);
+  if (name === 'cure') return cureLapse({ agent: config.agent, tabs, store, log });
+  if (name === 'probe') return probeLapse({ agent: config.agent, tabs, chain, store, log });
   return runLapse({
     agent: config.agent,
     agentToken: config.agentToken,
@@ -69,6 +88,8 @@ async function run(config: DrillConfig, log: Logger, signal?: AbortSignal) {
     menu: config.meterQueries,
     tabs,
     store,
+    chain,
+    drillId: config.drillId,
     switchAfterCalls: config.switchAfterCalls,
     drill: config.drill,
     intervalMs: config.callIntervalMs,
@@ -89,24 +110,17 @@ async function finish(report: unknown): Promise<never> {
   process.exit(0);
 }
 
+const isDrillCommand = (name: string): name is DrillCommand => name === 'run' || name === 'cure' || name === 'probe';
+
 async function command_(name: string): Promise<void> {
-  if (name === 'run') return finish(await run(loadDrillConfig(), base));
-  if (name === 'cure') {
-    const config = loadDrillConfig();
-    const { tabs, store } = await drillDeps(config, log);
-    return finish(await cureLapse({ agent: config.agent, tabs, store, log: base }));
-  }
-  if (name === 'probe') {
-    const config = loadDrillConfig();
-    const { tabs } = await drillDeps(config, log);
-    return finish(await probeLapse({ agent: config.agent, tabs, log: base }));
-  }
+  if (isDrillCommand(name)) return finish(await drillCommand(name, loadDrillConfig(process.env, name), base));
   if (name !== 'serve') {
     process.stderr.write('usage: lapse [serve|run|cure|probe]\n');
     process.exit(2);
   }
   const store = new FileStateStore(serve.stateFile);
-  const drill = serve.onStart === 'off' ? null : loadDrillConfig();
+  const what = serve.onStart;
+  const drill = what === 'off' ? null : loadDrillConfig(process.env, what);
   const cards = await agentCards({ cardsDir: serve.cards?.dir, cardSha256: serve.cards?.sha256 }, () =>
     lapseCard({ agent: serve.agent, publicBaseUrl: serve.publicBaseUrl, bureau: serve.bureau, ...(serve.badge === null ? {} : { badge: serve.badge }) }),
   );
@@ -121,15 +135,8 @@ async function command_(name: string): Promise<void> {
   });
   const server = await startServer(app, serve.port, { log });
   const stop = new AbortController();
-  if (drill !== null) {
-    const what = serve.onStart;
-    const job: Promise<unknown> =
-      what === 'cure'
-        ? drillDeps(drill, log).then(({ tabs, store: drillStore }) => cureLapse({ agent: drill.agent, tabs, store: drillStore, log: base }))
-        : what === 'probe'
-          ? drillDeps(drill, log).then(({ tabs }) => probeLapse({ agent: drill.agent, tabs, log: base }))
-          : run(drill, base, stop.signal);
-    void job.then(
+  if (drill !== null && what !== 'off') {
+    void drillCommand(what, drill, base, stop.signal).then(
       (report) => log('info', `${what} finished`, { report }),
       (e: unknown) => log('error', `${what} failed`, { error: errorCode(e) }),
     );

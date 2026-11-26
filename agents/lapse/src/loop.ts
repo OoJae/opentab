@@ -1,17 +1,22 @@
 /**
- * `runLapse`: the STAGED skip-a-tab run. Lapse opens (or re-attaches to) its tab with Meter, buys
- * Meter data about its own badge, one voucher per call, as the model plans, and stops paying at
- * the switch: after exactly `switchAfterCalls` paid calls it makes no further call and never
- * settles. It also stops when the seller refuses credit (402/403, e.g. `past_due` once the grace
- * period has passed) or a call fails. The seller's tab-gate then proves the default on chain once
- * the report window opens.
+ * `runLapse`: the STAGED skip-a-tab run. Lapse opens its drill's tab with Meter (or re-attaches to
+ * it; a new `DRILL_ID` retires a finished drill first, see `drill.ts`), buys Meter data about its
+ * own badge, one voucher per call, as the model plans, and stops paying at the switch: after
+ * exactly `switchAfterCalls` paid calls it makes no further call and never settles. It also stops
+ * when the seller refuses credit (402/403, e.g. `past_due` once the grace period has passed) or a
+ * call fails. The seller's tab-gate then proves the default on chain once the report window opens,
+ * from Lapse's own vouchers: each voucher states the cumulative of the receipts before it on its
+ * lane, so the proof is what the last answered voucher of each lane acknowledges, and a lane needs
+ * two answered (charged) calls before anything on it can be proven.
  */
 import { type Logger, silentLogger } from '@opentab/agent-kit';
+import type { TabView } from '@opentab/codec';
+import { DrillError, planDrillStart, previousTabToRead } from './drill.js';
 import { type Plan, type PlanModel, planPurchases, type PlannedStep, type PurchaseOutcome } from './planner.js';
-import type { LapseTab, LapseTabs } from './ports.js';
+import type { LaneStatus, LapseChain, LapseTab, LapseTabs } from './ports.js';
 import { type MeterQuery, queryUrl } from './queries.js';
 import { type LapseAgent, type Staged, staged, stagedLogger } from './staged.js';
-import { type LapseStateStore, PaymentSwitch } from './state.js';
+import { type LapseStateStore, type PastDrill, PaymentSwitch } from './state.js';
 import { type DrillTiming, drillTimeline, timingMismatches } from './timing.js';
 
 export interface RunOptions {
@@ -23,6 +28,10 @@ export interface RunOptions {
   readonly menu: readonly MeterQuery[];
   readonly tabs: LapseTabs;
   readonly store: LapseStateStore;
+  /** `DRILL_ID`: a value other than the state's starts a new drill (see `drill.ts`); null keeps the state's. */
+  readonly drillId?: string | null;
+  /** Reads the previous drill's tab when `drillId` starts a new drill. */
+  readonly chain?: Pick<LapseChain, 'tabOf'>;
   /** Paid calls before the switch trips (the demo uses about 120). */
   readonly switchAfterCalls: number;
   readonly drill: DrillTiming;
@@ -35,14 +44,23 @@ export interface RunOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   readonly log?: Logger;
   readonly signal?: AbortSignal;
+  readonly now?: () => number;
 }
 
 export type StopReason = 'switch' | 'seller_refused' | 'error' | 'aborted';
 
+/** How the run got its tab: a fresh one, its drill's tab after a restart, or a fresh one after retiring the previous drill's tab. */
+export type RunStart = 'opened' | 'attached' | 'renewed';
+
 export type RunReport = Staged<{
+  /** The drill (`DRILL_ID`) this run belongs to; null before drill ids. */
+  readonly drillId: string | null;
+  readonly start: RunStart;
+  /** The previous drill, retired by this run (`start: renewed` over a drill that had a tab). */
+  readonly retired: PastDrill | null;
   readonly tabId: string;
   readonly switchAfterCalls: number;
-  /** Paid calls started over all runs (never above `switchAfterCalls`). */
+  /** Paid calls started over all runs of this drill (never above `switchAfterCalls`). */
   readonly calls: number;
   /** This run: calls answered 2xx, and calls refused or failed. */
   readonly answered: number;
@@ -53,6 +71,12 @@ export type RunReport = Staged<{
   readonly receiptedMicroCcd: string;
   readonly settledMicroCcd: string;
   readonly outstandingMicroCcd: string;
+  /**
+   * What the seller can prove from the vouchers of this run's answered calls (at least: receipts of
+   * an earlier run are not counted), and whether that is a default at all. Null when this run
+   * answered no call (a restart after the switch tripped).
+   */
+  readonly evidence: { readonly provableMicroCcd: string; readonly defaultProvable: boolean } | null;
   readonly timeline: { readonly openedAt: string; readonly cycleEndsAt: string; readonly graceEndsAt: string; readonly reportOpensAt: string };
   readonly timingMismatches: readonly string[];
   readonly plans: { readonly model: number; readonly fallback: number };
@@ -61,17 +85,60 @@ export type RunReport = Staged<{
 const MAX_ANSWER_CHARS = 2048;
 const iso = (ms: number): string => new Date(ms).toISOString();
 
-async function openOrAttach(o: RunOptions, sw: PaymentSwitch, log: Logger): Promise<LapseTab> {
-  const known = sw.state.tabId;
-  if (known !== null) {
-    log('info', 'attaching to the existing tab', { tabId: known });
-    return o.tabs.attach(BigInt(known));
-  }
+async function openFresh(o: RunOptions, sw: PaymentSwitch, log: Logger, drillId: string | null): Promise<LapseTab> {
   const tab = await o.tabs.openTab();
-  await sw.update({ tabId: tab.tabId.toString() });
+  await sw.update({ tabId: tab.tabId.toString(), drillId });
   // The client opens at most at the room the line leaves for Meter: the limit can be under TAB_LIMIT_MICROCCD.
-  log('info', 'tab opened with Meter', { tabId: tab.tabId.toString(), limitMicroCcd: tab.view.limit.toString() });
+  log('info', 'tab opened with Meter', { tabId: tab.tabId.toString(), drillId, limitMicroCcd: tab.view.limit.toString() });
   return tab;
+}
+
+/** The drill's tab: opened, re-attached, or opened after retiring a finished drill. Throws {@link DrillError}. */
+async function startTab(o: RunOptions, sw: PaymentSwitch, log: Logger): Promise<{ tab: LapseTab; start: RunStart; retired: PastDrill | null }> {
+  const state = sw.state;
+  const drillId = o.drillId ?? null;
+  const readId = previousTabToRead(state, drillId);
+  let previous: TabView | null | undefined;
+  if (readId !== null) {
+    if (o.chain === undefined) throw new RangeError('a new DRILL_ID needs the chain port to read the previous tab');
+    previous = await o.chain.tabOf(readId);
+  }
+  const plan = planDrillStart(state, drillId, previous, (o.now ?? Date.now)());
+  switch (plan.kind) {
+    case 'refuse':
+      log('error', `a new drill cannot start: ${plan.message}`, { code: plan.code, drillId, tabId: state.tabId });
+      throw new DrillError(plan.code, plan.message);
+    case 'attach':
+      log('info', 'attaching to the existing tab', { tabId: plan.tabId.toString(), drillId: state.drillId });
+      if (state.tripped && state.cureTx !== null) log('info', 'this drill is finished (cured); set a new DRILL_ID to run another', { drillId: state.drillId });
+      return { tab: await o.tabs.attach(plan.tabId), start: 'attached', retired: null };
+    case 'renew':
+      // Persisted before the tab is opened: a crash in between leaves a drill with no tab, which opens one.
+      await sw.renew(drillId as string, plan.retired);
+      if (plan.retired !== null) log('info', 'new drill: the previous one is retired and a fresh tab is opened', { drillId, retiredTabId: plan.retired.tabId });
+      return { tab: await openFresh(o, sw, log, drillId), start: plan.retired === null ? 'opened' : 'renewed', retired: plan.retired };
+    case 'open':
+      return { tab: await openFresh(o, sw, log, drillId ?? state.drillId), start: 'opened', retired: null };
+  }
+}
+
+/**
+ * The seller's proof from this run's vouchers: per lane, the cumulative its last answered voucher
+ * acknowledged (the receipts before that call), summed, less what is settled.
+ */
+export function provableFrom(acknowledged: ReadonlyMap<number, bigint>, settledTotal: bigint): bigint {
+  let total = 0n;
+  for (const v of acknowledged.values()) total += v;
+  return total > settledTotal ? total - settledTotal : 0n;
+}
+
+/** The head a call moved its lane from (the lane whose seq advanced), or null when none did. */
+function movedFrom(before: readonly LaneStatus[], after: readonly LaneStatus[]): LaneStatus | null {
+  for (const a of after) {
+    const b = before.find((l) => l.lane === a.lane) ?? { lane: a.lane, seq: 0n, cumulative: 0n };
+    if (a.seq > b.seq) return b;
+  }
+  return null;
 }
 
 /** Runs Lapse until the switch trips (or the seller refuses). Never settles. */
@@ -82,7 +149,7 @@ export async function runLapse(o: RunOptions): Promise<RunReport> {
   const planEvery = o.planEvery ?? 20;
   const intervalMs = o.intervalMs ?? 1000;
   const sw = await PaymentSwitch.open(o.switchAfterCalls, o.store);
-  const tab = await openOrAttach(o, sw, log);
+  const { tab, start, retired } = await startTab(o, sw, log);
   const mismatches = timingMismatches(tab.view, o.drill);
   if (mismatches.length > 0) log('warn', 'the tab does not have the drill timing', { mismatches });
 
@@ -94,6 +161,8 @@ export async function runLapse(o: RunOptions): Promise<RunReport> {
   let answered = 0;
   let refused = 0;
   let stoppedBy: StopReason = 'switch';
+  /** Per lane, the cumulative its last answered voucher acknowledged. */
+  const acknowledged = new Map<number, bigint>();
 
   for (;;) {
     if (o.signal?.aborted === true) {
@@ -116,6 +185,7 @@ export async function runLapse(o: RunOptions): Promise<RunReport> {
     const step = queue.shift() as PlannedStep;
     const query = byId.get(step.query) as MeterQuery;
     if (!(await sw.take())) break;
+    const lanesBefore = tab.status().lanes;
     let res: Response;
     try {
       res = await tab.fetch(queryUrl(o.meterOrigin, query, o.agentToken));
@@ -129,6 +199,8 @@ export async function runLapse(o: RunOptions): Promise<RunReport> {
     history.push({ query: query.id, status: res.status, bytes: body.length });
     if (res.ok) {
       answered += 1;
+      const from = movedFrom(lanesBefore, tab.status().lanes);
+      if (from !== null) acknowledged.set(from.lane, from.cumulative);
       lastAnswer = body.slice(0, MAX_ANSWER_CHARS);
       log('info', 'paid call answered', { call: sw.calls, query: query.id, why: step.why });
     } else {
@@ -148,7 +220,17 @@ export async function runLapse(o: RunOptions): Promise<RunReport> {
   }
   const status = tab.status();
   const t = drillTimeline(tab.view);
+  const provable = answered === 0 ? null : provableFrom(acknowledged, status.settledTotal);
+  if (provable === 0n) {
+    log('error', 'the seller cannot prove a default from this run: a voucher acknowledges only the receipts before it, so a lane needs two charged calls', {
+      tabId: tab.tabId.toString(),
+      answered,
+    });
+  }
   return staged(o.agent, {
+    drillId: sw.state.drillId,
+    start,
+    retired,
     tabId: tab.tabId.toString(),
     switchAfterCalls: o.switchAfterCalls,
     calls: sw.calls,
@@ -159,6 +241,7 @@ export async function runLapse(o: RunOptions): Promise<RunReport> {
     receiptedMicroCcd: status.receiptedTotal.toString(),
     settledMicroCcd: status.settledTotal.toString(),
     outstandingMicroCcd: status.outstanding.toString(),
+    evidence: provable === null ? null : { provableMicroCcd: provable.toString(), defaultProvable: provable > 0n },
     timeline: { openedAt: iso(t.openedAt), cycleEndsAt: iso(t.cycleEndsAt), graceEndsAt: iso(t.graceEndsAt), reportOpensAt: iso(t.reportOpensAt) },
     timingMismatches: mismatches,
     plans,

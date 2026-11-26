@@ -1,8 +1,19 @@
 import { createClaude } from '@opentab/agent-kit';
 import { FakeClaudeClient, fakeMessage } from '@opentab/agent-kit/testing';
 import { describe, expect, it } from 'vitest';
-import { COMPRESSED_DRILL, DEFAULT_METER_QUERIES, MemoryStateStore, type RunOptions, runLapse, STAGED_NOTICE } from '../src/index.js';
-import { AGENT_TOKEN, FakeTab, FakeTabs, memoryLogger, METER, tabView } from './fixtures.js';
+import {
+  COMPRESSED_DRILL,
+  DEFAULT_METER_QUERIES,
+  DrillError,
+  INITIAL_STATE,
+  MemoryStateStore,
+  parseLapseState,
+  provableFrom,
+  type RunOptions,
+  runLapse,
+  STAGED_NOTICE,
+} from '../src/index.js';
+import { AGENT_TOKEN, FakeChain, FakeTab, FakeTabs, memoryLogger, METER, OPENED_AT, tabView } from './fixtures.js';
 
 function options(extra: Partial<RunOptions> = {}): RunOptions & { tabs: FakeTabs; store: MemoryStateStore } {
   return {
@@ -58,7 +69,7 @@ describe('runLapse', () => {
   });
 
   it('a restart mid-run re-attaches to the same tab and stops at the same total', async () => {
-    const store = new MemoryStateStore({ version: 1, tabId: '9', calls: 50, tripped: false, cureTx: null });
+    const store = new MemoryStateStore({ ...INITIAL_STATE, tabId: '9', calls: 50 });
     const o = options({ store, switchAfterCalls: 120 });
     const report = await runLapse(o);
     expect(o.tabs.attached).toEqual([9n]);
@@ -162,5 +173,152 @@ describe('runLapse', () => {
 
   it('refuses an empty menu', async () => {
     await expect(runLapse(options({ menu: [] }))).rejects.toThrow(RangeError);
+  });
+});
+
+/** Lapse-1's state file after the 25 Nov drill (a version 1 file): tab 31, six calls, cured by 82aeefd0…. */
+const CURE_25_NOV = '82aeefd07ccf20dab3d095748f6a288c0c7019dfa85dfa1eec6d4ed6a52bb33b';
+const state25Nov = () => parseLapseState({ version: 1, tabId: '31', calls: 6, tripped: true, cureTx: CURE_25_NOV });
+/** Tab 31 as the indexer shows it on 26 Nov: Active again after the cure, still open on line 4. */
+const tab31 = () =>
+  tabView({
+    lineId: 4n,
+    limit: 10_000_000n,
+    graceMs: 12_000n,
+    settleWindowMs: 600_000n,
+    lanes: [{ seq: 6n, chargedCumulative: 6_000_000n }],
+    settledTotal: 6_000_000n,
+    reportedTotal: 5_000_000n,
+    lastSettledCycle: 7,
+    curedAt: BigInt(Date.UTC(2026, 10, 25, 13, 48, 8)),
+  });
+
+describe('runLapse: drills', () => {
+  function drillOptions(store: MemoryStateStore, extra: Partial<RunOptions> = {}) {
+    const chain = new FakeChain();
+    chain.tabs.set(31n, tab31());
+    const tabs = new FakeTabs(new FakeTab(40n));
+    return { ...options({ store, tabs, chain, switchAfterCalls: 6, now: () => OPENED_AT, ...extra }), chain } as RunOptions & { tabs: FakeTabs; store: MemoryStateStore; chain: FakeChain };
+  }
+
+  it("without DRILL_ID, the 25 Nov state re-attaches to cured tab 31 and makes no call (today's deployed behaviour)", async () => {
+    const o = drillOptions(new MemoryStateStore(state25Nov()));
+    const { log, lines } = memoryLogger();
+    const report = await runLapse({ ...o, log });
+    expect(o.tabs.attached).toEqual([31n]);
+    expect(o.tabs.opened).toEqual([]);
+    expect(o.tabs.tab.fetched).toEqual([]);
+    expect(report).toMatchObject({ drillId: null, start: 'attached', retired: null, calls: 6, answered: 0, stoppedBy: 'switch', evidence: null });
+    expect(lines.some((l) => String(l['msg']).includes('set a new DRILL_ID'))).toBe(true);
+  });
+
+  it('a new DRILL_ID retires the cured drill and opens a fresh tab', async () => {
+    const store = new MemoryStateStore(state25Nov());
+    const o = drillOptions(store, { drillId: '2026-11-27' });
+    const report = await runLapse(o);
+    expect(o.chain.read).toEqual([31n]);
+    expect(o.tabs.attached).toEqual([]);
+    expect(o.tabs.opened).toHaveLength(1);
+    expect(o.tabs.tab.fetched).toHaveLength(6);
+    const retired = { drillId: null, tabId: '31', calls: 6, cureTx: CURE_25_NOV, tabStatus: 'Active', retiredAt: '2026-11-19T12:00:00.000Z' };
+    expect(report).toMatchObject({ drillId: '2026-11-27', start: 'renewed', retired, tabId: '40', calls: 6, answered: 6, stoppedBy: 'switch', settled: false });
+    expect(await store.load()).toEqual({ ...INITIAL_STATE, drillId: '2026-11-27', tabId: '40', calls: 6, tripped: true, past: [retired] });
+  });
+
+  it('a restart with the same DRILL_ID re-attaches and never opens a second tab', async () => {
+    const store = new MemoryStateStore(state25Nov());
+    await runLapse(drillOptions(store, { drillId: '2026-11-27' }));
+    const again = drillOptions(store, { drillId: '2026-11-27' });
+    const report = await runLapse(again);
+    expect(again.tabs.opened).toEqual([]);
+    expect(again.tabs.attached).toEqual([40n]);
+    expect(again.chain.read).toEqual([]);
+    expect(again.tabs.tab.fetched).toEqual([]);
+    expect(report).toMatchObject({ start: 'attached', calls: 6, answered: 0 });
+  });
+
+  it('the first DRILL_ID on a fresh state just opens a tab', async () => {
+    const store = new MemoryStateStore();
+    const o = drillOptions(store, { drillId: 'first' });
+    expect(await runLapse(o)).toMatchObject({ drillId: 'first', start: 'opened', retired: null });
+    expect(o.chain.read).toEqual([]);
+    expect((await store.load()).past).toEqual([]);
+  });
+
+  it('refuses a new drill while the previous tab is Defaulted, and changes nothing', async () => {
+    const state = { ...INITIAL_STATE, drillId: 'a', tabId: '31', calls: 6, tripped: true };
+    const store = new MemoryStateStore(state);
+    const o = drillOptions(store, { drillId: 'b' });
+    o.chain.tabs.set(31n, { ...tab31(), status: 'Defaulted', curedAt: null, settledTotal: 0n });
+    const { log, lines } = memoryLogger();
+    const err = await runLapse({ ...o, log }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DrillError);
+    expect(err).toMatchObject({ code: 'previous_drill_defaulted' });
+    expect(o.tabs.opened).toEqual([]);
+    expect(store.saves).toEqual([]);
+    expect(lines.find((l) => l['level'] === 'error')).toMatchObject({ code: 'previous_drill_defaulted', staged: true });
+  });
+
+  it('refuses a new drill while the previous one is waiting for its default', async () => {
+    const store = new MemoryStateStore({ ...INITIAL_STATE, drillId: 'a', tabId: '31', calls: 6, tripped: true });
+    const o = drillOptions(store, { drillId: 'b' });
+    o.chain.tabs.set(31n, tabView({ lineId: 4n }));
+    await expect(runLapse(o)).rejects.toMatchObject({ code: 'previous_drill_unfinished' });
+    expect(o.tabs.opened).toEqual([]);
+  });
+
+  it('persists the new drill before opening its tab, so a failed open is retried by the next start', async () => {
+    const store = new MemoryStateStore(state25Nov());
+    const o = drillOptions(store, { drillId: 'b' });
+    o.tabs.openError = Object.assign(new Error('no room'), { code: 'no_room' });
+    await expect(runLapse(o)).rejects.toThrow('no room');
+    expect(await store.load()).toMatchObject({ drillId: 'b', tabId: null, calls: 0, tripped: false, past: [{ tabId: '31' }] });
+    const retry = drillOptions(store, { drillId: 'b' });
+    expect(await runLapse(retry)).toMatchObject({ start: 'opened', retired: null, tabId: '40', calls: 6 });
+    expect((await store.load()).past).toHaveLength(1);
+  });
+
+  it('needs the chain to judge the previous drill', async () => {
+    const o = drillOptions(new MemoryStateStore(state25Nov()), { drillId: 'b' });
+    await expect(runLapse({ ...o, chain: undefined } as unknown as RunOptions)).rejects.toThrow(/chain port/);
+  });
+});
+
+describe('runLapse: default evidence', () => {
+  it('six charged calls on one lane: the last voucher acknowledges five', async () => {
+    const report = await runLapse(options({ switchAfterCalls: 6 }));
+    expect(report.evidence).toEqual({ provableMicroCcd: '5000000', defaultProvable: true });
+  });
+
+  it('one call proves nothing, and says so', async () => {
+    const { log, lines } = memoryLogger();
+    const report = await runLapse(options({ switchAfterCalls: 1, log }));
+    expect(report.evidence).toEqual({ provableMicroCcd: '0', defaultProvable: false });
+    expect(lines.find((l) => l['level'] === 'error')?.['msg']).toMatch(/cannot prove a default/);
+  });
+
+  it('free answers (charge 0) prove nothing either', async () => {
+    const o = options({ switchAfterCalls: 4 });
+    o.tabs.tab.priceOf = () => 0n;
+    expect((await runLapse(o)).evidence).toEqual({ provableMicroCcd: '0', defaultProvable: false });
+  });
+
+  it('sums the last acknowledged cumulative of each lane', async () => {
+    const o = options({ switchAfterCalls: 5 });
+    o.tabs.tab.laneOf = (n) => (n % 2 === 1 ? 0 : 1);
+    // lane 0: calls 1, 3, 5 (call 5 acknowledges 2 CCD); lane 1: calls 2, 4 (call 4 acknowledges 1 CCD).
+    expect((await runLapse(o)).evidence).toEqual({ provableMicroCcd: '3000000', defaultProvable: true });
+  });
+
+  it('a refused call is not evidence', async () => {
+    const o = options();
+    o.tabs.tab.respond = (_url, n) => (n <= 3 ? new Response('{}') : Response.json({ error: 'past_due' }, { status: 403 }));
+    expect((await runLapse(o)).evidence).toEqual({ provableMicroCcd: '2000000', defaultProvable: true });
+  });
+
+  it('provableFrom subtracts what is settled', () => {
+    expect(provableFrom(new Map([[0, 5n], [1, 3n]]), 6n)).toBe(2n);
+    expect(provableFrom(new Map([[0, 5n]]), 9n)).toBe(0n);
+    expect(provableFrom(new Map(), 0n)).toBe(0n);
   });
 });
