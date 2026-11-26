@@ -2,7 +2,13 @@
  * The proxy's tab with its seller: attached when one is known (a `--tab` id or the record of an
  * earlier run), otherwise opened on the first paid call when the buyer allowed it (`open` terms):
  * the seller's offer is read from that call's unpaid answer, then @opentab/client runs the handshake
- * and the agent-sent sponsored `openTab`, as Scout does. One tab at a time, opened once.
+ * and the agent-sent sponsored `openTab`, as Scout does. One tab pays at a time.
+ *
+ * A known tab that is not Active (Closed, or Defaulted) pays nothing more. With `open` terms and no
+ * `--tab`, it is kept only to settle what is still due on it, and the next paid call opens a new tab;
+ * a Defaulted tab whose settlement cures it (the contract sets it Active again once the reported
+ * total is settled) pays again if no new tab was opened meanwhile. A `--tab`, or a tab held without
+ * `open` terms, is used as given: the seller refuses what it cannot pay.
  *
  * Settlement is the buyer's duty: {@link TabKeeper.settle} settles finished cycles (`previous`), and
  * the proxy calls it on a timer while it runs and once at start. A cycle left unsettled past its
@@ -96,21 +102,38 @@ export interface TabKeeperOptions {
 
 export class TabKeeper {
   readonly #o: TabKeeperOptions;
+  /** The tab calls are paid with. */
   #tab: Tab | null = null;
+  /** Earlier tabs that are Defaulted: settled until they are cured or closed, never paid with. */
+  #retired: Tab[] = [];
+  /** Whether the known tab (`--tab`, else the recorded one) was attached already. */
+  #attached = false;
   #pending: Promise<Tab> | null = null;
 
   constructor(opts: TabKeeperOptions) {
     this.#o = opts;
   }
 
-  /** The tab held now, if any. */
+  /** The tab paid with now, else the earlier tab still being settled, if any. */
   held(): Tab | null {
-    return this.#tab;
+    return this.#tab ?? this.#retired[0] ?? null;
+  }
+
+  /** Whether `tab` pays calls: an Active tab, or any tab when no other may be opened in its place. */
+  #pays(tab: Tab): boolean {
+    return tab.view.status === 'Active' || this.#o.tabId !== undefined || this.#o.open === null;
+  }
+
+  /** Stops paying with `tab`; a Defaulted one is kept to settle (and may be cured), a Closed one is done. */
+  #retire(tab: Tab): void {
+    if (this.#tab === tab) this.#tab = null;
+    if (tab.view.status === 'Defaulted' && !this.#retired.includes(tab)) this.#retired.push(tab);
   }
 
   /** The tab, attached or opened on first use; concurrent first calls share one. */
   ensure(tool: string, args: Record<string, unknown>): Promise<Tab> {
-    if (this.#tab !== null) return Promise.resolve(this.#tab);
+    const held = this.#tab;
+    if (held !== null && this.#pays(held)) return Promise.resolve(held);
     this.#pending ??= this.#acquire(tool, args).then(
       (tab) => {
         this.#tab = tab;
@@ -125,26 +148,50 @@ export class TabKeeper {
     return this.#pending;
   }
 
-  /** Attaches a known tab without a call (at start, to settle what is due). Null when none is known. */
+  /**
+   * Attaches the known tab without a call (at start, to settle what is due): it pays calls when it
+   * may (see the class comment), else it is only settled. Null when no tab is known.
+   */
   async attachKnown(): Promise<Tab | null> {
-    if (this.#tab !== null) return this.#tab;
-    const id = this.#o.tabId ?? (await this.#o.records.get(this.#o.origin))?.tabId;
-    if (id === undefined) return null;
-    return this.ensure('', {});
+    await this.#attachKnownOnce();
+    return this.held();
+  }
+
+  async #attachKnownOnce(): Promise<void> {
+    if (this.#attached) return;
+    const o = this.#o;
+    const known = o.tabId ?? (await o.records.get(o.origin))?.tabId;
+    if (known !== undefined) {
+      const tab = await o.client.attach(known, { url: o.origin, maxPricePerCall: o.maxPricePerCall });
+      o.log?.('info', 'tab attached', { tabId: known.toString(), origin: o.origin, status: tab.view.status });
+      if (this.#pays(tab)) {
+        this.#tab = tab;
+      } else {
+        o.log?.('warn', 'the known tab is not Active: the next paid call opens a new one (a Defaulted tab is still settled)', { tabId: known.toString(), status: tab.view.status });
+        this.#retire(tab);
+      }
+    }
+    this.#attached = true;
   }
 
   async #acquire(tool: string, args: Record<string, unknown>): Promise<Tab> {
     const o = this.#o;
     const url = o.origin;
-    const known = o.tabId ?? (await o.records.get(o.origin))?.tabId;
-    if (known !== undefined) {
-      const tab = await o.client.attach(known, { url, maxPricePerCall: o.maxPricePerCall });
-      o.log?.('info', 'tab attached', { tabId: known.toString(), origin: o.origin, status: tab.view.status });
-      // A closed or defaulted tab pays nothing more: open a new one when allowed (a --tab is kept as given).
-      if (tab.view.status === 'Active' || o.tabId !== undefined || o.open === null || tool === '') return tab;
-      o.log?.('warn', 'the recorded tab is not Active; opening a new one', { tabId: known.toString(), status: tab.view.status });
+    await this.#attachKnownOnce();
+    const held = this.#tab;
+    if (held !== null) {
+      if (this.#pays(held)) return held;
+      // It stopped being Active while held (a settlement's chain read saw it Closed or Defaulted).
+      o.log?.('warn', 'the tab is no longer Active: this call opens a new one (a Defaulted tab is still settled)', { tabId: held.tabId.toString(), status: held.view.status });
+      this.#retire(held);
     }
-    if (o.open === null || tool === '') {
+    // A Defaulted tab cured by its settlement pays again before any new tab is opened.
+    const cured = this.#retired.find((t) => t.view.status === 'Active');
+    if (cured !== undefined) {
+      this.#retired = this.#retired.filter((t) => t !== cured);
+      return cured;
+    }
+    if (o.open === null) {
       throw new ClientError('no_tab', `no tab with ${o.origin}: pass --tab <id>, or --open-limit to let this proxy open one`);
     }
     // The offer: the unpaid answer of the call that needs the tab (a 402 before any upstream work).
@@ -170,13 +217,29 @@ export class TabKeeper {
     return opened.tab;
   }
 
-  /** Settles the held tab (`previous`: the finished cycles). Null when nothing is due or no tab is held. */
+  /**
+   * Settles the tab paid with, then each earlier Defaulted tab (`previous`: the finished cycles).
+   * Returns the first settlement made; null when nothing was due. A Defaulted tab its settlement
+   * cured, or left with nothing due, is no longer kept; a cured one with no tab paying takes its place.
+   */
   async settle(opts: SettleOptions = { through: 'previous' }): Promise<Settlement | null> {
-    const tab = this.#tab;
-    // Nothing receipted beyond what was settled: no chain read on every tick while idle.
-    if (tab === null || tab.status().outstanding === 0n) return null;
-    const s = await tab.settle(opts);
-    if (s !== null) this.#o.log?.('info', 'tab settled', { tabId: tab.tabId.toString(), cycle: s.cycle, amount: s.amount.toString(), acked: s.acked, txHash: s.txHash });
-    return s;
+    let first: Settlement | null = null;
+    for (const tab of [...(this.#tab === null ? [] : [this.#tab]), ...this.#retired]) {
+      // Nothing receipted beyond what was settled: no chain read on every tick while idle.
+      if (tab.status().outstanding === 0n) {
+        if (tab !== this.#tab) this.#retired = this.#retired.filter((t) => t !== tab);
+        continue;
+      }
+      const s = await tab.settle(opts);
+      if (s !== null) this.#o.log?.('info', 'tab settled', { tabId: tab.tabId.toString(), cycle: s.cycle, amount: s.amount.toString(), acked: s.acked, txHash: s.txHash, status: tab.view.status });
+      first ??= s;
+      if (tab !== this.#tab && tab.view.status !== 'Defaulted') {
+        this.#retired = this.#retired.filter((t) => t !== tab);
+        if (tab.view.status !== 'Active') continue;
+        if (this.#tab === null && this.#pending === null) this.#tab = tab;
+        else this.#o.log?.('info', 'an earlier tab is Active again but another one pays; close it with `opentab tab close`', { tabId: tab.tabId.toString() });
+      }
+    }
+    return first;
   }
 }

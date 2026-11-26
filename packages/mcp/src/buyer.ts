@@ -199,6 +199,8 @@ export function createBuyerProxy(opts: BuyerProxyOptions): Server {
       const s = tab.status();
       return text({
         tabId: s.tabId.toString(),
+        // Active, or (a tab still being settled, which pays no calls) Defaulted.
+        state: tab.view.status,
         limit: s.limit.toString(),
         settledTotal: s.settledTotal.toString(),
         receiptedTotal: s.receiptedTotal.toString(),

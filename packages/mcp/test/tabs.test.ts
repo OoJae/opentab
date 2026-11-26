@@ -47,8 +47,23 @@ function world(over: Partial<TabKeeperOptions> = {}, answer: unknown = offer()) 
   const attached: bigint[] = [];
   const settles: unknown[] = [];
   const statusOf = new Map<bigint, string>();
-  const tabOf = (id: bigint) =>
-    ({ tabId: id, view: { status: statusOf.get(id) ?? 'Active' }, status: () => ({ outstanding: 5_000n }), settle: async (o: unknown) => (settles.push(o), null) }) as unknown as Tab;
+  /** The status a tab's next settlement leaves it in (a cure, say). */
+  const afterSettle = new Map<bigint, string>();
+  const tabOf = (id: bigint) => {
+    const view = { status: statusOf.get(id) ?? 'Active' };
+    return {
+      tabId: id,
+      get view() {
+        return view;
+      },
+      status: () => ({ outstanding: 5_000n }),
+      settle: async (o: unknown) => {
+        settles.push([id, o]);
+        view.status = afterSettle.get(id) ?? view.status;
+        return null;
+      },
+    } as unknown as Tab;
+  };
   const client = {
     openTab: async (req: OpenTabRequest): Promise<OpenedTab> => {
       opened.push(req);
@@ -64,7 +79,7 @@ function world(over: Partial<TabKeeperOptions> = {}, answer: unknown = offer()) 
   };
   const records = new MemoryRecords();
   const keeper = new TabKeeper({ origin: ORIGIN, client, seller, network: NETWORK, bureau: BUREAU, records, open: { limit: 20_000_000n, cycleMs: 86_400_000n, maxLanes: 4 }, maxPricePerCall: 3_000_000n, ...over });
-  return { keeper, opened, attached, records, unpaid, settles, statusOf };
+  return { keeper, opened, attached, records, unpaid, settles, statusOf, afterSettle };
 }
 
 describe('TabKeeper', () => {
@@ -100,6 +115,48 @@ describe('TabKeeper', () => {
     expect(given.opened).toEqual([]);
   });
 
+  it('opens a new tab after attaching a recorded Closed tab at start, as the proxy runs (attachKnown, then calls)', async () => {
+    const w = world();
+    await w.records.set(ORIGIN, { tabId: 33n, sellerToken: 1494n });
+    w.statusOf.set(33n, 'Closed');
+    expect(await w.keeper.attachKnown()).toBeNull();
+    expect(await w.keeper.settle()).toBeNull();
+    expect((await w.keeper.ensure('meter_agent', {})).tabId).toBe(35n);
+    expect((await w.keeper.ensure('meter_agent', {})).tabId).toBe(35n);
+    expect([w.attached, w.opened.length, w.records.map.get(ORIGIN)?.tabId, w.settles]).toEqual([[33n], 1, 35n, []]);
+  });
+
+  it('settles a recorded Defaulted tab without paying on it, and pays on it again once its settlement cures it', async () => {
+    const stays = world();
+    await stays.records.set(ORIGIN, { tabId: 33n, sellerToken: 1494n });
+    stays.statusOf.set(33n, 'Defaulted');
+    expect((await stays.keeper.attachKnown())?.tabId).toBe(33n);
+    await stays.keeper.settle();
+    expect((await stays.keeper.ensure('meter_agent', {})).tabId).toBe(35n);
+    // The new tab pays; the Defaulted one is still settled on every tick.
+    await stays.keeper.settle();
+    expect(stays.settles).toEqual([[33n, { through: 'previous' }], [35n, { through: 'previous' }], [33n, { through: 'previous' }]]);
+
+    const cured = world();
+    await cured.records.set(ORIGIN, { tabId: 33n, sellerToken: 1494n });
+    cured.statusOf.set(33n, 'Defaulted');
+    cured.afterSettle.set(33n, 'Active');
+    await cured.keeper.attachKnown();
+    await cured.keeper.settle();
+    expect((await cured.keeper.ensure('meter_agent', {})).tabId).toBe(33n);
+    expect(cured.opened).toEqual([]);
+  });
+
+  it('opens a new tab when the tab it pays with is seen Closed or Defaulted while it runs', async () => {
+    const w = world();
+    await w.records.set(ORIGIN, { tabId: 33n, sellerToken: 1494n });
+    w.afterSettle.set(33n, 'Closed');
+    expect((await w.keeper.ensure('meter_agent', {})).tabId).toBe(33n);
+    await w.keeper.settle();
+    expect((await w.keeper.ensure('meter_agent', {})).tabId).toBe(35n);
+    expect(w.attached).toEqual([33n]);
+  });
+
   it('opens nothing without open terms, or for an offer on another network, bureau or origin', async () => {
     await expect(world({ open: null }).keeper.ensure('meter_agent', {})).rejects.toMatchObject({ code: 'no_tab' });
     await expect(world({}, offer({ network: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb' })).keeper.ensure('meter_agent', {})).rejects.toMatchObject({ code: 'wrong_network' });
@@ -114,7 +171,7 @@ describe('TabKeeper', () => {
     expect(w.settles).toEqual([]);
     await w.keeper.ensure('meter_agent', {});
     await w.keeper.settle();
-    expect(w.settles).toEqual([{ through: 'previous' }]);
+    expect(w.settles).toEqual([[31n, { through: 'previous' }]]);
   });
 });
 

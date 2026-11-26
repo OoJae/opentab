@@ -106,7 +106,10 @@ What the proxy does:
   and `--open-limit` set, the first paid call opens one: the seller's offer comes from that call's
   unpaid answer (checked: network, bureau, terms on the seller's origin), then the handshake (with
   the seller's badge and card checks, as Scout runs them) and one sponsored `openTab` from your
-  wallet. Without `--open-limit` it never opens a tab: paid calls answer `no_tab`.
+  wallet. Without `--open-limit` it never opens a tab: paid calls answer `no_tab`. A recorded tab
+  that is no longer Active pays nothing more: with `--open-limit`, the next paid call opens a new
+  tab (and records it). A Defaulted one is still settled while the proxy runs, and pays again if
+  that settlement cures it before a new tab is opened. A `--tab` is used as given.
 - **Each call** is paid at the tool's listed price (`Tab.priced`), never above `--max-price`: a
   dearer tool is refused locally (`over_max_price`, nothing sent). If the seller asks more than it
   listed (`402 max_price_too_low`), it pays the 402 price once when that is within the cap. The

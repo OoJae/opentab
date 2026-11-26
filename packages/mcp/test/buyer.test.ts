@@ -80,6 +80,7 @@ function fakeTab(answer: (maxPrice: bigint, body: string) => Response): { tab: T
   const prices: bigint[] = [];
   const tab = {
     tabId: 4n,
+    view: { status: 'Active' },
     priced: (maxPrice: bigint) => async (_url: string, init?: RequestInit) => {
       prices.push(maxPrice);
       return answer(maxPrice, String(init?.body === undefined ? '' : new TextDecoder().decode(init.body as Uint8Array)));
@@ -175,6 +176,6 @@ describe('the buyer proxy', () => {
     expect(((await c.callTool({ name: 'meter_agent', arguments: { token: '5' } })) as ToolResult).isError).toBe(true);
     held = tab;
     const status = JSON.parse(((await c.callTool({ name: TAB_STATUS_TOOL, arguments: {} })) as ToolResult & { content: { text: string }[] }).content[0]?.text ?? '');
-    expect(status).toMatchObject({ tabId: '4', receiptedTotal: '5000', outstanding: '5000', lanes: [{ lane: 0, seq: '1' }] });
+    expect(status).toMatchObject({ tabId: '4', state: 'Active', receiptedTotal: '5000', outstanding: '5000', lanes: [{ lane: 0, seq: '1' }] });
   });
 });
