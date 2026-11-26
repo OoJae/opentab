@@ -138,6 +138,14 @@ describe('environment', () => {
     expect(() => loadEnv({ ...BASE, ...over })).toThrow();
   });
 
+  it('answers the handshake\'s A2A binding only at a configured A2A endpoint, in canonical form', () => {
+    expect(loadEnv(BASE).handshakeA2aUrl).toBeNull();
+    expect(loadEnv({ ...BASE, HANDSHAKE_A2A_URL: 'https://Meter.Example/a2a/v1' }).handshakeA2aUrl).toBe('https://meter.example/a2a/v1');
+    for (const bad of ['not a url', 'ftp://meter.example/a2a', 'https://u:p@meter.example/a2a/v1', 'https://meter.example/a2a/v1#x']) {
+      expect(() => loadEnv({ ...BASE, HANDSHAKE_A2A_URL: bad }), bad).toThrow();
+    }
+  });
+
   it('accepts passthrough mode with a secret file', () => {
     expect(loadEnv({ ...BASE, MODE: 'passthrough', PASSTHROUGH_SECRET_FILE: '/run/secret' })).toMatchObject({ mode: 'passthrough', passthroughSecretFile: '/run/secret' });
   });

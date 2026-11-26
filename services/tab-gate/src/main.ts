@@ -169,7 +169,12 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
     perSourceLimit: env.handshake.perSourceLimit,
     trustProxy: env.handshake.trustProxy,
   });
-  if (checks.cards !== undefined) await checkOwnCard(checks.cards, env.sellerToken, `${env.publicUrl}${HANDSHAKE_PATH}`, log);
+  if (checks.cards !== undefined) {
+    await checkOwnCard(checks.cards, env.sellerToken, `${env.publicUrl}${HANDSHAKE_PATH}`, log);
+    // Cached by now: the A2A binding's URL costs no second fetch.
+    if (env.handshakeA2aUrl !== null) await checkOwnCard(checks.cards, env.sellerToken, env.handshakeA2aUrl, log);
+  }
+  if (env.handshakeA2aUrl !== null) log('info', 'handshake A2A binding relayed from the agent', { handshakeA2aUrl: env.handshakeA2aUrl });
   const exact =
     env.exactPriceMicroCcd === null
       ? null
@@ -203,6 +208,7 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
         upstreamTimeoutMs: env.upstreamTimeoutMs,
         maxRequestBytes: env.maxRequestBytes,
         handshake: handshakeLimits(env.handshake),
+        ...(env.handshakeA2aUrl === null ? {} : { handshakeA2aUrl: env.handshakeA2aUrl }),
         ...(env.passthroughSecretFile === null ? {} : { passthroughSecret: readSecret(env.passthroughSecretFile) }),
       },
       signer: keyd.seller(env.keydSellerKey),

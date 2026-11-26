@@ -10,12 +10,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_HANDSHAKE, handshakeChecks, handshakeLimits, type HandshakeLimits, type HandshakeChecks } from '../src/index.js';
 import { type Fixture, fixture, PUBLIC, SELLER_TOKEN } from './helpers.js';
 import {
+  A2A_URL,
+  a2aFront,
+  a2aFrontTransport,
   agentCard,
   appTransport,
   buyer,
   BUYER_OWNER,
   BUYER_TOKEN,
   BUYER_WALLET,
+  HANDSHAKE_URL,
   type HandshakeWorld,
   handshakeWorld,
   REQUEST,
@@ -232,6 +236,70 @@ describe('rate limits', () => {
       );
     expect((await post('203.0.113.7')).status).toBe(400);
     expect((await post('203.0.113.8')).status).toBe(429);
+  });
+});
+
+describe('the A2A binding, relayed by the agent\'s A2A endpoint', () => {
+  /** A gate answering the A2A binding at {@link A2A_URL}, with every check on, and its A2A front. */
+  async function a2aGate(limits: HandshakeLimits = {}): Promise<{ g: Fixture; front: ReturnType<typeof a2aFront> }> {
+    await f?.close();
+    f = await fixture({ handshake: limits, handshakeA2aUrl: A2A_URL }, { handshakeChain: w.chain, handshakeChecks: w.adapters() });
+    return { g: f, front: a2aFront(f.gate.app) };
+  }
+  const openA2a = (g: Fixture, transport: ReturnType<typeof a2aFrontTransport>, checks: Pick<HandshakeChecks, 'cards' | 'badges'> = {}) =>
+    buyer(g.signers.buyer, w.chain, transport, () => g.clock.ms, checks).open({ ...REQUEST, url: A2A_URL });
+
+  it('is accepted with every check on both sides, signed for the A2A endpoint, and counted on /metrics', async () => {
+    const { g, front } = await a2aGate(handshakeLimits(DEFAULT_HANDSHAKE));
+    const outcome = await openA2a(g, a2aFrontTransport(front, { 'x-forwarded-for': '198.51.100.20' }), w.adapters());
+    expect(outcome.hello.aud.url).toBe(A2A_URL);
+    expect(outcome.agreement.sellerToken).toBe(SELLER_TOKEN);
+    expect(await metricsText(g)).toContain('tabgate_handshakes_total{code="accepted"} 1');
+    // The same gate still answers the HTTP binding.
+    await expect(open(g)).resolves.toBeDefined();
+  });
+
+  it('is refused wrong_audience_url by a gate not configured for it', async () => {
+    const g = await gate();
+    expect(await refusal(openA2a(g, a2aFrontTransport(a2aFront(g.gate.app))))).toEqual({ code: 'seller_rejected', status: 403, remote: 'wrong_audience_url' });
+  });
+
+  it('is refused url_not_in_card when the seller\'s card does not declare the A2A endpoint', async () => {
+    w.setCard(SELLER_TOKEN, agentCard(SELLER_TOKEN, SELLER_OWNER, SELLER_WALLET, 'https://elsewhere.example/a2a/v1'));
+    const { g, front } = await a2aGate();
+    expect(await refusal(openA2a(g, a2aFrontTransport(front)))).toEqual({ code: 'seller_rejected', status: 403, remote: 'url_not_in_card' });
+    // The buyer's own check refuses before dialling.
+    const transport = a2aFrontTransport(front);
+    expect((await refusal(openA2a(g, transport, w.adapters()))).code).toBe('url_not_in_card');
+    expect(transport.posts).toBe(0);
+  });
+
+  it('shares the HTTP binding\'s rate limits: per client by X-Forwarded-For, with retryAfterSec', async () => {
+    const { g, front } = await a2aGate({ perSourceLimit: { capacity: 1, refillPerSecond: 0.01 }, trustProxy: true });
+    await openA2a(g, a2aFrontTransport(front, { 'x-forwarded-for': '203.0.113.7' }));
+    expect(await refusal(openA2a(g, a2aFrontTransport(front, { 'x-forwarded-for': '203.0.113.7' })))).toEqual({ code: 'seller_rejected', status: 429, remote: 'rate_limited' });
+    await expect(openA2a(g, a2aFrontTransport(front, { 'x-forwarded-for': '203.0.113.8' }))).resolves.toBeDefined();
+    // The answer carries the gate's Retry-After as retryAfterSec.
+    const res = await front.request('/a2a/v1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'a2a-version': '1.0', 'a2a-extensions': 'urn:ccd-tab:v1', 'x-forwarded-for': '203.0.113.7' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: 'm', role: 'ROLE_USER', parts: [{ data: {} }], metadata: { 'urn:ccd-tab:v1': { handshake: 'hello' } } } } }),
+    });
+    expect(res.headers.get('a2a-extensions')).toBe('urn:ccd-tab:v1');
+    const body = (await res.json()) as { result: { message: { metadata: Record<string, { status: number; retryAfterSec?: number }> } } };
+    expect(body.result.message.metadata['urn:ccd-tab:v1']).toMatchObject({ handshake: 'error', status: 429 });
+    expect(body.result.message.metadata['urn:ccd-tab:v1']?.retryAfterSec).toBeGreaterThan(0);
+  });
+
+  it('answers a replayed hello replayed_nonce, whichever binding carried it first', async () => {
+    const { g, front } = await a2aGate();
+    const sent: string[] = [];
+    const inner = a2aFrontTransport(front);
+    const recording = { posts: 0, post: (url: string, body: string, opts: Parameters<typeof inner.post>[2]) => (sent.push(body), inner.post(url, body, opts)) };
+    await openA2a(g, recording);
+    const replayed = await appTransport(g.gate.app).post(HANDSHAKE_URL, sent[0] ?? '', { timeoutMs: 1000, maxBytes: 16_384 });
+    expect(replayed.status).toBe(409);
+    expect(JSON.parse(new TextDecoder().decode(replayed.body))).toMatchObject({ error: 'replayed_nonce' });
   });
 });
 

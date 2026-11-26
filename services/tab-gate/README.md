@@ -9,7 +9,7 @@ stays in keyd; tab-gate reaches it over keyd's socket.
 
 | Route | What |
 |---|---|
-| `POST /.well-known/ccd-tab/handshake` | the seller side of the handshake (spec §5) |
+| `POST /.well-known/ccd-tab/handshake` | the seller side of the handshake (spec §5): the HTTP binding, and the hellos the agent's A2A endpoint relays for the A2A binding (§5.1, `HANDSHAKE_A2A_URL`) |
 | `GET /.well-known/ccd-tab/terms` | the canonical (JCS) terms document; `H(bytes)` is every agreement's `terms_hash` |
 | `POST /tab/:id/close` | `{ ack, sig }` or `409 close_mismatch` with a lane snapshot |
 | `GET /tab/:id` | for the tab's buyer only (`CCD-TAB-AUTH`, below): receipted, settled, outstanding, `settlementDue`, `pastDue`, lane snapshot; `401` for anyone else |
@@ -66,6 +66,20 @@ edge on Railway does (it forwards the header Railway's proxy set; a client's own
 before it). Without the header the gate counts the socket address, which behind the edge is the
 edge's own: every client then shares one bucket (30 at once, then 60 a minute), which shows as
 `rate_limited` on `/metrics`. A burst of 0 turns a limit off.
+
+### The A2A binding (spec §5.1)
+
+A buyer may run the handshake over A2A JSON-RPC instead: a `SendMessage` to the seller agent's A2A
+endpoint (`/a2a/v1` on Meter and Notary) carrying the same `{ hello, sig }`. The agent serves A2A
+and this gate holds the responder, so the agent's endpoint relays each hello to this gate's
+handshake route, as its edge forwards an HTTP hello (`@opentab/handshake`'s `a2aHandshakeExtension`
+with `gateForward`, `X-Forwarded-For` passed on), and wraps the answer in an A2A message. Set
+`HANDSHAKE_A2A_URL` to that endpoint (the URL in the seller's card): a hello dialled there names it
+in `aud.url`, and the gate's one responder then answers at both URLs. Both bindings share its nonce
+store, per-badge and per-client budgets, P1 checks and `/metrics`; with the card check on, the card
+must declare the A2A endpoint too (a JSON-RPC `supportedInterfaces` entry does), and `main.ts` logs
+at start whether it does. Without `HANDSHAKE_A2A_URL` a relayed hello is refused
+`403 wrong_audience_url`.
 
 `/metrics` carries, as Prometheus histograms (seconds, buckets from 5 ms to 30 s):
 
@@ -291,7 +305,7 @@ Environment variables, listed in [.env.example](.env.example): `PUBLIC_URL`, `UP
 price for every priced route; at least €0.05 at the chain's CCD/EUR rate, spec §4: at start the gate
 reads `microGTUPerEuro` and logs a warning when the price is under that floor, without refusing to
 start, since the rate moves),
-`PAY_TO`, `STORE_PATH` (the receipt store, and the exact payments' delivery state in a table of the same file), the handshake settings (`HANDSHAKE_*`, `TRUST_PROXY`: "Handshake checks" above), `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
+`PAY_TO`, `STORE_PATH` (the receipt store, and the exact payments' delivery state in a table of the same file), the handshake settings (`HANDSHAKE_*`, `TRUST_PROXY`: "Handshake checks" above; `HANDSHAKE_A2A_URL`: "The A2A binding"), `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
 `GRPC_STREAM_TIMEOUT_MS`, default 24 h, because the web-sdk applies a client's call deadline to streams too), `REPORT_INTERVAL_MS`,
 `UPSTREAM_TIMEOUT_MS`, `MAX_REQUEST_BYTES` (1 MiB; larger bodies get 413, also on unpaid passthrough calls). At start it checks the node is testnet and the seller is registered, and
 takes `payTo` from the seller's registered snapshot wallet.
