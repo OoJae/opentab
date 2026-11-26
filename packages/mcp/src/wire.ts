@@ -3,9 +3,9 @@
  * x402 MCP transport puts them (`specs/transports-v2/mcp.md` upstream), and how a tool maps onto the
  * seller's paid HTTP route. No MCP SDK here: the seller's edge and gateway import this module alone.
  *
- * - The payment rides in the request's `_meta["x402/payment"]`: an x402 v2 PaymentPayload, either
- *   form tab-gate accepts in `PAYMENT-SIGNATURE` (the payload of a tab call is `{ tabId, lane,
- *   voucher, sig }`).
+ * - The payment rides in the request's `_meta["x402/payment"]`: an x402 v2 PaymentPayload as a JSON
+ *   object, either form tab-gate accepts in `PAYMENT-SIGNATURE` (the payload of a tab call is
+ *   `{ tabId, lane, voucher, sig }`). Any other value (a string, an array) is refused unread.
  * - The voucher binds the tool call as the request `POST /mcp/tools/<name>` whose body is the RFC 8785
  *   (JCS) form of its arguments: `request_hash = H("POST /mcp/tools/" ‖ name ‖ "\n" ‖ JCS(arguments))`.
  *   No HTTP route of a seller serves that path, so a voucher for a tool call cannot pay an HTTP
@@ -39,8 +39,12 @@ const PAYMENT_SIGNATURE_HEADER = 'PAYMENT-SIGNATURE';
 const PAYMENT_RESPONSE_HEADER = 'PAYMENT-RESPONSE';
 const PAYMENT_REQUIRED_HEADER = 'PAYMENT-REQUIRED';
 const U64_RE = /^(0|[1-9][0-9]{0,19})$/;
-/** Largest answer body translated, in bytes (tab-gate's default response bound). */
-const MAX_ANSWER_BYTES = 8 << 20;
+/**
+ * Largest answer body translated by default, in bytes: @opentab/seller's default response bound
+ * (`DEFAULT_MAX_RESPONSE_BYTES`). A seller whose pipeline lets larger answers through passes its own
+ * bound ({@link AnswerContext.maxAnswerBytes}), or a receipted answer would fail to translate.
+ */
+export const DEFAULT_MAX_ANSWER_BYTES = 8 << 20;
 
 export type ToolArguments = Readonly<Record<string, unknown>>;
 
@@ -260,7 +264,7 @@ function jsonOf(bytes: Uint8Array): unknown {
   }
 }
 
-async function readAll(res: Response): Promise<Uint8Array> {
+async function readAll(res: Response, maxBytes: number): Promise<Uint8Array> {
   if (res.body === null) return new Uint8Array();
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -269,7 +273,7 @@ async function readAll(res: Response): Promise<Uint8Array> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_ANSWER_BYTES) {
+    if (size > maxBytes) {
       await reader.cancel().catch(() => undefined);
       throw new Error('the answer is too large');
     }
@@ -301,6 +305,8 @@ export interface AnswerContext {
   readonly network: string;
   /** The tool's offer, for a refusal whose answer carries no PAYMENT-REQUIRED (an unpaid call's 402). */
   readonly offer: () => Promise<readonly Record<string, unknown>[]>;
+  /** The largest body the pipeline answers with, bytes. Default {@link DEFAULT_MAX_ANSWER_BYTES}. */
+  readonly maxAnswerBytes?: number;
 }
 
 /**
@@ -308,7 +314,7 @@ export interface AnswerContext {
  * the MCP tool result of the same call.
  */
 export async function toolResultFromAnswer(res: Response, ctx: AnswerContext): Promise<ToolResult> {
-  const bytes = await readAll(res);
+  const bytes = await readAll(res, ctx.maxAnswerBytes ?? DEFAULT_MAX_ANSWER_BYTES);
   const paid = res.headers.get(PAYMENT_RESPONSE_HEADER);
   if (paid !== null) {
     const decoded = base64Json(paid);
@@ -412,12 +418,29 @@ function pick(value: unknown, keys: readonly string[]): Record<string, unknown> 
   return Object.fromEntries(keys.filter((k) => k in v).map((k) => [k, v[k]]));
 }
 
+/** A tool call's `_meta["x402/payment"]` as read. */
+export type ToolPayment =
+  /** Absent or null: an unpaid call (answered with the offer). */
+  | { readonly kind: 'none' }
+  | { readonly kind: 'payload'; readonly payload: Readonly<Record<string, unknown>> }
+  /** Not a JSON object: no PaymentPayload form. */
+  | { readonly kind: 'malformed' };
+
+/**
+ * Reads `_meta["x402/payment"]`. Only a JSON object is a payment: the x402 MCP transport carries the
+ * PaymentPayload as one, and a seller's edge names the buyer from that object alone (Meter's ask
+ * limit). A string or any other value is refused, never decoded, so no payment can be paid in a
+ * form the edge does not read.
+ */
+export function toolPaymentOf(value: unknown): ToolPayment {
+  if (value === undefined || value === null) return { kind: 'none' };
+  if (typeof value === 'object' && !Array.isArray(value)) return { kind: 'payload', payload: value as Record<string, unknown> };
+  return { kind: 'malformed' };
+}
+
 /** The `PAYMENT-SIGNATURE` header a tool call's payment travels in through the seller's pipeline. */
-export function paymentHeaderOf(payment: unknown): string | null {
-  if (payment === undefined || payment === null) return null;
-  // Not an object: no form tab-gate reads; the pipeline refuses it as malformed.
-  const text = typeof payment === 'object' ? JSON.stringify(payment) : String(payment);
-  return Buffer.from(text, 'utf8').toString('base64');
+export function paymentHeaderOf(payment: Readonly<Record<string, unknown>> | null): string | null {
+  return payment === null ? null : Buffer.from(JSON.stringify(payment), 'utf8').toString('base64');
 }
 
 /** The `_meta["x402/payment"]` of a buyer's `PAYMENT-SIGNATURE` header, or null when it is not base64 JSON. */

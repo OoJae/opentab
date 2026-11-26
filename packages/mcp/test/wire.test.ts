@@ -12,6 +12,7 @@ import {
   paymentHeaderOf,
   paymentRequiredOf,
   ToolArgumentError,
+  toolPaymentOf,
   toolHttpRequest,
   toolRequestHash,
   toolResultFromAnswer,
@@ -117,6 +118,12 @@ describe('the seller: an HTTP answer as a tool result', () => {
     expect((replay._meta?.[MCP_PAYMENT_RESPONSE_META_KEY] as { extra: Record<string, unknown> }).extra).toEqual({ ...RECEIPT, retained: false });
   });
 
+  it("reads an answer up to the pipeline's own response bound", async () => {
+    const paid = (body: string) => new Response(body, { status: 200, headers: { 'PAYMENT-RESPONSE': b64(RECEIPT) } });
+    expect((await toolResultFromAnswer(paid('{"a":1}'), { ...ctx(AGENT), maxAnswerBytes: 7 })).content).toEqual([{ type: 'text', text: '{"a":1}' }]);
+    await expect(toolResultFromAnswer(paid('{"a":12}'), { ...ctx(AGENT), maxAnswerBytes: 7 })).rejects.toThrow(/too large/);
+  });
+
   it('passes an exact payment settlement on as the facilitator gave it', async () => {
     const settled = { success: true, transaction: 'aa'.repeat(32), network: NETWORK, payer: 'p' };
     const out = await toolResultFromAnswer(new Response('{}', { status: 200, headers: { 'PAYMENT-RESPONSE': b64(settled) } }), ctx(AGENT));
@@ -191,5 +198,13 @@ describe('the payment in _meta', () => {
     expect(paymentFromHeader(header ?? '')).toEqual(payment);
     expect(paymentHeaderOf(null)).toBeNull();
     expect(paymentFromHeader('not base64 json')).toBeNull();
+  });
+
+  it('is a payment only as a JSON object: a string or an array is no payment form', () => {
+    const payment = { x402Version: 2, payload: {} };
+    expect(toolPaymentOf(payment)).toEqual({ kind: 'payload', payload: payment });
+    expect(toolPaymentOf(undefined)).toEqual({ kind: 'none' });
+    expect(toolPaymentOf(null)).toEqual({ kind: 'none' });
+    for (const v of [JSON.stringify(payment), [payment], 1, true]) expect(toolPaymentOf(v)).toEqual({ kind: 'malformed' });
   });
 });

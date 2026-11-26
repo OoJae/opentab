@@ -143,12 +143,47 @@ describe('tab-gate MCP endpoint', () => {
     expect(f.upstream.calls).toHaveLength(0);
   });
 
-  it('refuses a refusal of standing with its own status, offer included', async () => {
+  it('refuses a refusal of standing with its own status, offer included, counted once', async () => {
     await start();
     f.bureau.decision = { go: false, code: 4, reason: 'OwnerDefaulted' };
     const out = await call('quote', { i: '3' }, toolVoucher('quote', { i: '3' }).payment);
     expect(paymentRequiredOf(out)).toMatchObject({ error: 'owner_defaulted', accepts: [expect.objectContaining({ scheme: 'batch-settlement' })] });
     expect(out._meta?.[CCD_TAB_META_KEY]).toMatchObject({ status: 403 });
+    // The unpaid run that read the offer is not a second call.
+    expect(f.gate.metrics.render()).toContain('tabgate_mcp_calls_total{outcome="refused"} 1');
+  });
+
+  it('serves no payment sent in another form than a PaymentPayload object (a JSON string, base64)', async () => {
+    await start();
+    const { payment } = toolVoucher('quote', { i: '3' });
+    for (const sent of [JSON.stringify(payment), Buffer.from(JSON.stringify(payment)).toString('base64')]) {
+      const out = await call('quote', { i: '3' }, sent);
+      expect(out._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toBeUndefined();
+      expect(paymentRequiredOf(out)?.error).toBe('malformed_payment');
+      expect(out._meta?.[CCD_TAB_META_KEY]).toMatchObject({ status: 400 });
+    }
+    expect(f.upstream.calls).toHaveLength(0);
+    expect((await f.gate.engine.tabStatus(TAB_ID))?.receiptedTotal ?? 0n).toBe(0n);
+    // The same voucher as an object is still good: the refusals claimed nothing.
+    expect((await call('quote', { i: '3' }, payment))._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toMatchObject({ success: true });
+  });
+
+  it('refuses a JSON-RPC batch: one call per POST', async () => {
+    await start();
+    const msg = (id: number, lane: number) => ({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'quote', arguments: { i: '3' }, _meta: { [MCP_PAYMENT_META_KEY]: toolVoucher('quote', { i: '3' }, { lane }).payment } },
+    });
+    const res = await f.gate.app.request('/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-03-26' },
+      body: JSON.stringify([msg(1, 0), msg(1, 1)]),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: { code: -32600 } });
+    expect(f.upstream.calls).toHaveLength(0);
   });
 
   it('takes an exact payment in _meta, settled once for HTTP and MCP together', async () => {

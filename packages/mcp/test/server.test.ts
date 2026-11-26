@@ -65,6 +65,40 @@ describe('the seller MCP endpoint', () => {
     expect(out._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toEqual({ success: true, transaction: '', network: NETWORK, amount: '', extra: RECEIPT });
   });
 
+  it('refuses a payment that is not a PaymentPayload object without passing it on', async () => {
+    const payment = { x402Version: 2, scheme: 'batch-settlement', network: NETWORK, payload: { tabId: '4', lane: 0, voucher: 'aa', sig: 'bb' } };
+    for (const sent of [JSON.stringify(payment), Buffer.from(JSON.stringify(payment)).toString('base64'), [payment], 7]) {
+      calls = [];
+      const out = (await client.callTool({ name: 'meter_agent', arguments: { token: '5' }, _meta: { [MCP_PAYMENT_META_KEY]: sent } })) as ToolResult;
+      expect(out).toMatchObject({ isError: true, _meta: { [CCD_TAB_META_KEY]: { status: 400, refusal: { error: 'malformed_payment' } } } });
+      expect(paymentRequiredOf(out)).toMatchObject({ error: 'malformed_payment', accepts: OFFER });
+      expect(out._meta?.[MCP_PAYMENT_RESPONSE_META_KEY]).toBeUndefined();
+      // The pipeline only read the offer, unpaid.
+      expect(calls.map((c) => [c.payment, c.forOffer])).toEqual([[null, true]]);
+    }
+  });
+
+  it('marks the unpaid run that reads a refusal offer, and no other', async () => {
+    await client.callTool({ name: 'meter_agent', arguments: { token: '5' } });
+    expect(calls.map((c) => c.forOffer)).toEqual([false]);
+  });
+
+  it('refuses a JSON-RPC batch before any message in it runs', async () => {
+    const payment = { x402Version: 2, scheme: 'batch-settlement', network: NETWORK, payload: { tabId: '4', lane: 0, voucher: 'aa', sig: 'bb' } };
+    const msg = (id: number) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'meter_agent', arguments: { token: '5' }, _meta: { [MCP_PAYMENT_META_KEY]: payment } } });
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-03-26' };
+    const res = await handler(new Request('https://meter.example/mcp', { method: 'POST', headers, body: JSON.stringify([msg(1), msg(1)]) }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32600 } });
+    expect(calls).toHaveLength(0);
+    const one = await handler(new Request('https://meter.example/mcp', { method: 'POST', headers, body: JSON.stringify(msg(2)) }));
+    expect(one.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    const big = await handler(new Request('https://meter.example/mcp', { method: 'POST', headers, body: ' '.repeat(65 * 1024) }));
+    expect(big.status).toBe(413);
+    expect((await handler(new Request('https://meter.example/mcp', { method: 'POST', headers, body: '{' }))).status).toBe(400);
+  });
+
   it('refuses invalid arguments before the pipeline sees the call', async () => {
     const out = (await client.callTool({ name: 'meter_agent', arguments: { token: '5', extra: 'x' } })) as ToolResult;
     expect(out).toMatchObject({ isError: true, _meta: { [CCD_TAB_META_KEY]: { status: 400, refusal: { error: 'invalid_arguments' } } } });

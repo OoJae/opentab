@@ -20,10 +20,10 @@
  */
 import { paidToolsHandler, type PaidToolCall } from '@opentab/mcp/server';
 import { type PaidTool, paymentHeaderOf, TOOL_REQUEST_PREFIX, toolArgumentsBody, toolRequestPath, toolResourceUrl } from '@opentab/mcp/wire';
-import { CHARGE_HEADER, PAYMENT_SIGNATURE_HEADER, type SellerEngine, tabPayment, type TabPaymentEnv } from '@opentab/seller';
+import { CHARGE_HEADER, DEFAULT_MAX_RESPONSE_BYTES, PAYMENT_SIGNATURE_HEADER, type SellerEngine, tabPayment, type TabPaymentEnv } from '@opentab/seller';
 import type { PaymentRequirements } from '@x402/core/types';
 import { type Context, Hono } from 'hono';
-import { type ExactOffer, exactPayload, exactPayment, type ExactPaymentLog } from './exact.js';
+import { DEFAULT_EXACT_MAX_RESPONSE_BYTES, type ExactOffer, exactPayload, exactPayment, type ExactPaymentLog } from './exact.js';
 import type { Metrics } from './metrics.js';
 import { type PriceRule, priceOf } from './prices.js';
 import { forwardRequest, type ProxyOptions } from './proxy.js';
@@ -81,10 +81,15 @@ function pathOnly(pathAndQuery: string): string {
 /** The handler of `POST /mcp`. */
 export function mcpHandler(deps: McpDeps): (req: Request) => Promise<Response> {
   checkMcpTools(deps.config.tools, deps.prices);
+  // The largest answer either middleware lets through: the translation must never refuse a body
+  // the pipeline has already receipted or settled.
+  const maxAnswerBytes = Math.max(DEFAULT_MAX_RESPONSE_BYTES, deps.exact?.maxResponseBytes ?? DEFAULT_EXACT_MAX_RESPONSE_BYTES);
   const pipeline = new Hono<ToolEnv>();
   pipeline.use('*', async (c, next) => {
     await next();
     deps.dropHeader(c, CHARGE_HEADER);
+    // The unpaid run that only reads a refusal's offer is part of that refusal, already counted.
+    if ((c.env as ToolEnv['Bindings']).call.forOffer) return;
     deps.metrics.inc('tabgate_mcp_calls_total', { outcome: c.res.headers.has('PAYMENT-RESPONSE') ? 'paid' : 'refused' });
   });
   const tab = tabPayment({
@@ -97,6 +102,7 @@ export function mcpHandler(deps: McpDeps): (req: Request) => Promise<Response> {
       ...(deps.exact === undefined ? {} : { exact: () => deps.exactAccept() }),
     },
     unpaid: 'reject',
+    maxResponseBytes: DEFAULT_MAX_RESPONSE_BYTES,
     ...(deps.maxRequestBytes === undefined ? {} : { maxRequestBytes: deps.maxRequestBytes }),
   });
   const exactMw = deps.exact === undefined ? undefined : exactPayment(deps.exact, () => deps.exactAccept() ?? null, deps.exactLog);
@@ -122,6 +128,7 @@ export function mcpHandler(deps: McpDeps): (req: Request) => Promise<Response> {
     network: deps.network,
     priceOf: (t) => toolPrice(deps.prices, t) ?? 0n,
     ...(deps.exact === undefined ? {} : { exactPriceMicroCcd: deps.exact.priceMicroCcd }),
+    maxAnswerBytes,
     serve: async (call) => {
       const price = priceOf(deps.prices, call.upstream.method, pathOnly(call.upstream.pathAndQuery));
       if (price === null) {

@@ -52,6 +52,9 @@ export interface TabPaymentEnv {
   Variables: { opentab: PaidCall };
 }
 
+/** {@link TabPaymentOptions.maxResponseBytes} when unset: 8 MiB. */
+export const DEFAULT_MAX_RESPONSE_BYTES = 8 << 20;
+
 export interface ChargeInput {
   readonly status: number;
   readonly body: Uint8Array;
@@ -93,7 +96,7 @@ export interface TabPaymentOptions {
   readonly pathAndQuery?: (c: Context) => string;
   /** Default 1 MiB. */
   readonly maxRequestBytes?: number;
-  /** Larger responses are replaced by a 502 charged 0. Default 8 MiB. */
+  /** Larger responses are replaced by a 502 charged 0. Default {@link DEFAULT_MAX_RESPONSE_BYTES}. */
   readonly maxResponseBytes?: number;
   /** Responses up to this size are kept for voucher replays. Default 256 KiB. */
   readonly maxRetainedResponseBytes?: number;
@@ -140,7 +143,7 @@ export function tabPayment(opts: TabPaymentOptions): MiddlewareHandler<TabPaymen
   const network = caip2FromGenesis(engine.config.genesis);
   const charge = opts.charge ?? defaultCharge;
   const maxRequest = opts.maxRequestBytes ?? 1 << 20;
-  const maxResponse = opts.maxResponseBytes ?? 8 << 20;
+  const maxResponse = opts.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
   const maxRetained = opts.maxRetainedResponseBytes ?? 256 << 10;
   const pathOf = opts.pathAndQuery ?? ((c: Context) => {
     const u = new URL(c.req.url);
