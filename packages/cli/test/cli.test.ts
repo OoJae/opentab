@@ -500,8 +500,11 @@ describe('init', () => {
     s.chain.balances.set(s.owner, 50_000_000n);
     const first = captureIo(s.env, undefined, ['y']);
     expect(await runCli(s.args('buyer'), first.io, envFactory({ onboardChain: s.chain }))).toBe(EXIT_RUN_AGAIN);
-    expect(text(first)).toMatch(/badge waits for the card to be hosted/);
-    expect(text(first)).toContain(`serve the card bytes at ${BUYER_BASE}/cards/`);
+    // Waiting for the host is not a failure: the run says WAIT, names what it saw, and exits 3.
+    expect(text(first)).toMatch(/^WAIT onboard Acme Bot \(buyer\)\n {2}WAIT badge waits for the card to be hosted: /m);
+    expect(text(first)).not.toMatch(/FAIL/);
+    expect(text(first)).toContain(`serve the card file's bytes, unchanged, at ${BUYER_BASE}/cards/`);
+    expect(text(first)).toContain('last check: HTTP 404');
     // Balances are shown in CCD.
     expect(text(first)).toContain(`owner ${s.owner}: 50 CCD available (enough)`);
     const plan = JSON.parse(await fsp.readFile(path.join(s.dir, '.opentab', 'onboard', 'plans', 'acme-bot.plan.json'), 'utf8')) as { tokenId: string };
@@ -509,6 +512,7 @@ describe('init', () => {
     expect(await runCli(s.args('buyer'), second.io, envFactory({ onboardChain: s.chain, cardDir: s.cards }))).toBe(0);
     expect(text(second)).toMatch(/onboarding complete; the owner opens the line/);
     expect(text(second)).toContain(`https://opentab.example/line/${plan.tokenId}#p=`);
+    expect(text(second)).toContain('next: once the line is open, keyd serves the session key acme-bot and the agent opens tabs itself: https://opentab.example/build#buyers');
     expect(text(second)).toMatch(/step badge: done https:\/\/ccdexplorer\.io\/testnet\/transaction\//);
     expect((await s.chain.agentOf(BigInt(plan.tokenId)))?.agentWallet).toBe(s.wallet);
   });
@@ -572,6 +576,9 @@ describe('init', () => {
         if (code === 0) break;
         expect(code, last.err.join('')).toBe(EXIT_RUN_AGAIN);
         expect(text(last)).not.toMatch(/Send onboarding transactions/);
+        // A step that waits for the owner is not reported as a failure.
+        expect(text(last)).toMatch(/^WAIT onboard Acme Bot \(buyer\)$/m);
+        expect(text(last)).not.toMatch(/FAIL/);
         const link = /companion link: https:\/\/app\.useopentab\.com\/init#p=([A-Za-z0-9_-]+)\n/.exec(text(last));
         if (link === null) {
           // The badge waits for hosting; the fake card host serves the directory init wrote.
@@ -603,6 +610,8 @@ describe('init', () => {
     }
     // The wallet's proof came from --wallet-key; the owner signed every call in the browser.
     expect(steps).toEqual(['register', 'setAgentWallet', 'sessionKey', 'badge']);
+    // Every pasted hash was followed and checked, and the summary links each one.
+    for (const step of steps) expect(text(last)).toMatch(new RegExp(`step ${step}: done https://ccdexplorer\\.io/testnet/transaction/[0-9a-f]{64}`));
     const plan = JSON.parse(await fsp.readFile(path.join(s.dir, '.opentab', 'onboard', 'plans', 'acme-bot.plan.json'), 'utf8')) as { tokenId: string };
     expect(text(last)).toMatch(/onboarding complete; the owner opens the line/);
     expect(text(last)).toContain(`${DEFAULT_WEB_URL}/line/${plan.tokenId}#p=`);
@@ -615,7 +624,7 @@ describe('init', () => {
     s.chain.balances.set(s.owner, 50_000_000n);
     const c = captureIo({ HOME: s.env.HOME, KEYD_KEY_DIR: s.env.KEYD_KEY_DIR }, undefined, ['y']);
     expect(await runCli(without(s.args('buyer'), '--wallet-key'), c.io, envFactory({ onboardChain: s.chain }))).toBe(EXIT_RUN_AGAIN);
-    expect(text(c)).toMatch(/setAgentWallet awaits the agent wallet's proof: sign the 162 bytes below with raw ed25519/);
+    expect(text(c)).toMatch(/WAIT setAgentWallet awaits the agent wallet's proof: sign the 162 bytes below with raw ed25519/);
     // The tag "CIS-8004/v1/setAgentWallet" in ASCII, then 136 more bytes.
     expect(text(c)).toMatch(/agent wallet signs \(raw ed25519, 162 bytes\): 4349532d383030342f76312f7365744167656e7457616c6c6574[0-9a-f]{272}\n/);
     expect(text(c)).toContain(`guide: ${DEFAULT_WEB_URL}/guides/agent-wallet`);

@@ -231,14 +231,17 @@ function describe(env: CommandEnv, r: RunResult, plan: Plan, rb: ReportBuilder):
       return 0;
     case 'awaiting_owner':
       rb.check('onboarding complete; the owner opens the line', true, r.consentUrl ?? '');
-      rb.fact('the owner needs', 'Browser Wallet on testnet, holding the owner account and a testnet identity; the page asks for a proof bound to the terms, then for the openLine signature');
+      rb.fact(
+        'the owner needs',
+        'Browser Wallet on testnet, holding the owner account, whose identity must come from an identity provider the bureau accepts; the page asks for a proof bound to the terms, then for the openLine signature (OpenTab sponsors its fee)',
+      );
+      rb.fact('next', `once the line is open, keyd serves the session key ${plan.spec.sessionKey.name} and the agent opens tabs itself: ${env.config.webUrl}/build#buyers`);
       return 0;
     case 'awaiting_signature': {
       const step = r.step ?? '';
       if (r.payload !== undefined) {
-        rb.check(
+        rb.wait(
           `${step} awaits the owner's signature`,
-          false,
           `open the companion link in a browser with Browser Wallet, approve the call there, then run this command again with --step ${step} --tx <transaction hash>`,
         );
         rb.fact(
@@ -248,9 +251,8 @@ function describe(env: CommandEnv, r: RunResult, plan: Plan, rb: ReportBuilder):
         rb.fact('payload', JSON.stringify(r.payload));
       }
       if (r.walletMessageHex !== undefined) {
-        rb.check(
+        rb.wait(
           `${step} awaits the agent wallet's proof`,
-          false,
           `sign the 162 bytes below with raw ed25519 using the agent wallet's own account key, not Browser Wallet's message signing (it signs a hash of a prefix and the message), then run again with --step setAgentWallet --wallet-signature <128 hex digits>; or run again with --wallet-key <the agent wallet's key export>`,
         );
         rb.fact('agent wallet signs (raw ed25519, 162 bytes)', r.walletMessageHex);
@@ -259,8 +261,10 @@ function describe(env: CommandEnv, r: RunResult, plan: Plan, rb: ReportBuilder):
       return EXIT_RUN_AGAIN;
     }
     case 'pending_hosting':
-      rb.check('badge waits for the card to be hosted', false, `serve the card bytes at ${plan.cards.badged?.url ?? ''} and run again`);
+      rb.wait('badge waits for the card to be hosted', `serve the card file's bytes, unchanged, at ${plan.cards.badged?.url ?? ''} and run again`);
       if (plan.cards.badged !== null) rb.fact('card file', plan.cards.badged.stored);
+      // What the last check saw: the card host's answer, or the hosted check-badge's verdict.
+      if (plan.steps.badge.data.hosting !== undefined) rb.fact('last check', plan.steps.badge.data.hosting);
       return EXIT_RUN_AGAIN;
     case 'failed':
       rb.check(`${r.step ?? ''} failed`, false, `${r.error?.code ?? ''}: ${r.error?.message ?? ''}`);

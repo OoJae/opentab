@@ -7,6 +7,12 @@ export interface Check {
   readonly name: string;
   readonly ok: boolean;
   readonly detail: string;
+  /**
+   * Not passed yet, and not failed either: the run waits for someone to act (`init` waiting for a
+   * signature or for hosting, exit code 3). `ok` stays false, so a script that reads `ok` does not
+   * take a waiting run for a finished one.
+   */
+  readonly waiting?: true;
 }
 
 export interface Report {
@@ -34,6 +40,11 @@ export class ReportBuilder {
   check(name: string, ok: boolean, detail = ''): boolean {
     this.#checks.push({ name, ok, detail });
     return ok;
+  }
+
+  /** Records a step that waits for someone to act (see {@link Check.waiting}). */
+  wait(name: string, detail = ''): void {
+    this.#checks.push({ name, ok: false, detail, waiting: true });
   }
 
   fact(name: string, value: string | bigint | number | boolean | null): void {
@@ -64,10 +75,17 @@ export function errorReport(subject: string, error: string): Report {
   return { subject, ok: false, checks: [{ name: 'verifiable', ok: false, detail: error }], facts: {}, children: [] };
 }
 
+/** WAIT when nothing failed but something waits; PASS and FAIL otherwise. */
+function verdict(r: Report): 'PASS' | 'FAIL' | 'WAIT' {
+  if (r.ok) return 'PASS';
+  const waits = r.checks.some((c) => c.waiting === true);
+  return waits && r.checks.every((c) => c.ok || c.waiting === true) && r.children.every((c) => c.ok) ? 'WAIT' : 'FAIL';
+}
+
 /** Human-readable text, indented for nested reports. */
 export function renderReport(r: Report, indent = ''): string {
-  const lines = [`${indent}${r.ok ? 'PASS' : 'FAIL'} ${r.subject}`];
-  for (const c of r.checks) lines.push(`${indent}  ${c.ok ? 'ok  ' : 'FAIL'} ${c.name}${c.detail === '' ? '' : `: ${c.detail}`}`);
+  const lines = [`${indent}${verdict(r)} ${r.subject}`];
+  for (const c of r.checks) lines.push(`${indent}  ${c.ok ? 'ok  ' : c.waiting === true ? 'WAIT' : 'FAIL'} ${c.name}${c.detail === '' ? '' : `: ${c.detail}`}`);
   for (const [k, v] of Object.entries(r.facts)) lines.push(`${indent}  ·    ${k}: ${v}`);
   for (const child of r.children) lines.push(renderReport(child, `${indent}  `));
   return lines.join('\n');

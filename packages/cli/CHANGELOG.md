@@ -56,6 +56,15 @@ reads Concordium testnet only.
 - `init` names every missing option at once (0.1.0, run with no options, said "the agent name needs
   letters or digits"), shows balances in CCD instead of microCCD, and refuses options that name
   another agent than its saved plan (`plan_mismatch`); 0.1.0 used the plan and ignored them.
+- `init` reports a step that waits for the owner's signature, the agent wallet's proof or the
+  card's hosting as `WAIT`, not `FAIL` (exit code 3 as before; in JSON the check keeps `ok: false`
+  and adds `waiting: true`). While the badge waits for hosting it shows what the last check saw
+  (the card host's answer, or the hosted check-badge's verdict). A finished buyer is shown what
+  comes after the line opens.
+- `init --step <s> --tx <hash>` checks the pasted transaction for every step: sent by the owner,
+  finalized, with the events the step must log, and the plan keeps its hash. 0.1.0 checked it only
+  for `register`; for the later steps it found the change on chain and ignored the hash, so a wrong
+  hash passed unnoticed and the summary showed no transaction.
 - "checked in under N s" (`verify demo` and `verify agents`) is strict: it passes only when the run
   took less than N s. Every read shares the deadline, so a run that reached it had a read cut there.
 - One deadline, `--timeout` seconds from the command's start, bounds every network request of

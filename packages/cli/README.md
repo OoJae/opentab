@@ -11,6 +11,7 @@ The OpenTab command line, for Concordium **testnet**.
 - `opentab line`, `opentab tab`, `opentab notary repair` and `opentab gate up`.
 
 Every command prints a report (`PASS`/`FAIL` per check, then facts); `--json` prints it as JSON.
+`init` marks a step that waits for someone `WAIT` (in JSON `ok: false` and `waiting: true`).
 Exit codes: `0` passed, `1` a check failed or an error, `2` usage, `3` run again (`init` is waiting
 for a signature or for the card to be hosted).
 
