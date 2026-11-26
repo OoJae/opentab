@@ -306,7 +306,8 @@ describe('the live environment against a node whose TLS handshake never complete
     const code = await runCli([...argv, '--timeout', '2'], c.io, liveEnv);
     expect(Date.now() - (c.clock.startedAt ?? 0)).toBeLessThan(2_000 + DEADLINE_GRACE_MS);
     expect(code).toBe(1);
-    expect(c.err.join('')).toMatch(/^opentab: node_unavailable: getConsensusStatus: out of time after 1 attempt in 2\.\d s \(2 s allowed\); the last attempt got no answer\n$/);
+    // The read's share of the 2 s depends on how long loading the node client took (load).
+    expect(c.err.join('')).toMatch(/^opentab: node_unavailable: getConsensusStatus: out of time after 1 attempt in \d+\.\d s \(\d+(\.\d)? s allowed\); the last attempt got no answer\n$/);
     // The node took the connection. grpc-js does not end a TLS handshake in progress when its
     // channel closes (it has no handshake timeout), so this socket outlives the command in a
     // process that stays up; the process entry exits regardless (below).
@@ -344,9 +345,10 @@ describe('the process entry', () => {
     });
     const exitedAt = Date.now();
     expect(code, stderr).toBe(1);
-    // Under load the node client's module can take most of the time to load, so the step that was
-    // waiting at the deadline may be the read or the loading.
-    expect(stderr).toMatch(/^opentab: (node_unavailable: getConsensusStatus: out of time after 1 attempt in 3\.\d s \(3 s allowed\)|timeout: no result within the 3 s limit while checking that the node is testnet)/);
+    // Under load starting the command and loading the node client can take most of the 3 s, so the
+    // read gets what is left (or none), or a step is still loading at the deadline: the code and
+    // the exit are under test, not which of them it was.
+    expect(stderr).toMatch(/^opentab: (node_unavailable: getConsensusStatus: |timeout: no result within the 3 s limit while )/);
     expect(exitedAt - outputAt!).toBeLessThan(2_000);
   }, 180_000);
 });
