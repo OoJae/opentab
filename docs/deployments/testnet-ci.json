@@ -2,7 +2,7 @@
   "format": "opentab-ci-deployment/v1",
   "network": "testnet",
   "bureau": "<13064,0>",
-  "updatedAt": "2026-11-20T08:40:05.684Z",
+  "updatedAt": "2026-11-26T07:17:52.309Z",
   "script": "e2e/testnet/golden-path.ts",
   "note": "CI ONLY. Agents registered under https://ci.opentab.invalid/... and lines attested by the flagged CI attestor (ci_attestors), so the lines are ci = true on chain and excluded from metrics. buyers and extraLines serve the golden path's optional legs. The public agents are registered separately.",
   "sellers": [
@@ -216,5 +216,17 @@
       },
       "purpose": "drp-owner2"
     }
-  ]
+  ],
+  "buyerCard": {
+    "tokenId": "1307",
+    "file": "e2e/testnet/cards/agent-1307-2026-11-26-071734Z.json",
+    "agentUri": "https://app.useopentab.com/ci/cards/agent-1307-2026-11-26-071734Z.json",
+    "sha256": "cb17e648dd00e05cbf648fc8c51cb0905051c49aa5f48d5bb3c00805f3d9c1b6",
+    "repairRun": "2026-11-26-notary-repair-071734Z",
+    "payment": {
+      "hash": "215db144d18e54faac525109ee5e9d0055212e543cbc2e1fd953136eb089c8ae",
+      "explorer": "https://ccdexplorer.io/testnet/transaction/215db144d18e54faac525109ee5e9d0055212e543cbc2e1fd953136eb089c8ae"
+    },
+    "setAgentUri": null
+  }
 }
