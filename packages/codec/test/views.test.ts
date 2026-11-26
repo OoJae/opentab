@@ -5,6 +5,7 @@ import {
   type BureauEvent,
   bureauErrorCode,
   bureauErrorName,
+  countsAgainstSeller,
   cycleEnd,
   decodeBureauEvent,
   decodeCapOfResult,
@@ -33,6 +34,7 @@ import {
   SPEND_NOGO_REASONS,
   type SellerView,
   type Standing,
+  tabLimitBounds,
   type TabView,
   toHex,
 } from '../src/index.js';
@@ -285,6 +287,51 @@ describe('view records (not in the spec; follow the contract draft records)', ()
   it('cycle end = opened_at + (cycle + 1) * cycle_ms', () => {
     expect(cycleEnd(1_000n, 0, 3_600_000n)).toBe(3_601_000n);
     expect(cycleEnd(1_000n, 2, 10n)).toBe(1_030n);
+  });
+});
+
+describe('tabLimitBounds: the bound of openTab and raiseLimit (contract.rs, seller_exposure)', () => {
+  const CCD = 1_000_000n;
+  const owner = (label: string) => testBytes32(`owner ${label}`);
+  const open = (sellerToken: bigint, ownerLabel: string, limit: bigint) => ({ sellerToken, sellerOwner: owner(ownerLabel), limit });
+  const line = (over: { lineLimit?: bigint; openTotal?: bigint; perSellerMax?: bigint } = {}) => ({
+    lineLimit: 100n * CCD,
+    openTotal: 0n,
+    perSellerMax: 25n * CCD,
+    ...over,
+  });
+
+  it('counts tabs of the same seller owner against the room (Meter 20 CCD open, per_seller_max 25: Notary gets 5)', () => {
+    // Testnet line 3: Meter (1494) and Notary (1495) share an owner; Meter's tab 33 holds 20 CCD.
+    const b = tabLimitBounds({ line: line({ openTotal: 20n * CCD }), policyMax: 100n * CCD, sellerOwner: owner('a'), sellerToken: 1495n, otherTabs: [open(1494n, 'a', 20n * CCD)] });
+    expect(b).toEqual({ policyMax: 100n * CCD, perSellerMax: 25n * CCD, lineHeadroom: 80n * CCD, exposure: 20n * CCD, perSellerRoom: 5n * CCD, ceiling: 5n * CCD });
+  });
+
+  it('counts tabs of the same seller token, whoever owns it now, and no one else’s', () => {
+    const others = [open(1495n, 'previous owner', 10n * CCD), open(1600n, 'b', 15n * CCD), open(1601n, 'c', 25n * CCD)];
+    const b = tabLimitBounds({ line: line({ openTotal: 50n * CCD }), policyMax: 100n * CCD, sellerOwner: owner('a'), sellerToken: 1495n, otherTabs: others });
+    expect(b).toMatchObject({ exposure: 10n * CCD, perSellerRoom: 15n * CCD, lineHeadroom: 50n * CCD, ceiling: 15n * CCD });
+    expect(countsAgainstSeller(others[0]!, owner('a'), 1495n)).toBe(true);
+    expect(countsAgainstSeller(others[1]!, owner('a'), 1495n)).toBe(false);
+    expect(countsAgainstSeller(open(9n, 'a', 1n), owner('a'), 1495n)).toBe(true);
+  });
+
+  it('is bounded by the line headroom, the policy maximum and per_seller_max', () => {
+    const base = { policyMax: 100n * CCD, sellerOwner: owner('a'), sellerToken: 1n, otherTabs: [] };
+    expect(tabLimitBounds({ ...base, line: line({ lineLimit: 100n * CCD, openTotal: 97n * CCD }) }).ceiling).toBe(3n * CCD);
+    expect(tabLimitBounds({ ...base, line: line(), policyMax: 7n * CCD }).ceiling).toBe(7n * CCD);
+    expect(tabLimitBounds({ ...base, line: line() }).ceiling).toBe(25n * CCD);
+  });
+
+  it('saturates at zero like the contract', () => {
+    const full = tabLimitBounds({ line: line({ lineLimit: 10n * CCD, openTotal: 30n * CCD }), policyMax: CCD, sellerOwner: owner('a'), sellerToken: 1n, otherTabs: [open(2n, 'a', 30n * CCD)] });
+    expect(full).toMatchObject({ lineHeadroom: 0n, perSellerRoom: 0n, ceiling: 0n });
+  });
+
+  it('leaves the raised tab out of the headroom (raiseLimit)', () => {
+    // 60 CCD open in all, 20 of them the tab being raised: the others hold 40 of the 100.
+    const b = tabLimitBounds({ line: line({ openTotal: 60n * CCD, perSellerMax: 50n * CCD }), policyMax: 100n * CCD, sellerOwner: owner('a'), sellerToken: 1n, otherTabs: [open(2n, 'a', 10n * CCD)], currentLimit: 20n * CCD });
+    expect(b).toMatchObject({ lineHeadroom: 60n * CCD, exposure: 10n * CCD, perSellerRoom: 40n * CCD, ceiling: 40n * CCD });
   });
 });
 
