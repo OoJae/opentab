@@ -227,6 +227,12 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+/**
+ * A fresh object without a prototype: a member named `__proto__` (JSON allows it) stays a member
+ * and is signed like any other, instead of setting the prototype and dropping out of the payload.
+ */
+const record = (): JsonObject => Object.create(null) as JsonObject;
+
 function fail(path: string, what: string): never {
   throw new CodecError(`${path || 'card'}: ${what}`);
 }
@@ -241,7 +247,7 @@ function structValue(v: unknown, path: string, depth: number): JsonValue {
   }
   if (Array.isArray(v)) return v.map((x, i) => structValue(x, `${path}.${i}`, depth + 1));
   if (isPlainObject(v)) {
-    const out: JsonObject = {};
+    const out = record();
     for (const [k, x] of Object.entries(v)) if (x !== undefined) out[k] = structValue(x, `${path}.${k}`, depth + 1);
     return out;
   }
@@ -256,7 +262,7 @@ function field(kind: FieldKind, v: unknown, path: string, unknown: string[], dep
       return v.map((x, i) => message(kind.repeated, x, `${path}.${i}`, unknown, depth + 1));
     }
     if (!isPlainObject(v)) fail(path, 'expected a map (object)');
-    const out: JsonObject = {};
+    const out = record();
     for (const [k, x] of Object.entries(v)) out[k] = message(kind.map, x, `${path}.${k}`, unknown, depth + 1);
     return out;
   }
@@ -277,7 +283,7 @@ function field(kind: FieldKind, v: unknown, path: string, unknown: string[], dep
       return [...v];
     case 'string-map': {
       if (!isPlainObject(v) || !Object.values(v).every((x) => typeof x === 'string')) fail(path, 'expected a map of strings');
-      return { ...v } as JsonObject;
+      return Object.assign(record(), v) as JsonObject;
     }
     case 'struct':
       if (!isPlainObject(v)) fail(path, 'expected an object');
@@ -291,7 +297,7 @@ function message(name: MessageName, v: unknown, path: string, unknown: string[],
   if (depth > MAX_DEPTH) fail(path, `nesting exceeds ${MAX_DEPTH} levels`);
   if (!isPlainObject(v)) fail(path, `expected an object (${name})`);
   const fields = LOOKUP.get(name) as ReadonlyMap<string, FieldEntry>;
-  const out: JsonObject = {};
+  const out = record();
   const seen = new Set<string>();
   for (const [key, x] of Object.entries(v)) {
     const at = path === '' ? key : `${path}.${key}`;
@@ -322,7 +328,7 @@ function cleanEmpty(v: JsonValue): JsonValue | undefined {
     return list.length === 0 ? undefined : list;
   }
   if (typeof v === 'object') {
-    const out: JsonObject = {};
+    const out = record();
     for (const [k, x] of Object.entries(v)) {
       const c = cleanEmpty(x);
       if (c !== undefined) out[k] = c;

@@ -153,6 +153,11 @@ describe('a2aCardProjection: the payload A2A v1.0 signs', () => {
     expect(fromUtf8(a2aCardPayload(snake))).toBe(INTEROP_CANONICAL);
   });
 
+  it('signs a member named __proto__ like any other member', () => {
+    const card = JSON.parse(`{"name":"N","capabilities":{"extensions":[{"uri":"u","params":{"__proto__":{"x":1}}}]}}`) as unknown;
+    expect(fromUtf8(a2aCardPayload(card))).toBe('{"capabilities":{"extensions":[{"params":{"__proto__":{"x":1}},"uri":"u"}]},"name":"N"}');
+  });
+
   it('refuses what a protobuf reader refuses', () => {
     expect(() => a2aCardProjection([])).toThrow(CodecError);
     expect(() => a2aCardProjection({ ...INTEROP_CARD, name: 7 })).toThrow(/name: expected a string/);
