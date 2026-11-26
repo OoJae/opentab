@@ -60,46 +60,53 @@
       "slug": "scout",
       "name": "Scout",
       "role": "buyer",
-      "tokenId": "1492"
+      "tokenId": "1492",
+      "cardSigned": true
     },
     {
       "slug": "meter",
       "name": "Meter",
       "role": "seller",
-      "tokenId": "1494"
+      "tokenId": "1494",
+      "cardSigned": true
     },
     {
       "slug": "notary",
       "name": "Notary",
       "role": "seller",
-      "tokenId": "1495"
+      "tokenId": "1495",
+      "cardSigned": true
     },
     {
       "slug": "bureau",
       "name": "Bureau",
       "role": "operator",
-      "tokenId": "1496"
+      "tokenId": "1496",
+      "cardSigned": true
     },
     {
       "slug": "lapse-1",
       "name": "Lapse-1 (STAGED)",
       "role": "buyer",
       "tokenId": "1497",
-      "staged": true
+      "staged": true,
+      "cardSigned": true
     },
     {
       "slug": "lapse-2",
       "name": "Lapse-2 (STAGED)",
       "role": "buyer",
       "tokenId": "1498",
-      "staged": true
+      "staged": true,
+      "cardSigned": true
     },
     {
       "slug": "lapse-3",
       "name": "Lapse-3 (STAGED)",
       "role": "buyer",
       "tokenId": "1513",
-      "staged": true
+      "staged": true,
+      "cardSigned": true
     }
   ],
   "agentsRegisteredAt": "2026-11-25"

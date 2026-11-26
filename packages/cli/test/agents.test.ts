@@ -65,6 +65,8 @@ describe('the committed agent list', () => {
     expect(agents.map((a) => a.tokenId)).toEqual(OUR_TOKENS);
     expect(agents.map((a) => a.slug)).toEqual(['scout', 'meter', 'notary', 'bureau', 'lapse-1', 'lapse-2', 'lapse-3']);
     expect(agents.filter((a) => a.staged).map((a) => a.slug)).toEqual(['lapse-1', 'lapse-2', 'lapse-3']);
+    // Every pinned card is signed since the 26 Nov 2026 re-pin (spec §2.12): an unsigned one fails.
+    expect(agents.every((a) => a.cardSigned)).toBe(true);
   });
 
   it('names each agent by its slug in the Railway topology (AGENT_SLUGS)', async () => {
@@ -258,8 +260,12 @@ describe('NodeAgentRegistry (recorded testnet answers)', () => {
   });
 });
 
-/** OpenTab's agents as the fakes serve them: each with its own owner, wallet and pinned card. */
-function makeAgents() {
+/**
+ * OpenTab's agents as the fakes serve them: each with its own owner, wallet and pinned card. With
+ * `signed`, each agent the committed list marks `cardSigned` pins a card signed by a key its owner
+ * bound in CIS-8, as on testnet; without it every card is unsigned.
+ */
+function makeAgents(opts: { readonly signed?: boolean } = {}) {
   const agents = listedAgents();
   const views = new Map<bigint, AgentView>();
   const cards = new Map<string, Uint8Array>();
@@ -332,13 +338,15 @@ function makeAgents() {
     if (binding !== null) bindings.set(toHex(encodeExternalKeyId(keyId)), { status: 'Active', owner: views.get(id)!.ownerAccount, externalKey: encodeExternalKeyId(keyId), ...binding });
     return uri;
   };
+  if (opts.signed === true) for (const a of agents) if (a.cardSigned) pinSigned(a.tokenId);
   return { agents, views, cards, badges, registry, ports, patch, pinSigned };
 }
 
 const check = (r: { checks: readonly { name: string; ok: boolean; detail: string }[] }, name: string) => r.checks.find((c) => c.name === name);
 
 describe('verifyAgent', () => {
-  const scout = (w: ReturnType<typeof makeAgents>): ListedAgent => w.agents[0]!;
+  // Not strict: these tests check each result on an unsigned card; the strict case has its own test.
+  const scout = (w: ReturnType<typeof makeAgents>): ListedAgent => ({ ...w.agents[0]!, cardSigned: false });
 
   it('passes an Active agent with its own wallet, its pinned card and a valid hosted badge', async () => {
     const w = makeAgents();
@@ -482,7 +490,7 @@ describe('verifyAgent', () => {
 
 describe('verifyAgents', () => {
   it('checks every listed agent, and reports one that could not be read without stopping the others', async () => {
-    const w = makeAgents();
+    const w = makeAgents({ signed: true });
     const all = await verifyAgents(w.ports, w.agents, { now: () => 0 });
     expect(all.ok).toBe(true);
     expect(all.children.map((c) => c.subject)).toEqual([
@@ -503,7 +511,7 @@ describe('verifyAgents', () => {
   });
 
   it('reports agents not reached within the time limit as not checked', async () => {
-    const w = makeAgents();
+    const w = makeAgents({ signed: true });
     let t = 0;
     // Each registry read takes 30 s on this clock; one agent at a time, 60 s in all.
     const slow: AgentCheckPorts = { ...w.ports, registry: { ...w.registry, agentOf: async (id) => ((t += 30_000), w.registry.agentOf(id)) } };
@@ -515,7 +523,7 @@ describe('verifyAgents', () => {
   });
 
   it('fails "checked in under" a run that took the whole time limit (under, not at)', async () => {
-    const w = makeAgents();
+    const w = makeAgents({ signed: true });
     let t = 0;
     const atLimit: AgentCheckPorts = { ...w.ports, registry: { ...w.registry, agentOf: async (id) => ((t = 60_000), w.registry.agentOf(id)) } };
     const r = await verifyAgents(atLimit, w.agents.slice(0, 1), { deadlineMs: 60_000, startedAt: 0, now: () => t });
@@ -527,7 +535,7 @@ describe('verifyAgents', () => {
   });
 
   it('fails an empty list', async () => {
-    const w = makeAgents();
+    const w = makeAgents({ signed: true });
     expect((await verifyAgents(w.ports, [], { now: () => 0 })).ok).toBe(false);
   });
 });
@@ -593,7 +601,7 @@ describe('opentab verify agents', () => {
   }
 
   it('prints PASS per agent and exits 0; --json is the same report', async () => {
-    const w = makeAgents();
+    const w = makeAgents({ signed: true });
     const r = run(['verify', 'agents'], w);
     expect(await r.code).toBe(0);
     const text = r.out.join('');
@@ -611,7 +619,7 @@ describe('opentab verify agents', () => {
   });
 
   it('ends by --timeout when the card host never answers in time (fake clock)', async () => {
-    const w = makeAgents();
+    const w = makeAgents({ signed: true });
     const clock = { t: START };
     const now = () => clock.t;
     const sleep = async (ms: number) => void (clock.t += ms);
@@ -639,18 +647,18 @@ describe('opentab verify agents', () => {
   });
 
   it('exits 1 when a check fails, refuses a node that is not testnet, and takes no argument', async () => {
-    const w = makeAgents();
+    const w = makeAgents({ signed: true });
     w.patch(1496n, { agentWallet: w.views.get(1496n)!.ownerAccount });
     const failed = run(['verify', 'agents'], w);
     expect(await failed.code).toBe(1);
     expect(failed.out.join('')).toMatch(/FAIL agent 1496 Bureau \(operator\)\n.*\n.*\n {4}FAIL agentWallet is set and is not the owner: it is the owner/);
     // A 502 is asked again (Retry-After 0: no wait in this test), then fails the badge check.
     let asked = 0;
-    const hostedDown = run(['verify', 'agents'], makeAgents(), (async () => (asked++, new Response('down', { status: 502, headers: { 'retry-after': '0' } }))) as typeof fetch);
+    const hostedDown = run(['verify', 'agents'], makeAgents({ signed: true }), (async () => (asked++, new Response('down', { status: 502, headers: { 'retry-after': '0' } }))) as typeof fetch);
     expect(await hostedDown.code).toBe(1);
     expect(hostedDown.out.join('')).toMatch(/FAIL hosted check-badge answers badge_valid true: .*HTTP 502; gave up after 4 attempts/);
     expect(asked).toBe(4 * OUR_TOKENS.length);
-    const mainnet = makeAgents();
+    const mainnet = makeAgents({ signed: true });
     mainnet.registry.genesisHex = '00'.repeat(32);
     const wrong = run(['verify', 'agents'], mainnet);
     expect(await wrong.code).toBe(1);

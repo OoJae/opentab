@@ -667,3 +667,80 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   the local worlds missed this. On line 3 today Scout's Notary tab opens at 5 CCD (two lints a
   cycle) beside Meter's 20 CCD tab 33; more room for Notary needs a line with a higher per-seller
   maximum or a smaller Meter tab.
+- 26 Nov 2026: wave 3 merged (plan M9 items 3, 5 and 7, a paid Notary repair, builder
+  onboarding; spec draft 0.6). Five branches, each reviewed and fixed before the merge; the full
+  suite and every typecheck pass. Nothing was sent to the chain by the merge.
+  - **Signed agent cards** (spec §2.12, `spec/cis8-namespace-ccdtab.md` §9). A card carries an A2A
+    `AgentCardSignature`: EdDSA over the card as the A2A SDKs canonicalize it (a2a-js 1.3.0 and
+    a2a-python 1.3.1; a codec test verifies signatures both SDKs made), `kid`
+    `urn:ccd-tab:cis8:<CAIP-2>:12801.0:<hex ExternalKeyId>`, the key `ownerOfKey` takes. We follow
+    the SDKs rather than the literal text of A2A §8.4.1 (A2A issue #2122): members outside the A2A
+    v1.0 schema (`services`, `registrations`) are not signed, and the on-chain `metadata_hash` pins
+    them wherever a card is read through its pin. keyd's typed `signCard` signs only a complete card,
+    and the daemon refuses it unless `KEYD_SIGN_CARDS=1`; the re-pin scripts sign in process with a
+    durable audit log. Verifiers read at most 4 keys, report signatures by keys outside CIS-8 as
+    foreign (a card with only those is `unverifiable`, never `invalid`), and refuse only an invalid
+    OpenTab signature: buyer `seller_card_signature_invalid`, seller `503 card_signature_invalid`.
+    `verify agents` gains a sixth check and Notary the rule `card.signature`. The Bureau's card is
+    signed by the allow-listed attestor key, its only CIS-8 binding under O4.
+  - **MCP tools on tabs** (§4.1). tab-gate serves `POST /mcp` (`MCP_TOOLS`) through its own exact
+    and tab pipeline; a call's voucher binds `POST /mcp/tools/<name>` over JCS of its arguments, and
+    payment and receipt travel in `_meta` as the x402 MCP transport has them. The payment must be a
+    JSON object and one JSON-RPC message goes per POST; Meter's edge applies the per-buyer `ask`
+    limit to `meter_ask` and fails closed on a body it cannot read as one call. `@opentab/mcp`
+    (`opentab mcp`) is a local stdio proxy that pays from the buyer's tab at each tool's price. The
+    review found three ways around the ask limit (a payment sent as a JSON string, an invalid UTF-8
+    byte, a batch with a repeated id) and a proxy that kept paying on a Closed tab after a restart;
+    all are fixed with tests. Open: no exact fallback in the proxy for buyers without a line, and the
+    threat model does not cover the MCP surface yet.
+  - **The handshake's A2A JSON-RPC binding** (§5.1). The same signed hello and accept as the one data
+    part of an A2A `SendMessage` with `urn:ccd-tab:v1` activated, answered with a Message, never a
+    Task. The agent serves A2A and relays the envelope to its tab-gate, which keeps the only
+    responder and nonce store and answers at both URLs once `HANDSHAKE_A2A_URL` is set. Buyers choose
+    `auto` (HTTP unless the card states the A2A binding alone), `http` or `a2a`, and dial A2A only on
+    the origin of the seller URL they were given. With no delays the A2A answer is within about a
+    millisecond of the HTTP one, which is within run-to-run noise.
+  - **Paid Notary repair, built and dry-run** (`e2e/testnet/notary-repair.ts`, CI accounts only). Phase
+    1 pays Notary 25 CCD exact from CI_WALLET and keeps the repaired card under `e2e/testnet/cards`
+    (served by web at `/ci/cards/…`); phase 2 pins it with setAgentURI from CI_OWNER and waits for the
+    badge and the indexer's repair count. The signed payment is written to the run's state before it
+    is sent and Notary's answer as soon as it is read, so a resumed run never pays twice: the review
+    found four ways it could, all fixed. The verify kit gains `expect.payeeAgent`, `agentToken`,
+    `agentUri`, `metadataHash` and `badgeValid`.
+  - **Builder onboarding.** `/build` and `/guides/agent-wallet` on the web app; every command on them
+    is parsed in a test against the CLI and against npm 0.1.0. `gate up` wrote `PRICES` in single
+    quotes, which `docker run --env-file` keeps, so tab-gate refused to start: fixed in 0.1.1, and
+    the page tells 0.1.0 users to delete them. A read-only agentWallet census at block 51,304,991:
+    1,514 agents, 1,232 Active, 37 Active with an agentWallet other than the owner (13 ours, 24 of 20
+    other owners), 1,018 paying to their owner, 177 with none. This replaces the plan's "about 2 of
+    1,015". The registry gives a new agent its owner as wallet at `register`.
+  - **Node's fetch lost https headers after undici loaded** (found by the repair runner). Importing
+    undici 8.12.4, as `@opentab/registry`'s safeFetch does, installs its Agent as the process-wide
+    dispatcher when none is set, and Node 26.0.0's fetch (bundled undici 8.0.2) then answers every
+    https request with no headers (measured: 0 instead of 16). safeFetch now imports
+    `nodeFetchFirst.ts` first, so Node's fetch owns the dispatcher wherever registry is imported; a
+    test checks the dispatcher in a fresh process and fails without the guard. No hosted service was
+    seen to lose a header, but each one imports registry.
+  - **Card fields for the re-pin.** Meter's card lists its MCP endpoint (`services`, MCP 2025-11-25),
+    and Meter's and Notary's state `handshakeBindings: ["http", "a2a"]`, so buyers in `auto` keep
+    dialling HTTP. The seven signed cards are rendered and committed (scout `103aed47…`, meter
+    `69a4119c…`, notary `b33cba6b…`, bureau `62b8636a…`, lapse-1 `0be22bcb…`, lapse-2 `87162519…`,
+    lapse-3 `1972b0bd…`); each is the pinned card plus one signature, and Meter's and Notary's also
+    have the new fields.
+- 26 Nov 2026 (06:30–07:15 UTC): wave 3 deployed (`c897e9d`) and every agent card re-pinned signed.
+  - Deployed: tab-gate-meter (`MCP_TOOLS`, 8 tools; `HANDSHAKE_A2A_URL`), tab-gate-notary
+    (`HANDSHAKE_A2A_URL`), meter, notary, scout, lapse, lapse-3, bureau, web, facilitator, verifier
+    and indexer. Both gates log that their own card declares both handshake URLs and that the A2A
+    binding is relayed from the agent. Live, read-only: Meter's `POST /mcp` lists its 8 tools and
+    refuses a batch with 400 (-32600); an A2A `SendMessage` hello with no envelope gets the HTTP
+    binding's `invalid_hello` (400) in-band from Meter and Notary, with `A2A-Extensions` echoed;
+    `/build` and `/guides/agent-wallet` answer 200.
+  - Re-pinned with setAgentURI from each owner's key file, Lapse-2 first, because the hosted
+    check-badge had never read a card that carries `signatures`: it answered `badge_valid: true`
+    with no issues. Then the other six. Every badge is valid, hosted and local:
+    lapse-2 `6d87b51f…a02f4`, scout `f1022ae6…09b6`, meter `d9398239…78e5`, notary `a9658080…9aff`,
+    bureau `3365bec4…aa3c`, lapse-1 `ebc85286…df88`, lapse-3 `063198fc…ad9c`. `CARD_SHA256` is set
+    on the six services that serve them, and `docs/deployments/testnet.json` lists all seven with
+    `cardSigned: true`, so `verify agents` now fails an unsigned card. It passes 7 of 7: six
+    signatures by `ccdtab:session-v1` keys and the Bureau's by its `ccdtab:attestor-v1` key, each
+    Active for the agent's owner in CIS-8.
