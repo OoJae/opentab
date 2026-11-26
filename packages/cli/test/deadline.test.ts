@@ -372,7 +372,15 @@ describe('a process that did not run for a while (the machine slept)', () => {
       config: world === null ? config : { ...config, anchorAccount: world.ctx.anchorAccount, drpAnchorAccounts: [world.ctx.anchorAccount] },
       verifyChain: async (_opts?: VerifyChainOptions) => {
         if (world !== null) return world.chain;
-        throw new CliError('node_unavailable', 'getConsensusStatus: out of time after 1 attempt in 1060.2 s (60 s allowed); last error: read ECONNRESET (UNAVAILABLE)');
+        const cause = new ReadRetryExhaustedError({
+          label: 'getConsensusStatus',
+          attempts: 1,
+          elapsedMs: 1_060_200,
+          budgetMs: 60_000,
+          outOfTime: true,
+          last: Object.assign(new Error('read ECONNRESET'), { code: 'UNAVAILABLE' }),
+        });
+        throw new CliError('node_unavailable', cause.message, { cause });
       },
       agentRegistry: async () => {
         throw new Error('not used');
@@ -389,24 +397,35 @@ describe('a process that did not run for a while (the machine slept)', () => {
     return { ...c, io, makeEnv };
   }
 
+  const PAUSED = 'this process did not run for 1054 s during the check (the machine slept, or the process was suspended)';
+
   it('says in the report that the process did not run, when it did not for 5 s or more', async () => {
     const w = makeWorld();
     const slept = stalledEnv(w, 1_054_000);
     expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--json'], slept.io, slept.makeEnv)).toBe(0);
-    const report = JSON.parse(slept.out.join('')) as Report;
-    expect(report.facts['process paused']).toBe(
-      'this process did not run for 1054 s during the check (the machine slept, or the process was suspended): reads in flight then ran out of time; run it again',
-    );
+    // A run that passed: the pause is only said, nothing ran out of time.
+    expect((JSON.parse(slept.out.join('')) as Report).facts['process paused']).toBe(PAUSED);
     const busy = stalledEnv(makeWorld(), 4_000);
     expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--json'], busy.io, busy.makeEnv)).toBe(0);
     expect((JSON.parse(busy.out.join('')) as Report).facts['process paused']).toBeUndefined();
+  });
+
+  it('says that the pause made items run out of time, when some were not checked', async () => {
+    const w = makeWorld();
+    const cut = cutRead('getBlockItemStatus 0a1b2c3d4e5f…');
+    w.chain.transaction = () => Promise.reject(cut);
+    const slept = stalledEnv(w, 1_054_000);
+    expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--json'], slept.io, slept.makeEnv)).toBe(1);
+    const report = JSON.parse(slept.out.join('')) as Report;
+    expect(report.facts['not checked in time']).toBeDefined();
+    expect(report.facts['process paused']).toBe(`${PAUSED}: what was in flight then ran out of time; run it again`);
   });
 
   it('adds the same note to the error of a command that failed before its items', async () => {
     const slept = stalledEnv(null, 1_054_000);
     expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json'], slept.io, slept.makeEnv)).toBe(1);
     expect(slept.err.join('')).toBe(
-      'opentab: node_unavailable: getConsensusStatus: out of time after 1 attempt in 1060.2 s (60 s allowed); last error: read ECONNRESET (UNAVAILABLE); this process did not run for 1054 s during the check (the machine slept, or the process was suspended): reads in flight then ran out of time; run it again\n',
+      `opentab: node_unavailable: getConsensusStatus: out of time after 1 attempt in 1060.2 s (60 s allowed); last error: read ECONNRESET (UNAVAILABLE); ${PAUSED}: what was in flight then ran out of time; run it again\n`,
     );
   });
 });

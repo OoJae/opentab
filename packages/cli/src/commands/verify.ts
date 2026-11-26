@@ -10,11 +10,12 @@ import { allowedUrl } from '../config.js';
 import { CliError } from '../errors.js';
 import type { Report } from '../report.js';
 import { HASH_RE, type VerifyContext } from '../verify/common.js';
-import { DEADLINE_GRACE_MS, settleBy } from '../verify/deadline.js';
+import { DEADLINE_GRACE_MS, ranOutOfTime, settleBy } from '../verify/deadline.js';
 import { verifyDemo } from '../verify/demo.js';
 import { fetchErrorText } from '../verify/httpRetry.js';
 import { verifyLine } from '../verify/line.js';
 import { nodePinnedBadge } from '../verify/pinnedBadge.js';
+import { NOT_CHECKED_FACT } from '../verify/pool.js';
 import { verifyReceipts } from '../verify/receipts.js';
 import { verifySettlement } from '../verify/settlement.js';
 import { verifyTab } from '../verify/tab.js';
@@ -59,9 +60,14 @@ function beforeItems<T>(p: Promise<T>, deadlineAt: number, env: CommandEnv, time
 /** Spans this process did not run for shorter than this are scheduling noise, not worth a note. */
 const STALL_NOTE_MS = 5_000;
 
-function stallNote(stalledMs: number): string | null {
+/**
+ * The note on a run this process did not run through; `outOfTime`: something of the run ran out of
+ * time (a read, a request, a step), which the pause explains. Without that, the pause is only said.
+ */
+function stallNote(stalledMs: number, outOfTime: boolean): string | null {
   if (stalledMs < STALL_NOTE_MS) return null;
-  return `this process did not run for ${(stalledMs / 1000).toFixed(0)} s during the check (the machine slept, or the process was suspended): reads in flight then ran out of time; run it again`;
+  const note = `this process did not run for ${(stalledMs / 1000).toFixed(0)} s during the check (the machine slept, or the process was suspended)`;
+  return outOfTime ? `${note}: what was in flight then ran out of time; run it again` : note;
 }
 
 /**
@@ -75,11 +81,11 @@ async function noticingStalls(env: CommandEnv, run: () => Promise<Report>): Prom
   try {
     report = await run();
   } catch (err) {
-    const note = stallNote(watch?.stop() ?? 0);
+    const note = stallNote(watch?.stop() ?? 0, ranOutOfTime(err) || (err instanceof CliError && err.code === 'timeout'));
     if (note !== null && err instanceof CliError) throw new CliError(err.code, `${err.message}; ${note}`, { cause: err });
     throw err;
   }
-  const note = stallNote(watch?.stop() ?? 0);
+  const note = stallNote(watch?.stop() ?? 0, report.facts[NOT_CHECKED_FACT] !== undefined);
   return note === null ? report : { ...report, facts: { ...report.facts, 'process paused': note } };
 }
 
