@@ -11,9 +11,9 @@
  *
  * Pure: tests feed it values.
  */
-import { parsePrices, checkMcpTools, toolPrice } from '@opentab/tab-gate';
-import { ccd, type TxMeasure } from './evidence.js';
+import { checkMcpTools, parsePrices, toolPrice } from '@opentab/tab-gate';
 import { PRICE, PRICES, QUOTE_TOOL, TAB_B } from './config.js';
+import { ccd, type TxMeasure } from './evidence.js';
 import { autoTargetOf, FRONT_A2A_PATH, frontCard } from './front.js';
 
 /** One tab of the default path: where the buyer dialled, the binding, and its calls by transport. */

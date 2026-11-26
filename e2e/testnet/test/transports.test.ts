@@ -7,7 +7,7 @@
 import { ccdTabParams, jsonRpcInterface, parseAgentCard } from '@opentab/agent-kit';
 import { sha256, toHex, utf8 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { FRONT_A2A_PATH, frontCard, autoTargetOf } from '../src/front.js';
+import { autoTargetOf, FRONT_A2A_PATH, frontCard } from '../src/front.js';
 import { MAX_LABEL, runLabel, runPrefix, txLabel, type TxMeasure } from '../src/evidence.js';
 import { bindingText, callsText, type TabTransport, tabBPlan, transportsMarkdown, withTransports } from '../src/transports.js';
 

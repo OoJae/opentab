@@ -19,7 +19,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { Tab } from '@opentab/client';
-import { type ContractAddress, contractAddressEqual, bytesEqual, decodeReceiptV1, ed25519Verify, fromHex, responseHash, toHex } from '@opentab/codec';
+import { bytesEqual, type ContractAddress, contractAddressEqual, decodeReceiptV1, ed25519Verify, fromHex, responseHash, toHex } from '@opentab/codec';
 import { contentBytes, createBuyerProxy, listedPrice, MCP_PATH, MCP_PAYMENT_RESPONSE_META_KEY, type SellerTools, type ToolResult } from '@opentab/mcp';
 
 export interface McpBuyer {
