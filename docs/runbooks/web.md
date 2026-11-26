@@ -78,7 +78,13 @@ Then, in a browser:
 
 - `/` renders, and the footer and labels are present;
 - `/dashboard` shows measurements or "not measured yet" (never placeholder numbers);
-- `/verify` reports every signature of the bundle as valid;
+- `/verify` (the hosted record `latest.json`): every transaction "✓ on chain"; the lines pass on the
+  node ("✓ All N lines pass on the node", or "✓ The line passes on the node" for one); and the
+  notice "! This record carries no receipt log, so no voucher or receipt signature is checked here",
+  which is expected, because hosted records publish no receipt log; the "Not checked on this page"
+  line names what is left to `opentab verify demo`;
+- `/verify/<id>` of a golden-path record from the run list: "✓ All N voucher and receipt signatures
+  verify in this browser", and its CI line passes on the node;
 - `/line/<buyer token>` shows the terms and their hash, and the developer console shows no
   Content-Security-Policy violations.
 
