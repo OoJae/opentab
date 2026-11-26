@@ -186,10 +186,50 @@ describe('openTab: the handshake binding', () => {
     expect(await dialled({ cards: cardsOf(sellerCard(['http', 'a2a'])) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
   });
 
-  it('dials A2A when the seller card declares it alone, reading the card once', async () => {
+  it('dials A2A when the seller card declares it alone, reading the card and the badge once', async () => {
     const reads: string[] = [];
-    expect(await dialled({ cards: cardsOf(sellerCard(['a2a']), reads) })).toEqual([`a2a ${A2A_URL}`]);
-    expect(reads).toEqual(['card 77']);
+    const badges = { verifyBadge: async (tokenId: bigint) => (reads.push(`badge ${tokenId}`), { valid: true, issues: [] }) };
+    expect(await dialled({ cards: cardsOf(sellerCard(['a2a']), reads), badges })).toEqual([`a2a ${A2A_URL}`]);
+    expect(reads.sort()).toEqual(['badge 77', 'card 77']);
+  });
+
+  it('reports an early badge failure from the handshake, not as an unhandled rejection', async () => {
+    const badges = { verifyBadge: async (): Promise<never> => Promise.reject(new Error('card host down')) };
+    const c = new OpenTabClient({
+      genesis: GENESIS,
+      bureau: BUREAU,
+      buyerToken: 5n,
+      lineId: LINE_ID,
+      signer: s.buyer,
+      wallet: testWallet('buyer wallet'),
+      chain,
+      facilitator: new FakeFacilitator(),
+      handshakeChain: ready,
+      cards: cardsOf(sellerCard()),
+      badges,
+      // The terms are missing: the handshake never runs, and the early badge read must not surface.
+      fetch: async () => new Response('missing', { status: 404 }),
+      now: clock.now,
+    });
+    await expect(c.openTab({ url: ORIGIN, sellerToken: 77n, limit: 1_000_000n, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE })).rejects.toSatisfy(code('terms_unavailable'));
+    const failing = new OpenTabClient({
+      genesis: GENESIS,
+      bureau: BUREAU,
+      buyerToken: 5n,
+      lineId: LINE_ID,
+      signer: s.buyer,
+      wallet: testWallet('buyer wallet'),
+      chain,
+      facilitator: new FakeFacilitator(),
+      handshakeChain: ready,
+      cards: cardsOf(sellerCard()),
+      badges,
+      fetch: async () => new Response('{"terms":"test"}', { status: 200, headers: { 'content-type': 'application/json' } }),
+      now: clock.now,
+    });
+    await expect(failing.openTab({ url: ORIGIN, sellerToken: 77n, limit: 1_000_000n, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE })).rejects.toMatchObject({
+      code: 'chain_unavailable',
+    });
   });
 
   it('dials the binding it is told to', async () => {

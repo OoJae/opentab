@@ -29,7 +29,6 @@ import {
   HandshakeInitiator,
   type HandshakeOutcome,
   type HandshakeTransport,
-  type VerifiedCard,
 } from '@opentab/handshake';
 import type { AccountTxSigner } from '@opentab/keyd';
 import { ClientError } from './errors.js';
@@ -117,9 +116,9 @@ export interface OpenedTab {
 
 const MAX_TERMS_BYTES = 256 * 1024;
 
-/** `cards`, answering `token` with the read already made (when there is one) instead of a second one. */
-function reuseCard(cards: CardSource, token: bigint, read: Promise<VerifiedCard | null> | undefined): CardSource {
-  return read === undefined ? cards : { verifiedCard: (t) => (t === token ? read : cards.verifiedCard(t)) };
+/** `read`, answering `token` with the read already started (when there is one) instead of a second one. */
+function reuseRead<T>(read: (token: bigint) => Promise<T>, token: bigint, early: Promise<T> | undefined): (t: bigint) => Promise<T> {
+  return early === undefined ? read : (t) => (t === token ? early : read(t));
 }
 
 export class OpenTabClient {
@@ -176,10 +175,16 @@ export class OpenTabClient {
     const o = this.#o;
     const origin = new URL(req.url).origin;
     const choice = o.handshakeBinding ?? 'auto';
-    // The seller's card picks `auto`'s binding and names the A2A endpoint. It is read alongside the
-    // terms, and the handshake's own card check reuses the same read.
-    const cardP = choice === 'http' || o.cards === undefined ? undefined : o.cards.verifiedCard(req.sellerToken);
-    const [terms, card] = await Promise.all([this.#terms(origin), cardP?.catch(() => null) ?? null]);
+    const { cards, badges } = o;
+    // The seller's card picks `auto`'s binding and names the A2A endpoint, so it is read before the
+    // handshake, alongside the terms. The seller's badge check starts with it, so the two P1 fetches
+    // still overlap; the handshake's own checks reuse both reads (their failures are its to report).
+    const early =
+      choice === 'http' || cards === undefined
+        ? undefined
+        : { card: cards.verifiedCard(req.sellerToken), badge: badges?.verifyBadge(req.sellerToken) };
+    early?.badge?.catch(() => undefined);
+    const [terms, card] = await Promise.all([this.#terms(origin), early?.card.catch(() => null) ?? null]);
     const termsHash = sha256(terms);
     const target = chooseHandshakeTarget(choice, origin, card?.json ?? null);
     const transport = target.binding === 'a2a' ? (o.a2aHandshakeTransport ?? a2aTransport()) : o.handshakeTransport;
@@ -192,8 +197,8 @@ export class OpenTabClient {
       lineId: o.lineId,
       now: this.#now,
       ...(transport === undefined ? {} : { transport }),
-      ...(o.cards === undefined ? {} : { cards: reuseCard(o.cards, req.sellerToken, cardP) }),
-      ...(o.badges === undefined ? {} : { badges: o.badges }),
+      ...(cards === undefined ? {} : { cards: { verifiedCard: reuseRead((t) => cards.verifiedCard(t), req.sellerToken, early?.card) } }),
+      ...(badges === undefined ? {} : { badges: { verifyBadge: reuseRead((t) => badges.verifyBadge(t), req.sellerToken, early?.badge) } }),
       ...(o.registry === undefined ? {} : { registry: o.registry }),
     });
     const handshake = await initiator.open({
