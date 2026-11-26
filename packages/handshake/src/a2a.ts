@@ -295,23 +295,32 @@ export function a2aHandshakeExtension(forward: HandshakeForward): A2aHandshakeEx
   };
 }
 
+/** The per-source limit's key for every hello {@link handlerForward} hands on, unless told otherwise. */
+export const A2A_SOURCE = 'a2a';
+
 /**
- * A forward to an in-process handler. `sourceOf` names the client for the per-source limit
- * (default: the last `X-Forwarded-For` entry, else `a2a`).
+ * A forward to an in-process handler. `sourceOf` names the client for the per-source limit. By
+ * default every A2A hello shares one source, {@link A2A_SOURCE}: the headers here are the client's
+ * own, so reading `X-Forwarded-For` would let a client pick its bucket. Behind a proxy that appends
+ * the client's address to `X-Forwarded-For` (as tab-gate's `TRUST_PROXY=1` assumes), pass
+ * {@link lastForwardedFor}.
  */
-export function handlerForward(handler: HandshakeHttpHandler, sourceOf: (headers: Headers) => string = lastForwardedFor): HandshakeForward {
+export function handlerForward(handler: HandshakeHttpHandler, sourceOf: (headers: Headers) => string = () => A2A_SOURCE): HandshakeForward {
   return (body, headers) =>
     handler.handle({ method: 'POST', contentType: 'application/json', contentLength: body.length, body, source: sourceOf(headers) });
 }
 
-/** The last `X-Forwarded-For` entry (what a proxy that appends saw), else `a2a`. */
+/**
+ * The last `X-Forwarded-For` entry (what a proxy that appends saw), else {@link A2A_SOURCE}. Only
+ * for a forward behind such a proxy: without one, the client writes the header.
+ */
 export function lastForwardedFor(headers: Headers): string {
   const last = (headers.get('x-forwarded-for') ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s !== '')
     .at(-1);
-  return last === undefined ? 'a2a' : last.slice(0, 64);
+  return last === undefined ? A2A_SOURCE : last.slice(0, 64);
 }
 
 export interface GateForwardOptions {

@@ -8,6 +8,7 @@ import { fromHex, jcsString, signHello, toHex, utf8, verifyHello } from '@openta
 import { describe, expect, it } from 'vitest';
 import {
   A2A_HANDSHAKE_MEDIA_TYPE,
+  A2A_SOURCE,
   type A2aHandshakeExtension,
   a2aAnswerToResponse,
   a2aHandshakeExtension,
@@ -24,6 +25,7 @@ import {
   HandshakeError,
   handshakeErrorResponse,
   type HandshakeForward,
+  type HandshakeHttpHandler,
   type HandshakeHttpResponse,
   type HandshakeResponder,
   handlerForward,
@@ -321,7 +323,19 @@ describe('A2A binding: the seller side', () => {
 
   it('reads the client from the last X-Forwarded-For entry', () => {
     expect(lastForwardedFor(new Headers({ 'x-forwarded-for': '10.0.0.1, 203.0.113.9' }))).toBe('203.0.113.9');
-    expect(lastForwardedFor(new Headers())).toBe('a2a');
+    expect(lastForwardedFor(new Headers())).toBe(A2A_SOURCE);
+  });
+
+  it('lets no client pick its rate-limit source unless told to read X-Forwarded-For', async () => {
+    const sources: string[] = [];
+    const handler: HandshakeHttpHandler = {
+      handle: async (req) => (sources.push(req.source), { status: 400, headers: {}, body: '{}' }),
+      fetch: async () => new Response(null, { status: 500 }),
+    };
+    const spoofed = new Headers({ 'x-forwarded-for': '198.51.100.7' });
+    await handlerForward(handler)(utf8('{}'), spoofed);
+    await handlerForward(handler, lastForwardedFor)(utf8('{}'), spoofed);
+    expect(sources).toEqual([A2A_SOURCE, '198.51.100.7']);
   });
 
   it('keeps an unreadable error body as the HTTP buyer would read it, and maps non-answers to 502', () => {

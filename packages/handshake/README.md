@@ -60,7 +60,10 @@ createAgentApp({ ..., a2a: { extensions: [ext] } });
 
 `gateForward` posts the envelope to the gate's handshake route as the agent's edge forwards an HTTP
 hello, passing `X-Forwarded-For` on unchanged, so the gate's per-source limit counts the real
-client; a gate that does not answer gives the edge's own `502 gate_unavailable`. A card declares
+client (the gate reads it only behind `TRUST_PROXY=1`); a gate that does not answer gives the
+edge's own `502 gate_unavailable`. `handlerForward` puts every A2A hello in one per-source bucket
+by default, since the headers it sees are the client's own; pass `lastForwardedFor` as its
+`sourceOf` only behind a proxy that appends the client's address to `X-Forwarded-For`. A card declares
 the bindings it answers in its `urn:ccd-tab:v1` params as `handshakeBindings` (`["http", "a2a"]`;
 absent means `["http"]`); `chooseHandshakeTarget('auto', …)` dials A2A only when a card declares it
 alone. It only ever picks a URL on the origin it is given: a card's A2A endpoint on another host is
