@@ -301,9 +301,15 @@ importers:
       '@opentab/codec':
         specifier: workspace:*
         version: link:../../packages/codec
+      '@opentab/handshake':
+        specifier: workspace:*
+        version: link:../../packages/handshake
       '@opentab/indexer-client':
         specifier: workspace:*
         version: link:../../packages/indexer-client
+      '@opentab/registry':
+        specifier: workspace:*
+        version: link:../../packages/registry
       '@useopentab/cli':
         specifier: workspace:*
         version: link:../../packages/cli

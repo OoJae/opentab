@@ -1,17 +1,18 @@
 /**
  * The Concordium node the /verify page reads directly, over gRPC-web, for what the indexer does not
  * report: a transaction's reject code and rejected call, tab_bureau views at a block, and
- * RegisterData payloads. The reads are the verify kit's own (`opentab/browser` NodeVerifyChain, the
- * reads `opentab verify` makes over gRPC); only the transport differs. The SDK, with its
- * WebAssembly, loads on the first read, so other pages stay small.
+ * RegisterData payloads; and, for the /agents and /verify pages, CIS-8004 `agentOf` of OpenTab's
+ * agents at the last finalized block. The reads are the verify kit's own (`opentab/browser`
+ * NodeVerifyChain, the reads `opentab verify` makes over gRPC); only the transport differs. The SDK,
+ * with its WebAssembly, loads on the first read, so other pages stay small.
  *
  * The public testnet node rate-limits (HTTP 429, which gRPC-web reports as RESOURCE_EXHAUSTED) and
  * has slow spells (UNAVAILABLE, DEADLINE_EXCEEDED). A read is asked again after such an error, at
  * most {@link NODE_READ_RETRY}.attempts times, with waits doubling from about 0.5 s to at most 4 s
  * (random within each range). An answer is never asked again: NOT_FOUND is an absent transaction.
  */
-import type { ContractAddress } from '@opentab/codec';
-import type { ReadFn, VerifyChain, VerifyGrpc } from '@useopentab/cli/browser';
+import type { AgentView, ContractAddress } from '@opentab/codec';
+import type { NodeVerifyChain, ReadFn, VerifyChain, VerifyGrpc } from '@useopentab/cli/browser';
 
 export const NODE_READ_RETRY = { attempts: 6, baseDelayMs: 500, maxDelayMs: 4_000 } as const;
 /** Deadline of each gRPC-web call. */
@@ -72,32 +73,74 @@ async function grpcWebClient(nodeUrl: string): Promise<VerifyGrpc> {
   return new ConcordiumGRPCWebClient(address, port, { timeout: NODE_CALL_TIMEOUT_MS });
 }
 
-/** The verify kit's chain port over the node at `nodeUrl`, for the bureau `bureau`. */
-export function createNodeChain(nodeUrl: string, bureau: ContractAddress, opts: NodeChainOptions = {}): VerifyChain {
+/**
+ * The node as the /agents and /verify pages read OpenTab's agents: CIS-8004 `agentOf` at one block,
+ * the node's last finalized block, so every agent is read at the same block.
+ */
+export interface RegistryNode {
+  /** The node's genesis block, hex (the page refuses a node that is not on testnet). */
+  genesis(): Promise<string>;
+  /** The node's last finalized block, hex. */
+  lastFinalizedBlock(): Promise<string>;
+  /** CIS-8004 `agentOf` on the testnet registry at the end of `blockHash`, strictly parsed (`NodeVerifyChain`). */
+  registryAgent(tokenId: bigint, blockHash: string): Promise<AgentView | null>;
+}
+
+interface LoadedNode {
+  readonly chain: NodeVerifyChain;
+  readonly lastFinalizedBlock: () => Promise<string>;
+}
+
+/** The node's reads, loaded (SDK and client) on the first read. */
+function nodeLoader(nodeUrl: string, bureau: ContractAddress, opts: NodeChainOptions): () => Promise<LoadedNode> {
   const read = retryingRead(opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))), opts.random ?? Math.random);
   const makeClient = opts.client ?? (() => grpcWebClient(nodeUrl));
-  let chain: Promise<VerifyChain> | null = null;
-  const get = (): Promise<VerifyChain> => {
-    if (chain === null) {
-      const loading = Promise.all([import('@useopentab/cli/browser'), makeClient()]).then(([{ NodeVerifyChain }, client]) => new NodeVerifyChain(client, bureau, read));
+  let loaded: Promise<LoadedNode> | null = null;
+  return () => {
+    if (loaded === null) {
+      const loading = Promise.all([import('@useopentab/cli/browser'), makeClient()]).then(([{ NodeVerifyChain }, client]) => ({
+        chain: new NodeVerifyChain(client, bureau, read),
+        lastFinalizedBlock: async () => {
+          const status = await read('getConsensusStatus', () => client.getConsensusStatus());
+          const { BlockHash } = await import('@concordium/web-sdk');
+          return BlockHash.toHexString(status.lastFinalizedBlock);
+        },
+      }));
       // A failed load (no network for the SDK chunk) is tried again on the next read.
       loading.catch(() => {
-        if (chain === loading) chain = null;
+        if (loaded === loading) loaded = null;
       });
-      chain = loading;
+      loaded = loading;
     }
-    return chain;
+    return loaded;
   };
+}
+
+/** The verify kit's chain port over a loaded node. */
+function chainPort(get: () => Promise<LoadedNode>): VerifyChain {
   return {
-    genesis: async () => (await get()).genesis(),
-    transaction: async (hash) => (await get()).transaction(hash),
-    instanceBalance: async (contract, blockHash) => (await get()).instanceBalance(contract, blockHash),
-    bureauView: async (entrypoint, parameter, blockHash) => (await get()).bureauView(entrypoint, parameter, blockHash),
-    // NodeVerifyChain always reads the registry; the port marks it optional for other chains.
-    registryAgent: async (tokenId, blockHash) => {
-      const c = await get();
-      if (c.registryAgent === undefined) throw new Error('this node client reads no CIS-8004 registry');
-      return c.registryAgent(tokenId, blockHash);
+    genesis: async () => (await get()).chain.genesis(),
+    transaction: async (hash) => (await get()).chain.transaction(hash),
+    instanceBalance: async (contract, blockHash) => (await get()).chain.instanceBalance(contract, blockHash),
+    bureauView: async (entrypoint, parameter, blockHash) => (await get()).chain.bureauView(entrypoint, parameter, blockHash),
+    registryAgent: async (tokenId, blockHash) => (await get()).chain.registryAgent(tokenId, blockHash),
+  };
+}
+
+/** The verify kit's chain port over the node at `nodeUrl`, for the bureau `bureau`. */
+export function createNodeChain(nodeUrl: string, bureau: ContractAddress, opts: NodeChainOptions = {}): VerifyChain {
+  return chainPort(nodeLoader(nodeUrl, bureau, opts));
+}
+
+/** Both ports over one node client: the verify kit's chain and the agents' registry reads. */
+export function createNode(nodeUrl: string, bureau: ContractAddress, opts: NodeChainOptions = {}): { readonly chain: VerifyChain; readonly registry: RegistryNode } {
+  const get = nodeLoader(nodeUrl, bureau, opts);
+  return {
+    chain: chainPort(get),
+    registry: {
+      genesis: async () => (await get()).chain.genesis(),
+      lastFinalizedBlock: async () => (await get()).lastFinalizedBlock(),
+      registryAgent: async (tokenId, blockHash) => (await get()).chain.registryAgent(tokenId, blockHash),
     },
   };
 }

@@ -19,6 +19,8 @@ import {
   toHex,
 } from '@opentab/codec';
 import type { TxLookup, TxRecord, VerifyChain } from '@useopentab/cli/browser';
+import type { RegistryNode } from '../src/api/node.js';
+import type { AgentReads } from '../src/lib/agentReads.js';
 import type { FacilitatorClient, SponsorBuildRequest, SponsorBuildResult } from '../src/api/facilitator.js';
 import type { AgentDetail, BureauModule, IndexerClient, LineRecord, MetricsLedger, MetricsSummary, ReviewRequest, Standing, Explanation, TabRecord, TxDetail } from '../src/api/indexer.js';
 import type { AttestBody, AttestResult, CreateRequestBody, CreateRequestResult, VerifierClient, VerifierConfig, VerifyResult } from '../src/api/verifier.js';
@@ -434,12 +436,49 @@ export class FakeNode implements VerifyChain {
   }
 }
 
+/**
+ * The node as the agents pages read it (`RegistryNode`): CIS-8004 agents by token at `block`. An
+ * unset agent or `fail` throws, as an unreachable node would. Unreachable unless a test sets it up
+ * (test/agentWorld.ts), so pages that show the agents read nothing else from it.
+ */
+export class FakeRegistryNode implements RegistryNode {
+  readonly agents = new Map<bigint, AgentView | null>();
+  genesisHex = TESTNET_GENESIS;
+  block = 'f0'.repeat(32);
+  fail: Error | null = new Error('no registry node in this test');
+  reads: string[] = [];
+
+  private guard(read: string): void {
+    this.reads.push(read);
+    if (this.fail !== null) throw this.fail;
+  }
+
+  async genesis(): Promise<string> {
+    this.guard('genesis');
+    return this.genesisHex;
+  }
+
+  async lastFinalizedBlock(): Promise<string> {
+    this.guard('lastFinalizedBlock');
+    return this.block;
+  }
+
+  async registryAgent(tokenId: bigint, block: string): Promise<AgentView | null> {
+    this.guard(`agentOf ${tokenId}@${block}`);
+    if (block !== this.block) throw new Error(`read at block ${block}, not the last finalized one`);
+    const v = this.agents.get(tokenId);
+    if (v === undefined) throw new Error('CIS-8004.agentOf view failed');
+    return v;
+  }
+}
+
 export interface FakeServices extends Services {
   readonly wallet: FakeWallet;
   readonly indexer: FakeIndexer;
   readonly verifier: FakeVerifier;
   readonly facilitator: FakeFacilitator;
   readonly node: FakeNode;
+  readonly registry: FakeRegistryNode;
   evidence: Map<string, string>;
 }
 
@@ -453,6 +492,11 @@ export function fakeServices(overrides: Partial<Services> = {}): FakeServices {
     facilitator: new FakeFacilitator(),
     wallet: new FakeWallet(),
     node: new FakeNode(),
+    registry: new FakeRegistryNode(),
+    // No server behind the agents pages unless a test sets one (test/agentWorld.ts).
+    agentReads: async (): Promise<AgentReads> => {
+      throw new ApiError(404, 'http_404', 'not found');
+    },
     evidence,
     fetchEvidence: async (url: string) => {
       const text = evidence.get(url);
