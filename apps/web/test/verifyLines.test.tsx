@@ -85,6 +85,25 @@ describe('/verify: the lines a record lists', () => {
   });
 });
 
+describe('/verify: what the page says it checks', () => {
+  it('says which records carry receipt logs, that lines are checked on the node, and what verify demo checks more', async () => {
+    renderAt('/verify', services());
+    await screen.findByText(NO_RECEIPTS);
+    const lead = document.querySelector('.lead')?.textContent ?? '';
+    expect(lead).toContain('Each line the record lists is re-derived from its openLine on the node with the CLI’s own verifyLine');
+    expect(lead).toContain('When the record carries receipt logs (the CI golden-path records do; the hosted and repair records do not)');
+    expect(lead).toContain('opentab verify demo checks more: each tab’s agreement, each settlement’s close voucher and transfer');
+    // The old claim, true only of records with receipt logs, is gone.
+    expect(lead).not.toMatch(/Every voucher and receipt is re-verified/);
+    expect(lead).not.toMatch(/including closes, attestations/);
+    // The bundle card counts what there is to check.
+    const card = within(screen.getByRole('region', { name: 'The evidence bundle' }));
+    expect(card.getByText('Lines').nextSibling?.textContent).toBe('1');
+    expect(card.getByText('Receipt logs').nextSibling?.textContent).toBe('0');
+    expect(card.getByText('Signed messages').nextSibling?.textContent).toBe('0');
+  });
+});
+
 describe('/verify: a record without receipt logs', () => {
   it('says no voucher or receipt is checked, rather than "all 0 verify", and shows no signature table', async () => {
     renderAt('/verify', services());

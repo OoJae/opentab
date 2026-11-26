@@ -178,7 +178,7 @@ export function parseBundle(textValue: string): EvidenceBundle {
   // The dashboard leaves CI lines out of its line, tab, settlement and default figures, but counts
   // CI's sponsored transactions and repairs (as CI's part of ours): saying the run is left out of
   // the metrics as a whole would overstate it.
-  if (b.run.ci === true) labels.push('CI run: lines opened with the flagged CI attestor, left out of the dashboard’s line, tab, settlement and default figures');
+  if (b.run.ci === true) labels.push('CI run: its lines, opened with the flagged CI attestor, are left out of the dashboard’s line, tab, settlement and default figures; its sponsored transactions are counted there as CI’s part of ours');
 
   const transactions = b.transactions.map((t): BundleTransaction => {
     const events = t.expect?.rejectCode === undefined ? (BUREAU_EVENTS_OF[t.kind] ?? []) : [];

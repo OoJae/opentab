@@ -206,11 +206,12 @@ export function DashboardPage() {
     <>
       <h1>Measurements</h1>
       <p className="lead">
-        The indexer counts these figures from finalized testnet transactions, except paid calls per facilitator transaction, which comes
-        from the hosted facilitator’s own ledger. “Ours” is every account the team controls, listed in the project’s provenance notes: the
-        hosted agents, the staged defaulter and the nightly CI run’s accounts; “external” is everyone else. The CI run opens its lines with
-        a flagged CI attestor: the line, tab, settlement and default figures leave those lines out, while the seller, sponsored-transaction
-        and Notary-repair figures count by account and so include CI, shown as “of which CI”.
+        The indexer counts these figures from finalized testnet transactions, except the paid calls per facilitator transaction, which
+        come from the hosted facilitator’s own ledger (or the tab-gates’ counters when it does not answer). “Ours” is every account the
+        team controls, listed in the project’s provenance notes: the hosted agents, the staged defaulter and the nightly CI run’s
+        accounts; “external” is everyone else. The CI run opens its lines with a flagged CI attestor: the line, tab, settlement and default
+        figures leave those lines out, while the seller, sponsored-transaction and Notary-repair figures count by account and so include
+        CI, shown as “of which CI”.
       </p>
       {data.status === 'loading' ? <Loading what="measurements" /> : null}
       {data.status === 'error' ? <ErrorNotice error={data.error} onRetry={data.reload} /> : null}

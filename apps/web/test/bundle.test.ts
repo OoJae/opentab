@@ -22,7 +22,7 @@ import { DRP_ANCHOR, DRP_ROOT, extendedBundle, FLAGGED, REJECTED_OPEN_LINE, SETT
 import { ANCHOR, OWNER, SPONSOR } from './fakes.js';
 
 /** What a CI run's label says: which dashboard figures leave its lines out, not that the run is out of every metric. */
-const CI_LABEL = 'CI run: lines opened with the flagged CI attestor, left out of the dashboard’s line, tab, settlement and default figures';
+const CI_LABEL = 'CI run: its lines, opened with the flagged CI attestor, are left out of the dashboard’s line, tab, settlement and default figures; its sponsored transactions are counted there as CI’s part of ours';
 const flip = (hex: string, at = 10): string => `${hex.slice(0, at)}${hex[at] === '0' ? '1' : '0'}${hex.slice(at + 1)}`;
 
 describe('parseBundle', () => {

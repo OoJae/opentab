@@ -120,6 +120,15 @@ describe('/dashboard', () => {
     // The facilitator's ratio is not a split figure: it has no row in the split table.
     expect(screen.queryByTestId('ours-paidCallsPerSponsoredTx')).toBeNull();
     expect(screen.getByTestId('repairs-note').textContent).toContain('setAgentURI');
+    // The lead says what is not from the chain, that CI is ours, and which figures leave it out.
+    const lead = document.querySelector('.lead')?.textContent ?? '';
+    expect(lead).toContain('except the paid calls per facilitator transaction, which come from the hosted facilitator’s own ledger');
+    expect(lead).toContain('the hosted agents, the staged defaulter and the nightly CI run’s accounts');
+    expect(lead).toContain('the line, tab, settlement and default figures leave those lines out');
+    expect(lead).not.toMatch(/Every figure comes from finalized testnet transactions/);
+    expect(screen.getByRole('table', { name: /“Of which CI” is the part of ours the nightly CI run’s accounts account for/ })).toBeTruthy();
+    expect(screen.getByRole('table', { name: /^Fee per paid call: the whole fee of each measured transaction/ })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Newest transactions' })).toBeTruthy();
   });
 
   it('says the exact-payment line counts CI’s transfers and the tab lines leave CI lines out', async () => {
