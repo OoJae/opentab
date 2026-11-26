@@ -205,7 +205,8 @@ export function evalChain(cases: readonly RepairCase[] = REPAIR_SET): NotaryChai
       onChainMetadata: [],
     });
   }
-  return { views, agentOf: async (token) => views.get(token) ?? null };
+  // The eval cards are unsigned, so no CIS-8 key is ever looked up.
+  return { views, agentOf: async (token) => views.get(token) ?? null, ownerOfKey: async () => null };
 }
 
 /** Card hosting for the set. */

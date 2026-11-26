@@ -22,7 +22,7 @@ The edge, the card directory loader and the card-path A2A alias come from @opent
 
 | Route | Payment | Answer |
 |---|---|---|
-| `POST /v1/lint` `{ token?, card? }` | free | `{ pass, mode, failed: RuleId[], warnings: RuleId[] }` |
+| `POST /v1/lint` `{ token?, card? }` | free | `{ pass, mode, failed: RuleId[], warnings: RuleId[], signature: "signed" \| "unsigned" \| "invalid" \| "unchecked" \| null }` |
 | `POST /v1/lint/bulk` `{ token?, card? }` | 2 CCD per call on a tab (`NOTARY_PRICES`) | `LintReport`: every rule with status (`pass`/`fail`/`skip`), severity, message and JSON paths. One check per call; "bulk" is many calls on one tab |
 | `POST /v1/repair` `{ token, card?, hostAt? }` | 25 CCD, x402 `exact` only | `RepairResult` (below) |
 | `POST /v1/recheck/:token` | free | `{ token, lint: { pass, failed, warnings, card }, hosted: { badgeValid, issues } \| null, hostedError }` |
@@ -42,9 +42,19 @@ concurrency limit (`FREE_CONCURRENCY`, 429 beyond).
 `registry.agent` (exists, Active), `registry.agent_uri` (https on a public host or `data:`),
 `badge.present`, `badge.embedding` (an extension, not the legacy block), `badge.well_formed`,
 `badge.token_address`, `badge.owner`, `badge.contracts`, `badge.verify`, `badge.verify_url`,
-`badge.agent_wallet` (= the registry agentWallet), `ccdtab.params`; warnings `a2a.legacy_fields`,
-`a2a.skills`, `registry.wallet` (unset, or the owner). In token mode the badge rules are
-`@opentab/registry`'s `evaluateBadge`, the local recomputation that mirrors the hosted check-badge.
+`badge.agent_wallet` (= the registry agentWallet), `ccdtab.params`, `card.signature`; warnings
+`a2a.legacy_fields`, `a2a.skills`, `registry.wallet` (unset, or the owner). In token mode the badge
+rules are `@opentab/registry`'s `evaluateBadge`, the local recomputation that mirrors the hosted
+check-badge.
+
+`card.signature` (spec §2.12) reads the card's A2A `signatures` with `@opentab/registry`'s
+verifier: `signed` (pass) when one is a JWS over the card's A2A members by the key its kid names,
+which CIS-8 binds Active to the agent's owner (the registry's owner by token, the badge's
+`owner.account` for an inline card); `unsigned` (skip: A2A makes signatures optional); `invalid`
+(fail) otherwise, with each entry's code (`bad_signature`, `key_revoked`, `key_other_owner`, ...);
+`unchecked` (skip) when a signature verifies but no owner is known. The resolver reads `ownerOfKey`
+once for each key whose signature verifies, so the lint itself stays pure; a CIS-8 read that fails
+answers 503 like any other chain read. A repair removes the signatures, which signed the old bytes.
 
 ### Repair
 

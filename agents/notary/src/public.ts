@@ -66,7 +66,7 @@ export function createNotaryPublic(opts: NotaryPublicOptions): AgentApp {
     if (!req.success) return problem(c, 400, 'bad_request', firstIssue(req.error));
     const report = await limiter.run(async () => lintSubject(await resolveSubject(req.data, subjectDeps)));
     if (report === null) return busy(c);
-    return c.json({ pass: report.pass, mode: report.mode, failed: report.failed, warnings: report.warnings });
+    return c.json({ pass: report.pass, mode: report.mode, failed: report.failed, warnings: report.warnings, signature: report.signature });
   });
 
   app.post('/v1/recheck/:token', async (c) => {

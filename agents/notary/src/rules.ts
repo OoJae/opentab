@@ -31,6 +31,11 @@ export const RULES = Object.freeze({
   'badge.verify_url': { severity: 'error', title: 'verification.verifyUrl is the hosted check-badge URL of this badge.' },
   'badge.agent_wallet': { severity: 'error', title: 'agentWallet is the registry agentWallet (CAIP-10, testnet).' },
   'ccdtab.params': { severity: 'error', title: 'A ccd-tab/v1 extension, when present, has binding, network, bureau, sessionKeyNamespace and assets.' },
+  'card.signature': {
+    severity: 'error',
+    title:
+      "A card that carries A2A signatures has one that verifies: a JWS (EdDSA) over its A2A members by the key its kid names in CIS-8, bound Active to the agent's owner. An unsigned card passes (A2A makes signatures optional).",
+  },
 } satisfies Record<string, { severity: Severity; title: string }>);
 
 export type RuleId = keyof typeof RULES;

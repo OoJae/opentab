@@ -13,7 +13,7 @@ import { loadNotaryEnv } from './config.js';
 import { exactOnly } from './exact.js';
 import { REPAIR_PRICE_MICROCCD } from './prices.js';
 import { createNotaryPublic } from './public.js';
-import type { CardFetcher } from './subject.js';
+import type { CardFetcher, NotaryChain } from './subject.js';
 
 async function main(): Promise<void> {
   const env = loadNotaryEnv();
@@ -22,7 +22,7 @@ async function main(): Promise<void> {
   // The public node answers bursts with HTTP 429; startup reads wait that out (STARTUP_READ_RETRY).
   const retried = (r: Parameters<typeof retryLogFields>[0]): void => log('warn', 'node read retry', retryLogFields(r));
   await startupRead('testnet genesis check', () => reader.assertTestnet(), retried);
-  const chain = { agentOf: (token: bigint) => reader.agentOf(token) };
+  const chain: NotaryChain = { agentOf: (token) => reader.agentOf(token), ownerOfKey: (key) => reader.ownerOfKey(key) };
   const fetchCard: CardFetcher = (uri) => fetchAgentCard(uri);
   const hosted = env.HOSTED_REGISTRY ? new HostedRegistryMcp(new HostedRegistry()) : null;
   const claude =
