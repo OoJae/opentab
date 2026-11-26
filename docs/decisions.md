@@ -823,3 +823,10 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   (`9ead66b0…68e3`). Tab A paid 400 calls on 16 lanes in 4.5 s with CI_WALLET's nonce unchanged,
   and seller 2 refused the defaulted owner with 403 `owner_defaulted` 2.0 s after `DefaultReported`
   (`7bc28d06…b056`); the cure followed.
+- 26 Nov 2026 (18:03 UTC): the owner opened **line 5 for Lapse-3** (STAGED, token 1513) on the
+  consent page as O3, in Browser Wallet: a Verify & Access V1 eligibility proof bound to the line's
+  terms (request anchor `ca0dceef…a9765f29`, audit anchor `6843c3b2…85b1c133`), the Bureau
+  attestor's T0 attestation (key `4caeea7e…`), then openLine signed by O3 and sponsored
+  (`a6f34107…8319fa`, block 51,328,788). T0, 100 CCD with 25 CCD per seller, valid to 25 Dec 2026,
+  not CI. O3 now owns two lines (4 for Lapse-1 and 5 for Lapse-3), which the refusal drill needs: a
+  default by Lapse-1 flags O3, and Lapse-3 must then be refused.
