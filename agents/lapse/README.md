@@ -29,53 +29,82 @@ quoted untrusted data. Without `ANTHROPIC_API_KEY` (`LLM_PLANNER=off`) Lapse fol
 ## Commands
 
 ```sh
-lapse serve   # card, A2A `lapse-status`, GET /v1/status; with RUN_ON_START=run it also runs
-lapse run     # open (or re-attach to) the tab, buy until the switch trips, never settle
+lapse serve   # card, A2A `lapse-status`, GET /v1/status; with RUN_ON_START=run|cure|probe it also runs that once
+lapse run     # open (or re-attach to) the drill's tab, buy until the switch trips, never settle
 lapse cure    # one settleTab on the Defaulted tab (through: 'current'); records the transaction
-lapse probe   # Lapse-3: try to open a tab and record the refusal
+lapse probe   # Lapse-3: while its owner is flagged, try to open a tab and record the refusal
 # from the repo: pnpm --dir agents/lapse start run   (bin: bin/lapse.mjs)
+pnpm --dir agents/lapse preflight [--phase start|probe|cured] [--drill-id <id>]   # read-only drill checks
 ```
 
-Reports are JSON, labelled STAGED. `run`: tab id, calls (never above the switch), answered and
-refused calls, `stoppedBy` (`switch`, `seller_refused`, `error`, `aborted`), `settled: false`,
-receipted/settled/outstanding microCCD, the drill timeline (cycle end, grace end, report window
-opening) and any timing the opened tab does not have. `cure`: `cured`, the settleTab transaction,
-amount, status before and after. `probe`: `refused` (the tab did not open), `bySeller` (the
-seller's handshake answered with the refusal, the evidence the probe is after; `false` when the tab
-stopped before or after the seller, in the buyer client's own checks such as `no_room` or
-`line_full`, the chain or the facilitator), the code and the remote status and code; or, when the
-tab opened, its id and its limit (the client opens at most at the room the line leaves for Meter).
+Reports are JSON, labelled STAGED. `run`: the drill id, how it got its tab (`opened`, `attached`,
+`renewed` with the `retired` drill), tab id, calls (never above the switch), answered and refused
+calls, `stoppedBy` (`switch`, `seller_refused`, `error`, `aborted`), `settled: false`,
+receipted/settled/outstanding microCCD, `evidence` (what the seller can prove from this run's
+answered calls, and whether that is a default at all), the drill timeline (cycle end, grace end,
+report window opening) and any timing the opened tab does not have. `cure`: `cured`, the settleTab
+transaction, amount, status before and after. `probe`: a `verdict`: `owner_defaulted` (the seller's
+handshake answered 403 `owner_defaulted`, the evidence the probe is after, with the seller's
+message), `seller_refused_other`, `stopped_before_seller` (the buyer client's own checks such as
+`no_room`, the chain or the facilitator: no evidence either way), `opened` (the tab id and limit),
+or, with nothing sent, `owner_not_flagged` or `probe_tab_held`.
 
-The state file (`STATE_FILE`, owner-only JSON, replaced atomically) holds the tab id, the call
-count, whether the switch has tripped and the cure transaction. Each call is counted on disk before
-it is made, so neither a crash nor a restart can let call N + 1 through, and a tripped switch stays
-tripped.
+The state file (`STATE_FILE`, owner-only JSON, replaced atomically, version 2; a version 1 file is
+read and upgraded) belongs to one drill: its `DRILL_ID`, tab id, call count, whether the switch has
+tripped and the cure transaction, plus a tab a probe opened and the earlier drills. Each call is
+counted on disk before it is made, so neither a crash nor a restart can let call N + 1 through, and
+a tripped switch stays tripped.
+
+## Drills
+
+A drill is named by `DRILL_ID`. `run` with the state's id (or none) re-attaches to that drill's tab,
+so a restart, or a `RUN_ON_START=run` left in place, never opens a second tab. A new id retires the
+state's drill into its `past` and opens a fresh tab, but only once the old drill can no longer flag
+the owner: its tab is cured, Closed or gone, or no paid call was ever started on it. A Defaulted tab
+must be cured first (`previous_drill_defaulted`), and a tab with paid calls that is neither reported
+nor cured is waited for (`previous_drill_unfinished`). The new drill is saved before its tab is
+opened, so a failed open is retried by the next start.
+
+The seller proves a default from the buyer's own vouchers, and a voucher states the cumulative of the
+receipts before it on its lane: the proof is what each lane's last answered voucher acknowledges, and
+one call proves nothing. `SWITCH_AFTER_CALLS` is therefore at least 2, and a run whose answered calls
+prove nothing (one call, or answers at charge 0) logs an error.
+
+A probe dials only when it can show something: it reads its line's standing first and sends nothing
+while the owner is not flagged (a seller would open a real tab). A tab it opens anyway is recorded
+(`probeTabId`) and no further probe runs while it is held.
+
+The procedure, with the Railway variables for each step, is
+[`docs/runbooks/lapse-drill.md`](../../docs/runbooks/lapse-drill.md).
 
 ## Drill timing
 
-The compressed cycle is 2 min, with 1 min grace and a 1 min settle window (`DRILL_*`, validated
-against what `tab_bureau` accepts: 1 min ≤ cycle ≤ 366 days, grace ≤ cycle, 1 min ≤ settle
-window ≤ 7 days). Lapse proposes the cycle in the handshake; the other two are not Lapse's to set:
+Lapse proposes the cycle (`DRILL_CYCLE_MS`, default 2 min) in the handshake; the other two timings
+are not Lapse's to set:
 
-- **grace** is chosen by the seller's handshake responder. tab-gate uses the responder default, a
-  tenth of the cycle (12 s for 2 min), unless it is configured for 60 s.
-- **settle window** is the bureau's `Config.settle_window_ms` when the tab is opened. The deployed
-  `<13064,0>` has 600 000 ms (10 min), so a 1 min window needs an admin `setParams` first (it
-  applies to tabs opened afterwards).
+- **grace** is chosen by the seller's handshake responder: tab-gate gives a tenth of the cycle
+  (12 s for 2 min).
+- **settle window** is the bureau's `Config.settle_window_ms` when the tab is opened: 600 000 ms
+  (10 min) on the deployed `<13064,0>`. A shorter window needs an admin `setParams`, which applies to
+  every tab opened afterwards.
 
-The `run` report lists every mismatch and computes the real timeline from the opened tab. With the
-deployed settings the default becomes reportable 2 min + 12 s + 10 min after `openTab`.
+`DRILL_GRACE_MS` and `DRILL_SETTLE_WINDOW_MS` default to those values (a tenth of the cycle, 10 min),
+validated against what `tab_bureau` accepts (1 min ≤ cycle ≤ 366 days, grace ≤ cycle, 1 min ≤ settle
+window ≤ 7 days). The `run` report computes the real timeline from the opened tab and lists any timing
+that differs: with the deployed settings the default becomes reportable 2 min + 12 s + 10 min after
+`openTab` (11 min 6 s with `DRILL_CYCLE_MS=60000`, the shortest cycle Meter accepts).
 
 ## Configuration
 
 | Variable | |
 |---|---|
-| `LAPSE_AGENT` | `Lapse-1` (default) or `Lapse-2` |
+| `LAPSE_AGENT` | `Lapse-1` (default), `Lapse-2` or `Lapse-3` |
 | `PORT`, `PUBLIC_BASE_URL` | listener and https origin (card URLs) |
 | `BUREAU` | default `<13064,0>` |
 | `STATE_FILE` | default `/data/lapse-state.json` |
 | `BADGE_PARAMS` | JSON badge block from `build_agent_badge` |
-| `RUN_ON_START` | `off` (default) or `run` |
+| `RUN_ON_START` | `off` (default), `run`, `cure` or `probe`: the command `serve` runs once at start. With `off`, `serve` logs whether the drill settings are complete |
+| `DRILL_ID` | names the drill; a value new to the state file starts a new drill (see Drills) |
 | `METER_URL`, `METER_SELLER_TOKEN` | Meter's origin and token (the offer must name it) |
 | `METER_QUERIES` | optional JSON menu `[{ id, path, description }]` (`{token}` placeholder); default `/v1/agents/{token}`, `/wallet-history`, `/badge` |
 | `AGENT_TOKEN`, `LINE_ID` | Lapse's own CIS-8004 token and credit line |
@@ -83,11 +112,11 @@ deployed settings the default becomes reportable 2 min + 12 s + 10 min after `op
 | `KEYD_SOCKET`, `KEYD_BUYER_KEY` | keyd holds the line's session key (default name `buyer`) |
 | `WALLET_KEY_FILE` | the agent wallet's key export, loaded by path at runtime (outside the repo) |
 | `GRPC_HOST`, `GRPC_PORT` | testnet node |
-| `SWITCH_AFTER_CALLS` | default 120 |
+| `SWITCH_AFTER_CALLS` | default 120, at least 2 |
 | `CALL_INTERVAL_MS` | default 1000 |
 | `TAB_LIMIT_MICROCCD`, `MAX_LANES` | default 200 CCD, 4 lanes |
-| `DRILL_CYCLE_MS`, `DRILL_GRACE_MS`, `DRILL_SETTLE_WINDOW_MS` | default 120 000, 60 000, 60 000 |
-| `LLM_PLANNER` | `on` (default; needs `ANTHROPIC_API_KEY`) or `off` |
+| `DRILL_CYCLE_MS`, `DRILL_GRACE_MS`, `DRILL_SETTLE_WINDOW_MS` | default 120 000, a tenth of the cycle, 600 000 |
+| `LLM_PLANNER` | `on` (default; `run` then needs `ANTHROPIC_API_KEY`; `cure` and `probe` never do) or `off` |
 | `HANDSHAKE_SELLER_CHECKS` | `on` (default): before a tab is opened, Meter's badge recomputes valid and its card at agent_uri hashes to the on-chain metadata_hash and declares the handshake URL; `off` skips both |
 | `LOG_LEVEL` | default `info` |
 
@@ -102,15 +131,19 @@ LIVE_LLM=1 pnpm --dir agents/lapse exec vitest run test/live.test.ts   # real AP
 
 ## Mocked vs live
 
-Tests drive the run, the switch, the cure and the probe through a fake tab (the `LapseTab` port
-that @opentab/client's `Tab` implements), agent-kit's `FakeClaudeClient`, and a fake
-`OpenTabClient` for the adapter. Nothing calls the chain, keyd or the API.
+Tests drive the run, the switch, the drills, the cure and the probe through a fake tab (the
+`LapseTab` port that @opentab/client's `Tab` implements), a fake chain port (tabs and the line's
+standing), agent-kit's `FakeClaudeClient`, and a fake `OpenTabClient` for the adapter; the preflight
+runs over fake reads of the 26 Nov testnet state. Nothing calls the chain, keyd or the API. The
+preflight script itself (`scripts/preflight.ts`) makes live reads only: testnet node views and
+HTTPS GETs.
 
 ## Needs funded testnet accounts and the domain
 
 - `O3` with a line opened by C's real V1 eligibility proof and signature; `W_lapse1` funded;
   Lapse-1 registered with its session key bound and held by keyd; the same for Lapse-2 under `O3p`.
+- For the refusal drill, a second line under `O3` for Lapse-3 (token 1513, keyd key `lapse3`),
+  opened while `O3` is not flagged, and `LINE_ID` set on `lapse-3`.
 - Meter (with tab-gate) running at `METER_URL`, registered as a seller.
-- The bureau's `settle_window_ms` and tab-gate's grace set for the compressed drill (see above).
 - `PUBLIC_BASE_URL` before the cards are pinned on chain.
-- See `docs/runbooks/lapse-drill.md` for the opt-in drill with volunteer teams.
+- See `docs/runbooks/lapse-drill.md` for the STAGED refusal drill and the opt-in drill with volunteer teams.
