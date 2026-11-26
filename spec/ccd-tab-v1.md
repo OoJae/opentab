@@ -338,7 +338,9 @@ signature      = ed25519(signing input)                   RFC 8032, the key the 
   JSON type, or two members of one `oneof`, has no canonical form. `@opentab/codec`'s
   `a2aCardPayload` computes it; its tests verify signatures that a2a-python and @a2a-js/sdk made over
   the same card (the a2a-python interop corpus), so a stock A2A client verifies our signatures with
-  nothing but a key for the kid.
+  nothing but a key for the kid. §8.4.1's text is less precise than the SDKs (A2A issue #2122, open
+  on 26 Nov 2026): a verifier that reads it literally and keeps members outside the schema computes
+  another payload for a card that carries any, as OpenTab cards do. This section follows the SDKs.
 - Members outside the v1.0 schema are therefore not signed. A pinned card is covered whole by its
   on-chain `metadata_hash`; the signature adds who wrote the A2A members, also where the card is
   read without its pin (`/.well-known/agent-card.json`).
