@@ -22,7 +22,7 @@
  * check-badge requests retry transient failures, and none of them, nor their waits, runs past it.
  */
 import { type ExternalKeyId, sha256, toHex } from '@opentab/codec';
-import { type AgentView, agentBadge, type ForeignCardEntry, isAccountAlias, type SignerRegistration, verifyCardSignature } from '@opentab/registry';
+import { type AgentView, agentBadge, describeForeignEntry, type ForeignCardEntry, isAccountAlias, type SignerRegistration, verifyCardSignature } from '@opentab/registry';
 import { type Report, ReportBuilder } from '../report.js';
 import type { ListedAgent } from './agentList.js';
 import type { HostedBadgeVerdict } from './hostedBadge.js';
@@ -107,8 +107,7 @@ async function cardCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: AgentV
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 
-const foreignList = (foreign: readonly ForeignCardEntry[]): string =>
-  foreign.map((f) => `signature ${f.index}: ${f.alg ?? 'no alg'}, kid ${f.kid ?? 'none'}`).slice(0, 3).join('; ') + (foreign.length > 3 ? '; …' : '');
+const foreignList = (foreign: readonly ForeignCardEntry[]): string => foreign.slice(0, 3).map(describeForeignEntry).join('; ') + (foreign.length > 3 ? '; …' : '');
 
 /**
  * Check 6 on the pinned card's bytes (null: there is no pinned card to read, and check 4 already

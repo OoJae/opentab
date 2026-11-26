@@ -19,7 +19,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MAX_CARD_BYTES, parseAgentCard } from '../../packages/agent-kit/src/a2a/card.js';
 import { loadCardSet } from '../../packages/agent-kit/src/a2a/cardSet.js';
-import { checkCardSignatures } from '../../packages/registry/src/cardSignature.js';
+import { checkCardSignatures, describeForeignEntry } from '../../packages/registry/src/cardSignature.js';
 import { afterRegistration, AGENT_SLUGS, agentRole, type PublicRole, SERVICES } from '../railway/topology.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -72,7 +72,7 @@ async function cardProblems(dir: string, role: PublicRole): Promise<string[]> {
     }
     // Our agents sign with their own CIS-8 keys only: a signature by another key here is a mistake.
     if (scan.status !== 'unsigned') {
-      for (const f of scan.foreign) problems.push(`${where}: signature ${f.index} names no CIS-8 key (kid ${f.kid ?? 'none'})`);
+      for (const f of scan.foreign) problems.push(`${where}: ${describeForeignEntry(f)} names no CIS-8 key`);
     }
     // The card's own domain is its A2A endpoint's apex; each URL on that domain names this role.
     const own = parsed.card.supportedInterfaces.map((i) => new URL(i.url).hostname);
@@ -207,7 +207,7 @@ describe('the card checks themselves', () => {
     const extra = JSON.stringify({ ...card, signatures: [...(card['signatures'] as unknown[]), foreign] });
     const extraSha = createHash('sha256').update(extra).digest('hex');
     await writeFile(path.join(dir, `${extraSha}.json`), extra);
-    expect(await cardProblems(dir, 'meter')).toEqual([`meter/${extraSha}.json: signature 1 names no CIS-8 key (kid k1)`]);
+    expect(await cardProblems(dir, 'meter')).toEqual([`meter/${extraSha}.json: signature 1: alg "ES256", kid "k1" names no CIS-8 key`]);
   });
 
   it('fail on a card filed under another role, a stray file, and a CARD_SHA256 that is not committed', async () => {

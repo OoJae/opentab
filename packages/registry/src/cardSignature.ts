@@ -180,6 +180,15 @@ const short = (kid: string): string => (kid.length > 48 ? `${kid.slice(0, 32)}â€
 const kidOf = (h: Record<string, unknown>): string | null => (typeof h['kid'] === 'string' ? h['kid'] : null);
 
 /**
+ * A foreign entry for a report: its `alg` and `kid` are card content, so they are quoted (JSON
+ * escapes control characters, so no terminal escape gets through) and the kid is shortened.
+ */
+export function describeForeignEntry(f: ForeignCardEntry): string {
+  const alg = f.alg === null ? 'no alg' : `alg ${JSON.stringify(f.alg.slice(0, 32))}`;
+  return `signature ${f.index}: ${alg}, ${f.kid === null ? 'no kid' : `kid ${JSON.stringify(short(f.kid))}`}`;
+}
+
+/**
  * Whether an entry is OpenTab's: a kid in its protected or unprotected header starts with
  * `urn:ccd-tab:cis8:` (one in the unprotected header is then refused by {@link checkEntry}). Never
  * throws: an entry whose headers cannot be read names no kid, so it is foreign.

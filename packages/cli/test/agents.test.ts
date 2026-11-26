@@ -474,7 +474,7 @@ describe('verifyAgent', () => {
     w.patch(1492n, { agentUri: uri, metadataHash: toHex(sha256(bytes)) });
     const r = await verifyAgent(w.ports, scout(w));
     expect(r.ok).toBe(true);
-    expect(check(r, CHECK_SIGNATURE)?.detail).toBe('signed only by keys outside CIS-8, not checked (signature 0: ES256, kid hs-interop-test-v1)');
+    expect(check(r, CHECK_SIGNATURE)?.detail).toBe('signed only by keys outside CIS-8, not checked (signature 0: alg "ES256", kid "hs-interop-test-v1")');
     expect(r.facts['card signature']).toBe('unverifiable');
     expect(check(await verifyAgent(w.ports, { ...scout(w), cardSigned: true }), CHECK_SIGNATURE)?.ok).toBe(false);
   });

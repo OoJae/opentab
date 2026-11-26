@@ -29,6 +29,7 @@ import {
   accountToBase58,
   type CardSignatureVerdict,
   checkCardSignatures,
+  describeForeignEntry,
   externalKeyId,
   fromCis8Registration,
   fromCodecRegistration,
@@ -194,6 +195,12 @@ describe('checkCardSignatures: no reads', () => {
     const mixed = checkCardSignatures({ ...card(), signatures: [foreignEntries[5], good] });
     expect(mixed.status === 'signed' && [mixed.verified.map((e) => e.index), mixed.problems, mixed.foreign.map((f) => f.index)]).toEqual([[1], [], [0]]);
     expect(checkCardSignatures({ ...card(), name: 7, signatures: [foreignEntries[5]] }).status).toBe('unverifiable');
+  });
+
+  it('describes a foreign entry with its card content quoted, so no control character gets through', () => {
+    expect(describeForeignEntry({ index: 2, kid: 'k\u001b[31m', alg: null })).toBe('signature 2: no alg, kid "k\\u001b[31m"');
+    expect(describeForeignEntry({ index: 0, kid: null, alg: 'ES256' })).toBe('signature 0: alg "ES256", no kid');
+    expect(describeForeignEntry({ index: 0, kid: 'x'.repeat(100), alg: 'ES256' })).toMatch(/^signature 0: alg "ES256", kid "x{32}…x{12}"$/);
   });
 
   it('accepts typ in any case, no typ, the fully specified alg Ed25519, and an unprotected header with other members', () => {

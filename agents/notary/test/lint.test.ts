@@ -190,7 +190,7 @@ describe('lint: card.signature (spec §2.12)', () => {
     const r = byToken(utf8(JSON.stringify({ ...goodCardJson(), signatures: [es256] })), new Map());
     expect([r.signature, r.pass, status(r, 'card.signature')]).toEqual(['unverifiable', true, 'skip']);
     expect(r.results.find((x) => x.id === 'card.signature')?.message).toBe(
-      'unverifiable: every signature names a key outside CIS-8, which Notary does not check (signature 0: ES256, kid hs-interop-test-v1)',
+      'unverifiable: every signature names a key outside CIS-8, which Notary does not check (signature 0: alg "ES256", kid "hs-interop-test-v1")',
     );
   });
 

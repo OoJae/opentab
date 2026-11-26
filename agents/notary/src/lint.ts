@@ -28,8 +28,8 @@ import {
   CIS8,
   CIS8004,
   contractCaip,
+  describeForeignEntry,
   evaluateBadge,
-  type ForeignCardEntry,
   parseAgentBadge,
   parseCaip10Account,
   type SignerRegistration,
@@ -268,9 +268,9 @@ function signatureRule(r: Results, s: LintSubject, card: Record<string, unknown>
     r.set('card.signature', 'skip', 'unsigned: the card carries no signatures (A2A makes them optional)');
     return 'unsigned';
   }
-  const foreignText = (fs: readonly ForeignCardEntry[]): string => fs.map((f) => `signature ${f.index}: ${f.alg ?? 'no alg'}, kid ${f.kid ?? 'none'}`).join('; ');
   if (scan.status === 'unverifiable') {
-    r.set('card.signature', 'skip', `unverifiable: every signature names a key outside CIS-8, which Notary does not check (${foreignText(scan.foreign)})`);
+    const listedForeign = scan.foreign.slice(0, 4).map(describeForeignEntry).join('; ') + (scan.foreign.length > 4 ? '; …' : '');
+    r.set('card.signature', 'skip', `unverifiable: every signature names a key outside CIS-8, which Notary does not check (${listedForeign})`);
     return 'unverifiable';
   }
   const listed = (ps: readonly { index: number; code: string }[]): string => ps.map((p) => `${p.index < 0 ? 'signatures' : `signature ${p.index}`}: ${p.code}`).join('; ');
