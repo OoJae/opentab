@@ -3,7 +3,7 @@ import type { HandshakeChain, HandshakeTransport } from '@opentab/handshake';
 import type { LocalSigners } from '@opentab/keyd';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClientError, OpenTabClient, type OpenTabClientOptions } from '../src/index.js';
-import { BUREAU, Clock, FakeChain, FakeFacilitator, FakeSeller, GENESIS, LINE_ID, NETWORK, ORIGIN, PRICE, SELLER_PUB, signers, TAB_ID, T0, testWallet } from './helpers.js';
+import { BUREAU, Clock, FakeChain, FakeFacilitator, FakeSeller, GENESIS, LINE_ID, lineView, NETWORK, ORIGIN, PRICE, SELLER_PUB, signers, TAB_ID, T0, testWallet } from './helpers.js';
 
 const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v), 'utf8').toString('base64');
 const noChain = {} as HandshakeChain;
@@ -146,6 +146,20 @@ describe('openTab', () => {
     expect(fetched).toBe(1);
   });
 
+  it('reads no seller card or badge, which pick the binding, when the room check refuses', async () => {
+    chain.line = { ...chain.line, perSellerMax: 10n * CCD + 500n };
+    const seen: string[] = [];
+    const c = client(async () => new Response('missing', { status: 404 }), {
+      handshakeChain: roomOnly,
+      cards: { verifiedCard: async (tokenId) => (seen.push(`card ${tokenId}`), null) },
+      badges: { verifyBadge: async (tokenId) => (seen.push(`badge ${tokenId}`), { valid: true, issues: [] }) },
+    });
+    await expect(
+      c.openTab({ url: ORIGIN, sellerToken: 78n, limit: 20n * CCD, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE }),
+    ).rejects.toSatisfy(code('no_room'));
+    expect(seen).toEqual([]);
+  });
+
   it('proposes the room, not the requested limit, in its hello', async () => {
     chain.line = { ...chain.line, perSellerMax: 15n * CCD };
     const hellos: { hello: { terms: { limit: string } } }[] = [];
@@ -181,6 +195,185 @@ describe('openTab', () => {
     ).rejects.toMatchObject({ name: 'HandshakeError', code: 'seller_rejected' });
     // per_seller_max 15 CCD less the owner's 10 CCD on tab 9: 5 CCD.
     expect(hellos.map((h) => h.hello.terms.limit)).toEqual([String(5n * CCD)]);
+  });
+});
+
+describe('openTab: the handshake binding', () => {
+  const SELLER_OWNER = new Uint8Array(32).fill(7);
+  const SELLER_WALLET = new Uint8Array(32).fill(8);
+  const SELLER_KEY = ed25519KeyId(SELLER_PUB);
+  const A2A_URL = `${ORIGIN}/a2a/v1`;
+
+  /** A chain on which the buyer's preflight passes, so the hello is dialled. */
+  const ready: HandshakeChain = {
+    lineOf: async () => lineView(),
+    standingOf: async () => ({ k: 0, openLimits: 0n, openDefaults: 0, flagUntil: 0n, defaultsTotal: 0, onTimeCycles: 0 }),
+    sellerOf: async () => ({
+      owner: SELLER_OWNER,
+      wallet: SELLER_WALLET,
+      idp: 0,
+      createdAt: 0n,
+      sessionKey: SELLER_KEY,
+      policy: { maxTabLimit: 50_000_000n, minBuyerTier: 0, minBuyerK: 0, minCycleMs: 60_000n, maxCycleMs: 86_400_000n, maxNewTabsPerDay: 100, priceScheduleHash: new Uint8Array(32), admitBadgeInvalid: false },
+      registeredAt: 0n,
+      day: 0n,
+      tabsToday: 0,
+    }),
+    agentOf: async (tokenId) => ({
+      tokenId,
+      ownerAccount: SELLER_OWNER,
+      agentUri: 'https://seller.example/card.json',
+      metadataHash: new Uint8Array(32),
+      externalReference: null,
+      agentWallet: SELLER_WALLET,
+      status: 'Active',
+      registeredAt: 0n,
+      revokedAt: null,
+      revocationReason: null,
+      onChainMetadata: [],
+    }),
+    ownerOfKey: async (key) => ({ owner: SELLER_OWNER, externalKey: key, proofScheme: 'solana-ed25519', metadata: [], status: 'Active', lastUpdated: 0n }),
+    registryModulesOk: async () => true,
+  };
+
+  /** A seller card declaring `bindings` and an A2A endpoint at {@link A2A_URL}. */
+  const sellerCard = (bindings?: string[]) => ({
+    supportedInterfaces: [{ protocolBinding: 'JSONRPC', protocolVersion: '1.0', url: A2A_URL }],
+    capabilities: { extensions: [{ uri: 'urn:ccd-tab:v1', params: { binding: 'ccd-tab/v1', ...(bindings === undefined ? {} : { handshakeBindings: bindings }) } }] },
+  });
+
+  /**
+   * Opens a tab with the transports recording where they were dialled (the seller refuses, 503), and
+   * expects the open to fail with `refusal`.
+   */
+  async function dialled(over: Partial<OpenTabClientOptions>, refusal = 'seller_rejected'): Promise<string[]> {
+    const seen: string[] = [];
+    const refuse = (name: string): HandshakeTransport => ({
+      post: async (url) => {
+        seen.push(`${name} ${url}`);
+        return { status: 503, contentType: 'application/json', body: utf8('{"error":"chain_unavailable","message":"x"}') };
+      },
+    });
+    const c = new OpenTabClient({
+      genesis: GENESIS,
+      bureau: BUREAU,
+      buyerToken: 5n,
+      lineId: LINE_ID,
+      signer: s.buyer,
+      wallet: testWallet('buyer wallet'),
+      chain,
+      facilitator: new FakeFacilitator(),
+      handshakeChain: ready,
+      handshakeTransport: refuse('http'),
+      a2aHandshakeTransport: refuse('a2a'),
+      fetch: async () => new Response('{"terms":"test"}', { status: 200, headers: { 'content-type': 'application/json' } }),
+      now: clock.now,
+      ...over,
+    });
+    await expect(c.openTab({ url: `${ORIGIN}/v1/a`, sellerToken: 77n, limit: 1_000_000n, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE })).rejects.toMatchObject({
+      code: refusal,
+    });
+    return seen;
+  }
+
+  const cardsOf = (json: unknown, reads: string[] = []) => ({ verifiedCard: async (tokenId: bigint) => (reads.push(`card ${tokenId}`), { tokenId, json }) });
+
+  it('dials the HTTP binding by default', async () => {
+    expect(await dialled({})).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+    expect(await dialled({ cards: cardsOf(sellerCard()) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+    expect(await dialled({ cards: cardsOf(sellerCard(['http', 'a2a'])) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+  });
+
+  it('dials A2A when the seller card declares it alone, reading the card and the badge once', async () => {
+    const reads: string[] = [];
+    const badges = { verifyBadge: async (tokenId: bigint) => (reads.push(`badge ${tokenId}`), { valid: true, issues: [] }) };
+    expect(await dialled({ cards: cardsOf(sellerCard(['a2a']), reads), badges })).toEqual([`a2a ${A2A_URL}`]);
+    expect(reads.sort()).toEqual(['badge 77', 'card 77']);
+  });
+
+  it('starts the handshake\'s chain reads without waiting for the seller card that picks the binding', async () => {
+    const events: string[] = [];
+    let release = (): void => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    // The card answers only once the handshake has read the seller's badge record, which the room
+    // check before it does not read (or after 2 s, so a client that waits for the card first fails
+    // the order check instead of hanging).
+    const fallback = setTimeout(release, 2000);
+    const cards = {
+      verifiedCard: async (tokenId: bigint) => {
+        await held;
+        events.push('card');
+        return { tokenId, json: sellerCard(['a2a']) };
+      },
+    };
+    const handshakeChain: HandshakeChain = {
+      ...ready,
+      agentOf: async (tokenId) => {
+        events.push('agentOf');
+        release();
+        return ready.agentOf(tokenId);
+      },
+    };
+    try {
+      expect(await dialled({ cards, handshakeChain })).toEqual([`a2a ${A2A_URL}`]);
+    } finally {
+      clearTimeout(fallback);
+    }
+    expect(events).toEqual(['agentOf', 'card']);
+  });
+
+  it('reports an early badge failure from the handshake, not as an unhandled rejection', async () => {
+    const badges = { verifyBadge: async (): Promise<never> => Promise.reject(new Error('card host down')) };
+    const c = new OpenTabClient({
+      genesis: GENESIS,
+      bureau: BUREAU,
+      buyerToken: 5n,
+      lineId: LINE_ID,
+      signer: s.buyer,
+      wallet: testWallet('buyer wallet'),
+      chain,
+      facilitator: new FakeFacilitator(),
+      handshakeChain: ready,
+      cards: cardsOf(sellerCard()),
+      badges,
+      // The terms are missing: the handshake never runs, and the early badge read must not surface.
+      fetch: async () => new Response('missing', { status: 404 }),
+      now: clock.now,
+    });
+    await expect(c.openTab({ url: ORIGIN, sellerToken: 77n, limit: 1_000_000n, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE })).rejects.toSatisfy(code('terms_unavailable'));
+    const failing = new OpenTabClient({
+      genesis: GENESIS,
+      bureau: BUREAU,
+      buyerToken: 5n,
+      lineId: LINE_ID,
+      signer: s.buyer,
+      wallet: testWallet('buyer wallet'),
+      chain,
+      facilitator: new FakeFacilitator(),
+      handshakeChain: ready,
+      cards: cardsOf(sellerCard()),
+      badges,
+      fetch: async () => new Response('{"terms":"test"}', { status: 200, headers: { 'content-type': 'application/json' } }),
+      now: clock.now,
+    });
+    await expect(failing.openTab({ url: ORIGIN, sellerToken: 77n, limit: 1_000_000n, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE })).rejects.toMatchObject({
+      code: 'chain_unavailable',
+    });
+  });
+
+  it('dials the binding it is told to', async () => {
+    expect(await dialled({ handshakeBinding: 'a2a' })).toEqual([`a2a ${A2A_URL}`]);
+    expect(await dialled({ handshakeBinding: 'http', cards: cardsOf(sellerCard(['a2a'])) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+  });
+
+  it('never dials a host the seller card alone names', async () => {
+    // The card declares the seller's origin and an A2A endpoint on another host, and A2A alone.
+    const other = { ...sellerCard(['a2a']), url: ORIGIN, supportedInterfaces: [{ protocolBinding: 'JSONRPC', protocolVersion: '1.0', url: 'https://a2a.seller.example/rpc' }] };
+    // `auto` keeps the HTTP binding at the origin the buyer was given.
+    expect(await dialled({ cards: cardsOf(other) })).toEqual([`http ${ORIGIN}/.well-known/ccd-tab/handshake`]);
+    // Told to use A2A, it would dial the origin's /a2a/v1, which the card does not declare: refused
+    // before any dial.
+    expect(await dialled({ handshakeBinding: 'a2a', cards: cardsOf(other) }, 'url_not_in_card')).toEqual([]);
   });
 });
 

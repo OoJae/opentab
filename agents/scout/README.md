@@ -145,6 +145,7 @@ settlements every `SETTLE_EVERY_MS`.
 | `WALLET_SIGNER`, `WALLET_KEY_FILE` | `keyfile` | `keyfile` loads W_scout's exported key from a path outside the repo; `ccd-signer` uses ccd-signer for `SCOUT_WALLET` |
 | `ANCHOR_REPORTS` | `0` | `1`: anchor each report hash from the wallet |
 | `HANDSHAKE_SELLER_CHECKS` | `on` | before a tab is opened, the seller's badge recomputes valid and its card at agent_uri hashes to the on-chain metadata_hash and declares the handshake URL dialled (cached 5 min per seller; a card that could not be fetched is not cached, and that open fails `card_unavailable`); `off` skips both |
+| `HANDSHAKE_BINDING` | `auto` | the handshake's binding (spec §5.1): `auto` dials HTTP unless the seller's card (read by the checks above) declares the A2A binding alone; `http`; `a2a` sends the hello as an A2A `SendMessage` to the seller's A2A endpoint (its card's JSON-RPC interface on the seller's origin, else `<origin>/a2a/v1`) |
 | `PORT`, `PUBLIC_BASE_URL`, `LOG_LEVEL` | 8080, required for the service, `info` | every public URL derives from `PUBLIC_BASE_URL` |
 | `SCOUT_OWNER` | required for the service | the card's badge owner |
 | `RUN_EVERY_MS`, `SETTLE_EVERY_MS` | unset, 60 000 | service schedules |

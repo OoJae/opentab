@@ -1,7 +1,8 @@
 /**
  * tab-gate: puts any HTTP API on OpenTab tabs. One Hono app over ports:
  *
- * - `POST /.well-known/ccd-tab/handshake`: the seller side of the handshake (@opentab/handshake);
+ * - `POST /.well-known/ccd-tab/handshake`: the seller side of the handshake (@opentab/handshake),
+ *   for the HTTP binding and for the hellos the agent's A2A endpoint relays (`handshakeA2aUrl`);
  * - `GET /.well-known/ccd-tab/terms`: the terms document whose hash every agreement carries;
  * - `POST /tab/:id/close`, `GET /tab/:id`: CloseAckV1 or a corrective snapshot, and the tab's
  *   receipted / settled / due amounts (the "settlement due" signal);
@@ -78,6 +79,12 @@ export interface TabGateConfig {
   readonly termsConditions?: string;
   /** Rate limits of the handshake route and how it finds the client (`handshake.ts`). Default: none. */
   readonly handshake?: HandshakeLimits;
+  /**
+   * The seller agent's A2A endpoint, when the agent serves the handshake's A2A binding (spec §5.1)
+   * and relays each hello to this gate's handshake route: a hello dialled there names it in
+   * `aud.url`, so the responder answers at it besides `<publicUrl>/.well-known/ccd-tab/handshake`.
+   */
+  readonly handshakeA2aUrl?: string;
 }
 
 export interface TabGateDeps {
@@ -201,7 +208,8 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     genesis: cfg.genesis,
     bureau: cfg.bureau,
     sellerToken: cfg.sellerToken,
-    publicUrls: [`${publicUrl}${HANDSHAKE_PATH}`],
+    // One responder for both bindings: one nonce store, one per-badge budget, one set of metrics.
+    publicUrls: [`${publicUrl}${HANDSHAKE_PATH}`, ...(cfg.handshakeA2aUrl === undefined ? [] : [cfg.handshakeA2aUrl])],
     termsHash: terms.hash,
     now: () => Number(clock()),
     ...checks,

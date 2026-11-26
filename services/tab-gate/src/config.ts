@@ -39,6 +39,8 @@ export interface TabGateEnv {
   readonly maxRequestBytes: number;
   /** The handshake's P1 checks, rate limits, client source and cache TTL (`handshake.ts`). */
   readonly handshake: HandshakeSettings;
+  /** The agent's A2A endpoint relaying the handshake's A2A binding (`HANDSHAKE_A2A_URL`), or null. */
+  readonly handshakeA2aUrl: string | null;
 }
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
@@ -81,6 +83,14 @@ const schema = z.object({
   HANDSHAKE_SOURCE_PER_MINUTE: int(1, 60_000).default(60),
   HANDSHAKE_CACHE_TTL_MS: int(0, 3_600_000).default(300_000),
   TRUST_PROXY: z.enum(['0', '1']).default('0'),
+  // The seller agent's A2A endpoint (its card's JSON-RPC interface), when the agent relays the
+  // handshake's A2A binding to this gate: hellos dialled there name it in aud.url.
+  HANDSHAKE_A2A_URL: httpUrl
+    .refine((s) => {
+      const u = new URL(s);
+      return u.username === '' && u.password === '' && u.hash === '' && !s.includes('#');
+    }, 'no credentials or fragment')
+    .optional(),
 });
 
 /** A token bucket of `burst` requests refilled at `perMinute`; null when the burst is 0 (off). */
@@ -138,5 +148,7 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
       trustProxy: e.TRUST_PROXY === '1',
       cacheTtlMs: e.HANDSHAKE_CACHE_TTL_MS,
     },
+    // WHATWG canonical form: aud.url is compared byte for byte.
+    handshakeA2aUrl: e.HANDSHAKE_A2A_URL === undefined ? null : new URL(e.HANDSHAKE_A2A_URL).href,
   };
 }

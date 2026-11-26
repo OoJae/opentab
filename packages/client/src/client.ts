@@ -20,12 +20,17 @@ import {
   TESTNET_CIS8004,
 } from '@opentab/codec';
 import {
+  a2aTransport,
   type BadgeVerifier,
   type CardSource,
-  HANDSHAKE_PATH,
+  chooseHandshakeTarget,
+  fetchTransport,
+  type HandshakeBinding,
+  type HandshakeBindingChoice,
   type HandshakeChain,
   HandshakeInitiator,
   type HandshakeOutcome,
+  type HandshakeTarget,
   type HandshakeTransport,
 } from '@opentab/handshake';
 import type { AccountTxSigner } from '@opentab/keyd';
@@ -52,8 +57,16 @@ export interface OpenTabClientOptions {
   readonly facilitator: FacilitatorPort;
   /** Chain reads of the handshake (registry and bureau views). */
   readonly handshakeChain: HandshakeChain;
-  /** Default: the handshake's guarded `fetchTransport` (https only). */
+  /** The HTTP binding's transport. Default: the handshake's guarded `fetchTransport` (https only). */
   readonly handshakeTransport?: HandshakeTransport;
+  /**
+   * Which binding of the handshake to dial (spec §5.1). `auto` (the default) dials the HTTP binding
+   * unless the seller's card, read through `cards`, declares the A2A binding alone; `http` always
+   * dials HTTP; `a2a` always dials A2A, at the card's A2A endpoint (else `<origin>/a2a/v1`).
+   */
+  readonly handshakeBinding?: HandshakeBindingChoice;
+  /** The A2A binding's transport. Default: the handshake's guarded `a2aTransport` (https only). */
+  readonly a2aHandshakeTransport?: HandshakeTransport;
   /**
    * P1: before a handshake, the seller's card at its `agent_uri` must hash to its on-chain
    * `metadata_hash` and declare the handshake URL dialled (`registryAdapters(...).cards`).
@@ -113,10 +126,17 @@ export interface OpenedTab {
   /** The bounds the room was computed from, read just before the handshake. */
   readonly bounds: TabLimitBounds;
   readonly handshake: HandshakeOutcome;
+  /** The binding the handshake ran over; `handshake.url` is the URL dialled. */
+  readonly handshakeBinding: HandshakeBinding;
   readonly openTx: { readonly txHash: string; readonly blockHash: string };
 }
 
 const MAX_TERMS_BYTES = 256 * 1024;
+
+/** `read`, answering `token` with the read already started (when there is one) instead of a second one. */
+function reuseRead<T>(read: (token: bigint) => Promise<T>, token: bigint, early: Promise<T> | undefined): (t: bigint) => Promise<T> {
+  return early === undefined ? read : (t) => (t === token ? early : read(t));
+}
 
 export class OpenTabClient {
   readonly #o: OpenTabClientOptions;
@@ -167,14 +187,19 @@ export class OpenTabClient {
    * record, the line's standing and its open tabs) and refuses before contacting the seller when
    * `openTab` would reject it (`no_room`, `line_full`, `cycle_out_of_range`,
    * `daily_budget_exhausted`, ...); fetches the seller's terms document (its hash must be the
-   * agreement's `terms_hash`), runs the handshake at the smaller of `req.limit` and the room, sends
-   * `openTab` from the buyer wallet through the facilitator and finds the new tab by its agreement
-   * hash among the line's open tabs.
+   * agreement's `terms_hash`), runs the handshake at the smaller of `req.limit` and the room over
+   * the binding `handshakeBinding` picks, sends `openTab` from the buyer wallet through the
+   * facilitator and finds the new tab by its agreement hash among the line's open tabs.
    */
   async openTab(req: OpenTabRequest): Promise<OpenedTab> {
     const o = this.#o;
     const origin = new URL(req.url).origin;
     if (req.limit <= 0n) throw new RangeError('limit must be positive');
+    const choice = o.handshakeBinding ?? 'auto';
+    const { cards, badges } = o;
+    // Without a card (none read, or its read failed). It throws only on an origin that is not
+    // http(s), so it runs first: the target below can then never reject.
+    const cardless = chooseHandshakeTarget(choice, origin, null);
     const reads: OpenTabReads = {
       lineOf: (id) => o.chain.lineOf(id),
       tabOf: (id) => o.chain.tabOf(id),
@@ -185,7 +210,28 @@ export class OpenTabClient {
     const minLimit = req.minLimit ?? req.maxPricePerCall;
     const plan = planOpenTab(facts, { limit: req.limit, minLimit, cycleMs: req.cycleMs, maxLanes: req.maxLanes });
     if (!plan.ok) throw openTabRefused(facts, minLimit, plan);
+    // The seller's card picks `auto`'s binding and names the A2A endpoint. It is read once the room
+    // check has passed (a refused open fetches nothing from the seller), with the seller's badge
+    // check, so neither waits for the terms; the handshake takes the URL as a promise, so its chain
+    // reads do not wait for the card either. Its own checks reuse both reads and report their
+    // failures (an early failure is never an unhandled rejection).
+    const early =
+      choice === 'http' || cards === undefined
+        ? undefined
+        : { card: cards.verifiedCard(req.sellerToken), badge: badges?.verifyBadge(req.sellerToken) };
+    early?.badge?.catch(() => undefined);
+    const target: Promise<HandshakeTarget> =
+      early === undefined
+        ? Promise.resolve(cardless)
+        : early.card.then(
+            (card) => chooseHandshakeTarget(choice, origin, card?.json ?? null),
+            () => cardless,
+          );
     const termsHash = sha256(await this.#terms(origin));
+    const http = o.handshakeTransport ?? fetchTransport();
+    const a2a = o.a2aHandshakeTransport ?? a2aTransport();
+    // The initiator dials only after its preflight, which has awaited `target`.
+    const transport: HandshakeTransport = { post: async (url, body, opts) => ((await target).binding === 'a2a' ? a2a : http).post(url, body, opts) };
     const initiator = new HandshakeInitiator({
       chain: o.handshakeChain,
       signer: o.signer,
@@ -194,13 +240,13 @@ export class OpenTabClient {
       buyerToken: o.buyerToken,
       lineId: o.lineId,
       now: this.#now,
-      ...(o.handshakeTransport === undefined ? {} : { transport: o.handshakeTransport }),
-      ...(o.cards === undefined ? {} : { cards: o.cards }),
-      ...(o.badges === undefined ? {} : { badges: o.badges }),
+      transport,
+      ...(cards === undefined ? {} : { cards: { verifiedCard: reuseRead((t) => cards.verifiedCard(t), req.sellerToken, early?.card) } }),
+      ...(badges === undefined ? {} : { badges: { verifyBadge: reuseRead((t) => badges.verifyBadge(t), req.sellerToken, early?.badge) } }),
       ...(o.registry === undefined ? {} : { registry: o.registry }),
     });
     const handshake = await initiator.open({
-      url: `${origin}${HANDSHAKE_PATH}`,
+      url: target.then((t) => t.url),
       sellerBadge: agentTokenAddress(o.registry ?? TESTNET_CIS8004, req.sellerToken),
       limit: plan.limit,
       cycleMs: req.cycleMs,
@@ -212,7 +258,7 @@ export class OpenTabClient {
     const { tabId, view } = await this.#findTab(agreementHash(handshake.agreement));
     const tab = this.#tab(tabId, view, origin, req.maxPricePerCall);
     this.#tabs.set(origin, tab);
-    return { tab, limit: view.limit, bounds: plan.bounds, handshake, openTx };
+    return { tab, limit: view.limit, bounds: plan.bounds, handshake, handshakeBinding: (await target).binding, openTx };
   }
 
   /**

@@ -18,6 +18,7 @@
     "@hono/node-server": "2.1.9",
     "@opentab/agent-kit": "workspace:*",
     "@opentab/codec": "workspace:*",
+    "@opentab/handshake": "workspace:*",
     "@opentab/indexer-client": "workspace:*",
     "@opentab/registry": "workspace:*",
     "hono": "4.13.19",
@@ -25,7 +26,6 @@
   },
   "devDependencies": {
     "@opentab/client": "workspace:*",
-    "@opentab/handshake": "workspace:*",
     "@opentab/keyd": "workspace:*",
     "@opentab/seller": "workspace:*",
     "@opentab/tab-gate": "workspace:*",

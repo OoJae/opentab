@@ -13,7 +13,7 @@ import { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MAX_CARD_BYTES, parseAgentCard } from '../../packages/agent-kit/src/a2a/card.js';
+import { CCD_TAB_EXTENSION_URI, MAX_CARD_BYTES, parseAgentCard } from '../../packages/agent-kit/src/a2a/card.js';
 import { loadCardSet } from '../../packages/agent-kit/src/a2a/cardSet.js';
 import { afterRegistration, AGENT_SLUGS, agentRole, type PublicRole, SERVICES } from '../railway/topology.js';
 
@@ -142,6 +142,22 @@ describe('the deployment’s card variables', () => {
     const generated = json.services.map((s) => ({ name: s.name, publicRole: s.publicRole, vars: { ...s.variables, ...s.variablesAfterAgents } }));
     for (const s of generated) expect(await cardVariableProblems(s.name, s.publicRole, s.vars), s.name).toEqual([]);
     expect(withCards(generated)).toEqual(withCards(topology));
+  });
+
+  it('of an agent that relays the handshake\'s A2A binding, name only cards that declare urn:ccd-tab:v1', async () => {
+    // Meter and Notary hand agent-kit's A2A route the handshake's extension whenever TAB_GATE_URL is
+    // set, and the route refuses at start an extension its card does not declare. Any committed card
+    // of the role may be the one register-agents pins, so a re-pin without it would stop the agent.
+    const relaying = topology.filter((s) => s.vars['TAB_GATE_URL'] !== undefined && s.vars['CARDS_DIR'] !== undefined);
+    expect(relaying.map((s) => s.name).sort()).toEqual(['meter', 'notary']);
+    for (const s of relaying) {
+      const dir = path.join(CARDS, path.basename(s.vars['CARDS_DIR'] as string));
+      for (const name of await visible(dir)) {
+        const parsed = parseAgentCard(new Uint8Array(await readFile(path.join(dir, name))));
+        const declared = parsed.ok && (parsed.card.capabilities.extensions ?? []).some((e) => e.uri === CCD_TAB_EXTENSION_URI);
+        expect(declared, `${s.name}: ${name}`).toBe(true);
+      }
+    }
   });
 });
 

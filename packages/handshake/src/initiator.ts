@@ -91,8 +91,12 @@ export interface InitiatorConfig {
 
 /** What to open a tab with. */
 export interface HandshakeRequest {
-  /** The exact handshake URL to dial, in WHATWG canonical form; it is signed into `aud.url`. */
-  readonly url: string;
+  /**
+   * The exact handshake URL to dial, in WHATWG canonical form; it is signed into `aud.url`. It may
+   * be a promise, awaited alongside the preflight's reads: a buyer that picks the URL from the
+   * seller's card (spec §5.1) then need not hold its chain reads back until that card arrives.
+   */
+  readonly url: string | PromiseLike<string>;
   /** The seller agent's badge. */
   readonly sellerBadge: string;
   /** Proposed tab limit in microCCD, cycle length and lane count. */
@@ -124,6 +128,8 @@ export interface HandshakeOutcome {
 }
 
 interface Preflight {
+  /** The URL to dial, resolved and checked. */
+  readonly url: string;
   readonly publicKey: Uint8Array;
   readonly seller: SellerView;
   readonly sellerKey: Uint8Array;
@@ -155,6 +161,11 @@ function base64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url');
 }
 
+function canonicalUrl(url: string): string {
+  if (!isCanonicalHttpUrl(url)) fail('invalid_url', 'url must be an absolute http(s) URL in canonical form');
+  return url;
+}
+
 export class HandshakeInitiator {
   readonly #c: InitiatorConfig;
   readonly #registry: ContractAddress;
@@ -181,7 +192,7 @@ export class HandshakeInitiator {
 
   /** Runs the handshake with one seller. Throws {@link HandshakeError}. */
   async open(request: HandshakeRequest): Promise<HandshakeOutcome> {
-    if (!isCanonicalHttpUrl(request.url)) fail('invalid_url', 'url must be an absolute http(s) URL in canonical form');
+    if (typeof request.url === 'string') canonicalUrl(request.url);
     const sellerToken = parseAgentBadge(request.sellerBadge, this.#registry);
     if (sellerToken === null) fail('invalid_request', 'sellerBadge is not an agent badge of the registry');
     if (!Number.isInteger(request.maxLanes) || request.cycleMs > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -192,7 +203,7 @@ export class HandshakeInitiator {
     const nowSec = Math.floor(this.#now() / 1000);
     const hello: HandshakeHello = {
       iss: { badge: agentTokenAddress(this.#registry, this.#c.buyerToken), lineId: this.#c.lineId.toString(), sessionKey: toHex(pre.publicKey) },
-      aud: { badge: request.sellerBadge, url: request.url },
+      aud: { badge: request.sellerBadge, url: pre.url },
       terms: { limit: request.limit.toString(), cycleMs: Number(request.cycleMs), maxLanes: request.maxLanes },
       nonce: base64url(this.#randomBytes(16)),
       iat: nowSec,
@@ -204,7 +215,7 @@ export class HandshakeInitiator {
     const timeoutMs = this.#c.timeoutMs ?? 10_000;
     const maxBytes = this.#c.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     const response = await guard(
-      this.#transport.post(request.url, jcsString({ hello, sig: toHex(helloSig) }), { timeoutMs, maxBytes }),
+      this.#transport.post(pre.url, jcsString({ hello, sig: toHex(helloSig) }), { timeoutMs, maxBytes }),
       'transport_error',
       'POST to the seller',
     );
@@ -217,7 +228,9 @@ export class HandshakeInitiator {
     const checkBinding = this.#c.checkSellerKeyBinding ?? true;
     const { cards, badges } = this.#c;
     const lineP = guard(chain.lineOf(this.#c.lineId), 'chain_unavailable', 'lineOf');
-    const [keyId, publicKey, seller, sellerAgent, line, standing, sellerKeyReg, card, badge] = await Promise.all([
+    const urlP = guard(Promise.resolve(request.url), 'invalid_url', 'handshake URL').then(canonicalUrl);
+    const [url, keyId, publicKey, seller, sellerAgent, line, standing, sellerKeyReg, card, badge] = await Promise.all([
+      urlP,
       guard(signer.keyId(), 'signer_failed', 'signer keyId'),
       guard(signer.publicKey(), 'signer_failed', 'signer publicKey'),
       sellerP,
@@ -250,7 +263,7 @@ export class HandshakeInitiator {
       fail('seller_key_not_bound', 'the seller session key is revoked or displaced in CIS-8');
     }
     if (card === null) fail('card_unavailable', 'the seller card is missing or does not match its on-chain hash');
-    if (card !== undefined && !isUrlDeclared(request.url, card.json)) {
+    if (card !== undefined && !isUrlDeclared(url, card.json)) {
       fail('url_not_in_card', 'the URL is not declared in the seller\'s registered card');
     }
     if (badge !== undefined) {
@@ -267,7 +280,7 @@ export class HandshakeInitiator {
       ...(this.#c.maxLanes === undefined ? {} : { maxLanes: this.#c.maxLanes }),
     });
     if (problem !== null) fail(problem.code, problem.message);
-    return { publicKey, seller, sellerKey, line };
+    return { url, publicKey, seller, sellerKey, line };
   }
 
   /** The seller agent must be Active, owned and paid as its bureau record says. */
@@ -326,7 +339,7 @@ export class HandshakeInitiator {
       fail('signer_key_invalid', 'the signer did not sign the agreement with its session key');
     }
     return {
-      url: request.url,
+      url: pre.url,
       hello,
       helloSig,
       accept,

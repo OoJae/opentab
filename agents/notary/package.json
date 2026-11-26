@@ -19,6 +19,7 @@
     "@hono/node-server": "2.1.9",
     "@opentab/agent-kit": "workspace:*",
     "@opentab/codec": "workspace:*",
+    "@opentab/handshake": "workspace:*",
     "@opentab/onboard": "workspace:*",
     "@opentab/registry": "workspace:*",
     "@x402/concordium": "2.31.0",

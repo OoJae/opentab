@@ -155,6 +155,30 @@ describe('construction and request validation', () => {
     expect(transport.sent).toHaveLength(0);
   });
 
+  it('takes the URL as a promise, reading the chain while it is pending', async () => {
+    const world = makeWorld();
+    const buyer = makeInitiator(world, makeTransport(makeResponder(world)));
+    let resolve = (_: string): void => undefined;
+    const url = new Promise<string>((r) => (resolve = r));
+    const opened = buyer.open({ ...REQUEST, url });
+    await new Promise((r) => setTimeout(r, 0));
+    // The chain reads started before the URL was known.
+    expect(world.chain.calls).toEqual(expect.arrayContaining(['sellerOf', 'agentOf', 'lineOf']));
+    resolve(SELLER_URL);
+    const out = await opened;
+    expect(out.url).toBe(SELLER_URL);
+    expect(out.hello.aud.url).toBe(SELLER_URL);
+  });
+
+  it('refuses a promised URL that is not canonical, or that fails, with invalid_url', async () => {
+    const world = makeWorld();
+    const transport = makeTransport(makeResponder(world));
+    const buyer = makeInitiator(world, transport);
+    await expectCode(buyer.open({ ...REQUEST, url: Promise.resolve('https://seller.example') }), 'invalid_url');
+    await expectCode(buyer.open({ ...REQUEST, url: Promise.reject(new Error('no card')) }), 'invalid_url');
+    expect(transport.sent).toHaveLength(0);
+  });
+
   it('rejects a bad seller badge or terms of the wrong type', async () => {
     const world = makeWorld();
     const buyer = makeInitiator(world, makeTransport(makeResponder(world)));

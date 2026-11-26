@@ -166,6 +166,19 @@ the gate than a P0 one, a warm one for nothing more (`services/tab-gate/scripts/
 the hosted latency is on each gate's `/metrics` (`tabgate_handshake_duration_seconds` by outcome,
 and the timings of each check and chain read).
 
+The A2A binding (spec §5.1, `src/a2a.ts`) changes only the transport. Meter's and Notary's A2A
+endpoints relay the `{ hello, sig }` of a `SendMessage` that activates `urn:ccd-tab:v1` to their
+gate's handshake route, passing `X-Forwarded-For` on as the edge does, and the gate's one responder
+also answers at its `HANDSHAKE_A2A_URL` (`aud.url` must name it). The relay holds no key and cannot
+alter a hello or an accept unnoticed: the seller verifies `JCS(hello)` under the buyer's key, and the
+buyer verifies the accept and the agreement under the seller's pinned key. Over A2A the canonical
+form is required of the data part's value, not of the JSON-RPC request bytes; the signatures cover
+the same `JCS(hello)` and `JCS(accept)` either way. The nonce store, both rate limits and every P1
+check are the gate's and shared by both bindings, so a hello is accepted once whichever binding
+carries it. Relayed hellos take the agent's A2A concurrency slots (8 at once), which its skills
+share: a flood of hellos can make the skills answer `429` before the gate's per-client bucket
+refuses them.
+
 | | Threat | Impact | Mitigation now | Residual | Before mainnet |
 |---|---|---|---|---|---|
 | S | A party impersonates a buyer or seller agent | A tab opened with the wrong party, or paying the wrong wallet | Both envelopes are signed by CIS-8-bound session keys; the seller checks the line, standing, key binding, registry module pins and that `aud.url` is one of its own URLs (`src/responder.ts`, `src/checks.ts`); the buyer checks the seller key binding, `payTo` = the registered snapshot wallet and every term (`src/initiator.ts`). A clone at another URL that relays to the real seller fails: the hello names the clone's URL in `aud.url`, which the real seller refuses. P1 (above): the buyer dials only a URL the seller's hash-pinned card declares, and only a seller whose badge verifies; the seller refuses a buyer whose badge does not verify and a line whose owner credential ends before the line, and serves only at a URL its own pinned card declares | Answers are cached for 5 minutes, so a card pinned again, a badge that stops verifying or a credential removed within that window is seen up to 5 minutes late; a seller whose policy admits invalid badges (Notary's, a badge clinic) accepts them, and a buyer whose card could not be fetched; a stand-alone gate configured with a check off runs without it | Cache entries keyed on the on-chain `metadata_hash`, so a new pin is seen at once |

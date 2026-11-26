@@ -217,6 +217,12 @@ export const runEnvShape = {
    * to the on-chain metadata_hash and declares the handshake URL dialled (`off` to skip).
    */
   HANDSHAKE_SELLER_CHECKS: z.enum(['on', 'off']).default('on'),
+  /**
+   * The handshake's binding (spec §5.1): `auto` dials HTTP unless the seller's card declares the A2A
+   * binding alone (read with the seller checks above); `http`; `a2a`, a `SendMessage` to the seller's
+   * A2A endpoint (its card's JSON-RPC interface, else `<origin>/a2a/v1`).
+   */
+  HANDSHAKE_BINDING: z.enum(['auto', 'http', 'a2a']).default('auto'),
   LOG_LEVEL: envFields.logLevel(),
 } as const;
 

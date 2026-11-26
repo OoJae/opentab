@@ -3,6 +3,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { encodeAgentCard, loadCardSet, parseAgentCard, silentLogger } from '@opentab/agent-kit';
+import { CCD_TAB_EXTENSION_URI, HANDSHAKE_PATH } from '@opentab/handshake';
 import { RateLimitedError } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { createNotaryPublic, type HostedBadgeCheck, type NotaryPublicOptions, notaryCard, RULE_IDS } from '../src/index.js';
@@ -158,6 +159,37 @@ describe('Notary edge to tab-gate', () => {
     expect((await post(a, '/v1/lint', { token: '5' })).status).toBe(200);
     expect((await a.request('/v1/repair', { method: 'POST', body: '{}' })).status).toBe(503);
     expect(seen).toEqual(['POST /v1/lint/bulk', 'GET /.well-known/ccd-tab/terms']);
+  });
+
+  it('relays the handshake\'s A2A binding to tab-gate and carries its refusal with the HTTP status', async () => {
+    const seen: string[] = [];
+    const { app: a } = app({
+      gate: {
+        url: 'http://tab-gate-notary.internal:8403',
+        fetch: async (input, init) => {
+          const req = new Request(input, init);
+          seen.push(`${req.method} ${new URL(req.url).pathname}`);
+          return new Response('{"error":"rate_limited","message":"too many requests from this source"}', {
+            status: 429,
+            headers: { 'content-type': 'application/json', 'retry-after': '3' },
+          });
+        },
+      },
+    });
+    const res = await a.request('/a2a/v1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'A2A-Version': '1.0', 'A2A-Extensions': CCD_TAB_EXTENSION_URI },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'SendMessage',
+        params: { message: { messageId: 'm', role: 'ROLE_USER', parts: [{ data: { hello: {}, sig: '' } }], metadata: { [CCD_TAB_EXTENSION_URI]: { handshake: 'hello' } } } },
+      }),
+    });
+    const body = (await res.json()) as { result: { message: { parts: { data: unknown }[]; metadata: Record<string, unknown> } } };
+    expect(body.result.message.metadata[CCD_TAB_EXTENSION_URI]).toEqual({ handshake: 'error', status: 429, retryAfterSec: 3 });
+    expect(body.result.message.parts[0]?.data).toEqual({ error: 'rate_limited', message: 'too many requests from this source' });
+    expect(seen).toEqual([`POST ${HANDSHAKE_PATH}`]);
   });
 });
 

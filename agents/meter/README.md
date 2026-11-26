@@ -135,6 +135,14 @@ Skills `agent-history` and `ask` (the registered card's ids). Over A2A they are 
 deterministic: they answer with where and how to buy, never with paid data, and never call the
 model.
 
+With `TAB_GATE_URL` set, the same endpoint also answers the handshake's A2A binding (spec §5.1): a
+`SendMessage` that activates `urn:ccd-tab:v1` (`A2A-Extensions` header) and carries a hello is
+relayed to tab-gate's handshake route, where the responder runs, and its answer comes back as an
+agent message. tab-gate answers it once its `HANDSHAKE_A2A_URL` names this endpoint. Because
+agent-kit serves only the extensions a card declares, with `TAB_GATE_URL` set the served card must
+list `urn:ccd-tab:v1` in `capabilities.extensions`, or Meter refuses to start ("extension
+urn:ccd-tab:v1 is not declared in the agent card"); keep it in every re-pinned card.
+
 ## Configuration
 
 See [.env.example](.env.example). `PORT` (8080), `API_PORT` (8081), `PUBLIC_BASE_URL`,

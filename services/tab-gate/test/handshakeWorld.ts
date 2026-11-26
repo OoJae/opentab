@@ -26,7 +26,11 @@ import {
   toHex,
   utf8,
 } from '@opentab/codec';
+import { a2aRoute } from '@opentab/agent-kit';
 import {
+  a2aHandshakeExtension,
+  a2aTransport,
+  gateForward,
   type HandshakeChain,
   HandshakeInitiator,
   type HandshakeTransport,
@@ -34,7 +38,9 @@ import {
   registryBadgeVerifier,
   registryCardSource,
   registryCredentialSource,
+  type TransportOptions,
 } from '@opentab/handshake';
+import { Hono } from 'hono';
 import type { HandshakeBuyerSigner } from '@opentab/handshake';
 import {
   type AgentView as RegistryAgentView,
@@ -347,6 +353,48 @@ export function appTransport(
       t.posts++;
       const res = await app.fetch(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json', ...opts.headers }, body }), env);
       return { status: res.status, contentType: res.headers.get('content-type'), body: new Uint8Array(await res.arrayBuffer()) };
+    },
+  };
+  return t;
+}
+
+/** The seller agent's A2A endpoint, declared in the seller's card (`${PUBLIC}/a2a/v1`). */
+export const A2A_URL = `${PUBLIC}/a2a/v1`;
+
+type FetchApp = { fetch(request: Request, env?: unknown): Response | Promise<Response> };
+
+/**
+ * The seller agent's public A2A endpoint in front of a gate, as Meter and Notary serve it: agent-kit's
+ * JSON-RPC route with the handshake's A2A extension, relaying each hello to the gate's handshake
+ * route (`gateForward`), here in process.
+ */
+export function a2aFront(gate: FetchApp): Hono {
+  const app = new Hono();
+  const toGate = (input: string | URL | Request, init?: RequestInit): Promise<Response> => Promise.resolve(gate.fetch(new Request(input, init)));
+  a2aRoute(app, {
+    skills: [{ id: 'about', handle: () => ({ parts: [{ text: 'TEST ONLY seller' }] }) }],
+    extensions: [a2aHandshakeExtension(gateForward({ gateUrl: 'http://gate.internal:8403', fetch: toGate as typeof fetch }))],
+  });
+  return app;
+}
+
+/**
+ * The buyer's A2A transport into `front`, with headers a platform proxy adds (for example the
+ * client's address in `X-Forwarded-For`).
+ */
+export function a2aFrontTransport(front: FetchApp, headers: Readonly<Record<string, string>> = {}): HandshakeTransport & { posts: number } {
+  const inner = a2aTransport({
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+      const req = new Request(input, init);
+      for (const [k, v] of Object.entries(headers)) req.headers.set(k, v);
+      return front.fetch(req);
+    }) as typeof fetch,
+  });
+  const t = {
+    posts: 0,
+    post(url: string, body: string, opts: TransportOptions) {
+      t.posts++;
+      return inner.post(url, body, opts);
     },
   };
   return t;

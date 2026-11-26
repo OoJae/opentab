@@ -9,7 +9,7 @@ stays in keyd; tab-gate reaches it over keyd's socket.
 
 | Route | What |
 |---|---|
-| `POST /.well-known/ccd-tab/handshake` | the seller side of the handshake (spec §5) |
+| `POST /.well-known/ccd-tab/handshake` | the seller side of the handshake (spec §5): the HTTP binding, and the hellos the agent's A2A endpoint relays for the A2A binding (§5.1, `HANDSHAKE_A2A_URL`) |
 | `GET /.well-known/ccd-tab/terms` | the canonical (JCS) terms document; `H(bytes)` is every agreement's `terms_hash` |
 | `POST /tab/:id/close` | `{ ack, sig }` or `409 close_mismatch` with a lane snapshot |
 | `GET /tab/:id` | for the tab's buyer only (`CCD-TAB-AUTH`, below): receipted, settled, outstanding, `settlementDue`, `pastDue`, lane snapshot; `401` for anyone else |
@@ -67,6 +67,20 @@ before it). Without the header the gate counts the socket address, which behind 
 edge's own: every client then shares one bucket (30 at once, then 60 a minute), which shows as
 `rate_limited` on `/metrics`. A burst of 0 turns a limit off.
 
+### The A2A binding (spec §5.1)
+
+A buyer may run the handshake over A2A JSON-RPC instead: a `SendMessage` to the seller agent's A2A
+endpoint (`/a2a/v1` on Meter and Notary) carrying the same `{ hello, sig }`. The agent serves A2A
+and this gate holds the responder, so the agent's endpoint relays each hello to this gate's
+handshake route, as its edge forwards an HTTP hello (`@opentab/handshake`'s `a2aHandshakeExtension`
+with `gateForward`, `X-Forwarded-For` passed on), and wraps the answer in an A2A message. Set
+`HANDSHAKE_A2A_URL` to that endpoint (the URL in the seller's card): a hello dialled there names it
+in `aud.url`, and the gate's one responder then answers at both URLs. Both bindings share its nonce
+store, per-badge and per-client budgets, P1 checks and `/metrics`; with the card check on, the card
+must declare the A2A endpoint too (a JSON-RPC `supportedInterfaces` entry does), and `main.ts` logs
+at start whether it does. Without `HANDSHAKE_A2A_URL` a relayed hello is refused
+`403 wrong_audience_url`.
+
 `/metrics` carries, as Prometheus histograms (seconds, buckets from 5 ms to 30 s):
 
 - `tabgate_handshake_duration_seconds{outcome}`: each handshake request, from arrival to answer,
@@ -106,6 +120,32 @@ for `lineOf`, then for the buyer's `agentOf` and card fetch: about one card fetc
 buyer's checks of the seller add about the same before it dials. Warm, every P1 answer comes from a
 cache. Handshakes are rare (one per tab), so most hosted ones will be cold; their numbers come from
 `/metrics`.
+
+The bench also runs each binding (`BINDINGS`, default `http,http-edge,a2a`): `http` straight into
+the gate (the table above), `http-edge` through agent-kit's edge in front of the gate, and `a2a`
+through agent-kit's A2A route relaying to the gate, the last two as Meter and Notary serve them.
+Measured 26 Nov 2026 (load average about 3 to 5), 30 handshakes per cell, p50 / p95 in ms. "Seller"
+is the seller's answer (the agent and the gate); "buyer" is the whole `open()`:
+
+| Setting | P0 cold | P0 warm | P1 cold | P1 warm |
+|---|---|---|---|---|
+| no delay, `http-edge`: seller | 3.3 / 5.3 | 3.0 / 4.9 | 5.3 / 11.5 | 3.0 / 4.5 |
+| no delay, `a2a`: seller | 3.8 / 6.8 | 3.4 / 5.5 | 4.6 / 7.2 | 3.1 / 4.4 |
+| no delay, `http-edge`: buyer | 8.3 / 10.8 | 7.7 / 10.6 | 13.3 / 22.3 | 8.1 / 10.1 |
+| no delay, `a2a`: buyer | 8.5 / 12.3 | 8.3 / 11.2 | 10.7 / 13.5 | 8.2 / 9.9 |
+| reads 150 ms, cards 650 ms, `http`: buyer | 622 / 640 | 622 / 629 | 1,778 / 1,809 | 620 / 663 |
+| reads 150 ms, cards 650 ms, `http-edge`: buyer | 620 / 629 | 622 / 634 | 1,775 / 1,781 | 618 / 622 |
+| reads 150 ms, cards 650 ms, `a2a`: buyer | 618 / 622 | 618 / 621 | 1,777 / 1,784 | 618 / 623 |
+| reads 150 ms, cards 650 ms, `a2a`: seller | 309 / 311 | 309 / 310 | 964 / 968 | 309 / 312 |
+
+With no delays, the A2A binding's seller answer is within about a millisecond of `http-edge`,
+which is within run-to-run noise: +0.5, +0.4, −0.7 and +0.1 ms at p50 in the table above, and
++1.1 ms (3.0 against 4.1) for P1 warm in a rerun at a similar load (20 per cell), whose other cells
+were within 0.2 ms. Its extra work is one more JSON parse and JCS serialization of the envelope each
+way, and the JSON-RPC wrapping. With network-like delays the difference is lost in the noise.
+
+In `e2e/local` (real HTTP and keyd, `test/a2a.test.ts`) the buyer's handshake through the agent
+takes 34.0 / 38.3 cold and 31.9 / 36.1 warm over HTTP, 33.3 / 39.0 and 32.4 / 34.1 over A2A.
 
 ## Tab status authentication (an addition to spec §4)
 
@@ -291,7 +331,7 @@ Environment variables, listed in [.env.example](.env.example): `PUBLIC_URL`, `UP
 price for every priced route; at least €0.05 at the chain's CCD/EUR rate, spec §4: at start the gate
 reads `microGTUPerEuro` and logs a warning when the price is under that floor, without refusing to
 start, since the rate moves),
-`PAY_TO`, `STORE_PATH` (the receipt store, and the exact payments' delivery state in a table of the same file), the handshake settings (`HANDSHAKE_*`, `TRUST_PROXY`: "Handshake checks" above), `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
+`PAY_TO`, `STORE_PATH` (the receipt store, and the exact payments' delivery state in a table of the same file), the handshake settings (`HANDSHAKE_*`, `TRUST_PROXY`: "Handshake checks" above; `HANDSHAKE_A2A_URL`: "The A2A binding"), `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
 `GRPC_STREAM_TIMEOUT_MS`, default 24 h, because the web-sdk applies a client's call deadline to streams too), `REPORT_INTERVAL_MS`,
 `UPSTREAM_TIMEOUT_MS`, `MAX_REQUEST_BYTES` (1 MiB; larger bodies get 413, also on unpaid passthrough calls). At start it checks the node is testnet and the seller is registered, and
 takes `payTo` from the seller's registered snapshot wallet.

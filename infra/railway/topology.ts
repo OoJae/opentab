@@ -260,6 +260,9 @@ function tabGate(seller: 'meter' | 'notary', prices: Readonly<Record<string, str
       // counts the last X-Forwarded-For entry: the client address Railway's proxy appended, which
       // the edge forwards.
       TRUST_PROXY: '1',
+      // The handshake's A2A binding (spec §5.1): the agent's A2A endpoint, as its card declares it,
+      // relays hellos here; they name that endpoint in aud.url.
+      HANDSHAKE_A2A_URL: `${publicUrl(seller)}/a2a/v1`,
       ...extra,
     },
     secrets: [

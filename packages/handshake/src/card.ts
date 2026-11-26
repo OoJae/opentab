@@ -7,18 +7,19 @@
  * names a seller's handshake, also when it is served from another origin than the agent's.
  * A dialled URL is declared when it equals a declared URL, or when it is the well-known handshake
  * path at the origin of a declared URL: `/.well-known/` paths belong to the origin (RFC 8615).
+ *
+ * The same extension's `handshakeBindings` says which bindings of the handshake the seller answers
+ * (spec §5.1): `http` (the well-known route) and `a2a` (A2A `SendMessage` at the card's JSON-RPC
+ * interface). A card without it answers the HTTP binding only.
  */
-import { HANDSHAKE_PATH } from './wire.js';
-
-/**
- * The URI of OpenTab's A2A card extension, whose params name a seller's `handshakeUrl`. The one
- * exported constant is `CCD_TAB_EXTENSION_URI` of @opentab/agent-kit, which builds the extension;
- * this package does not depend on agent-kit, so it keeps the spec's URN (spec §5) privately.
- */
-const CCD_TAB_EXTENSION_URI = 'urn:ccd-tab:v1';
+import { CCD_TAB_EXTENSION_URI, HANDSHAKE_PATH } from './wire.js';
 
 /** At most this many entries are read from each card list. */
 const MAX_ENTRIES = 64;
+
+/** The handshake's bindings (spec §5.1). */
+export const HANDSHAKE_BINDINGS = ['http', 'a2a'] as const;
+export type HandshakeBinding = (typeof HANDSHAKE_BINDINGS)[number];
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -61,4 +62,44 @@ export function isUrlDeclared(dialled: string, card: unknown): boolean {
   if (target === null) return false;
   const wellKnown = target.pathname === HANDSHAKE_PATH && target.search === '' && target.hash === '';
   return declaredUrls(card).some((d) => d.href === target.href || (wellKnown && d.origin === target.origin));
+}
+
+/** The params of the card's ccd-tab/v1 extension, if it has one. */
+function ccdTabParams(card: unknown): Record<string, unknown> | null {
+  if (!isRecord(card) || !isRecord(card.capabilities)) return null;
+  for (const e of entries(card.capabilities.extensions)) {
+    if (isRecord(e) && e.uri === CCD_TAB_EXTENSION_URI) return isRecord(e.params) ? e.params : {};
+  }
+  return null;
+}
+
+/**
+ * The handshake bindings the card declares in its ccd-tab/v1 `handshakeBindings`, in the card's
+ * order, unknown names skipped; `['http']` when the card names none.
+ */
+export function declaredHandshakeBindings(card: unknown): HandshakeBinding[] {
+  const listed = entries(ccdTabParams(card)?.handshakeBindings).filter((b): b is HandshakeBinding =>
+    (HANDSHAKE_BINDINGS as readonly unknown[]).includes(b),
+  );
+  const unique = [...new Set(listed)];
+  return unique.length === 0 ? ['http'] : unique;
+}
+
+/**
+ * The card's A2A endpoint: the URL of its first JSON-RPC interface of A2A major version 1, in
+ * WHATWG canonical form, or null. With `origin`, only an interface at that origin counts: a buyer
+ * dials the seller's origin it was given, never a host the card alone names (spec §5.1).
+ */
+export function a2aEndpointUrl(card: unknown, origin?: string): string | null {
+  if (!isRecord(card)) return null;
+  const only = origin === undefined ? null : parseHttpUrl(origin)?.origin;
+  if (only === undefined) return null;
+  for (const i of entries(card.supportedInterfaces)) {
+    if (!isRecord(i) || i.protocolBinding !== 'JSONRPC' || typeof i.protocolVersion !== 'string') continue;
+    if (i.protocolVersion.split('.')[0] !== '1') continue;
+    const url = parseHttpUrl(i.url);
+    if (url === null || url.username !== '' || url.password !== '' || url.hash !== '') continue;
+    if (only === null || url.origin === only) return url.href;
+  }
+  return null;
 }

@@ -13,7 +13,8 @@ export interface FetchTransportOptions {
   readonly allowPrivateHosts?: boolean;
 }
 
-async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+/** Reads a response body, throwing once it exceeds `max` bytes. */
+export async function readCapped(res: Response, max: number): Promise<Uint8Array> {
   if (res.body === null) return new Uint8Array();
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -38,6 +39,22 @@ async function readCapped(res: Response, max: number): Promise<Uint8Array> {
 }
 
 /**
+ * Throws unless `url` may be dialled: https, no credentials, and not `localhost` or a private or
+ * loopback IP literal (all allowed with `allowPrivateHosts`, except credentials).
+ */
+export function assertDialable(url: string, allowPrivateHosts: boolean): void {
+  const target = new URL(url);
+  if (!allowPrivateHosts) {
+    if (target.protocol !== 'https:') throw new Error('only https URLs are dialled');
+    const host = target.hostname.startsWith('[') ? target.hostname.slice(1, -1) : target.hostname;
+    if (host === 'localhost' || host.endsWith('.localhost') || (isIpLiteral(host) && !isPublicIp(host))) {
+      throw new Error('refusing to dial a private or loopback host');
+    }
+  }
+  if (target.username !== '' || target.password !== '') throw new Error('URLs with credentials are not dialled');
+}
+
+/**
  * POST with `fetch`: https only, no credentials in the URL, redirects refused (the URL dialled is
  * the URL signed into `aud.url`), a deadline and a response cap. Hosts given as IP literals must be
  * public, and `localhost` is refused. Names are not pinned after DNS resolution; deployments that
@@ -47,15 +64,7 @@ export function fetchTransport(options: FetchTransportOptions = {}): HandshakeTr
   const doFetch = options.fetch ?? fetch;
   return {
     async post(url: string, body: string, opts: TransportOptions): Promise<TransportResponse> {
-      const target = new URL(url);
-      if (!options.allowPrivateHosts) {
-        if (target.protocol !== 'https:') throw new Error('only https URLs are dialled');
-        const host = target.hostname.startsWith('[') ? target.hostname.slice(1, -1) : target.hostname;
-        if (host === 'localhost' || host.endsWith('.localhost') || (isIpLiteral(host) && !isPublicIp(host))) {
-          throw new Error('refusing to dial a private or loopback host');
-        }
-      }
-      if (target.username !== '' || target.password !== '') throw new Error('URLs with credentials are not dialled');
+      assertDialable(url, options.allowPrivateHosts === true);
       const res = await doFetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },

@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encodeAgentCard, parseAgentCard, silentLogger } from '@opentab/agent-kit';
+import { CCD_TAB_EXTENSION_URI as AGENT_KIT_CCD_TAB_URI, encodeAgentCard, parseAgentCard, silentLogger } from '@opentab/agent-kit';
+import { CCD_TAB_EXTENSION_URI, HANDSHAKE_PATH } from '@opentab/handshake';
 import { describe, expect, it } from 'vitest';
 import { loadCardSet } from '@opentab/agent-kit';
 import { BuyerRateLimit, createMeterPublic, MODEL_CALL_HEADER, meterCard } from '../src/index.js';
@@ -187,6 +188,61 @@ describe('Meter public app', () => {
       expect(res.status).toBe(402);
     }
     expect(askLimit.check('tab:7')).toEqual({ ok: true });
+  });
+
+  it('relays the handshake\'s A2A binding to tab-gate\'s handshake route and wraps its answer', async () => {
+    const accept = '{"accept":{"agreement":"00","helloHash":"11","iat":1,"sellerSig":"22"},"sig":"33"}';
+    const g = gate((req) =>
+      new URL(req.url).pathname === HANDSHAKE_PATH
+        ? new Response(accept, { headers: { 'content-type': 'application/json' } })
+        : new Response('{}', { status: 404 }),
+    );
+    const app = createMeterPublic({ log: silentLogger, card, publicBaseUrl: BASE, gate: { url: 'http://tab-gate.internal:8403', fetch: g.fetch } });
+    const envelope = { hello: { aud: { url: `${BASE}/a2a/v1` } }, sig: 'ab' };
+    const hello = (activate: boolean) =>
+      app.request('/a2a/v1', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'A2A-Version': '1.0',
+          'x-forwarded-for': '198.51.100.7',
+          ...(activate ? { 'A2A-Extensions': CCD_TAB_EXTENSION_URI } : {}),
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'h-1',
+          method: 'SendMessage',
+          params: {
+            message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ data: envelope, mediaType: 'application/json' }], metadata: { [CCD_TAB_EXTENSION_URI]: { handshake: 'hello' } } },
+          },
+        }),
+      });
+
+    const res = await hello(true);
+    expect(res.headers.get('a2a-extensions')).toBe(CCD_TAB_EXTENSION_URI);
+    const body = (await res.json()) as { result: { message: Record<string, unknown> } };
+    expect(body.result.message).toMatchObject({
+      role: 'ROLE_AGENT',
+      parts: [{ data: JSON.parse(accept), mediaType: 'application/json' }],
+      metadata: { [CCD_TAB_EXTENSION_URI]: { handshake: 'accept' } },
+      extensions: [CCD_TAB_EXTENSION_URI],
+    });
+    // The gate got the JCS envelope at its handshake route, with the client's address.
+    expect(g.seen).toHaveLength(1);
+    expect(g.seen[0]?.url).toBe(`http://tab-gate.internal:8403${HANDSHAKE_PATH}`);
+    expect(g.seen[0]?.body).toBe('{"hello":{"aud":{"url":"https://meter.opentab.example/a2a/v1"}},"sig":"ab"}');
+    expect(g.seen[0]?.headers.get('x-forwarded-for')).toBe('198.51.100.7');
+
+    // Without activation the message is an ordinary A2A request: no relay.
+    const plain = (await (await hello(false)).json()) as { error?: { code: number } };
+    expect(plain.error?.code).toBe(-32602);
+    expect(g.seen).toHaveLength(1);
+  });
+
+  it('pins the extension URI agent-kit builds into cards to the one the handshake activates', () => {
+    expect(AGENT_KIT_CCD_TAB_URI).toBe(CCD_TAB_EXTENSION_URI);
+    const parsed = parseAgentCard(card);
+    expect(parsed.ok && parsed.card.capabilities.extensions?.some((e) => e.uri === CCD_TAB_EXTENSION_URI)).toBe(true);
   });
 
   it('caps public request bodies', async () => {
