@@ -64,6 +64,10 @@ describe('/build', () => {
     expect(shown('PRICES={"GET /v1/*":"1000000"}')).toBe(true);
     // The socket mount needs a host where keyd runs as the container's uid.
     expect(shown('a Linux host where keyd runs as uid 1000')).toBe(true);
+    // The verify page runs part of verify demo's checks, not all of them.
+    expect(screen.getByTestId('build-verify-demo').textContent).toBe(
+      'OpenTab’s recorded runs, re-checked from public chain data (the verify page runs part of these checks in your browser and says which part):',
+    );
   });
 
   it('links only to things that exist', async () => {
