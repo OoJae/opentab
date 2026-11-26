@@ -48,6 +48,40 @@ A session key is an ed25519 key held by `keyd`. Its owner account binds it in CI
 Contracts and services always resolve a key by its exact `ExternalKeyId`, never by a prefix or a
 bare public key.
 
+### 1.3 Agent wallets in CIS-8004
+
+An agent's `agent_wallet` is the account its payments go to: `settleTab` forwards to the seller's
+wallet as the tab snapshot holds it (§3.7), and `registerSeller` refuses an agent without one
+(`NoAgentWallet`). OpenTab onboarding requires it to be another account than the owner. On testnet
+the registry set agent 1307's wallet to its owner at `register` (the record at that block names the
+owner); only `setAgentWallet`, sent by the owner with the new wallet's proof, changes it.
+
+- **The proof.** The new wallet's account key (credential 0, key 0) signs these 162 bytes with raw
+  ed25519: no hash and no prefix. Concordium message signing (`signMessage`) signs
+  SHA-256(account ‖ 8 zero bytes ‖ message) instead, which the registry does not accept.
+
+  ```
+  SetAgentWalletMessage ::= "CIS-8004/v1/setAgentWallet"    (26 bytes)
+                            token_id: u64                   (8, the bare id, not AgentTokenId)
+                            owner: AccountAddress           (32, the current owner)
+                            new_wallet: AccountAddress      (32)
+                            wallet_set_nonce: u64           (8)
+                            deadline: Timestamp             (8)
+                            contract_address: ContractAddress (16, the registry)
+                            genesis_hash: Hash              (32, GENESIS)
+  ```
+
+- **The nonce** is `getAgentWalletNonce(AgentTokenId)`, which the live module answers as
+  `Option<u64>` (§3.5). It moves on after each successful `setAgentWallet`, so a proof is good once.
+- **The parameter** (live module): `token_id: AgentTokenId ‖ new_wallet: AccountAddress ‖
+  deadline: Timestamp ‖ signature: Bytestring`. The bytestring holds the serialized
+  AccountSignatures: `01 00 01 00 00 ‖ signature (64)` for one credential with one key (index 0,
+  scheme 0 = Ed25519), 69 bytes, so the parameter is 122 bytes. `cis-8004.rst` describes the
+  signature field otherwise. The call attaches no CCD and logs `AgentWalletSet`.
+
+`packages/codec` writes both (`setAgentWalletMessage`, `encodeSetAgentWalletParams`), and its tests
+check a real testnet signature over its bytes (spike S1, `docs/deployments/testnet-spikes.json`).
+
 ## 2. Signed messages
 
 Each message below is the exact byte string that is signed with ed25519. Signers sign the bytes
@@ -907,3 +941,10 @@ additions come from that work; the contract and every existing byte layout are u
   first, when the seller sets an exact price. A tabs-only 402 lists `batch-settlement` alone and
   refuses other schemes with `402 unsupported_scheme`. Draft 0.4 said every 402 carries both, which
   no gate without an exact price did. Wire formats and the contract are unchanged.
+
+### From draft 0.5 to 0.6
+
+- **Agent wallets** (§1.3): the CIS-8004 `setAgentWallet` proof OpenTab onboarding makes, written
+  down: the 162-byte message, the nonce, the live parameter layout, and that the testnet registry
+  set agent 1307's wallet to its owner at `register`. It was already in use by `packages/codec` and
+  `packages/onboard`; the contract and every byte layout of `tab_bureau` are unchanged.
