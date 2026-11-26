@@ -830,3 +830,13 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   (`a6f34107…8319fa`, block 51,328,788). T0, 100 CCD with 25 CCD per seller, valid to 25 Dec 2026,
   not CI. O3 now owns two lines (4 for Lapse-1 and 5 for Lapse-3), which the refusal drill needs: a
   default by Lapse-1 flags O3, and Lapse-3 must then be refused.
+- 26 Nov 2026 (18:30 UTC): the x402 binding's spec is proposed upstream, as a **draft pull request**:
+  [x402-foundation/x402#4456](https://github.com/x402-foundation/x402/pull/4456), "docs(specs): add
+  batch-settlement binding for Concordium", from the fork `OoJae/x402`. Two commits, rebased onto
+  upstream `main` (`4f3c7851`; upstream's batch-settlement specs had not changed since the port) and
+  SSH-signed with a key the owner added to the account as a signing key; GitHub shows both as
+  verified, as upstream's contribution rules require. They are authored with the account's GitHub
+  no-reply address. It is a draft because upstream asks that AI-assisted work be reviewed by its
+  author before review starts; its text says so and that the reference implementation's repository
+  becomes public by 9 Dec. The mechanism (pull request 2) is rebased and signed locally and waits for
+  the spec, as upstream's process asks.

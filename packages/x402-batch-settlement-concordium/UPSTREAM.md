@@ -2,9 +2,13 @@
 
 This note maps this package and its spec onto the upstream x402 repository. The canonical
 repository is [`x402-foundation/x402`](https://github.com/x402-foundation/x402);
-`github.com/coinbase/x402` is a fork of it, with issues disabled. As of 26 Nov 2026 the spec and the
-mechanism are ported and pass upstream's own build, lint, format and tests, but nothing has been
-proposed upstream yet.
+`github.com/coinbase/x402` is a fork of it, with issues disabled. The spec and the mechanism are ported
+and pass upstream's own build, lint, format and tests. Pull request 1, the spec, is open upstream
+as a draft since 26 Nov 2026:
+[x402-foundation/x402#4456](https://github.com/x402-foundation/x402/pull/4456), from the fork
+`OoJae/x402`, two signed commits that GitHub shows as verified. It is marked ready for review once
+its author has read it end to end, as upstream asks of AI-assisted work. Pull request 2, the
+mechanism, waits for the spec.
 
 ## How upstream takes a binding
 
