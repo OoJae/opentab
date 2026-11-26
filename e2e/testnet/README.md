@@ -283,8 +283,8 @@ locations and overrides). It keeps its state (public values only) in `<GP_STATE_
 `NOTARY_URL`, `CI_CARD_BASE_URL`, `INDEXER_URL` and `FACILITATOR_URL` override the hosted services
 (https only). It reads x402's `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` headers from Node's fetch,
 which loses https headers on Node 26.0.0 once undici holds its dispatcher; `@opentab/registry`, the
-only importer of undici here, loads Node's fetch first (`src/nodeFetchFirst.ts`), so the script needs
-no guard of its own (the one it had, `src/nodeFetch.ts`, is removed).
+only importer of undici here, loads Node's fetch first (`packages/registry/src/nodeFetchFirst.ts`), so
+the script needs no guard of its own (the one it had, `src/nodeFetch.ts`, is removed).
 
 ## Handshake P1 checks in the golden path
 
