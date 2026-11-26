@@ -43,6 +43,20 @@ and report-window boundaries.
 The 400-call burst takes a few seconds here because every service shares one event loop and the
 seller's SQLite store fsyncs synchronously; in production each service is its own process.
 
+## MCP (`test/mcp.test.ts`)
+
+Both gates also serve the fake upstream's `GET /v1/quote` as the MCP tool `quote` (`startLoop({
+mcpTools })`). An MCP host calls it through `@opentab/mcp`'s buyer proxy over an in-memory MCP
+transport; the proxy reaches seller 1's `POST /mcp` over real HTTP:
+
+1. The first call opens a tab: the offer comes from the tool's unpaid answer (an x402
+   PaymentRequired), then the handshake and one sponsored `openTab` sent by buyer A's wallet.
+2. 25 calls in all, each paid by a voucher signed through keyd's socket in `_meta["x402/payment"]`,
+   with zero chain transactions; every receipt in `_meta["x402/payment-response"]` is checked again
+   here: its commitment, its response hash over the tool result's text, the seller key's signature.
+3. Inside cycle 1's grace period the proxy's `TabKeeper` settles cycle 0 with one sponsored
+   `settleTab`: the seller wallet receives exactly the amount due, the bureau holds 0, and calls go on.
+
 ## Load (`test/load.test.ts`, LOCAL SIMULATION)
 
 One tab, 2,000 calls on 16 lanes, through the same real services:

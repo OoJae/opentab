@@ -8,7 +8,8 @@
  * body bytes and the payment headers in both directions. Hop-by-hop headers are dropped, the gate
  * is asked for an uncompressed body (receipts hash the exact bytes) and its answer is streamed
  * through unchanged. Anything not on the tab-route list answers 404, so tab-gate's own `/metrics`
- * and `/healthz` stay private.
+ * and `/healthz` stay private. A seller adds the gate's other public routes by exact path (`paths`:
+ * tab-gate's MCP endpoint, `/mcp`).
  */
 import type { Context } from 'hono';
 
@@ -49,6 +50,8 @@ export interface EdgeOptions {
   readonly fetch?: typeof fetch;
   /** Default 120 s: longer than tab-gate's upstream timeout, and an `exact` settlement waits for finalization. */
   readonly timeoutMs?: number;
+  /** Exact paths forwarded besides the tab routes and the priced routes (tab-gate's MCP endpoint, `/mcp`). */
+  readonly paths?: readonly string[];
 }
 
 function json(status: number, body: unknown): Response {
@@ -68,7 +71,7 @@ export function edgeForward(opts: EdgeOptions): (c: Context) => Promise<Response
   const timeoutMs = opts.timeoutMs ?? 120_000;
   return async (c) => {
     const url = new URL(c.req.url);
-    if (!isTabRoute(url.pathname) && !opts.priced(c.req.method, url.pathname)) {
+    if (!isTabRoute(url.pathname) && !opts.priced(c.req.method, url.pathname) && !(opts.paths?.includes(url.pathname) ?? false)) {
       return json(404, { error: 'not_found', message: 'no such route' });
     }
     const headers = new Headers();

@@ -190,9 +190,10 @@ Shared by the agents:
   the rest still served at their hashes; without them, the development card `build` returns.
 - `mountCardA2aPath(app, card, skills, publicBaseUrl)`: also answers A2A at the card's own
   JSON-RPC path when it differs from `/a2a/v1` (cards built before onboarding used `/a2a`).
-- `edgeForward({ gateUrl, priced })` with `pricedRoutes(PRICES)` and `isTabRoute(path)`: a seller's
-  public edge, forwarding only tab-gate's ccd-tab/v1 routes and the priced routes to its private
-  tab-gate, bytes and payment headers unchanged (Meter and Notary).
+- `edgeForward({ gateUrl, priced, paths? })` with `pricedRoutes(PRICES)` and `isTabRoute(path)`: a
+  seller's public edge, forwarding only tab-gate's ccd-tab/v1 routes, the priced routes and the exact
+  `paths` given (tab-gate's MCP endpoint, `/mcp`, for Meter) to its private tab-gate, bytes and
+  payment headers unchanged (Meter and Notary).
 
 `@opentab/agent-kit/card` exports the card module alone (schemas, `CCD_TAB_EXTENSION_URI`,
 `ccdTabExtension`, `A2A_JSONRPC_PATH`), without the SDK or Hono, for packages such as

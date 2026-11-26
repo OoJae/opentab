@@ -212,8 +212,8 @@ describe('the bundle', () => {
 
     /** Code of the other commands and what only they use. */
     const notForVerify = (src: string): boolean =>
-      /^packages\/cli\/src\/(commands\/(tab|init|line|notary|gate)|liveSettle|liveOnboard|onboardError)\.ts$/.test(src) ||
-      /^packages\/(client|onboard|keyd|handshake|agent-kit)\//.test(src) ||
+      /^packages\/cli\/src\/(commands\/(tab|init|line|notary|gate|mcp)|liveSettle|liveOnboard|onboardError)\.ts$/.test(src) ||
+      /^packages\/(client|onboard|keyd|handshake|agent-kit|mcp)\//.test(src) ||
       src === 'packages/registry/src/hosted.ts';
 
     beforeAll(() => {
@@ -284,6 +284,18 @@ describe('the bundle', () => {
       expect(init.status).not.toBe(0);
       expect(sourcesOf(init.own)).toContain('packages/cli/src/commands/init.ts');
       expect(sourcesOf(init.own).some((src) => src.startsWith('packages/onboard/'))).toBe(true);
+    }, 60_000);
+
+    it('mcp loads the buyer proxy and the MCP SDK only when it runs, and prints no report on stdout', () => {
+      const help = loads('mcp', '--help');
+      expect(help.status, help.stderr).toBe(0);
+      expect(help.stderr).toContain('usage: opentab-mcp --seller');
+      expect(sourcesOf(help.own)).toContain('packages/cli/src/commands/mcp.ts');
+      expect(sourcesOf(help.own)).toContain('packages/mcp/src/live.ts');
+      const usage = runWith({}, 'mcp', '--seller', 'http://seller.opentab.example');
+      expect(usage.status).toBe(2);
+      expect(usage.stdout).toBe('');
+      expect(usage.stderr).toContain('--seller must be https');
     }, 60_000);
   });
 });

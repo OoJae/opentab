@@ -43,6 +43,8 @@ export const USAGE = `usage: opentab <command> [options] [--json]
   tab settle <id> --url <seller origin> --wallet-key <export> --key <keyd buyer key> [--max-price <microCCD>] [--through auto|previous|current]
   notary repair <badge> [--host-at <url>] [--out <file>]
   gate up --seller-token <id> --upstream <url> [--public-url <https>] [--prices <json>] [--mode full|passthrough] [--exact-price <microCCD>]
+  mcp --seller <https origin> [options]  a local MCP server (stdio) for an MCP host: the seller's paid tools,
+                                         each call paid from your tab (\`opentab mcp --help\`)
 
   --help                                 this text
   --version                              the version of this CLI
@@ -247,6 +249,11 @@ async function errorCode(err: unknown): Promise<string> {
  * read or any environment is built.
  */
 export async function runCli(argv: readonly string[], io: CliIo, makeEnv: (io: CliIo, config: CliConfig) => CommandEnv): Promise<number> {
+  // `mcp` serves MCP on stdin and stdout until the host ends it: its own options, no report.
+  if (argv[0] === 'mcp') {
+    const { runMcp } = await import('./commands/mcp.js');
+    return runMcp(argv.slice(1), io);
+  }
   let json = argv.includes('--json');
   let env: CommandEnv | undefined;
   try {

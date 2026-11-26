@@ -136,6 +136,9 @@ importers:
       '@opentab/indexer-client':
         specifier: workspace:*
         version: link:../../packages/indexer-client
+      '@opentab/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
       '@opentab/registry':
         specifier: workspace:*
         version: link:../../packages/registry
@@ -146,6 +149,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
       '@opentab/client':
         specifier: workspace:*
         version: link:../../packages/client
@@ -417,6 +423,9 @@ importers:
       '@hono/node-server':
         specifier: 2.1.9
         version: 2.1.9(hono@4.13.19)
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
       '@opentab/agent-kit':
         specifier: workspace:*
         version: link:../../packages/agent-kit
@@ -435,6 +444,9 @@ importers:
       '@opentab/keyd':
         specifier: workspace:*
         version: link:../../packages/keyd
+      '@opentab/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
       '@opentab/seller':
         specifier: workspace:*
         version: link:../../packages/seller
@@ -613,6 +625,9 @@ importers:
       '@opentab/keyd':
         specifier: workspace:*
         version: link:../keyd
+      '@opentab/mcp':
+        specifier: workspace:*
+        version: link:../mcp
       '@opentab/onboard':
         specifier: workspace:*
         version: link:../onboard
@@ -777,6 +792,40 @@ importers:
       '@opentab/drp':
         specifier: workspace:*
         version: link:../../services/drp
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 5.1.1
+        version: 5.1.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(jsdom@31.0.1(@noble/hashes@2.4.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(tsx@4.23.15))
+
+  packages/mcp:
+    dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
+      '@opentab/client':
+        specifier: workspace:*
+        version: link:../client
+      '@opentab/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@opentab/handshake':
+        specifier: workspace:*
+        version: link:../handshake
+      '@opentab/keyd':
+        specifier: workspace:*
+        version: link:../keyd
+      '@opentab/registry':
+        specifier: workspace:*
+        version: link:../registry
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
@@ -1063,6 +1112,9 @@ importers:
       '@opentab/keyd':
         specifier: workspace:*
         version: link:../../packages/keyd
+      '@opentab/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
       '@opentab/registry':
         specifier: workspace:*
         version: link:../../packages/registry
@@ -1079,6 +1131,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(zod@4.6.7)
       '@opentab/agent-kit':
         specifier: workspace:*
         version: link:../../packages/agent-kit

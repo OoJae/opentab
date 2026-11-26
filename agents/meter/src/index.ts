@@ -7,6 +7,7 @@
  * - service     read operations shared by the routes and `ask`
  * - ask/        `POST /v1/ask`: Claude turns a question into a validated query
  * - askLimit    the per-buyer limit on `ask` model calls, applied at the edge
+ * - mcp         the paid routes as MCP tools (tab-gate's `MCP_TOOLS`); mcpEdge: the ask limit over MCP
  * - data/       the indexer source, the registry fallback for single lookups
  * - badges      the badge cache (local recomputation, background hosted refresh)
  * - check       the per-payment check for guard teams
@@ -37,5 +38,7 @@ export {
 export { chainAgent, RegistryData, type RegistryReads } from './data/registry.js';
 export { type AgentListQuery, type KeyListQuery } from './params.js';
 export { type Catalog, type CatalogEndpoint, CCD, METER_ENDPOINTS, METER_EXACT_PRICE_MICROCCD, METER_PRICES, meterCatalog, meterPricesJson } from './prices.js';
+export { ASK_TOOL, METER_MCP_TOOLS, meterMcpToolsJson } from './mcp.js';
+export { isPaidAnswer, type McpAsk, mcpAsk } from './mcpEdge.js';
 export { createMeterPublic, DEFAULT_ASK_LIMIT, type MeterPublicOptions } from './public.js';
 export { type Answer, MeterService, type MeterServiceDeps } from './service.js';

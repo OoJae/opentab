@@ -213,6 +213,7 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
         maxRequestBytes: env.maxRequestBytes,
         handshake: handshakeLimits(env.handshake),
         ...(env.handshakeA2aUrl === null ? {} : { handshakeA2aUrl: env.handshakeA2aUrl }),
+        ...(env.mcpTools === null ? {} : { mcp: { tools: env.mcpTools } }),
         ...(env.passthroughSecretFile === null ? {} : { passthroughSecret: readSecret(env.passthroughSecretFile) }),
       },
       signer: keyd.seller(env.keydSellerKey),
@@ -256,7 +257,7 @@ export async function main(over: Partial<MainDeps> = {}): Promise<{ readonly ser
   if (recovered.released > 0) d.log('warn', 'released calls a previous process left in flight', { released: recovered.released, epoch: recovered.epoch.toString() });
   gate.start(env.reportIntervalMs, (e) => d.log('error', 'reporter', { error: e instanceof Error ? e.message : String(e) }));
   const server = d.serve({ fetch: gate.app.fetch, hostname: env.host, port: env.port }, (info) =>
-    d.log('info', 'tab-gate listening', { port: info.port, mode: env.mode, sellerToken: env.sellerToken.toString() }),
+    d.log('info', 'tab-gate listening', { port: info.port, mode: env.mode, sellerToken: env.sellerToken.toString(), mcpTools: env.mcpTools?.length ?? 0 }),
   );
   const shutdown = (): void => {
     gate.stop();

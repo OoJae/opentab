@@ -81,6 +81,21 @@ describe('environment', () => {
     expect(() => loadEnv({ ...BASE, ...over })).toThrow();
   });
 
+  it('serves MCP tools only when MCP_TOOLS lists them over priced routes, in full mode', () => {
+    const quote = {
+      name: 'quote',
+      description: 'A quote.',
+      inputSchema: { type: 'object', properties: { i: { type: 'string' } }, required: ['i'] },
+      route: { method: 'GET', path: '/v1/quote', query: ['i'] },
+    };
+    expect(loadEnv(BASE).mcpTools).toBeNull();
+    expect(loadEnv({ ...BASE, MCP_TOOLS: JSON.stringify([quote]) }).mcpTools?.map((t) => t.name)).toEqual(['quote']);
+    expect(() => loadEnv({ ...BASE, MCP_TOOLS: JSON.stringify([{ ...quote, route: { method: 'GET', path: '/v2/quote' } }]) })).toThrow();
+    expect(() => loadEnv({ ...BASE, MCP_TOOLS: JSON.stringify([{ ...quote, route: { ...quote.route, path: '/v9' } }]) })).toThrow(/not in PRICES/);
+    expect(() => loadEnv({ ...BASE, MODE: 'passthrough', PASSTHROUGH_SECRET_FILE: '/s', MCP_TOOLS: JSON.stringify([quote]) })).toThrow(/full/);
+    expect(() => loadEnv({ ...BASE, MCP_TOOLS: '[]' })).toThrow();
+  });
+
   it('streams finalized blocks on a client whose deadline does not cut the stream', () => {
     // The web-sdk applies a client's call deadline to server streams as well: on the 15 s read
     // client the finalized-block stream is cut every 15 s (seen live on testnet).

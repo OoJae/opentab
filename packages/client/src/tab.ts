@@ -228,7 +228,23 @@ export class Tab {
    * A fetch that pays with the tab. Requests must go to the seller's origin. Returns the seller's
    * answer: a paid response (its receipt verified), or the seller's refusal (402, 403, ...).
    */
-  readonly fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  readonly fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => this.#pay(this.#d.maxPricePerCall, input, init);
+
+  /**
+   * A fetch whose vouchers authorize at most `maxPrice` per call, a price at or below the tab's
+   * `maxPricePerCall`: for a seller whose routes cost different amounts (an MCP tool list with a
+   * price per tool), so a cheap call never authorizes, and keyd never reserves, the dearest price.
+   * The seller refuses a voucher below its route price (`402 max_price_too_low`, nothing charged).
+   * Throws a RangeError for a `maxPrice` above `maxPricePerCall`: that cap is the tab's own bound
+   * on one call, which no caller may raise.
+   */
+  priced(maxPrice: bigint): (input: string | URL | Request, init?: RequestInit) => Promise<Response> {
+    if (maxPrice < 0n || maxPrice >= 1n << 64n) throw new RangeError('maxPrice must be a u64');
+    if (maxPrice > this.#d.maxPricePerCall) throw new RangeError(`maxPrice ${maxPrice} is above this tab's maxPricePerCall of ${this.#d.maxPricePerCall}`);
+    return (input, init) => this.#pay(maxPrice, input, init);
+  }
+
+  async #pay(maxPrice: bigint, input: string | URL | Request, init?: RequestInit): Promise<Response> {
     const req = new Request(input, init);
     const url = new URL(req.url);
     if (url.origin !== this.#d.origin) throw new ClientError('wrong_origin', `tab ${this.tabId} pays ${this.#d.origin}, not ${url.origin}`);
@@ -238,17 +254,17 @@ export class Tab {
     try {
       lane = await this.#lanes.acquire();
       for (let attempt = 0; ; attempt++) {
-        const out = await this.#callOnLane(lane, req, url, body, attempt > 0);
+        const out = await this.#callOnLane(lane, req, url, body, attempt > 0, maxPrice);
         if (out.kind === 'done') return out.response;
       }
     } finally {
       if (lane !== undefined) this.#lanes.release(lane);
       this.#leave(call);
     }
-  };
+  }
 
-  /** One voucher on `lane`. `last` stops a second corrective retry. */
-  async #callOnLane(lane: number, req: Request, url: URL, body: Uint8Array, last: boolean): Promise<CallOutcome> {
+  /** One voucher on `lane` authorizing at most `maxPrice`. `last` stops a second corrective retry. */
+  async #callOnLane(lane: number, req: Request, url: URL, body: Uint8Array, last: boolean, maxPrice: bigint): Promise<CallOutcome> {
     const d = this.#d;
     const head = this.#lanes.head(lane);
     const previous = this.#lastIssued.get(lane);
@@ -262,7 +278,7 @@ export class Tab {
       lane,
       seq: head.seq + 1n,
       ackedCumulative: head.cumulative,
-      maxPrice: d.maxPricePerCall,
+      maxPrice,
       requestHash: requestHash(req.method, url.pathname + url.search, body),
       prevReceiptHash: head.receiptHash,
       issuedAt,

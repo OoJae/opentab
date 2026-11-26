@@ -6,12 +6,14 @@
  * `generate.ts` writes `infra/railway/services.json` and every service's Dockerfile from this
  * module; CI runs it with `--check`, so the files cannot drift from it. tab-gate's `PRICES` come
  * from each seller's exported price table, so the prices a gate charges are the ones the seller
- * policy's `price_schedule_hash` was computed from.
+ * policy's `price_schedule_hash` was computed from; Meter's gate's `MCP_TOOLS` come from Meter's
+ * tool list over those same routes.
  *
  * No domain is hardcoded: public URLs are built from the shared Railway variable `PUBLIC_DOMAIN`
  * (`https://<role>.${{shared.PUBLIC_DOMAIN}}`), private URLs from Railway's reference variables
  * (`http://${{<service>.RAILWAY_PRIVATE_DOMAIN}}:<port>`).
  */
+import { meterMcpToolsJson } from '../../agents/meter/src/mcp.js';
 import { METER_EXACT_PRICE_MICROCCD, METER_PRICES } from '../../agents/meter/src/prices.js';
 import { NOTARY_PRICES } from '../../agents/notary/src/prices.js';
 
@@ -432,8 +434,9 @@ export const SERVICES: readonly RailwayService[] = [
     ],
   },
   // Meter's gate also offers x402 exact for buyers without a tab, at Meter's exact price (25 CCD:
-  // at least EUR 0.05 at the chain's CCD/EUR rate, at most the buyer client's default exact cap).
-  tabGate('meter', METER_PRICES, { UPSTREAM_TIMEOUT_MS: '60000', EXACT_PRICE_MICROCCD: METER_EXACT_PRICE_MICROCCD.toString() }),
+  // at least EUR 0.05 at the chain's CCD/EUR rate, at most the buyer client's default exact cap),
+  // and serves Meter's paid routes as MCP tools at POST /mcp, which Meter's edge forwards.
+  tabGate('meter', METER_PRICES, { UPSTREAM_TIMEOUT_MS: '60000', EXACT_PRICE_MICROCCD: METER_EXACT_PRICE_MICROCCD.toString(), MCP_TOOLS: meterMcpToolsJson() }),
   // Notary's gate sells the bulk lint on tabs only; Notary serves its exact-paid repair itself
   // (tab-gate has one exact price for every route it prices, agents/notary/README.md).
   tabGate('notary', NOTARY_PRICES, {}),

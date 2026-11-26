@@ -17,6 +17,7 @@
     "@opentab/codec": "workspace:*",
     "@opentab/handshake": "workspace:*",
     "@opentab/keyd": "workspace:*",
+    "@opentab/mcp": "workspace:*",
     "@opentab/registry": "workspace:*",
     "@opentab/seller": "workspace:*",
     "@x402/core": "2.31.0",
@@ -24,6 +25,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@opentab/agent-kit": "workspace:*",
     "@types/node": "26.6.6",
     "typescript": "7.0.2",

@@ -45,7 +45,7 @@ owner pinned on chain, and passes the hosted check-badge. See [`docs/verify-kit.
 |---|---|
 | `spec/ccd-tab-v1.md` | Wire formats and contract interface (source of truth) |
 | `contracts/tab_bureau` | The bureau contract (Rust, concordium-std 11) |
-| `packages/` | Codec, registry reads, key daemon, handshake, buyer and seller SDKs, CLI |
+| `packages/` | Codec, registry reads, key daemon, handshake, buyer and seller SDKs, MCP tools on tabs (`packages/mcp`: the buyer's local proxy for MCP hosts), CLI |
 | `services/` | tab-gate (seller gateway), facilitator, verifier, indexer |
 | `agents/` | Scout (buyer), Meter and Notary (sellers), Bureau (operator), Lapse (STAGED defaulter) |
 | `apps/web` | Credit-line consent page, dashboards, demo verifier |

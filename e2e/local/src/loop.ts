@@ -36,6 +36,7 @@ import { ccdTabExtension, createAgentApp, edgeForward, encodeAgentCard, pricedRo
 import { createFacilitator, defaultPolicy, type Facilitator, Ledger, migrate, type RecoveryReport, silentLogger, type SqlClient } from '@opentab/facilitator';
 import { a2aHandshakeExtension, a2aTransport, fetchTransport, gateForward, HANDSHAKE_PATH, type HandshakeBindingChoice } from '@opentab/handshake';
 import { KeydClient, type KeydBuyerSigner, KeydServer, LocalKeyring } from '@opentab/keyd';
+import type { PaidTool } from '@opentab/mcp/wire';
 import { HttpRelayClient, type SellerRecovery, SqliteSellerStore } from '@opentab/seller';
 import { createTabGate, DEFAULT_HANDSHAKE, handshakeLimits, parsePrices, type TabGate } from '@opentab/tab-gate';
 import { Hono } from 'hono';
@@ -164,6 +165,11 @@ export interface Loop {
   readonly front1Url: string | null;
   readonly clientA: OpenTabClient;
   readonly clientB: OpenTabClient;
+  /**
+   * Another client of buyer A or B over the same keys, wallet, chain and facilitator, whose seller
+   * requests go through `fetch` (an MCP buyer proxy's `toolCallFetch`); not recorded in `wire`.
+   */
+  newClient(buyer: 'a' | 'b', fetch: typeof globalThis.fetch): OpenTabClient;
   /** The buyers' keyd signers (over the buyer daemon's socket), as the clients use them. */
   readonly buyerSigners: { readonly a: KeydBuyerSigner; readonly b: KeydBuyerSigner };
   /**
@@ -349,6 +355,8 @@ export interface LoopOptions {
   readonly seller1Bindings?: readonly string[];
   /** The buyer clients' `handshakeBinding` (default `auto`). */
   readonly handshakeBinding?: HandshakeBindingChoice;
+  /** Both gates also serve these priced routes as MCP tools at `POST /mcp`. Default: no MCP endpoint. */
+  readonly mcpTools?: readonly PaidTool[];
 }
 
 /**
@@ -506,6 +514,7 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
           prices: parsePrices(`{"GET /v1/*": "${PRICE}"}`),
           mode: 'full',
           ...(cards === null ? {} : { handshake: handshakeLimits(DEFAULT_HANDSHAKE) }),
+          ...(opts.mcpTools === undefined ? {} : { mcp: { tools: opts.mcpTools } }),
         },
         signer: sellerKeyd.client.seller(key),
         bureau: node.sellerBureau(),
@@ -569,7 +578,7 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
   };
   const facilitatorPort = new HttpFacilitator({ baseUrl: facilitatorServer.url, fetch: facilitatorFetch });
   const buyerChecks = cards?.adapters() ?? null;
-  const client = (p: Party, lineId: bigint, signer: KeydBuyerSigner): OpenTabClient =>
+  const client = (p: Party, lineId: bigint, signer: KeydBuyerSigner, sellerFetch: typeof fetch = recordingFetch): OpenTabClient =>
     new OpenTabClient({
       genesis: GENESIS,
       bureau: BUREAU,
@@ -584,7 +593,7 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
       a2aHandshakeTransport: a2aTransport({ allowPrivateHosts: true }),
       ...(opts.handshakeBinding === undefined ? {} : { handshakeBinding: opts.handshakeBinding }),
       ...(buyerChecks === null ? {} : { cards: buyerChecks.cards, badges: buyerChecks.badges }),
-      fetch: recordingFetch,
+      fetch: sellerFetch,
       now: clock.now,
       // A redemption whose answer was lost is resent quickly here (the default waits are seconds).
       reconcile: { delayMs: 20, maxDelayMs: 200 },
@@ -621,6 +630,8 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
     front1Url: front1?.url ?? null,
     clientA: client(buyerA, lineA, buyerKeyd.client.buyer('buyer-a')),
     clientB: client(buyerB, lineB, buyerKeyd.client.buyer('buyer-b')),
+    newClient: (buyer, sellerFetch) =>
+      buyer === 'a' ? client(buyerA, lineA, buyerKeyd.client.buyer('buyer-a'), sellerFetch) : client(buyerB, lineB, buyerKeyd.client.buyer('buyer-b'), sellerFetch),
     buyerSigners: { a: buyerKeyd.client.buyer('buyer-a'), b: buyerKeyd.client.buyer('buyer-b') },
     cards,
     auditLogs: [buyerKeyd.audit, sellerKeyd.audit],

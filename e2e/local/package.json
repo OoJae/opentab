@@ -17,12 +17,14 @@
   "dependencies": {
     "@concordium/web-sdk": "12.0.2",
     "@hono/node-server": "2.1.9",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@opentab/agent-kit": "workspace:*",
     "@opentab/client": "workspace:*",
     "@opentab/codec": "workspace:*",
     "@opentab/facilitator": "workspace:*",
     "@opentab/handshake": "workspace:*",
     "@opentab/keyd": "workspace:*",
+    "@opentab/mcp": "workspace:*",
     "@opentab/seller": "workspace:*",
     "@opentab/tab-gate": "workspace:*",
     "hono": "4.13.19"

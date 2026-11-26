@@ -72,6 +72,7 @@ published package exports no library entry points.
 | `tab settle <id> --url <seller> --wallet-key <export> --key <keyd buyer key>` | Resyncs lanes from the seller (`GET /tab/:id`), signs the close through keyd, collects the CloseAck and sends one sponsored settleTab through the facilitator (`@opentab/client`) |
 | `notary repair <badge> [--host-at <url>] [--out <file>]` | Calls Notary's `POST /v1/repair {token, hostAt?}` and re-checks the answer: bytes hash to the stated SHA-256, A2A v1.0, badge valid for the on-chain owner and agent wallet; prints the field diff, what could not be fixed, the hosting steps and the setAgentURI parameter. The repair is an x402 exact payment: a 402 is reported with its price |
 | `gate up --seller-token --upstream [--public-url] [--prices] [--mode]` | Prints the tab-gate env file and `docker run` line (no secrets) |
+| `mcp --seller <origin> …` | A local MCP server over stdio for an MCP host (`claude mcp add`): lists the seller's paid tools (its `POST /mcp`) and pays each call from your tab, the voucher signed through keyd in `_meta["x402/payment"]` and the receipt verified before the answer is returned; attaches `--tab` or the tab it recorded, or opens one with `--open-limit`, and settles finished cycles while it runs. Its options and setup: [packages/mcp/README.md](https://github.com/OoJae/opentab/blob/main/packages/mcp/README.md) (`opentab mcp --help`). Prints no report: stdout is the MCP stream |
 
 ## Configuration (environment)
 
@@ -85,8 +86,8 @@ published package exports no library entry points.
 | `INDEXER_URL` | none | `verify line`/`tab` without `--tx` (locator only, read with @opentab/indexer-client) |
 | `PUBLIC_BASE_URL` | none | `verify demo` default bundle (when `OPENTAB_EVIDENCE_URL` is unset), `line open`, `init` defaults |
 | `NOTARY_URL` | none | `notary repair` |
-| `FACILITATOR_URL` | none | `tab settle`, `gate up` |
-| `KEYD_SOCKET` | `~/.opentab/run/keyd.sock` | `tab settle`, `gate up` |
+| `FACILITATOR_URL` | none | `tab settle`, `gate up`, `mcp` |
+| `KEYD_SOCKET` | `~/.opentab/run/keyd.sock` | `tab settle`, `gate up`, `mcp` |
 | `KEYD_KEY_DIR` | `~/.opentab/keyd` | `init` (session keys) |
 
 Every URL, from the environment or `--bundle`, must be https; http only to this machine (`localhost`,

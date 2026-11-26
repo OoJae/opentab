@@ -9,6 +9,8 @@
  * - every other route: priced by the price table, paid by a voucher (@opentab/seller middleware:
  *   voucher checks, check_spend, PastDue, ReceiptV1) or by x402 `exact` through the facilitator,
  *   then proxied to the upstream API;
+ * - `POST /mcp` (with `mcp` tools configured): the priced routes as MCP tools, each call paid by a
+ *   voucher or an exact payment in `_meta["x402/payment"]` through the same middlewares (`mcp.ts`);
  * - `GET /healthz`, `GET /metrics` (handshake latency by outcome, and the timings of its checks
  *   and chain reads: `handshake.ts`).
  *
@@ -48,8 +50,10 @@ import {
 } from '@opentab/seller';
 import { type Context, Hono } from 'hono';
 import type { PaymentRequirements } from '@x402/core/types';
-import { exactPayload, exactPayment, type ExactOffer, type ExactPaymentLog, exactRequirement } from './exact.js';
+import { MCP_PATH } from '@opentab/mcp/wire';
+import { exactPayload, exactPayment, type ExactOffer, ExactPaymentLog, exactRequirement } from './exact.js';
 import { type HandshakeChecks, type HandshakeLimits, handshakeSource, timedChain, timedChecks } from './handshake.js';
+import { type McpConfig, mcpHandler } from './mcp.js';
 import { Metrics } from './metrics.js';
 import { maxPrice, type PriceRule, priceOf } from './prices.js';
 import { forward } from './proxy.js';
@@ -85,6 +89,8 @@ export interface TabGateConfig {
    * `aud.url`, so the responder answers at it besides `<publicUrl>/.well-known/ccd-tab/handshake`.
    */
   readonly handshakeA2aUrl?: string;
+  /** Serve these priced routes as MCP tools at `POST /mcp` (full mode only). Default: no MCP endpoint. */
+  readonly mcp?: McpConfig;
 }
 
 export interface TabGateDeps {
@@ -164,6 +170,8 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   if (cfg.mode === 'passthrough' && (cfg.passthroughSecret === undefined || cfg.passthroughSecret.length < 32)) {
     throw new Error('passthrough mode needs a passthroughSecret of at least 32 characters');
   }
+  // In passthrough mode unpaid calls reach the upstream's own x402, which has no MCP binding.
+  if (cfg.mcp !== undefined && cfg.mode !== 'full') throw new Error('the MCP endpoint needs full mode');
   const publicUrl = new URL(cfg.publicUrl).origin;
   const clock = deps.clock ?? systemClock;
   const network = caip2FromGenesis(cfg.genesis);
@@ -243,6 +251,9 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
   };
 
+  // One log for HTTP and MCP: an exact payment pays for one call, whichever way it arrives.
+  const exactLog = deps.exactPayments ?? new ExactPaymentLog();
+
   const app = new Hono<TabPaymentEnv>();
   app.get('/healthz', (c) => c.json({ status: 'ok', mode: cfg.mode, sellerToken: cfg.sellerToken.toString() }));
   app.get('/metrics', (c) => c.text(metrics.render(), 200, { 'content-type': 'text/plain; version=0.0.4' }));
@@ -250,6 +261,25 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   app.all(HANDSHAKE_PATH, handshakeHonoHandler(handshake, { sourceOf: handshakeSource(limits.trustProxy ?? false) }));
   app.post('/tab/:id/close', tabCloseHandler(engine));
   app.get('/tab/:id', tabStatusHandler(engine));
+  if (cfg.mcp !== undefined) {
+    const mcp = mcpHandler({
+      config: cfg.mcp,
+      prices: cfg.prices,
+      publicUrl,
+      network,
+      engine,
+      payTo: cfg.payTo,
+      termsUrl: `${publicUrl}${TERMS_PATH}`,
+      ...(exact === undefined ? {} : { exact }),
+      exactAccept,
+      exactLog,
+      proxy,
+      metrics,
+      ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
+      dropHeader,
+    });
+    app.all(MCP_PATH, (c) => mcp(c.req.raw));
+  }
 
   app.use('*', async (c, next) => {
     await next();
@@ -276,7 +306,7 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     unpaid: cfg.mode === 'passthrough' ? 'next' : 'reject',
     ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
   });
-  const exactMw = exact === undefined ? undefined : exactPayment(exact, () => exactAccept() ?? null, deps.exactPayments);
+  const exactMw = exact === undefined ? undefined : exactPayment(exact, () => exactAccept() ?? null, exactLog);
   // An exact payment goes to the facilitator; anything else (a voucher, or no payment) to the tab middleware.
   app.use('*', (c, next) =>
     exactMw !== undefined && exactPayload(c.req.header(PAYMENT_SIGNATURE_HEADER)) !== null ? exactMw(c, next) : tab(c, next),

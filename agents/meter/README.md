@@ -16,7 +16,7 @@ One process, two listeners:
 Why an edge: the registered card puts the handshake, terms, A2A and the API on one origin, and
 tab-gate answers unpriced routes with 404. So the public app serves the free routes itself and
 forwards only tab-gate's ccd-tab/v1 routes (`/.well-known/ccd-tab/{handshake,terms}`,
-`/tab/:id`, `/tab/:id/close`) and priced routes to `TAB_GATE_URL`. Bytes, path, query and payment
+`/tab/:id`, `/tab/:id/close`), its MCP endpoint (`POST /mcp`, below) and priced routes to `TAB_GATE_URL`. Bytes, path, query and payment
 headers pass unchanged (receipts hash them); tab-gate's `/metrics` stays private. The paid API
 has no authentication of its own: never publish `API_PORT`. The edge, the card directory loader
 and the card-path A2A alias are shared with Notary from @opentab/agent-kit (`edgeForward`,
@@ -112,6 +112,37 @@ Uncharged answers (400 and above) still cost a model call, so `ask` refuses what
   limit bounds one buyer's rate, not the total. The workspace spend limit in the Claude Console
   (`infra/railway/README.md`) remains the overall bound.
 
+### MCP
+
+The paid routes are also MCP tools, at `POST https://<meter origin>/mcp` (Streamable HTTP,
+stateless). The edge forwards `/mcp` to tab-gate, which serves it with `MCP_TOOLS` =
+`meterMcpToolsJson()` (`src/mcp.ts`) and runs each call through the same voucher and exact payment
+checks, receipts and store as the HTTP route it maps to (`services/tab-gate/README.md`, spec §4.1).
+`tools/list` is free; the free catalog stays `GET /v1/catalog`.
+
+| Tool | Route | Price |
+|---|---|---|
+| `meter_list_agents` | `GET /v1/agents` (`status`, `owner`, `limit`, `cursor`) | 0.005 CCD |
+| `meter_agent` | `GET /v1/agents/{token}` | 0.005 CCD; 0 for the registry fallback |
+| `meter_wallet_history` | `GET /v1/agents/{token}/wallet-history` | 0.005 CCD |
+| `meter_badge` | `GET /v1/agents/{token}/badge` | 0.005 CCD |
+| `meter_list_keys` | `GET /v1/cis8/keys` (`owner`, `namespace`, `status`, `limit`, `cursor`) | 0.005 CCD |
+| `meter_key` | `GET /v1/cis8/keys/{namespace}/{keyId}` (`keyType`) | 0.005 CCD |
+| `meter_check` | `GET /v1/check` (`token`, `payTo`) | 0.005 CCD |
+| `meter_ask` | `POST /v1/ask` (`question`) | 3 CCD |
+
+Without a tab, a call takes one exact payment of 25 CCD in `_meta["x402/payment"]`, as over HTTP. A
+buyer adds Meter to an MCP host with `@opentab/mcp`'s proxy (`packages/mcp/README.md`).
+
+The per-buyer `ask` limit applies to `meter_ask` over MCP too: the edge reads the buyer from the
+JSON-RPC body (`params._meta["x402/payment"]`, `src/mcpEdge.ts`) and answers `429 rate_limited`
+before tab-gate. It counts every paid `meter_ask` answer, cached ones included, because the
+model-call mark stays inside tab-gate's MCP answer; a refused payment is never counted. The edge
+fails closed: it answers `400` without forwarding a body that is not UTF-8 JSON, a JSON-RPC batch,
+or a `meter_ask` whose payment names no tab or payer it can read. tab-gate pays only a
+PaymentPayload object and passes it on as the very header the edge read, so every paid `meter_ask`
+names its buyer to the edge.
+
 ### Badge cache
 
 The decision is the local recomputation (`@opentab/registry` `recomputeBadge`: chain read,
@@ -154,7 +185,7 @@ enables `ask`), `REGISTRY_READS` (on), `HOSTED_BADGE_REFRESH` (on), `BADGE_TTL_M
 `GRPC_PORT`, `LOG_LEVEL`. Logs are JSON lines without secrets.
 
 tab-gate for Meter: `UPSTREAM_URL=http://<meter private host>:<API_PORT>`,
-`PUBLIC_URL=<PUBLIC_BASE_URL>`, `PRICES=<meterPricesJson()>`, `UPSTREAM_TIMEOUT_MS=60000` (an
+`PUBLIC_URL=<PUBLIC_BASE_URL>`, `PRICES=<meterPricesJson()>`, `MCP_TOOLS=<meterMcpToolsJson()>`, `UPSTREAM_TIMEOUT_MS=60000` (an
 `ask` makes one model call of at most 25 s per attempt, with one retry), and for buyers without a
 tab `EXACT_PRICE_MICROCCD=<METER_EXACT_PRICE_MICROCCD>` (25 CCD, below).
 
@@ -176,6 +207,8 @@ calls the API, the chain or the hosted registry. `test/roundtrip.test.ts` runs a
 SQLite receipts) and the paid API, with only the bureau faked: a 0.005 CCD data call, a 3 CCD `ask`, a
 refused `ask` and a 404 receipted at 0, an `ask` over the per-tab limit answered 429 at the edge
 (the lane goes on with the next paid call), and 12 concurrent calls over the lanes.
+`test/mcpRoundtrip.test.ts` runs the same path over MCP: an MCP host → `@opentab/mcp`'s buyer proxy
+→ the edge's `POST /mcp` → tab-gate's MCP endpoint → the paid API, one tab shared with HTTP calls.
 
 ## Needs the domain or funded testnet accounts
 
