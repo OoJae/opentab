@@ -73,6 +73,16 @@ describe('toolCallFetch', () => {
     await expect(call()).rejects.toThrow(TypeError);
     expect((await f(`${ORIGIN}/mcp/tools/x`)).status).toBe(404);
   });
+
+  it('rethrows a call that got no answer (timeout, closed connection): the seller may have served it', async () => {
+    const seller = new FakeSeller();
+    const f = toolCallFetch(ORIGIN, seller, fetch);
+    const call = () => f(`${ORIGIN}/mcp/tools/x`, { method: 'POST', body: '{}' });
+    for (const e of [new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 120_000 }), new McpError(ErrorCode.ConnectionClosed, 'Connection closed')]) {
+      seller.answer = () => e;
+      await expect(call()).rejects.toBe(e);
+    }
+  });
 });
 
 /** A Tab stand-in: records the max price of each call and answers through `answer`. */

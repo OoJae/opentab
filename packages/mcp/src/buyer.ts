@@ -14,7 +14,7 @@
  * seller that asks more for it (`402 max_price_too_low`) is paid its 402 price once, within that cap.
  */
 import type { Tab } from '@opentab/client';
-import { McpError, type CallToolResult, CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { McpError, type CallToolResult, CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { z } from 'zod';
@@ -40,6 +40,13 @@ export interface SellerTools {
 /** A tool call may take this long at the seller (Meter's `ask` makes a model call with one retry). */
 export const TOOL_CALL_TIMEOUT_MS = 120_000;
 
+/**
+ * The SDK's own errors for a request that got no answer. A seller could send these codes in a
+ * JSON-RPC error too (tab-gate does not); then the resend gets the same error and the lane waits for
+ * a resync, which recovers it.
+ */
+const NO_ANSWER_CODES: ReadonlySet<number> = new Set([ErrorCode.RequestTimeout, ErrorCode.ConnectionClosed]);
+
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
@@ -52,7 +59,10 @@ function json(status: number, body: unknown): Response {
  *   the endpoint (a `429` before the payment was looked at) is that status: no receipt, so the
  *   client rewinds the lane;
  * - a connection failure is thrown, as fetch throws it: the client sends the same voucher once
- *   more, and the seller answers a voucher it already holds idempotently.
+ *   more, and the seller answers a voucher it already holds idempotently. So is a call with no
+ *   answer: the SDK's request timeout and closed connection (`RequestTimeout`, `ConnectionClosed`)
+ *   say nothing of whether the seller served and receipted it, and a rewind would leave the buyer
+ *   paying for an answer it never gets, where a resend gets the stored answer back.
  */
 export function toolCallFetch(origin: string, seller: SellerTools, base: typeof fetch): typeof fetch {
   const own = new URL(origin).origin;
@@ -78,7 +88,7 @@ export function toolCallFetch(origin: string, seller: SellerTools, base: typeof 
         { timeout: TOOL_CALL_TIMEOUT_MS },
       );
     } catch (e) {
-      if (e instanceof McpError) return json(400, { error: 'mcp_error', code: e.code, message: e.message });
+      if (e instanceof McpError && !NO_ANSWER_CODES.has(e.code)) return json(400, { error: 'mcp_error', code: e.code, message: e.message });
       if (e instanceof StreamableHTTPError && typeof e.code === 'number' && e.code >= 400 && e.code <= 599) {
         return json(e.code, { error: e.code === 429 ? 'rate_limited' : 'http_error', message: e.message });
       }
