@@ -405,7 +405,7 @@ the card's file and URL, the offer and answer checks, the facilitator's answer t
 signature, the lost-payment rule, what a resumed run does next (it never pays twice for one repair),
 the indexer's count, the state between phases and the record.
 `test/ciCards.test.ts` checks every committed CI card against the CI record's `buyerCard`, byte for
-byte. `test/p1.test.ts` covers the P1 decision.
+byte (that test is skipped until the repair run's phase 1 commits a card). `test/p1.test.ts` covers the P1 decision.
 
 `test/contractOps.test.ts` covers the contract-ops run's pure parts: its arguments, the stale-line
 rules and preference, the standing after closeLine and pruneExpired, the raise it plans on the tab

@@ -18,6 +18,8 @@ const NAME = /^agent-(0|[1-9][0-9]{0,19})-\d{4}-\d{2}-\d{2}-\d{6}Z\.json$/;
 
 describe('committed CI agent cards', () => {
   const files = readdirSync(CARDS).filter((f) => f !== 'README.md');
+  const record = ciRecordSchema.parse(JSON.parse(readFileSync(path.join(REPO, 'docs', 'deployments', 'testnet-ci.json'), 'utf8')));
+  const pinned = record.buyerCard;
 
   it('are named for one agent and one repair run, and fit a registry card', () => {
     for (const f of files) {
@@ -27,9 +29,8 @@ describe('committed CI agent cards', () => {
     }
   });
 
-  it('include the card the CI record pins, byte for byte, with the agent’s badge', () => {
-    const record = ciRecordSchema.parse(JSON.parse(readFileSync(path.join(REPO, 'docs', 'deployments', 'testnet-ci.json'), 'utf8')));
-    const pinned = record.buyerCard;
+  // Skipped, not passed, until the repair run's phase 1 commits a card and the CI record's buyerCard.
+  it.skipIf(pinned === undefined)('include the card the CI record pins, byte for byte, with the agent’s badge', () => {
     if (pinned === undefined) return;
     const bytes = new Uint8Array(readFileSync(path.join(REPO, pinned.file)));
     expect(sha256Hex(bytes)).toBe(pinned.sha256);
