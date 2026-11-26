@@ -196,6 +196,36 @@ describe('openTab: the handshake binding', () => {
     expect(reads.sort()).toEqual(['badge 77', 'card 77']);
   });
 
+  it('starts the handshake\'s chain reads without waiting for the seller card that picks the binding', async () => {
+    const events: string[] = [];
+    let release = (): void => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    // The card answers only once the handshake has read the seller's bureau record (or after 2 s,
+    // so a client that waits for the card first fails the order check instead of hanging).
+    const fallback = setTimeout(release, 2000);
+    const cards = {
+      verifiedCard: async (tokenId: bigint) => {
+        await held;
+        events.push('card');
+        return { tokenId, json: sellerCard(['a2a']) };
+      },
+    };
+    const handshakeChain: HandshakeChain = {
+      ...ready,
+      sellerOf: async (tokenId) => {
+        events.push('sellerOf');
+        release();
+        return ready.sellerOf(tokenId);
+      },
+    };
+    try {
+      expect(await dialled({ cards, handshakeChain })).toEqual([`a2a ${A2A_URL}`]);
+    } finally {
+      clearTimeout(fallback);
+    }
+    expect(events).toEqual(['sellerOf', 'card']);
+  });
+
   it('reports an early badge failure from the handshake, not as an unhandled rejection', async () => {
     const badges = { verifyBadge: async (): Promise<never> => Promise.reject(new Error('card host down')) };
     const c = new OpenTabClient({

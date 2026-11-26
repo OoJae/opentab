@@ -104,6 +104,11 @@ const { openTab, handshakeHash, agreement } = await initiator.open({
 encodeOpenTabParams(openTab); // the openTab parameter
 ```
 
+`url` may also be a promise: the initiator awaits it alongside its preflight reads, so a buyer
+that picks the binding from the seller's card (`chooseHandshakeTarget`) starts its chain reads
+without waiting for that card. A promise that rejects, or a URL that is not canonical, is
+`invalid_url`.
+
 ### P1 checks: what each one verifies and costs
 
 | Port | Side | Verifies | Reads, cold | Cache (`registryAdapters`) |

@@ -23,11 +23,13 @@ import {
   type BadgeVerifier,
   type CardSource,
   chooseHandshakeTarget,
+  fetchTransport,
   type HandshakeBinding,
   type HandshakeBindingChoice,
   type HandshakeChain,
   HandshakeInitiator,
   type HandshakeOutcome,
+  type HandshakeTarget,
   type HandshakeTransport,
 } from '@opentab/handshake';
 import type { AccountTxSigner } from '@opentab/keyd';
@@ -176,18 +178,30 @@ export class OpenTabClient {
     const origin = new URL(req.url).origin;
     const choice = o.handshakeBinding ?? 'auto';
     const { cards, badges } = o;
-    // The seller's card picks `auto`'s binding and names the A2A endpoint, so it is read before the
-    // handshake, alongside the terms. The seller's badge check starts with it, so the two P1 fetches
-    // still overlap; the handshake's own checks reuse both reads (their failures are its to report).
+    // Without a card (none read, or its read failed). It throws only on an origin that is not
+    // http(s), so it runs first: the target below can then never reject.
+    const cardless = chooseHandshakeTarget(choice, origin, null);
+    // The seller's card picks `auto`'s binding and names the A2A endpoint. It is read from the
+    // start, with the seller's badge check, so neither waits for the terms; the handshake takes the
+    // URL as a promise, so its chain reads do not wait for the card either. Its own checks reuse
+    // both reads and report their failures (an early failure is never an unhandled rejection).
     const early =
       choice === 'http' || cards === undefined
         ? undefined
         : { card: cards.verifiedCard(req.sellerToken), badge: badges?.verifyBadge(req.sellerToken) };
     early?.badge?.catch(() => undefined);
-    const [terms, card] = await Promise.all([this.#terms(origin), early?.card.catch(() => null) ?? null]);
-    const termsHash = sha256(terms);
-    const target = chooseHandshakeTarget(choice, origin, card?.json ?? null);
-    const transport = target.binding === 'a2a' ? (o.a2aHandshakeTransport ?? a2aTransport()) : o.handshakeTransport;
+    const target: Promise<HandshakeTarget> =
+      early === undefined
+        ? Promise.resolve(cardless)
+        : early.card.then(
+            (card) => chooseHandshakeTarget(choice, origin, card?.json ?? null),
+            () => cardless,
+          );
+    const termsHash = sha256(await this.#terms(origin));
+    const http = o.handshakeTransport ?? fetchTransport();
+    const a2a = o.a2aHandshakeTransport ?? a2aTransport();
+    // The initiator dials only after its preflight, which has awaited `target`.
+    const transport: HandshakeTransport = { post: async (url, body, opts) => ((await target).binding === 'a2a' ? a2a : http).post(url, body, opts) };
     const initiator = new HandshakeInitiator({
       chain: o.handshakeChain,
       signer: o.signer,
@@ -196,13 +210,13 @@ export class OpenTabClient {
       buyerToken: o.buyerToken,
       lineId: o.lineId,
       now: this.#now,
-      ...(transport === undefined ? {} : { transport }),
+      transport,
       ...(cards === undefined ? {} : { cards: { verifiedCard: reuseRead((t) => cards.verifiedCard(t), req.sellerToken, early?.card) } }),
       ...(badges === undefined ? {} : { badges: { verifyBadge: reuseRead((t) => badges.verifyBadge(t), req.sellerToken, early?.badge) } }),
       ...(o.registry === undefined ? {} : { registry: o.registry }),
     });
     const handshake = await initiator.open({
-      url: target.url,
+      url: target.then((t) => t.url),
       sellerBadge: agentTokenAddress(o.registry ?? TESTNET_CIS8004, req.sellerToken),
       limit: req.limit,
       cycleMs: req.cycleMs,
@@ -214,7 +228,7 @@ export class OpenTabClient {
     const { tabId, view } = await this.#findTab(agreementHash(handshake.agreement));
     const tab = this.#tab(tabId, view, origin, req.maxPricePerCall);
     this.#tabs.set(origin, tab);
-    return { tab, handshake, handshakeBinding: target.binding, openTx };
+    return { tab, handshake, handshakeBinding: (await target).binding, openTx };
   }
 
   /**

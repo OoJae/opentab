@@ -50,11 +50,12 @@ const resumed = await client.attach(tabId, { url, maxPricePerCall });      // af
   params): then it sends the hello as an A2A `SendMessage` to the card's JSON-RPC endpoint on the
   seller's origin. Set `handshakeBinding: 'a2a'` to always use A2A (at the card's endpoint on that
   origin, else `<origin>/a2a/v1`), or `'http'` to never. Either binding dials only the origin of
-  the URL given to `openTab`: an A2A endpoint the card names on another host is never dialled. Unless `'http'`, the card is read before the handshake, alongside the terms,
-  and the seller's badge check starts with it, so the two P1 fetches still overlap; the handshake's
-  own checks reuse both reads and report their failures. Transports: `handshakeTransport` (HTTP)
-  and `a2aHandshakeTransport` (A2A), both https only by default. `OpenedTab.handshakeBinding` says
-  which ran.
+  the URL given to `openTab`: an A2A endpoint the card names on another host is never dialled.
+  Unless `'http'`, the card and the seller's badge check are read from the start, alongside the
+  terms, and the handshake takes its URL as a promise of the card's answer, so its chain reads
+  start without waiting for the card; its own checks reuse both reads and report their failures.
+  Transports: `handshakeTransport` (HTTP) and `a2aHandshakeTransport` (A2A), both https only by
+  default. `OpenedTab.handshakeBinding` says which ran.
 - **`Tab.fetch`** takes the lowest free lane, asks keyd to sign the voucher that continues the lane's
   last verified receipt (keyd enforces `seq = last + 1`, the on-chain limit above `settled_total`
   and the cycle budget, and persists the lane first), sends it in `PAYMENT-SIGNATURE`, and checks
