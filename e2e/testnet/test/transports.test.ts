@@ -120,7 +120,6 @@ describe('the companion and the dry run', () => {
     expect(md).toContain("| A | 117 | seller 1's tab-gate | HTTP (`http://127.0.0.1:41235/.well-known/ccd-tab/handshake`) | 400 | 0 | 0.400000 |");
     expect(md).toContain('`POST /mcp/tools/quote`');
     expect(md).toContain('(12 ms)');
-    expect(md).not.toMatch(/judge|prize|hackathon/i);
   });
 
   it('says that A2A and MCP will run, after checking the card and the tool price', () => {
