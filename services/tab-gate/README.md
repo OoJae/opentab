@@ -121,6 +121,29 @@ buyer's checks of the seller add about the same before it dials. Warm, every P1 
 cache. Handshakes are rare (one per tab), so most hosted ones will be cold; their numbers come from
 `/metrics`.
 
+The bench also runs each binding (`BINDINGS`, default `http,http-edge,a2a`): `http` straight into
+the gate (the table above), `http-edge` through agent-kit's edge in front of the gate, and `a2a`
+through agent-kit's A2A route relaying to the gate, the last two as Meter and Notary serve them.
+Measured 26 Nov 2026 (load average about 3 to 5), 30 handshakes per cell, p50 / p95 in ms. "Seller"
+is the seller's answer (the agent and the gate); "buyer" is the whole `open()`:
+
+| Setting | P0 cold | P0 warm | P1 cold | P1 warm |
+|---|---|---|---|---|
+| no delay, `http-edge`: seller | 3.3 / 5.3 | 3.0 / 4.9 | 5.3 / 11.5 | 3.0 / 4.5 |
+| no delay, `a2a`: seller | 3.8 / 6.8 | 3.4 / 5.5 | 4.6 / 7.2 | 3.1 / 4.4 |
+| no delay, `http-edge`: buyer | 8.3 / 10.8 | 7.7 / 10.6 | 13.3 / 22.3 | 8.1 / 10.1 |
+| no delay, `a2a`: buyer | 8.5 / 12.3 | 8.3 / 11.2 | 10.7 / 13.5 | 8.2 / 9.9 |
+| reads 150 ms, cards 650 ms, `http`: buyer | 622 / 640 | 622 / 629 | 1,778 / 1,809 | 620 / 663 |
+| reads 150 ms, cards 650 ms, `http-edge`: buyer | 620 / 629 | 622 / 634 | 1,775 / 1,781 | 618 / 622 |
+| reads 150 ms, cards 650 ms, `a2a`: buyer | 618 / 622 | 618 / 621 | 1,777 / 1,784 | 618 / 623 |
+| reads 150 ms, cards 650 ms, `a2a`: seller | 309 / 311 | 309 / 310 | 964 / 968 | 309 / 312 |
+
+The A2A binding adds under half a millisecond to the seller's answer (one more JSON parse and JCS
+serialization of the envelope each way, and the JSON-RPC wrapping); with network-like delays it is
+lost in the noise. In `e2e/local` (real HTTP and keyd, `test/a2a.test.ts`) the buyer's handshake
+through the agent takes 34.0 / 38.3 cold and 31.9 / 36.1 warm over HTTP, 33.3 / 39.0 and
+32.4 / 34.1 over A2A.
+
 ## Tab status authentication (an addition to spec §4)
 
 Tab ids are sequential and `GET /tab/:id` shows a tab's receipts, outstanding amount and past-due
