@@ -130,6 +130,13 @@ export interface TxMeasure {
     capStepped?: boolean;
     /** anchorDRP: the DRP-1 root it anchors. */
     drpRoot?: string;
+    /** exactPayment: it pays this agent's registry agentWallet (token id). */
+    payeeAgent?: string;
+    /** setAgentURI: the agent, URI and card hash it pins, and whether that badge is valid. */
+    agentToken?: string;
+    agentUri?: string;
+    metadataHash?: string;
+    badgeValid?: boolean;
   };
   /** Whether the run created it (false: reused from an earlier run and listed for completeness). */
   readonly reused?: boolean;
