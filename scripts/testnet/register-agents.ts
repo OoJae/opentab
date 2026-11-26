@@ -74,6 +74,7 @@ import {
   type Plan,
   planBadgedCard,
   planBureau,
+  planCardInput,
   planSummary,
   priceScheduleHash,
   SafeCardFetcher,
@@ -170,7 +171,13 @@ export const AGENTS: readonly AgentDef[] = [
       webBaseUrl: web,
       sessionKey: { name: 'meter', role: 'seller' },
       seller: { policy: sellerPolicy(500n, METER_PRICES, false) },
-      services: [{ name: 'api', endpoint: `${url}/v1` }],
+      // MCP: tab-gate's POST /mcp behind Meter's edge (spec §4.1); the MCP SDK's latest protocol version.
+      services: [
+        { name: 'api', endpoint: `${url}/v1` },
+        { name: 'MCP', endpoint: `${url}/mcp`, version: '2025-11-25' },
+      ],
+      // Meter relays the A2A binding to its tab-gate (spec §5.1; HANDSHAKE_A2A_URL on the gate).
+      handshakeBindings: ['http', 'a2a'],
     }),
   },
   {
@@ -190,6 +197,7 @@ export const AGENTS: readonly AgentDef[] = [
       sessionKey: { name: 'notary', role: 'seller' },
       seller: { policy: sellerPolicy(200n, NOTARY_PRICES, true) },
       services: [{ name: 'api', endpoint: `${url}/v1` }],
+      handshakeBindings: ['http', 'a2a'],
     }),
   },
   {
@@ -307,8 +315,11 @@ async function checkAttestorKey(keydDir: string): Promise<string | null> {
   }
 }
 
-/** The parts of a spec that go into the agent's card (`signCard`: whether it is signed, spec §2.12). */
-const CARD_FIELDS = ['name', 'description', 'skills', 'services', 'signCard'] as const;
+/**
+ * The parts of a spec that go into the agent's card (`signCard`: whether it is signed, spec §2.12;
+ * `handshakeBindings`: the handshake bindings a seller states, spec §5.1).
+ */
+const CARD_FIELDS = ['name', 'description', 'skills', 'services', 'signCard', 'handshakeBindings'] as const;
 
 /**
  * A saved plan whose card no longer matches the agent's definition (for example a skill renamed in
@@ -362,9 +373,12 @@ export function refreshSellerPolicy(
   };
 }
 
-/** A spec's value for a card field; a plan saved before card signing has no `signCard`, which means unsigned. */
+/**
+ * A spec's value for a card field; a plan saved before card signing has no `signCard`, which means
+ * unsigned, and one saved before the A2A binding has no `handshakeBindings`, which means not stated.
+ */
 const cardField = (spec: Plan['spec'], f: (typeof CARD_FIELDS)[number]): string | undefined =>
-  JSON.stringify(f === 'signCard' ? (spec.signCard ?? false) : spec[f]);
+  JSON.stringify(f === 'signCard' ? (spec.signCard ?? false) : f === 'handshakeBindings' ? (spec.handshakeBindings ?? null) : spec[f]);
 
 export function refreshCard(
   stored: Plan,
@@ -378,13 +392,17 @@ export function refreshCard(
     return { ok: false, reason: `its card changed (${changed.join(', ')}) while a badge transaction is in flight; run again once it has finalized` };
   }
   const at = now.toISOString();
+  // Bindings not stated in the fresh spec are not stated in the refreshed plan either.
+  const kept: Plan['spec'] = { ...stored.spec };
+  delete kept.handshakeBindings;
   const spec = {
-    ...stored.spec,
+    ...kept,
     name: fresh.spec.name,
     description: fresh.spec.description,
     skills: fresh.spec.skills,
     services: fresh.spec.services,
     ...(fresh.spec.signCard === undefined ? {} : { signCard: fresh.spec.signCard }),
+    ...(fresh.spec.handshakeBindings === undefined ? {} : { handshakeBindings: fresh.spec.handshakeBindings }),
   };
   return {
     ok: true,
@@ -475,15 +493,7 @@ async function main(): Promise<number> {
   if (!values.execute) {
     for (const a of selected) {
       const plan = planFor(a);
-      const card = buildAgentCard({
-        name: plan.spec.name,
-        description: plan.spec.description,
-        skills: plan.spec.skills,
-        publicBaseUrl: plan.spec.publicBaseUrl,
-        agentWallet: plan.spec.agentWallet,
-        ccdTab: { role: plan.spec.role, bureau: planBureau(plan), staged: plan.spec.staged },
-        services: plan.spec.services,
-      });
+      const card = buildAgentCard(planCardInput(plan));
       console.log(`${planSummary(plan).join('\n')}\n  owner key ${a.owner}.export, wallet key ${a.wallet}.export`);
       const signing = plan.spec.signCard === true ? `is signed by session key ${plan.spec.sessionKey.name} (spec §2.12)` : 'is unsigned (--unsigned)';
       console.log(`  first card ${card.url} (${card.bytes.length} bytes); the badged card ${signing}\n`);

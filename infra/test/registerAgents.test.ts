@@ -171,6 +171,31 @@ describe('refreshCard', () => {
     expect(r.plan.spec.sessionKey).toEqual(stored.spec.sessionKey);
   });
 
+  it("takes a seller's handshake bindings as a card change; a plan saved before them states none", async () => {
+    const { AGENTS, refreshCard } = await import('../../scripts/testnet/register-agents.js');
+    const { createPlan } = await import('../../packages/onboard/src/index.js');
+    const { contractAddress } = await import('../../packages/codec/src/index.js');
+    const meter = AGENTS.find((a) => a.slug === 'meter');
+    if (meter === undefined) throw new Error('no meter');
+    const fresh = createPlan(
+      { ...meter.spec('https://meter.opentab.example', 'https://app.opentab.example'), owner: ACCOUNTS.owner, agentWallet: ACCOUNTS.wallet },
+      { bureau: contractAddress(13064n, 0n), now: new Date('2026-11-25T00:00:00Z') },
+    );
+    expect(fresh.spec.handshakeBindings).toEqual(['http', 'a2a']);
+    expect(fresh.spec.services.map((s) => s.name)).toEqual(['api', 'MCP']);
+    const { handshakeBindings: _bindings, ...before } = fresh.spec;
+    const stored = { ...fresh, spec: before };
+    const r = refreshCard(stored, fresh);
+    if (!r.ok) throw new Error(r.reason);
+    expect(r.changed).toEqual(['handshakeBindings']);
+    expect(r.plan.spec.handshakeBindings).toEqual(['http', 'a2a']);
+    // And back: a fresh spec that states none leaves the refreshed plan stating none.
+    const back = refreshCard(fresh, stored);
+    if (!back.ok) throw new Error(back.reason);
+    expect(back.changed).toEqual(['handshakeBindings']);
+    expect(back.plan.spec).not.toHaveProperty('handshakeBindings');
+  });
+
   it('refuses while a badge transaction is in flight', async () => {
     const { refreshCard, fresh, stored } = await plans();
     const inFlight = { ...stored, steps: { ...stored.steps, badge: { ...stored.steps.badge, status: 'submitted' as const } } };

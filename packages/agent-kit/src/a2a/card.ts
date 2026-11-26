@@ -116,6 +116,11 @@ export const CcdTabParamsSchema = z.looseObject({
   assets: list(nonEmpty(32), 8).min(1),
   termsUrl: HttpUrlSchema.optional(),
   handshakeUrl: HttpUrlSchema.optional(),
+  /**
+   * The handshake bindings the seller answers (spec §5.1), e.g. `["http", "a2a"]`; absent means
+   * `["http"]`. Readers skip names they do not know, so a later binding does not make a card invalid.
+   */
+  handshakeBindings: list(nonEmpty(32), 8).min(1).optional(),
 });
 export type CcdTabParams = z.infer<typeof CcdTabParamsSchema>;
 
@@ -236,6 +241,8 @@ export interface CcdTabExtensionInput {
   readonly termsUrl?: string;
   /** Handshake URL (sellers only). */
   readonly handshakeUrl?: string;
+  /** The handshake bindings the seller answers (sellers only; spec §5.1). Default: not stated, i.e. HTTP. */
+  readonly handshakeBindings?: readonly ('http' | 'a2a')[];
   /** CAIP-2 network; default testnet. */
   readonly network?: string;
 }
@@ -250,6 +257,7 @@ export function ccdTabExtension(input: CcdTabExtensionInput): AgentExtension {
     assets: ['CCD'],
     ...(input.termsUrl === undefined ? {} : { termsUrl: input.termsUrl }),
     ...(input.handshakeUrl === undefined ? {} : { handshakeUrl: input.handshakeUrl }),
+    ...(input.handshakeBindings === undefined ? {} : { handshakeBindings: [...input.handshakeBindings] }),
   });
   return {
     uri: CCD_TAB_EXTENSION_URI,

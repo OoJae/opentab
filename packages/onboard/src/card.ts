@@ -102,6 +102,11 @@ export interface CcdTabInput {
   readonly handshakeUrl?: string;
   /** Sellers: the terms document. Default `<publicBaseUrl>/.well-known/ccd-tab/terms`. */
   readonly termsUrl?: string;
+  /**
+   * Sellers: the handshake bindings answered (spec §5.1), e.g. `['http', 'a2a']` for an agent that
+   * relays the A2A binding to its tab-gate. Default: not stated, which means HTTP only.
+   */
+  readonly handshakeBindings?: readonly ('http' | 'a2a')[];
   /** A staged demo agent (the card then says so in the extension and the description). */
   readonly staged?: boolean;
 }
@@ -171,7 +176,11 @@ function ccdTabExtension(input: CcdTabInput, base: string, agentWallet: string):
   const ext = kitCcdTabExtension({
     bureau: input.bureau,
     ...(input.role === 'seller'
-      ? { handshakeUrl: input.handshakeUrl ?? `${base}${HANDSHAKE_WELL_KNOWN}`, termsUrl: input.termsUrl ?? `${base}${TERMS_WELL_KNOWN}` }
+      ? {
+          handshakeUrl: input.handshakeUrl ?? `${base}${HANDSHAKE_WELL_KNOWN}`,
+          termsUrl: input.termsUrl ?? `${base}${TERMS_WELL_KNOWN}`,
+          ...(input.handshakeBindings === undefined ? {} : { handshakeBindings: input.handshakeBindings }),
+        }
       : {}),
   });
   const params: Record<string, unknown> = { ...ext.params, role: input.role, agentWallet: accountCaip10(agentWallet, TESTNET_CAIP2) };

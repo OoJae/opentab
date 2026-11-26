@@ -67,6 +67,21 @@ describe('buildAgentCard', () => {
     expect(buyer.card.capabilities.extensions?.[0]?.params).not.toHaveProperty('handshakeUrl');
   });
 
+  it("states a seller's handshake bindings in the ccd-tab/v1 extension only when given (spec §5.1)", () => {
+    const both = buildAgentCard({ ...input, ccdTab: { role: 'seller', bureau: BUREAU, handshakeBindings: ['http', 'a2a'] } });
+    const params = both.card.capabilities.extensions?.find((e) => e.uri === CCD_TAB_EXTENSION_URI)?.params;
+    expect(params).toMatchObject({ handshakeUrl: `${BASE}/.well-known/ccd-tab/handshake`, handshakeBindings: ['http', 'a2a'] });
+    const parsed = parseAgentCard(both.bytes);
+    expect(parsed.ok && ccdTabParams(parsed.card)?.handshakeBindings).toEqual(['http', 'a2a']);
+    // Not given: not stated, which readers take as HTTP only; the card is the one built before.
+    const plain = buildAgentCard({ ...input, ccdTab: { role: 'seller', bureau: BUREAU } });
+    expect(plain.card.capabilities.extensions?.find((e) => e.uri === CCD_TAB_EXTENSION_URI)?.params).not.toHaveProperty('handshakeBindings');
+    expect(plain.sha256).not.toBe(both.sha256);
+    // A buyer answers no handshake: bindings given for one are not stated.
+    const buyer = buildAgentCard({ ...input, ccdTab: { role: 'buyer', bureau: BUREAU, handshakeBindings: ['http'] } });
+    expect(buyer.card.capabilities.extensions?.[0]?.params).not.toHaveProperty('handshakeBindings');
+  });
+
   it('inserts a badge only when it names the agent wallet', () => {
     const badge = localBadge({ tokenId: 9n, owner: OWNER, agentWallet: WALLET });
     const built = buildAgentCard({ ...input, badge });

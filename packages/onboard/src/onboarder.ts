@@ -125,7 +125,7 @@ export function planCardInput(plan: Plan): Parameters<typeof buildAgentCard>[0] 
     skills: spec.skills,
     publicBaseUrl: spec.publicBaseUrl,
     agentWallet: spec.agentWallet,
-    ccdTab: { role: spec.role, bureau: planBureau(plan), staged: spec.staged },
+    ccdTab: { role: spec.role, bureau: planBureau(plan), staged: spec.staged, ...(spec.handshakeBindings === undefined ? {} : { handshakeBindings: spec.handshakeBindings }) },
     services: spec.services,
   };
 }

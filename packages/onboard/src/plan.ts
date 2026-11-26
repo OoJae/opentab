@@ -90,6 +90,11 @@ export const agentSpecSchema = z
      * signatures, which read as unsigned.
      */
     signCard: z.boolean().optional(),
+    /**
+     * Sellers: the handshake bindings the card states (spec §5.1). Absent in plans saved before the
+     * A2A binding, and for agents that answer HTTP only.
+     */
+    handshakeBindings: z.array(z.enum(['http', 'a2a'])).min(1).max(2).optional(),
     /** Which steps run; the others are skipped. */
     steps: z.array(z.enum(STEP_NAMES)).min(1).max(STEP_NAMES.length),
   })
@@ -98,6 +103,10 @@ export const agentSpecSchema = z
     if (s.owner === s.agentWallet) ctx.addIssue({ code: 'custom', message: 'agentWallet must differ from the owner', path: ['agentWallet'] });
     if (s.role === 'seller' && s.seller === null) ctx.addIssue({ code: 'custom', message: 'a seller needs a policy', path: ['seller'] });
     if (s.role !== 'seller' && s.seller !== null) ctx.addIssue({ code: 'custom', message: 'only sellers take a policy', path: ['seller'] });
+    if (s.role !== 'seller' && s.handshakeBindings !== undefined) ctx.addIssue({ code: 'custom', message: 'only sellers state handshake bindings', path: ['handshakeBindings'] });
+    if (s.handshakeBindings !== undefined && new Set(s.handshakeBindings).size !== s.handshakeBindings.length) {
+      ctx.addIssue({ code: 'custom', message: 'handshake bindings repeat', path: ['handshakeBindings'] });
+    }
     if (new Set(s.steps).size !== s.steps.length) ctx.addIssue({ code: 'custom', message: 'steps repeat', path: ['steps'] });
   });
 export type AgentSpec = z.infer<typeof agentSpecSchema>;
