@@ -165,8 +165,10 @@ const maxBig = (...xs: bigint[]): bigint => xs.reduce((a, b) => (b > a ? b : a))
 
 /**
  * The proposed terms against the seller's policy and the line, in `openTab` order (checks 10 to
- * 13). The per-seller sum over this seller's other open tabs is left to the contract: it needs a
- * `tabOf` read per open tab.
+ * 13). The per-seller sum over the line's open tabs with this seller's owner or token is not
+ * checked here: it needs a `tabOf` read per open tab. The buyer client checks it before the
+ * handshake (`@opentab/client` `planOpenTab`, codec `tabLimitBounds`); the initiator and the
+ * responder leave it to the contract.
  */
 export function checkTerms(input: TermsCheckInput): TermsProblem | null {
   const { terms, line, seller, local } = input;

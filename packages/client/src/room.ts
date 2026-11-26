@@ -10,7 +10,17 @@
  * The requested limit is a maximum: the tab opens at the smaller of it and the room, and is
  * refused (`no_room`) when the room is under the caller's minimum.
  */
-import { bytesEqual, type LineView, type SellerView, type Standing, type StandingKey, type TabLimitBounds, tabLimitBounds, type TabView } from '@opentab/codec';
+import {
+  bytesEqual,
+  countsAgainstSeller,
+  type LineView,
+  type SellerView,
+  type Standing,
+  type StandingKey,
+  type TabLimitBounds,
+  tabLimitBounds,
+  type TabView,
+} from '@opentab/codec';
 import { checkTerms, type TermsProblemCode } from '@opentab/handshake';
 import { ClientError } from './errors.js';
 
@@ -63,11 +73,11 @@ export type OpenTabPlan =
 /** Whether and how large a tab can be opened now (see the module comment). */
 export function planOpenTab(f: OpenTabFacts, ask: OpenTabAsk): OpenTabPlan {
   if (ask.limit <= 0n) throw new RangeError('limit must be positive');
+  // The tabs `tabLimitBounds` counts (codec `countsAgainstSeller`), and why each one counts.
   const counted: CountedTab[] = [];
   for (const { tabId, view } of f.openTabs) {
-    const sameOwner = bytesEqual(view.sellerOwner, f.seller.owner);
-    const sameToken = view.sellerToken === f.sellerToken;
-    if (sameOwner || sameToken) counted.push({ tabId, sellerToken: view.sellerToken, limit: view.limit, sameOwner, sameToken });
+    if (!countsAgainstSeller(view, f.seller.owner, f.sellerToken)) continue;
+    counted.push({ tabId, sellerToken: view.sellerToken, limit: view.limit, sameOwner: bytesEqual(view.sellerOwner, f.seller.owner), sameToken: view.sellerToken === f.sellerToken });
   }
   const bounds = tabLimitBounds({
     line: f.line,

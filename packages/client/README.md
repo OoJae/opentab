@@ -60,8 +60,11 @@ const resumed = await client.attach(tabId, { url, maxPricePerCall });      // af
   `details` name the room, each bound and every open tab counted against the seller. The same reads
   refuse, before the handshake too, what the dry run would reject anyway: `line_full` (32 open
   tabs), `cycle_out_of_range` (the contract's, the seller policy's and the line's cycle bounds),
-  `daily_budget_exhausted` (the seller's `max_new_tabs_per_day`), `lanes_out_of_range`,
-  `tier_too_low` and `standing_too_low` (the handshake's `checkTerms`). A read that fails is
+  `daily_budget_exhausted` (the seller's `max_new_tabs_per_day`), `lanes_out_of_range` (1 to 16;
+  the bureau's `Config.max_lanes` is not read, so a lower one still fails at the dry run,
+  `LaneOutOfRange`), `tier_too_low` and `standing_too_low` (the handshake's `checkTerms`). These
+  codes come from the buyer's own reads, not from the seller: a `ClientError` with no `remote`
+  answer. A read that fails is
   `chain_unavailable`; a missing line or seller record `line_not_found` or `seller_not_registered`.
   The room is read seconds before `openTab` is sent, so a tab opened in between can still make the
   dry run fail `dry_run_failed`, whose message and `details.bureauError` carry the bureau error name
