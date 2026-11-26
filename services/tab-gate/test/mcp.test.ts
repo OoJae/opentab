@@ -7,7 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { decodeReceiptV1, ed25519PublicKey, ed25519Verify, encodeVoucherV1, fromHex, jcs, requestHash, responseHash, sha256, toHex, VoucherV1Codec, type VoucherV1, zeroHash } from '@opentab/codec';
 import { CCD_TAB_META_KEY, MCP_PAYMENT_META_KEY, MCP_PAYMENT_RESPONSE_META_KEY, type PaidTool, paymentRequiredOf, type ToolResult } from '@opentab/mcp/wire';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ExactPaymentLog } from '../src/index.js';
+import { ExactPaymentLog, parsePrices } from '../src/index.js';
 import { IdempotentFacilitator } from './exactFacilitator.js';
 import { BUREAU, BUYER_SEED, EXACT_PRICE, exactHeader, type Fixture, fixture, GENESIS, NETWORK, PUBLIC, SELLER_SEED, TAB_ID, T0 } from './helpers.js';
 
@@ -175,5 +175,6 @@ describe('tab-gate MCP endpoint', () => {
   it('refuses tools over routes it does not price, and MCP in passthrough mode', async () => {
     await expect(fixture({ mcp: { tools: [{ ...QUOTE, route: { method: 'GET', path: '/v2/quote', query: ['i'] } }] } })).rejects.toThrow(/not in PRICES/);
     await expect(fixture({ mode: 'passthrough', passthroughSecret: 'x'.repeat(40), mcp: { tools: [QUOTE] } })).rejects.toThrow(/full mode/);
+    await expect(fixture({ prices: parsePrices('{"GET /v1/quote": "1000", "POST /*": "5000"}'), mcp: { tools: [QUOTE] } })).rejects.toThrow(/must not price \/mcp\/tools/);
   });
 });

@@ -61,9 +61,14 @@ export function toolPrice(prices: readonly PriceRule[], tool: PaidTool): bigint 
   return priceOf(prices, tool.route.method, tool.route.path);
 }
 
-/** Throws unless every tool's route is priced (a tool over a free or unknown route would never be paid). */
+/**
+ * Throws unless every tool's route is priced (a tool over a free or unknown route would never be
+ * paid), and unless no HTTP route is priced under `/mcp/tools/`: that is the request a tool voucher
+ * binds, so serving it over HTTP would let one voucher pay either way.
+ */
 export function checkMcpTools(tools: readonly PaidTool[], prices: readonly PriceRule[]): void {
   for (const t of tools) {
+    if (priceOf(prices, 'POST', toolRequestPath(t.name)) !== null) throw new Error(`PRICES must not price ${TOOL_REQUEST_PREFIX}*: MCP tool vouchers bind that path`);
     if (toolPrice(prices, t) === null) throw new Error(`MCP tool ${t.name}: ${t.route.method} ${t.route.path} is not in PRICES`);
   }
 }
