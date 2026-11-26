@@ -5,9 +5,12 @@
  *   `POST /a2a/v1` (and the card's own A2A path): from @opentab/agent-kit;
  * - `GET /v1/catalog`: free;
  * - the handshake, terms, `/tab/:id` and every priced route: forwarded to tab-gate (the edge);
- *   `POST /v1/ask` first passes the per-buyer limit on model calls (`askLimit.ts`).
+ *   `POST /v1/ask` first passes the per-buyer limit on model calls (`askLimit.ts`);
+ * - the handshake's A2A binding (spec §5.1): a `SendMessage` that activates `urn:ccd-tab:v1` and
+ *   carries a hello is relayed to tab-gate's handshake route, which holds the responder.
  */
 import { type AgentApp, createAgentApp, edgeForward, type Logger, mountCardA2aPath, pricedRoutes } from '@opentab/agent-kit';
+import { a2aHandshakeExtension, gateForward } from '@opentab/handshake';
 import { BuyerRateLimit, MODEL_CALL_HEADER, payerOf } from './askLimit.js';
 import { meterSkills } from './card.js';
 import { METER_PRICES, meterCatalog } from './prices.js';
@@ -31,16 +34,22 @@ export const DEFAULT_ASK_LIMIT = { perMinute: 6, burst: 10 } as const;
 export function createMeterPublic(opts: MeterPublicOptions): AgentApp {
   const catalog = meterCatalog(opts.publicBaseUrl);
   const skills = meterSkills(catalog);
+  // The A2A endpoint is served here and the responder runs in tab-gate: relay, as the edge does.
+  const extensions =
+    opts.gate === undefined
+      ? []
+      : [a2aHandshakeExtension(gateForward({ gateUrl: opts.gate.url, ...(opts.gate.fetch === undefined ? {} : { fetch: opts.gate.fetch }) }))];
   const app = createAgentApp({
     name: 'meter',
     card: opts.card,
     skills,
     publicBaseUrl: opts.publicBaseUrl,
     bodyLimitBytes: 16 * 1024,
+    a2a: { extensions },
     ...(opts.previousCards === undefined ? {} : { previousCards: opts.previousCards }),
     ...(opts.log === undefined ? {} : { log: opts.log }),
   });
-  mountCardA2aPath(app, opts.card, skills, opts.publicBaseUrl, opts.log);
+  mountCardA2aPath(app, opts.card, skills, opts.publicBaseUrl, opts.log, extensions);
   app.get('/v1/catalog', (c) => c.json(catalog));
   if (opts.gate !== undefined) {
     const forward = edgeForward({

@@ -5,11 +5,14 @@
  *   `GET /.well-known/agent-card.json` (302), `POST /a2a/v1` (and the card's own A2A path);
  * - free: `GET /v1/catalog`, `GET /v1/rules`, `POST /v1/lint`, `POST /v1/recheck/:token`;
  * - `POST /v1/repair`: 25 CCD, x402 `exact` only (its middleware is given in `repair.pay`);
- * - the edge: tab-gate's routes and `POST /v1/lint/bulk` forwarded to `TAB_GATE_URL`.
+ * - the edge: tab-gate's routes and `POST /v1/lint/bulk` forwarded to `TAB_GATE_URL`;
+ * - the handshake's A2A binding (spec §5.1): a `SendMessage` that activates `urn:ccd-tab:v1` and
+ *   carries a hello is relayed to tab-gate's handshake route, which holds the responder.
  *
  * Free routes that read the chain or fetch cards share a concurrency limit (429 when full).
  */
 import { type AgentApp, createAgentApp, edgeForward, type Logger, mountCardA2aPath, pricedRoutes } from '@opentab/agent-kit';
+import { a2aHandshakeExtension, gateForward } from '@opentab/handshake';
 import type { Context, MiddlewareHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { firstIssue, jsonBody } from './api.js';
@@ -44,16 +47,22 @@ export function createNotaryPublic(opts: NotaryPublicOptions): AgentApp {
   const limiter = new Limiter(opts.freeConcurrency ?? 8);
   const subjectDeps: SubjectDeps = { chain: opts.chain, fetchCard: opts.fetchCard };
   const skills = notarySkills(catalog, { ...subjectDeps, limiter });
+  // The A2A endpoint is served here and the responder runs in tab-gate: relay, as the edge does.
+  const extensions =
+    opts.gate === undefined
+      ? []
+      : [a2aHandshakeExtension(gateForward({ gateUrl: opts.gate.url, ...(opts.gate.fetch === undefined ? {} : { fetch: opts.gate.fetch }) }))];
   const app = createAgentApp({
     name: 'notary',
     card: opts.card,
     skills,
     publicBaseUrl: opts.publicBaseUrl,
     bodyLimitBytes: 256 * 1024,
+    a2a: { extensions },
     ...(opts.previousCards === undefined ? {} : { previousCards: opts.previousCards }),
     ...(opts.log === undefined ? {} : { log: opts.log }),
   });
-  mountCardA2aPath(app, opts.card, skills, opts.publicBaseUrl, opts.log);
+  mountCardA2aPath(app, opts.card, skills, opts.publicBaseUrl, opts.log, extensions);
   const busy = (c: Context) => problem(c, 429, 'too_many_requests', 'free checks are busy; try again shortly');
 
   app.get('/v1/catalog', (c) => c.json(catalog));

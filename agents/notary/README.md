@@ -123,6 +123,11 @@ served, or a second call on the same settlement transaction gets 402.
 `lint` is the free pass/fail lint (a data part `{ token }` / `{ card }`, or the card JSON as text);
 `repair` answers with how to buy a repair over HTTP. No A2A call reaches the model.
 
+With `TAB_GATE_URL` set, the endpoint also answers the handshake's A2A binding (spec §5.1): a
+`SendMessage` that activates `urn:ccd-tab:v1` and carries a hello is relayed to tab-gate's
+handshake route, as Meter does; tab-gate answers it once its `HANDSHAKE_A2A_URL` names this
+endpoint.
+
 ## Configuration
 
 [.env.example](.env.example): `PORT`, `API_PORT`, `PUBLIC_BASE_URL`, `TAB_GATE_URL`, `BUREAU`,
