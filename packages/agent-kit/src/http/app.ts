@@ -31,8 +31,8 @@ export interface AgentAppOptions {
   readonly publicBaseUrl?: string;
   /** Request body cap in bytes for every route except the A2A endpoint (default 64 KiB). */
   readonly bodyLimitBytes?: number;
-  /** A2A endpoint limits. */
-  readonly a2a?: Pick<A2aRouteOptions, 'maxBodyBytes' | 'maxBatch' | 'maxInFlight' | 'timeoutMs' | 'maxReplyBytes'>;
+  /** A2A endpoint limits, and the A2A extensions it answers (each declared in the card). */
+  readonly a2a?: Pick<A2aRouteOptions, 'maxBodyBytes' | 'maxBatch' | 'maxInFlight' | 'timeoutMs' | 'maxReplyBytes' | 'extensions'>;
   /** Default: JSON lines on stdout. */
   readonly log?: Logger;
 }

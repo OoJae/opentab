@@ -7,6 +7,12 @@
  * which is refused per §3.6), parsed strictly and routed to a skill by `metadata.skillId` (or to the
  * only skill). Batches are processed in order up to `maxBatch`; notifications are dropped unanswered.
  * Untrusted message text reaches skills as data; quote it before it reaches a model.
+ *
+ * Extensions (§4.6): a request activates the extensions it names in the `A2A-Extensions` header.
+ * An activated extension this route serves answers the messages it claims (for example, those
+ * carrying metadata under its URI) in place of a skill, and the answer echoes the activated URIs
+ * in `A2A-Extensions`. An extension a request does not activate is never consulted, so a client
+ * unaware of it gets the skills' behaviour.
  */
 import { randomUUID } from 'node:crypto';
 import type { Context, Env, Hono } from 'hono';
@@ -56,9 +62,37 @@ export interface A2aSkill {
   handle(req: A2aSkillRequest): SkillReply | Promise<SkillReply>;
 }
 
+/** What an extension handler receives. All of it is untrusted except `uri` and `requestId`. */
+export interface A2aExtensionRequest {
+  readonly uri: string;
+  readonly message: Message;
+  /** `SendMessageRequest.metadata`. */
+  readonly metadata: Readonly<Record<string, unknown>> | undefined;
+  /** The HTTP request headers, for an extension that passes some on (e.g. `X-Forwarded-For`). */
+  readonly headers: Headers;
+  /** The HTTP request id (X-Request-Id). */
+  readonly requestId: string;
+  /** Aborted when the client disconnects or the route timeout fires. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * An A2A extension this endpoint serves (§4.6). With a card, its URI must be declared in the card's
+ * capabilities. A request activates it with the `A2A-Extensions` header; a message it then claims is
+ * answered by {@link A2aExtension.handle}, and the answer lists the URI in its `extensions`.
+ */
+export interface A2aExtension {
+  readonly uri: string;
+  /** Whether this extension answers `message`; a message it does not claim goes to a skill. */
+  claims(message: Message): boolean;
+  handle(req: A2aExtensionRequest): SkillReply | Promise<SkillReply>;
+}
+
 export interface A2aRouteOptions {
   readonly skills: readonly A2aSkill[];
-  /** When given, every skill id must appear in `card.skills`. */
+  /** Extensions answered when a request activates them (default none). */
+  readonly extensions?: readonly A2aExtension[];
+  /** When given, every skill id must appear in `card.skills` and every extension in its capabilities. */
   readonly card?: AgentCard;
   /** Default `/a2a/v1`. */
   readonly path?: string;
@@ -78,10 +112,24 @@ export interface A2aRouteOptions {
 const DEFAULTS = { maxBodyBytes: 65_536, maxBatch: 4, maxInFlight: 8, timeoutMs: 120_000, maxReplyBytes: 262_144 } as const;
 const SKILL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const DEFAULT_OUTPUT_MODES: readonly string[] = ['text/plain', 'application/json'];
+/** An extension answers with JSON data parts. */
+const EXTENSION_OUTPUT_MODES: readonly string[] = ['application/json'];
 const JSON_MEDIA_TYPES = new Set(['application/json', 'application/a2a+json']);
 const PUSH_METHODS = new Set(['CreateTaskPushNotificationConfig', 'GetTaskPushNotificationConfig', 'ListTaskPushNotificationConfigs', 'DeleteTaskPushNotificationConfig']);
+/** The `A2A-Extensions` service parameter (§3.2.6), an HTTP header in this binding (§9.2). */
+export const A2A_EXTENSIONS_HEADER = 'A2A-Extensions';
+const MAX_ACTIVATED = 16;
 
 type RpcResponse = { readonly jsonrpc: '2.0'; readonly id: JsonRpcId } & ({ readonly result: unknown } | { readonly error: JsonRpcErrorObject });
+
+/** One HTTP request's context, shared by every call of a batch. */
+interface RequestContext {
+  readonly requestId: string;
+  readonly signal: AbortSignal;
+  readonly headers: Headers;
+  /** The extensions this route serves that the request activated, in configuration order. */
+  readonly activated: readonly A2aExtension[];
+}
 
 function rpcError(id: JsonRpcId, code: number, message: string): RpcResponse {
   return { jsonrpc: '2.0', id, error: { code, message } };
@@ -93,6 +141,15 @@ export function versionSupported(value: string | undefined): boolean {
   const m = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(v);
   const [major, minor] = A2A_PROTOCOL_VERSION.split('.');
   return m !== null && m[1] === major && m[2] === minor;
+}
+
+/** The extension URIs an `A2A-Extensions` value names (comma-separated; at most 16 are read). */
+export function activatedExtensions(value: string | undefined): ReadonlySet<string> {
+  const uris = (value ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s !== '' && s.length <= 2048);
+  return new Set(uris.slice(0, MAX_ACTIVATED));
 }
 
 function mediaMatches(accepted: string, offered: string): boolean {
@@ -113,7 +170,7 @@ function issuesText(issues: readonly { readonly path: readonly PropertyKey[]; re
     .join('; ');
 }
 
-/** Registers the A2A JSON-RPC endpoint on `app`. Throws on an invalid skill set. */
+/** Registers the A2A JSON-RPC endpoint on `app`. Throws on an invalid skill or extension set. */
 export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): void {
   const o = { ...DEFAULTS, ...opts };
   for (const [name, value, max] of [
@@ -134,6 +191,15 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
     skills.set(s.id, s);
   }
   if (skills.size === 0) throw new TypeError('a2aRoute needs at least one skill');
+  const extensions: A2aExtension[] = [];
+  for (const e of opts.extensions ?? []) {
+    if (e.uri.length === 0 || e.uri.length > 2048 || e.uri.includes(',')) throw new TypeError(`invalid extension uri ${JSON.stringify(e.uri)}`);
+    if (extensions.some((x) => x.uri === e.uri)) throw new TypeError(`duplicate extension ${e.uri}`);
+    if (opts.card !== undefined && !(opts.card.capabilities.extensions ?? []).some((x) => x.uri === e.uri)) {
+      throw new TypeError(`extension ${e.uri} is not declared in the agent card`);
+    }
+    extensions.push(e);
+  }
   let inFlight = 0;
 
   function pickSkill(req: SendMessageRequest): A2aSkill {
@@ -148,7 +214,24 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
     return skill;
   }
 
-  async function runSkill(skill: A2aSkill, input: Omit<A2aSkillRequest, 'signal'>, clientSignal: AbortSignal): Promise<SkillReply> {
+  /** The activated extension that claims this message, if any. A `claims` that throws claims nothing. */
+  function claimant(message: Message, ctx: RequestContext): A2aExtension | undefined {
+    return ctx.activated.find((e) => {
+      try {
+        return e.claims(message);
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  /** Runs a skill or extension handler under the route timeout, and validates what it returns. */
+  async function runHandler(
+    label: Readonly<Record<string, string>>,
+    requestId: string,
+    clientSignal: AbortSignal,
+    call: (signal: AbortSignal) => SkillReply | Promise<SkillReply>,
+  ): Promise<SkillReply> {
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), o.timeoutMs);
     const signal = AbortSignal.any([deadline.signal, clientSignal]);
@@ -156,12 +239,12 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
       const reply = await new Promise<unknown>((resolve, reject) => {
         signal.addEventListener('abort', () => reject(new A2aError(A2A_ERROR.INTERNAL_ERROR, 'the skill did not answer in time')), { once: true });
         Promise.resolve()
-          .then(() => skill.handle({ ...input, signal }))
+          .then(() => call(signal))
           .then(resolve, reject);
       });
       const parsed = SkillReplySchema.safeParse(reply);
       if (!parsed.success) {
-        log('error', 'a2a skill returned an invalid reply', { requestId: input.requestId, skill: skill.id, issues: issuesText(parsed.error.issues) });
+        log('error', 'a2a skill returned an invalid reply', { requestId, ...label, issues: issuesText(parsed.error.issues) });
         throw new A2aError(A2A_ERROR.INTERNAL_ERROR, 'Internal error');
       }
       return parsed.data;
@@ -170,7 +253,33 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
     }
   }
 
-  async function sendMessage(params: unknown, requestId: string, clientSignal: AbortSignal): Promise<unknown> {
+  function checkOutputModes(req: SendMessageRequest, offered: readonly string[], who: string): void {
+    const accepted = req.configuration?.acceptedOutputModes ?? [];
+    if (accepted.length > 0 && !accepted.some((a) => offered.some((m) => mediaMatches(a, m)))) {
+      throw new A2aError(A2A_ERROR.CONTENT_TYPE_NOT_SUPPORTED, `${who} answers with ${offered.join(', ')}`);
+    }
+  }
+
+  /** The agent Message carrying `reply`, refused when it is larger than `maxReplyBytes`. */
+  function agentMessage(req: SendMessageRequest, reply: SkillReply, requestId: string, label: Readonly<Record<string, string>>, extension?: string): unknown {
+    const message = {
+      messageId: randomUUID(),
+      contextId: req.message.contextId ?? randomUUID(),
+      role: 'ROLE_AGENT',
+      parts: reply.parts,
+      ...(reply.metadata === undefined ? {} : { metadata: reply.metadata }),
+      ...(extension === undefined ? {} : { extensions: [extension] }),
+    };
+    const size = Buffer.byteLength(JSON.stringify(message), 'utf8');
+    if (size > o.maxReplyBytes) {
+      log('error', 'a2a reply too large', { requestId, ...label, bytes: size });
+      throw new A2aError(A2A_ERROR.INTERNAL_ERROR, 'Internal error');
+    }
+    return { message };
+  }
+
+  async function sendMessage(params: unknown, ctx: RequestContext): Promise<unknown> {
+    const { requestId, signal: clientSignal } = ctx;
     const parsed = SendMessageRequestSchema.safeParse(params ?? {});
     if (!parsed.success) throw new A2aError(A2A_ERROR.INVALID_PARAMS, `Invalid params: ${issuesText(parsed.error.issues)}`);
     const req = parsed.data;
@@ -178,6 +287,15 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
     if (req.message.taskId !== undefined) throw new A2aError(A2A_ERROR.TASK_NOT_FOUND, 'Task not found');
     if (req.configuration?.taskPushNotificationConfig !== undefined) {
       throw new A2aError(A2A_ERROR.PUSH_NOTIFICATION_NOT_SUPPORTED, 'Push notifications are not supported');
+    }
+    const extension = claimant(req.message, ctx);
+    if (extension !== undefined) {
+      const label = { extension: extension.uri };
+      checkOutputModes(req, EXTENSION_OUTPUT_MODES, `extension ${extension.uri}`);
+      const reply = await runHandler(label, requestId, clientSignal, (signal) =>
+        extension.handle({ uri: extension.uri, message: req.message, metadata: req.metadata, headers: ctx.headers, requestId, signal }),
+      );
+      return agentMessage(req, reply, requestId, label, extension.uri);
     }
     const skill = pickSkill(req);
     const accepts = skill.accepts ?? ['text', 'data'];
@@ -188,32 +306,18 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
       else if (part.data !== undefined && accepts.includes('data')) data.push(part.data);
       else throw new A2aError(A2A_ERROR.CONTENT_TYPE_NOT_SUPPORTED, `skill ${skill.id} accepts ${accepts.join(' and ')} parts only`);
     }
-    const accepted = req.configuration?.acceptedOutputModes ?? [];
-    const offered = skill.outputModes ?? DEFAULT_OUTPUT_MODES;
-    if (accepted.length > 0 && !accepted.some((a) => offered.some((m) => mediaMatches(a, m)))) {
-      throw new A2aError(A2A_ERROR.CONTENT_TYPE_NOT_SUPPORTED, `skill ${skill.id} answers with ${offered.join(', ')}`);
-    }
-    const reply = await runSkill(skill, { skillId: skill.id, message: req.message, text: texts.join('\n'), data, metadata: req.metadata, requestId }, clientSignal);
-    const message = {
-      messageId: randomUUID(),
-      contextId: req.message.contextId ?? randomUUID(),
-      role: 'ROLE_AGENT',
-      parts: reply.parts,
-      ...(reply.metadata === undefined ? {} : { metadata: reply.metadata }),
-    };
-    const size = Buffer.byteLength(JSON.stringify(message), 'utf8');
-    if (size > o.maxReplyBytes) {
-      log('error', 'a2a reply too large', { requestId, skill: skill.id, bytes: size });
-      throw new A2aError(A2A_ERROR.INTERNAL_ERROR, 'Internal error');
-    }
-    return { message };
+    checkOutputModes(req, skill.outputModes ?? DEFAULT_OUTPUT_MODES, `skill ${skill.id}`);
+    const label = { skill: skill.id };
+    const input = { skillId: skill.id, message: req.message, text: texts.join('\n'), data, metadata: req.metadata, requestId };
+    const reply = await runHandler(label, requestId, clientSignal, (signal) => skill.handle({ ...input, signal }));
+    return agentMessage(req, reply, requestId, label);
   }
 
-  async function dispatch(method: string, params: unknown, requestId: string, clientSignal: AbortSignal): Promise<unknown> {
+  async function dispatch(method: string, params: unknown, ctx: RequestContext): Promise<unknown> {
     switch (method) {
       case 'SendMessage':
       case 'message/send':
-        return sendMessage(params, requestId, clientSignal);
+        return sendMessage(params, ctx);
       case 'GetTask':
       case 'CancelTask':
       case 'SubscribeToTask':
@@ -229,12 +333,12 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
     }
   }
 
-  async function handleOne(raw: unknown, versionOk: boolean, requestId: string, clientSignal: AbortSignal): Promise<RpcResponse | null> {
+  async function handleOne(raw: unknown, versionOk: boolean, ctx: RequestContext): Promise<RpcResponse | null> {
     const env = JsonRpcRequestSchema.safeParse(raw);
     if (!env.success) return rpcError(salvageId(raw), A2A_ERROR.INVALID_REQUEST, 'Invalid Request');
     const { id, method, params } = env.data;
     if (id === undefined) {
-      log('debug', 'a2a notification dropped', { requestId, method });
+      log('debug', 'a2a notification dropped', { requestId: ctx.requestId, method });
       return null;
     }
     try {
@@ -243,10 +347,10 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
           supportedVersions: A2A_PROTOCOL_VERSION,
         });
       }
-      return { jsonrpc: '2.0', id, result: await dispatch(method, params, requestId, clientSignal) };
+      return { jsonrpc: '2.0', id, result: await dispatch(method, params, ctx) };
     } catch (e) {
       if (e instanceof A2aError) return { jsonrpc: '2.0', id, error: errorObject(e) };
-      log('error', 'a2a handler failed', { requestId, method, error: e instanceof Error ? e.message : String(e) });
+      log('error', 'a2a handler failed', { requestId: ctx.requestId, method, error: e instanceof Error ? e.message : String(e) });
       return rpcError(id, A2A_ERROR.INTERNAL_ERROR, 'Internal error');
     }
   }
@@ -273,18 +377,25 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
         } catch {
           return c.json(rpcError(null, A2A_ERROR.PARSE_ERROR, 'Parse error'));
         }
+        const requested = activatedExtensions(c.req.header(A2A_EXTENSIONS_HEADER));
+        const ctx: RequestContext = {
+          requestId: requestIdOf(c),
+          signal: c.req.raw.signal,
+          headers: c.req.raw.headers,
+          activated: extensions.filter((e) => requested.has(e.uri)),
+        };
+        // §4.6: the answer lists the extensions activated for this request.
+        if (ctx.activated.length > 0) c.header(A2A_EXTENSIONS_HEADER, ctx.activated.map((e) => e.uri).join(','));
         const versionOk = versionSupported(c.req.header('a2a-version') ?? c.req.query('A2A-Version'));
-        const requestId = requestIdOf(c);
-        const clientSignal = c.req.raw.signal;
         if (!Array.isArray(raw)) {
-          const one = await handleOne(raw, versionOk, requestId, clientSignal);
+          const one = await handleOne(raw, versionOk, ctx);
           return one === null ? c.body(null, 204) : c.json(one);
         }
         if (raw.length === 0) return c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, 'Invalid Request: empty batch'));
         if (raw.length > o.maxBatch) return c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, `Invalid Request: batch exceeds ${o.maxBatch} requests`));
         const out: RpcResponse[] = [];
         for (const item of raw) {
-          const r = await handleOne(item, versionOk, requestId, clientSignal);
+          const r = await handleOne(item, versionOk, ctx);
           if (r !== null) out.push(r);
         }
         return out.length === 0 ? c.body(null, 204) : c.json(out);

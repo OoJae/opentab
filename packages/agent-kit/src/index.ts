@@ -101,7 +101,18 @@ export {
   type SendMessageRequest,
   type SkillReply,
 } from './a2a/protocol.js';
-export { a2aRoute, versionSupported, type A2aRouteOptions, type A2aSkill, type A2aSkillRequest, type PartKind } from './a2a/jsonrpc.js';
+export {
+  A2A_EXTENSIONS_HEADER,
+  a2aRoute,
+  activatedExtensions,
+  versionSupported,
+  type A2aExtension,
+  type A2aExtensionRequest,
+  type A2aRouteOptions,
+  type A2aSkill,
+  type A2aSkillRequest,
+  type PartKind,
+} from './a2a/jsonrpc.js';
 export { createAgentApp, DEFAULT_BODY_LIMIT_BYTES, startServer, type AgentApp, type AgentAppOptions, type AgentEnv, type RunningServer } from './http/app.js';
 export { createLogger, silentLogger, type Logger, type LoggerOptions, type LogLevel } from './http/log.js';
 export { edgeForward, type EdgeOptions, isTabRoute, pricedRoutes } from './http/edge.js';
