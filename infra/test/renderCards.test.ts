@@ -2,23 +2,26 @@
  * scripts/testnet/render-cards.ts (spec §2.12): the signed cards of OpenTab's agents, rendered
  * without sending anything. With no network and throwaway keys:
  *
- * - each agent's card rebuilt from its definition is, unsigned, the card it pinned (committed in
- *   infra/cards/<role>/), so rendering changes nothing but the signature;
+ * - each agent's card rebuilt from its definition is, unsigned, the content of a signed card
+ *   committed in infra/cards/<role>/ (what render-cards writes), so the committed cards follow the
+ *   definitions and rendering changes nothing but the signature; after a field is added, rerunning
+ *   render-cards and committing its output is all this needs;
  * - a rendered card carries one signature by the agent's own session key under keyd's fixed header,
  *   is what the onboarder would pin, and is written once under infra/cards/<role>/<sha256>.json;
  * - the Bureau's card is refused unless keyd's `bureau-attestor` is the allow-listed key;
- * - register-agents refreshes a plan saved before card signing.
+ * - register-agents refreshes a plan saved before card signing, and `--unsigned` takes an agent back
+ *   to its unsigned card.
  */
 import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { decodeCardProtected, encodeExternalKeyId, parseCardKid, toHex } from '../../packages/codec/src/index.js';
+import { decodeCardProtected, encodeExternalKeyId, jcs, parseCardKid, toHex } from '../../packages/codec/src/index.js';
 import { generateKeyFile } from '../../packages/keyd/src/index.js';
 import { KeydSessionKeys } from '../../packages/onboard/src/index.js';
 import { checkCardSignatures } from '../../packages/registry/src/index.js';
-import { AGENTS, agentPlan, BUREAU, refreshCard } from '../../scripts/testnet/register-agents.js';
+import { AGENTS, agentPlan, BUREAU, expectedBadgedCard, hasPin, refreshCard } from '../../scripts/testnet/register-agents.js';
 import { cardShaVariables, planLines, renderAgentCard, unsignedAgentCard, writeCard } from '../../scripts/testnet/render-cards.js';
 import { agentRole } from '../railway/topology.js';
 
@@ -50,11 +53,18 @@ async function keydWithAgentKeys(): Promise<{ dir: string; keys: KeydSessionKeys
 }
 
 describe('render-cards.ts', () => {
-  it("rebuilds every agent's pinned card exactly, before signing", async () => {
+  it("rebuilds every agent's committed signed card exactly, but for its signature", async () => {
     for (const a of AGENTS) {
       const card = unsignedAgentCard(a.slug, DOMAIN);
-      const committed = await readFile(path.join(ROOT, 'infra', 'cards', agentRole(a.slug), `${card.sha256}.json`)).catch(() => null);
-      expect(committed === null ? null : Buffer.compare(committed, card.bytes), `${a.slug}: ${card.sha256} is not a committed card`).toBe(0);
+      const dir = path.join(ROOT, 'infra', 'cards', agentRole(a.slug));
+      const unsignedContents: Buffer[] = [];
+      for (const name of await readdir(dir)) {
+        if (!name.endsWith('.json')) continue;
+        const { signatures, ...rest } = JSON.parse(await readFile(path.join(dir, name), 'utf8')) as Record<string, unknown>;
+        if (Array.isArray(signatures) && signatures.length > 0) unsignedContents.push(Buffer.from(jcs(rest)));
+      }
+      const found = unsignedContents.some((b) => Buffer.compare(b, card.bytes) === 0);
+      expect(found, `${a.slug}: no signed card in infra/cards/${agentRole(a.slug)}/ holds its current definition; run scripts/testnet/render-cards.ts and commit what it writes`).toBe(true);
     }
   });
 
@@ -127,6 +137,31 @@ describe('register-agents.ts and card signing', () => {
     expect(r.plan.spec.signCard).toBe(true);
     expect(r.plan.cards.badged).toBeNull();
     expect(r.plan.steps.badge.status).toBe('pending');
+  });
+
+  it('--unsigned rebuilds the card unsigned, the card pinned before signing, and re-pins it', async () => {
+    const meter = AGENTS.find((a) => a.slug === 'meter');
+    if (meter === undefined) throw new Error('no meter');
+    const signedPlan = agentPlan(meter, DOMAIN);
+    const unsignedPlan = agentPlan(meter, DOMAIN, new Map(), false);
+    expect(unsignedPlan.spec.signCard).toBe(false);
+    const card = { sha256: 'bb'.repeat(32), url: 'https://meter.useopentab.com/cards/y.json', stored: '/tmp/y.json' };
+    // The hosted check-badge refused the signed card: the badge step waits on hosting.
+    const refused = { ...signedPlan, tokenId: '1494', cards: { initial: card, badged: card }, steps: { ...signedPlan.steps, badge: { ...signedPlan.steps.badge, status: 'pending_hosting' as const } } };
+    expect(hasPin(refused)).toBe(true);
+    const r = refreshCard(refused, unsignedPlan, new Date('2026-11-26T00:00:00Z'));
+    if (!r.ok) throw new Error(r.reason);
+    expect([r.changed, r.plan.spec.signCard, r.plan.cards.badged, r.plan.steps.badge.status]).toEqual([['signCard'], false, null, 'pending']);
+    // What it pins is byte for byte the unsigned card render-cards starts from.
+    const { keys } = await keydWithAgentKeys();
+    const info = await keys.ensure('meter', 'seller', { mustExist: true });
+    const bound = { ...r.plan, sessionKey: { publicKey: toHex(info.publicKey), keyIdHex: toHex(encodeExternalKeyId(info.keyId)) } };
+    expect(Buffer.compare(Buffer.from((await expectedBadgedCard(bound, keys)).bytes), Buffer.from(unsignedAgentCard('meter', DOMAIN).bytes))).toBe(0);
+    // A plan saved before card signing is unsigned already: --unsigned changes nothing there.
+    const { signCard: _, ...oldSpec } = signedPlan.spec;
+    const old = { ...refused, spec: oldSpec, steps: { ...refused.steps, badge: { ...refused.steps.badge, status: 'done' as const } } };
+    expect(refreshCard(old, unsignedPlan)).toMatchObject({ ok: true, changed: [] });
+    expect(hasPin({ ...old, steps: { ...old.steps, badge: { ...old.steps.badge, status: 'pending' as const } } })).toBe(false);
   });
 
   it('builds the plan’s session key id the way the kid names it', async () => {

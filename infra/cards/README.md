@@ -13,8 +13,13 @@ directly, signed through keyd with the same keyd key directory register-agents u
 and prints the re-pin plan: commit and deploy the new files first, then
 `register-agents.ts --domain <domain> --execute` pins each one with `setAgentURI` (it refuses a card
 that is not served yet), then set each service's `CARD_SHA256`. Keep the older cards: an agent
-serves every card here by hash, so nothing breaks before the re-pin. To add a card field, change the
-agent's definition or the card builder and run render-cards again.
+serves every card here by hash, so nothing breaks before the re-pin, and the card pinned before
+signing stays the way back: `register-agents.ts --domain <domain> --execute --unsigned --only <agent>`
+pins it again (it refuses an unsigned card that is not served). To add a card field, change the
+agent's definition or the card builder, run render-cards again and commit what it writes: CI
+(`infra/test/renderCards.test.ts`) checks that each agent's definition is a committed signed card
+without its signature. Card signatures are audited in `~/.opentab/card-audit/audit.jsonl`
+(`OPENTAB_CARD_AUDIT_LOG`).
 
 CI (`infra/test/cards.test.ts`, no network) fails when a card here does not hash to its name (one
 changed byte is enough), is not a valid A2A card, names another role's subdomain, or carries a signature that does not verify

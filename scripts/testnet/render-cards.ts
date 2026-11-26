@@ -10,14 +10,17 @@
  * agent's session key from the same key directory register-agents uses (KEYD_KEY_DIR, default
  * ~/.opentab/keyd; the Bureau's attestor key `bureau-attestor` must be the allow-listed one). Keys
  * are read by path and never printed; none is generated. Ed25519 is deterministic, so the bytes are
- * exactly those `register-agents.ts --execute` pins later.
+ * exactly those `register-agents.ts --execute` pins later. Each signature is audited in
+ * OPENTAB_CARD_AUDIT_LOG (default ~/.opentab/card-audit/audit.jsonl), as register-agents does.
  *
  * Unless --offline it also reads the chain (no transactions): the agent's owner and current pin, the
  * signing key's CIS-8 binding (the signature must verify as `verify agents` will check it), a local
  * badge recomputation over the new card, and whether the new card is already served.
  *
  * To add a card field: change the agent's definition (register-agents.ts) or the card builder
- * (@opentab/onboard), run this again, commit the new files, deploy, then re-pin.
+ * (@opentab/onboard), run this again, commit the new files, deploy, then re-pin. Only the signed
+ * cards are written; infra/test/renderCards.test.ts checks each agent's definition against the
+ * committed signed card without its signature.
  */
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -44,7 +47,7 @@ import {
   RegistryReader,
   verifyCardSignature,
 } from '../../packages/registry/src/index.js';
-import { ACCOUNTS, type AccountName, AGENTS, agentPlan, BUREAU, defaultKeydDir, expectedBadgedCard, registeredToken } from './register-agents.js';
+import { ACCOUNTS, type AccountName, AGENTS, agentPlan, BUREAU, defaultCardAuditLog, defaultKeydDir, expectedBadgedCard, registeredToken } from './register-agents.js';
 
 const ROOT = resolve(import.meta.dirname, '..', '..');
 
@@ -194,7 +197,7 @@ async function main(): Promise<number> {
     return 2;
   }
   const out = resolve(values.out ?? join(ROOT, 'infra', 'cards'));
-  const keys = new KeydSessionKeys(defaultKeydDir(), { bureau: BUREAU });
+  const keys = new KeydSessionKeys(defaultKeydDir(), { bureau: BUREAU, auditLog: defaultCardAuditLog() });
   const reader = values.offline ? null : new RegistryReader(createTestnetGrpcClient({ timeoutMs: 30_000 }));
   if (reader !== null) await reader.assertTestnet();
   const fetcher = new SafeCardFetcher();
@@ -225,6 +228,8 @@ async function main(): Promise<number> {
   console.log('  4. set on Railway, then redeploy those services:');
   for (const line of cardShaVariables(rendered)) console.log(`       ${line}`);
   console.log('  5. set "cardSigned": true for these agents in docs/deployments/testnet.json, then `opentab verify agents`.');
+  console.log('If the hosted check-badge refuses a signed card (the badge step stays pending_hosting), pin the unsigned card back:');
+  console.log(`  pnpm exec tsx scripts/testnet/register-agents.ts --domain ${domain} --execute --unsigned --only <agent>`);
   return blocked === 0 ? 0 : 1;
 }
 

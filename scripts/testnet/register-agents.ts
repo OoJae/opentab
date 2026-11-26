@@ -7,6 +7,7 @@
  *   pnpm exec tsx scripts/testnet/register-agents.ts --domain <domain>             dry run (default)
  *   pnpm exec tsx scripts/testnet/register-agents.ts --domain <domain> --execute   sends
  *     [--only scout,meter] [--agent-url meter=https://meter.<domain>] [--plan-dir D] [--cards-dir D]
+ *     [--unsigned]
  *
  * Each agent lives on its Railway subdomain (infra/railway/topology.ts): `https://<role>.<domain>`
  * (scout, meter, notary, bureau; both Lapse agents on `lapse`), and the web app's consent page on
@@ -29,6 +30,13 @@
  * rebuilds its card signed and pins it again with setAgentURI for the same token, but only once the
  * signed card is already served at its URL (render it with scripts/testnet/render-cards.ts, commit
  * it under infra/cards and deploy first), so a live agent's pinned card never points at a missing file.
+ * Each card signature is audited in OPENTAB_CARD_AUDIT_LOG (default ~/.opentab/card-audit/audit.jsonl,
+ * keyd's hash-chained format, `opentab-keyd audit-verify --log <file>` checks it), not in a daemon's log.
+ *
+ * `--unsigned` is the way back: the agents named build their card unsigned again, which for a card
+ * that changed only by its signature is the card pinned before (still committed and served), and
+ * --execute pins it with setAgentURI for the same token. Run it with --only for the agent whose
+ * signed card the hosted check-badge refused; a later run without it signs and re-pins again.
  *
  * Importing this module runs nothing: scripts/deploy/domain-day.ts reads AGENTS and the default
  * directories from it.
@@ -253,17 +261,24 @@ export const defaultPlanDir = (): string => join(homedir(), '.opentab', 'onboard
 export const defaultCardsDir = (): string => join(homedir(), '.opentab', 'onboard', 'cards');
 /** The keyd key directory unless KEYD_KEY_DIR says otherwise. */
 export const defaultKeydDir = (): string => process.env.KEYD_KEY_DIR ?? join(homedir(), '.opentab', 'keyd');
+/**
+ * Where keyd's audit entries for card signatures go unless OPENTAB_CARD_AUDIT_LOG says otherwise: a
+ * log of its own (its directory is kept at 0700), so the re-pin's signatures leave a durable record
+ * beside the committed cards and the on-chain URIUpdated events.
+ */
+export const defaultCardAuditLog = (): string => process.env.OPENTAB_CARD_AUDIT_LOG ?? join(homedir(), '.opentab', 'card-audit', 'audit.jsonl');
 
 /** The web app (consent page) on `domain`, as the deployment serves it. */
 export const webBaseUrl = (domain: string): string => normalizeBaseUrl(publicUrl('app').replace('${{shared.PUBLIC_DOMAIN}}', domain));
 
 /**
  * A fresh plan for agent `a` on `domain` (its subdomain unless `overrides` names another URL). Every
- * agent's badged card is signed by its session key (spec §2.12).
+ * agent's badged card is signed by its session key (spec §2.12), unless `signCard` is false
+ * (`--unsigned`, the way back from a signed card).
  */
-export function agentPlan(a: AgentDef, domain: string, overrides: ReadonlyMap<string, string> = new Map()): Plan {
+export function agentPlan(a: AgentDef, domain: string, overrides: ReadonlyMap<string, string> = new Map(), signCard = true): Plan {
   const url = overrides.get(a.slug) ?? agentBaseUrl(a.slug, domain);
-  return createPlan({ ...a.spec(url, webBaseUrl(domain)), owner: ACCOUNTS[a.owner], agentWallet: ACCOUNTS[a.wallet], signCard: true }, { bureau: BUREAU });
+  return createPlan({ ...a.spec(url, webBaseUrl(domain)), owner: ACCOUNTS[a.owner], agentWallet: ACCOUNTS[a.wallet], signCard }, { bureau: BUREAU });
 }
 
 /**
@@ -347,12 +362,16 @@ export function refreshSellerPolicy(
   };
 }
 
+/** A spec's value for a card field; a plan saved before card signing has no `signCard`, which means unsigned. */
+const cardField = (spec: Plan['spec'], f: (typeof CARD_FIELDS)[number]): string | undefined =>
+  JSON.stringify(f === 'signCard' ? (spec.signCard ?? false) : spec[f]);
+
 export function refreshCard(
   stored: Plan,
   fresh: Plan,
   now: Date = new Date(),
 ): { readonly ok: true; readonly plan: Plan; readonly changed: readonly string[] } | { readonly ok: false; readonly reason: string } {
-  const changed = CARD_FIELDS.filter((f) => JSON.stringify(stored.spec[f]) !== JSON.stringify(fresh.spec[f]));
+  const changed = CARD_FIELDS.filter((f) => cardField(stored.spec, f) !== cardField(fresh.spec, f));
   if (changed.length === 0) return { ok: true, plan: stored, changed };
   const badge = stored.steps.badge;
   if (badge.status === 'submitted' || badge.status === 'awaiting_signature' || badge.pending !== null) {
@@ -395,7 +414,10 @@ export function refreshCard(
   };
 }
 
-/** Null when the signed card `plan` will pin is served at its URL; otherwise why not. */
+/** Whether the plan's badge step already pinned a card on chain (setAgentURI sent and finalized). */
+export const hasPin = (plan: Plan): boolean => plan.steps.badge.status === 'done' || plan.steps.badge.status === 'pending_hosting';
+
+/** Null when the card `plan` will pin (signed unless --unsigned) is served at its URL; otherwise why not. */
 async function servedProblem(plan: Plan, keys: KeydSessionKeys, fetcher: SafeCardFetcher): Promise<string | null> {
   const card = await expectedBadgedCard(plan, keys);
   const got = await fetcher.fetch(card.url);
@@ -413,12 +435,13 @@ async function main(): Promise<number> {
       'agent-url': { type: 'string', multiple: true },
       'plan-dir': { type: 'string' },
       'cards-dir': { type: 'string' },
+      unsigned: { type: 'boolean', default: false },
     },
     strict: true,
   });
   const domainArg = values.domain;
   if (domainArg === undefined || !/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domainArg)) {
-    console.error('usage: register-agents.ts --domain <domain> [--execute] [--only a,b] [--agent-url slug=url]');
+    console.error('usage: register-agents.ts --domain <domain> [--execute] [--only a,b] [--agent-url slug=url] [--unsigned]');
     return 2;
   }
   const domain: string = domainArg;
@@ -447,7 +470,7 @@ async function main(): Promise<number> {
     }
   }
 
-  const planFor = (a: AgentDef): Plan => agentPlan(a, domain, overrides);
+  const planFor = (a: AgentDef): Plan => agentPlan(a, domain, overrides, !values.unsigned);
 
   if (!values.execute) {
     for (const a of selected) {
@@ -462,7 +485,8 @@ async function main(): Promise<number> {
         services: plan.spec.services,
       });
       console.log(`${planSummary(plan).join('\n')}\n  owner key ${a.owner}.export, wallet key ${a.wallet}.export`);
-      console.log(`  first card ${card.url} (${card.bytes.length} bytes); the badged card is signed by session key ${plan.spec.sessionKey.name} (spec §2.12)\n`);
+      const signing = plan.spec.signCard === true ? `is signed by session key ${plan.spec.sessionKey.name} (spec §2.12)` : 'is unsigned (--unsigned)';
+      console.log(`  first card ${card.url} (${card.bytes.length} bytes); the badged card ${signing}\n`);
     }
     console.log('dry run: nothing loaded or sent. Re-run with --execute once the domain serves the cards.');
     return 0;
@@ -480,7 +504,7 @@ async function main(): Promise<number> {
   const reader = new RegistryReader(grpc);
   const chain = new GrpcOnboardChain(grpc, reader);
   const hosted = new HostedRegistry();
-  const keys = new KeydSessionKeys(keydDir, { bureau: BUREAU });
+  const keys = new KeydSessionKeys(keydDir, { bureau: BUREAU, auditLog: defaultCardAuditLog() });
   const cardFetcher = new SafeCardFetcher();
   let failures = 0;
   // One agent at a time: Meter and Notary share the owner O1, so their transactions share its nonce.
@@ -512,11 +536,15 @@ async function main(): Promise<number> {
       if (refreshed.changed.length > 0) {
         console.log(`[${a.slug}:card] the card's ${refreshed.changed.join(', ')} changed since the plan was saved: it is rebuilt and pinned again (setAgentURI) for the same token`);
         // A live agent's new card must be served before it is pinned: until then its pin would point
-        // at a missing file, and buyers' handshakes would find no card.
-        if (stored.steps.badge.status === 'done') {
+        // at a missing file, and buyers' handshakes would find no card. The agent has a pin once its
+        // badge step sent setAgentURI: done, or waiting on hosting (also after --unsigned).
+        if (hasPin(stored)) {
           const problem = await servedProblem(refreshed.plan, keys, cardFetcher).catch((e: unknown) => `its new card could not be built (${e instanceof Error ? e.message : String(e)})`);
           if (problem !== null) {
-            console.error(`${a.slug}: ${problem}; render it (scripts/testnet/render-cards.ts), commit infra/cards and deploy, then run again`);
+            const serve = values.unsigned
+              ? 'an unsigned card is served only if it is committed under infra/cards (the one pinned before signing is); use a manual setAgentURI to an older served card otherwise'
+              : 'render it (scripts/testnet/render-cards.ts), commit infra/cards and deploy, then run again';
+            console.error(`${a.slug}: ${problem}; ${serve}`);
             failures++;
             continue;
           }
