@@ -54,6 +54,12 @@ paths = ['''^e2e/testnet/test/contractOps\.test\.ts$''']
 regexTarget = "match"
 regexes = ['''^SELLER_KEY = '[0-9a-f]{64}'$''']
 [[rules.allowlists]]
+description = "Agent 1307's wallet verify key (credential 0 key 0, public on chain) in the agentWallet guide's worked example"
+condition = "AND"
+paths = ['''^apps/web/src/guides/s1Example\.ts$''']
+regexTarget = "match"
+regexes = ['''^walletVerifyKey: '[0-9a-f]{64}'$''']
+[[rules.allowlists]]
 # The indexer's CIS-8 key handling names key types (`keyType: 'secp256k1-compressed'`) and a kv
 # entry (`cis8CanonicalKeys: 'cis8.canonical_keys'`) after identifiers that contain "key". Only a
 # value that is exactly one of these names is let through.
