@@ -224,9 +224,11 @@ export class FakeBureau {
     }
     const standing = standingOf(s, line.standingKey);
     if (line.tier < policy.minBuyerTier || standing.k < policy.minBuyerK) reject('SellerPolicy');
+    // The contract's `seller_exposure`: the line's open tabs with the same seller owner or the same
+    // seller token, so sellers with one owner share per_seller_max.
     const sellerOpen = line.openTabs.reduce((sum, id) => {
       const t = s.tabs.get(id);
-      return t !== undefined && t.sellerToken === a.sellerToken ? sum + t.limit : sum;
+      return t !== undefined && (bytesEqual(t.sellerOwner, seller.owner) || t.sellerToken === a.sellerToken) ? sum + t.limit : sum;
     }, 0n);
     if (
       a.limit === 0n ||

@@ -102,8 +102,8 @@ export function renderPublicMarkdown(r: PublicReport, hash: string): string {
     `${r.payments.paidCalls} paid calls. Scout read both accepts of each seller's 402 and chose per seller; deterministic limits decided.`,
     '',
     table(
-      ['Time', 'Seller', 'Asked for', 'Outcome', 'Rule', 'Stated reason'],
-      r.payments.decisions.map((d) => [d.at, d.sellerId, d.requested, d.outcome, d.policy, d.reason]),
+      ['Time', 'Seller', 'Asked for', 'Outcome', 'Rule', 'Tab limit', 'Stated reason'],
+      r.payments.decisions.map((d) => [d.at, d.sellerId, d.requested, d.outcome, d.policy, d.tabLimit === null ? '-' : ccd(d.tabLimit), d.reason]),
     ),
     '',
     table(

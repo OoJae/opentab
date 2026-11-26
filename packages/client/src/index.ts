@@ -14,6 +14,17 @@ export { type ReconcileOptions, SponsoredSender, type SponsoredSenderOptions, UN
 export { cycleAt, type SettleOptions, type Settlement, Tab, type TabDeps, type TabSigner, type TabStatus } from './tab.js';
 export { type OpenedTab, OpenTabClient, type OpenTabClientOptions, type OpenTabRequest } from './client.js';
 export {
+  type CountedTab,
+  type OpenTabAsk,
+  type OpenTabFacts,
+  type OpenTabPlan,
+  type OpenTabReads,
+  type OpenTabRefusal,
+  openTabRefused,
+  planOpenTab,
+  readOpenTabFacts,
+} from './room.js';
+export {
   CCD_ASSET,
   DEFAULT_MAX_EXACT_AMOUNT,
   EXACT_SCHEME,

@@ -8,7 +8,7 @@
  * `Option<…>`. The Rust golden vectors in spec/vectors/contract-types.json pin every one of
  * them (test/contract-types.test.ts), so a change to those records fails the tests.
  */
-import { CodecError } from './bytes.js';
+import { bytesEqual, CodecError } from './bytes.js';
 import {
   accountAddress,
   amount,
@@ -305,6 +305,65 @@ export const encodeSellerOfResult = (v: SellerView | null): Uint8Array =>
   encodeWith(option(sellerView), v, 'sellerOf result');
 export const decodeSellerOfResult = (b: Uint8Array): SellerView | null =>
   decodeWith(option(sellerView), b, 'sellerOf result');
+
+// ---------------------------------------------------------------------------
+// The bound on a tab's limit (contract `openTab`, `raiseLimit` and `seller_exposure`)
+
+/**
+ * Whether an open tab counts against a seller's per-seller room on its line: it has the same
+ * seller owner or the same seller token (contract `seller_exposure`). Sellers with one owner share
+ * the room.
+ */
+export function countsAgainstSeller(tab: Pick<TabView, 'sellerOwner' | 'sellerToken'>, sellerOwner: Uint8Array, sellerToken: bigint): boolean {
+  return bytesEqual(tab.sellerOwner, sellerOwner) || tab.sellerToken === sellerToken;
+}
+
+export interface TabLimitInput {
+  readonly line: Pick<LineView, 'lineLimit' | 'openTotal' | 'perSellerMax'>;
+  /** The seller policy's `max_tab_limit`. */
+  readonly policyMax: bigint;
+  /**
+   * The seller owner the contract compares: the seller record's `owner` (`sellerOf`) at `openTab`,
+   * the tab's `seller_owner` at `raiseLimit`.
+   */
+  readonly sellerOwner: Uint8Array;
+  readonly sellerToken: bigint;
+  /** `tabOf` of the line's `open_tabs` (ids that read nothing are skipped), without the tab raised. */
+  readonly otherTabs: readonly Pick<TabView, 'sellerOwner' | 'sellerToken' | 'limit'>[];
+  /** The limit of the tab being raised; 0 (the default) for a new tab. */
+  readonly currentLimit?: bigint;
+}
+
+/** The parts of the bound on a tab's limit, microCCD. */
+export interface TabLimitBounds {
+  /** The seller policy's `max_tab_limit`. */
+  readonly policyMax: bigint;
+  /** The line's `per_seller_max`. */
+  readonly perSellerMax: bigint;
+  /** `line_limit` less the limits of the line's other open tabs. */
+  readonly lineHeadroom: bigint;
+  /** Sum of the limits of the other open tabs that count against this seller. */
+  readonly exposure: bigint;
+  /** `per_seller_max` less `exposure`. */
+  readonly perSellerRoom: bigint;
+  /** The smallest of the bounds: the highest limit the contract accepts. */
+  readonly ceiling: bigint;
+}
+
+const subOrZero = (a: bigint, b: bigint): bigint => (a > b ? a - b : 0n);
+
+/**
+ * The highest limit `openTab` accepts for a new tab, or `raiseLimit` for an open one: at most the
+ * policy's `max_tab_limit`, `per_seller_max` and the line's headroom, and `exposure + limit` at most
+ * `per_seller_max`. The contract's arithmetic saturates at zero; so does this.
+ */
+export function tabLimitBounds(i: TabLimitInput): TabLimitBounds {
+  const exposure = i.otherTabs.filter((t) => countsAgainstSeller(t, i.sellerOwner, i.sellerToken)).reduce((sum, t) => sum + t.limit, 0n);
+  const lineHeadroom = subOrZero(i.line.lineLimit, subOrZero(i.line.openTotal, i.currentLimit ?? 0n));
+  const perSellerRoom = subOrZero(i.line.perSellerMax, exposure);
+  const ceiling = [i.policyMax, i.line.perSellerMax, lineHeadroom, perSellerRoom].reduce((m, x) => (x < m ? x : m));
+  return { policyMax: i.policyMax, perSellerMax: i.line.perSellerMax, lineHeadroom, exposure, perSellerRoom, ceiling };
+}
 
 // ---------------------------------------------------------------------------
 // standingOf(StandingKey) -> Standing

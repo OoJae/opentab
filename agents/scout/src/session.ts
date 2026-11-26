@@ -13,7 +13,7 @@ import type { AgentView, CardFetch } from '@opentab/registry';
 import { NOTARY_BULK_LINT_PATH, type RunConfig, type SellerConfig, sellerApi, tabPriceCap } from './config.js';
 import { describeOffer, type SellerOffer } from './money/offers.js';
 import { MAX_PAID_RESPONSE_BYTES, type PaymentsPort } from './money/payments.js';
-import { type Decision, decidePayment, type PaymentAction, type PaymentMethod, type RequestedMethod, SpendLedger, type VetResult } from './money/policy.js';
+import { type Decision, decidePayment, type PaymentAction, type PaymentMethod, type RequestedMethod, SpendLedger, tabCredit, type VetResult } from './money/policy.js';
 import { runPool } from './money/pool.js';
 import { vetSeller } from './money/vetting.js';
 import type { CardFetcher, ChainReader, IndexerPort, NotaryLint, NotaryPort } from './ports.js';
@@ -58,6 +58,11 @@ export interface DecisionRecord {
   readonly offer: { readonly tabMaxPerCall: string | null; readonly exactAmount: string | null } | null;
   /** The openTab transaction, when this decision opened a tab. */
   readonly txHash: string | null;
+  /**
+   * The on-chain limit of the tab this decision opened or uses (microCCD), which can be less than
+   * `TAB_LIMIT_MICROCCD`: sellers with the same owner share a line's per-seller room.
+   */
+  readonly tabLimit: string | null;
 }
 
 /** One paid (or attempted) call. */
@@ -105,6 +110,9 @@ export interface NotaryBulkLintInput {
 }
 
 const ERROR_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
+/** A `tab_bureau` error name (codec `bureauErrorName`), e.g. `OverLimit`. */
+const BUREAU_ERROR_RE = /^[A-Z][A-Za-z]{0,39}$/;
+const MAX_FAILURE_CHARS = 600;
 
 function cleanText(s: string, max: number): string {
   const one = sanitizeUntrusted(s).replace(/\s+/g, ' ').trim();
@@ -119,6 +127,34 @@ function cleanId(s: string): string {
 function errorCode(e: unknown): string {
   const code = (e as { code?: unknown } | null)?.code;
   return typeof code === 'string' && ERROR_CODE_RE.test(code) ? code : 'call_failed';
+}
+
+/** What a failed payment step said, for the logs. */
+interface Failure {
+  readonly code: string;
+  /** The error's message, cleaned and cut (a ClientError `no_room` names every bound and tab). */
+  readonly message: string;
+  /** The bureau error name of a refused dry run (`dry_run_failed`), e.g. `OverLimit`. */
+  readonly bureauError: string | null;
+  /** The error code a seller answered a handshake with (`seller_rejected`). */
+  readonly sellerCode: string | null;
+}
+
+function failureOf(e: unknown): Failure {
+  const err = e as { details?: { bureauError?: unknown }; remote?: { code?: unknown } } | null;
+  const bureauError = err?.details?.bureauError;
+  const sellerCode = err?.remote?.code;
+  return {
+    code: errorCode(e),
+    message: e instanceof Error ? cleanText(e.message, MAX_FAILURE_CHARS) : 'not an Error',
+    bureauError: typeof bureauError === 'string' && BUREAU_ERROR_RE.test(bureauError) ? bureauError : null,
+    sellerCode: typeof sellerCode === 'string' && ERROR_CODE_RE.test(sellerCode) ? sellerCode : null,
+  };
+}
+
+/** The rule recorded for a failed step: its code, and the bureau error name when the dry run named one. */
+function failedRule(step: string, f: Failure): string {
+  return `${step}: ${f.code}${f.bureauError === null ? '' : ` (${f.bureauError})`}${f.sellerCode === null ? '' : ` (seller: ${f.sellerCode})`}`;
 }
 
 export class RunSession {
@@ -232,6 +268,8 @@ export class RunSession {
             : {
                 tabId: held.tabId.toString(),
                 maxPricePerCallMicroCcd: held.maxPricePerCall.toString(),
+                limitMicroCcd: held.limit.toString(),
+                creditMicroCcd: tabCredit(held).toString(),
                 ...(offer.tab !== null && offer.tab.maxPricePerCall !== held.maxPricePerCall
                   ? { note: `the seller now offers at most ${offer.tab.maxPricePerCall} microCCD per call; choosing tab re-prices this tab to that offer` }
                   : {}),
@@ -266,22 +304,43 @@ export class RunSession {
     const offer = seller === undefined ? null : await this.#offer(seller);
     const vet = seller === undefined || offer === null || (offer.tab === null && offer.exact === null) ? null : await this.#vet(seller, offer);
     const held = seller === undefined ? null : this.#d.payments.held(seller);
+    // No tab held (none yet, or it was dropped): a dropped tab's cap must not refuse a new tab or exact.
+    if (seller !== undefined && held === null) this.ledger.uncapSeller(seller.id);
     let decision = decidePayment({ seller, requested: input.method, offer, vet, held, policy, ledger: this.ledger });
     let txHash: string | null = null;
+    let tabLimit: bigint | null = null;
     if (seller !== undefined && decision.outcome === 'accepted') {
       if (decision.action === 'open_tab' && offer !== null && offer.tab !== null && !this.dryRun) {
         try {
           const opened = await this.#d.payments.openTab(seller, offer.tab, policy.tab);
           txHash = opened.txHash;
+          tabLimit = opened.limit;
           this.openTxs.push(opened.txHash);
+          // Budget with the limit the tab got, not the one asked for.
+          this.ledger.capSeller(seller.id, opened.limit);
+          if (opened.limit < policy.tab.limit) {
+            decision = { ...decision, policy: `${decision.policy}: limit ${opened.limit} of the ${policy.tab.limit} microCCD asked, the room the line leaves for this seller` };
+          }
         } catch (e) {
-          decision = { outcome: 'refused', policy: `open_tab_failed: ${errorCode(e)}` };
+          const f = failureOf(e);
+          this.#d.log('warn', 'open tab failed', { runId: this.runId, sellerId: seller.id, sellerToken: seller.token.toString(), askedLimit: policy.tab.limit.toString(), ...f });
+          decision = { outcome: 'refused', policy: failedRule('open_tab_failed', f) };
         }
-      } else if (decision.action === 'use_tab' && decision.repriceTo !== undefined && !this.dryRun) {
-        try {
-          await this.#d.payments.reprice(seller, decision.repriceTo);
-        } catch (e) {
-          decision = { outcome: 'refused', policy: `reprice_failed: ${errorCode(e)}` };
+      } else if (decision.action === 'use_tab' && held !== null) {
+        let ok = true;
+        if (decision.repriceTo !== undefined && !this.dryRun) {
+          try {
+            await this.#d.payments.reprice(seller, decision.repriceTo);
+          } catch (e) {
+            const f = failureOf(e);
+            this.#d.log('warn', 'tab reprice failed', { runId: this.runId, sellerId: seller.id, tabId: held.tabId.toString(), ...f });
+            decision = { outcome: 'refused', policy: failedRule('reprice_failed', f) };
+            ok = false;
+          }
+        }
+        if (ok) {
+          tabLimit = held.limit;
+          this.ledger.capSeller(seller.id, tabCredit(held));
         }
       } else if (decision.action === 'pay_exact' && vet !== null && vet.wallet !== null) {
         this.#d.payments.pinExact(seller, { payTo: vet.wallet, maxAmount: policy.maxExactPerCall });
@@ -299,6 +358,7 @@ export class RunSession {
       reason: cleanText(input.reason, MAX_REASON_CHARS),
       offer: offer === null ? null : { tabMaxPerCall: offer.tab?.maxPricePerCall.toString() ?? null, exactAmount: offer.exact?.amount.toString() ?? null },
       txHash,
+      tabLimit: tabLimit?.toString() ?? null,
     };
     this.decisions.push(record);
     this.#d.log('info', 'payment decision', { runId: this.runId, ...record });
@@ -310,6 +370,8 @@ export class RunSession {
       policy: record.policy,
       perCallMicroCcd: decision.outcome === 'accepted' ? decision.perCall.toString() : null,
       openTabTx: txHash,
+      tabLimitMicroCcd: record.tabLimit,
+      remainingMicroCcd: seller === undefined ? null : this.ledger.remaining(seller.id).toString(),
       methodInEffect: inEffect?.outcome === 'accepted' ? inEffect.method : null,
       dryRun: this.dryRun,
     });
@@ -346,7 +408,7 @@ export class RunSession {
       if (agent === undefined) results.push({ kind: q.kind, token: q.token, ok: false, error: 'not_in_scope' });
       else if (this.#claimed.has(key)) results.push({ kind: q.kind, token: q.token, ok: false, error: 'already_bought' });
       else if (this.dryRun) results.push({ kind: q.kind, token: q.token, ok: false, error: 'dry_run_not_purchased' });
-      else if (!this.ledger.reserve(seller.id, choice.perCall)) results.push({ kind: q.kind, token: q.token, ok: false, error: 'budget_exhausted' });
+      else if (!this.ledger.reserve(seller.id, choice.perCall)) results.push({ kind: q.kind, token: q.token, ok: false, error: this.#noRoom(seller.id, choice.perCall) });
       else {
         this.#claimed.add(key);
         jobs.push({ kind: q.kind, token: q.token, owner: agent.owner });
@@ -368,6 +430,11 @@ export class RunSession {
       paidCallsLeft: Math.max(0, this.#d.config.policy.maxCalls - this.ledger.calls),
     };
     return quoteUntrusted(label, JSON.stringify(body), { maxBytes: 64 * 1024 });
+  }
+
+  /** Why a call could not be reserved: the seller's tab is at its limit, or a budget is spent. */
+  #noRoom(sellerId: string, amount: bigint): 'tab_limit_reached' | 'budget_exhausted' {
+    return this.ledger.shortfall(sellerId, amount) === 'tab_limit' ? 'tab_limit_reached' : 'budget_exhausted';
   }
 
   async #buy(seller: SellerConfig, method: PaymentMethod, job: { kind: QueryKind; token: string; owner: string }): Promise<{ record: PurchaseRecord; summary: Record<string, number> | null }> {

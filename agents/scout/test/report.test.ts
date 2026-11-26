@@ -33,7 +33,7 @@ function sampleReport(over: Partial<PublicReport> = {}): PublicReport {
     scope: { owners: 3, agents: 12 },
     checks: countChecks([]),
     payments: {
-      decisions: [{ at: new Date(T0).toISOString(), sellerId: 'meter', requested: 'tab', outcome: 'accepted', action: 'open_tab', policy: 'open a tab', reason: 'Tab | is <b>cheaper</b>', offer: { tabMaxPerCall: '1000000', exactAmount: '19000000' }, txHash: 'ab'.repeat(32) }],
+      decisions: [{ at: new Date(T0).toISOString(), sellerId: 'meter', requested: 'tab', outcome: 'accepted', action: 'open_tab', policy: 'open a tab', reason: 'Tab | is <b>cheaper</b>', offer: { tabMaxPerCall: '1000000', exactAmount: '19000000' }, txHash: 'ab'.repeat(32), tabLimit: '5000000' }],
       sellers: [{ seller: 'meter', calls: 3, failedCalls: 0, failedBy: {}, reservedMicroCcd: '3000000', chargedMicroCcd: '2500000', byMethod: { tab: 3, exact: 0 } }],
       paidCalls: 3,
       openTabTxs: ['ab'.repeat(32)],
@@ -97,6 +97,8 @@ describe('rendering', () => {
     expect(md).not.toMatch(/<b>/);
     expect(md).toContain(`Report hash (SHA-256 of the canonical JSON report): \`${'ff'.repeat(32)}\``);
     expect(md).toContain('| meter | 3 | 0 | 3 | 0 | 3 CCD | 2.5 CCD |');
+    // The decision shows the limit the tab got.
+    expect(md).toContain('| open a tab | 5 CCD | Tab');
     expect(md).toContain('Largest three owners hold | 85.71%');
     expect(md).not.toContain('DRY RUN');
     expect(renderPublicMarkdown(sampleReport({ dryRun: true, payments: { ...sampleReport().payments, openTabTxs: [] } }), '00'.repeat(32))).toMatch(/DRY RUN[\s\S]*No tab was opened in this run\./);
