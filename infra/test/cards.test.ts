@@ -6,7 +6,10 @@
  * as an A2A card whose own URLs are on its role's subdomain, and loads as the agent loads it; and
  * every `CARDS_DIR` and `CARD_SHA256` of the deployment (topology.ts and the generated
  * services.json) names committed cards of the service's role. A CI checkout holds exactly the
- * committed files, so a card that is only on someone's disk fails there.
+ * committed files, so a card that is only on someone's disk fails there. A card that carries
+ * signatures (spec §2.12) must have every one verify over it with the key its kid names, a
+ * `ccdtab` key in testnet CIS-8 `<12801,0>` (whether that key is bound to the agent's owner is
+ * `opentab verify agents`' check: it needs the chain).
  */
 import { createHash } from 'node:crypto';
 import { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -15,6 +18,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MAX_CARD_BYTES, parseAgentCard } from '../../packages/agent-kit/src/a2a/card.js';
 import { loadCardSet } from '../../packages/agent-kit/src/a2a/cardSet.js';
+import { checkCardSignatures } from '../../packages/registry/src/cardSignature.js';
 import { afterRegistration, AGENT_SLUGS, agentRole, type PublicRole, SERVICES } from '../railway/topology.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -60,6 +64,10 @@ async function cardProblems(dir: string, role: PublicRole): Promise<string[]> {
     if (!parsed.ok) {
       problems.push(`${where}: not an A2A card (${parsed.issues.join('; ')})`);
       continue;
+    }
+    const scan = checkCardSignatures(parsed.card);
+    if (scan.status === 'signed') {
+      for (const p of scan.problems) problems.push(`${where}: signature ${p.index}: ${p.code} (${p.message})`);
     }
     // The card's own domain is its A2A endpoint's apex; each URL on that domain names this role.
     const own = parsed.card.supportedInterfaces.map((i) => new URL(i.url).hostname);
@@ -173,6 +181,21 @@ describe('the card checks themselves', () => {
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(new RegExp(`^meter/${name}: its bytes hash to [0-9a-f]{64}$`));
     await expect(loadCardSet(dir, name.slice(0, -'.json'.length))).rejects.toThrow('does not hash to its name');
+  });
+
+  it('fail on a signature that does not verify over the committed card', async () => {
+    const { dir, names } = await copyOf('meter');
+    const signedName = await (async () => {
+      for (const n of names) if ((await readFile(path.join(dir, n), 'utf8')).includes('"signatures"')) return n;
+      return undefined;
+    })();
+    if (signedName === undefined) throw new Error('no signed meter card is committed');
+    const card = JSON.parse(await readFile(path.join(dir, signedName), 'utf8')) as Record<string, unknown>;
+    // Another card's signature under this card's content: valid JSON, wrong signature. Filed under its own hash.
+    const forged = JSON.stringify({ ...card, description: `${String(card['description'])} (edited)` });
+    const sha = createHash('sha256').update(forged).digest('hex');
+    await writeFile(path.join(dir, `${sha}.json`), forged);
+    expect(await cardProblems(dir, 'meter')).toEqual([`meter/${sha}.json: signature 0: bad_signature (the signature does not verify over the card)`]);
   });
 
   it('fail on a card filed under another role, a stray file, and a CARD_SHA256 that is not committed', async () => {
