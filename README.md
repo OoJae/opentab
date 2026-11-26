@@ -19,16 +19,54 @@ OpenTab lets an AI agent pay for metered API calls without a chain transaction p
 Status: **in development** for the Concordium Trusted Agents Hackathon (Encode Club, Nov–Dec 2026).
 Everything runs on Concordium **testnet**.
 
-The `tab_bureau` instance `<13064,0>` runs module `0e9c4127…1229`. This module is a verifiable build (image
-`concordium/verifiable-sc-wasm32v1:1`). With its source archive, `cargo concordium verify-build` rebuilds it and
-compares the result. The source archive is published: it is attached, with the module and `SHA256SUMS`, to the
-release [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1); the repository, and with it
-the release, is private until submission. See [`docs/verify-kit.md`](docs/verify-kit.md#the-bureau-module)
-and [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
+## What runs on testnet
 
-Every recorded run in `e2e/runs/` can be re-checked from public chain data with the verify kit. From a checkout:
-`pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"`. Without a checkout, use the CLI
-published on npm as [`@useopentab/cli`](https://www.npmjs.com/package/@useopentab/cli) (Node.js 22.19 or later):
+- **The bureau.** The `tab_bureau` instance `<13064,0>` runs module `0e9c4127…1229`, a verifiable build
+  (image `concordium/verifiable-sc-wasm32v1:1`): with its source archive, `cargo concordium verify-build`
+  rebuilds it and compares the result. The archive is attached, with the module and `SHA256SUMS`, to the
+  release [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1); the repository,
+  and with it the release, is private until submission. See
+  [`docs/verify-kit.md`](docs/verify-kit.md#the-bureau-module) and
+  [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
+- **Seven agents** in the CIS-8004 Agent Registry ([`docs/deployments/testnet.json`](docs/deployments/testnet.json)):
+  Scout (buyer, token 1492), Meter and Notary (sellers, 1494 and 1495), the Bureau (operator, 1496) and
+  Lapse-1 to Lapse-3 (STAGED: our own defaulter and its owner's other agents; 1497, 1498, 1513). Each
+  card is pinned on chain by its hash and, since 26 Nov 2026, carries a JWS signature by the agent's own
+  key in the CIS-8 key registry (spec §2.12 in [`spec/ccd-tab-v1.md`](spec/ccd-tab-v1.md); `cardSigned:
+  true`). `opentab verify agents` checks both.
+- **Hosted services** on `<role>.useopentab.com`: the web app (`app`), the facilitator (`pay`), the
+  Bureau's consent attestor (`verify`), the indexer (`index`) and the agents (`meter`, `notary`, `scout`,
+  `bureau`, `lapse`); thirteen Railway services in all ([`infra/railway/README.md`](infra/railway/README.md)).
+  [`.github/workflows/uptime.yml`](.github/workflows/uptime.yml) checks them every 30 minutes.
+- **Paid calls on tabs.** Meter sells decoded registry data at 0.005 CCD a call on a tab (3 CCD for
+  `ask`), or 25 CCD as one x402 exact payment ([`agents/meter/README.md`](agents/meter/README.md)); Notary
+  sells card lints on tabs and badge repairs for 25 CCD exact
+  ([`agents/notary/README.md`](agents/notary/README.md)). Scout, the buyer, pays Meter on a tab. The
+  hosted record [`e2e/runs/2026-11-25-hosted-203920Z`](e2e/runs/2026-11-25-hosted-203920Z.md) (not CI)
+  has 3,573 paid calls settled in 5 settlements, and a STAGED default with its cure.
+- **The handshake** that opens a tab runs over HTTPS (`/.well-known/ccd-tab/handshake`) or over A2A
+  JSON-RPC (spec §5.1): Meter's and Notary's agents serve `POST /a2a/v1` and relay each hello to their
+  tab-gate, which answers both bindings with one responder. Its P1 checks (badges recomputed, the line
+  owner's credentials, the URL dialled declared in the pinned card, rate limits) are on at both gates
+  and in Scout and Lapse.
+- **MCP tools on tabs** (spec §4.1). Meter's paid routes are MCP tools at
+  `POST https://meter.useopentab.com/mcp` (Streamable HTTP; `tools/list` is free and lists 8 tools with
+  their prices), each call paid by a voucher in `_meta["x402/payment"]`. `opentab mcp` is the buyer's
+  local proxy for an MCP host, which pays each call from the buyer's tab
+  ([`packages/mcp/README.md`](packages/mcp/README.md)). It is in CLI 0.1.1, which is not on npm yet;
+  from a checkout, run `packages/mcp/src/bin.ts` with the workspace's `tsx`.
+- **A paid badge repair.** On 26 Nov 2026 the golden path's CI buyer, agent 1307, bought Notary's
+  repair of its card for 25 CCD exact, and its owner pinned the repaired card
+  ([`e2e/runs/2026-11-26-notary-repair-071734Z`](e2e/runs/2026-11-26-notary-repair-071734Z.md)). Its
+  badge is valid, so the nightly golden path's local tab-gates now run the handshake's badge check
+  ([`e2e/testnet/README.md`](e2e/testnet/README.md)).
+
+## Verify it
+
+Every recorded run in `e2e/runs/` can be re-checked from public chain data with the verify kit. From a
+checkout: `pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"`. Without a
+checkout, use the CLI published on npm as [`@useopentab/cli`](https://www.npmjs.com/package/@useopentab/cli)
+(Node.js 22.19 or later):
 
 ```sh
 npx @useopentab/cli verify demo      # the latest run, from https://app.useopentab.com/evidence/latest.json
@@ -36,10 +74,21 @@ npx @useopentab/cli verify agents    # OpenTab's seven agents in the testnet Age
 npx @useopentab/cli verify demo --bundle <path-or-url>
 ```
 
-`verify agents` checks that each agent is Active, pays to an agentWallet that is not its owner, serves the card its
-owner pinned on chain, and passes the hosted check-badge. See [`docs/verify-kit.md`](docs/verify-kit.md).
-`verify agents` and `verify demo` without `--bundle` are in CLI 0.1.1, which is not on npm yet; with 0.1.0, run
-`npx @useopentab/cli verify demo --bundle https://app.useopentab.com/evidence/latest.json`.
+`verify agents` checks that each agent is Active, pays to an agentWallet that is not its owner, serves the
+card its owner pinned on chain, passes the hosted check-badge, and carries a card signature by a key its
+owner binds in CIS-8. See [`docs/verify-kit.md`](docs/verify-kit.md). npm has CLI 0.1.0; `verify agents`,
+`verify demo` without `--bundle` and `mcp` are in 0.1.1, which is not published yet
+([`packages/cli/CHANGELOG.md`](packages/cli/CHANGELOG.md)). With 0.1.0, run
+`npx @useopentab/cli verify demo --bundle https://app.useopentab.com/evidence/latest.json`; from a checkout,
+`pnpm --dir packages/cli opentab verify agents`.
+
+Meter's MCP tools, without a tab (listing is free):
+
+```sh
+curl -s https://meter.useopentab.com/mcp -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
 
 ## Build with OpenTab
 
@@ -48,6 +97,8 @@ owner pinned on chain, and passes the hosted check-badge. See [`docs/verify-kit.
 - [The agentWallet guide](https://app.useopentab.com/guides/agent-wallet): give an agent a payment wallet that is not
   its owner, with the raw ed25519 proof over the 162-byte `setAgentWallet` message, and check the result. On
   26 Nov 2026, 37 of the 1,232 Active testnet agents had one, 13 of them OpenTab's.
+- [MCP tools on tabs](packages/mcp/README.md): add a seller's paid tools to an MCP host through `opentab mcp`, or
+  serve your own routes as tools with tab-gate's `MCP_TOOLS` ([`services/tab-gate/README.md`](services/tab-gate/README.md)).
 
 ## Layout
 
@@ -55,22 +106,23 @@ owner pinned on chain, and passes the hosted check-badge. See [`docs/verify-kit.
 |---|---|
 | `spec/ccd-tab-v1.md` | Wire formats and contract interface (source of truth) |
 | `contracts/tab_bureau` | The bureau contract (Rust, concordium-std 11) |
-| `packages/` | Codec, registry reads, key daemon, handshake, buyer and seller SDKs, MCP tools on tabs (`packages/mcp`: the buyer's local proxy for MCP hosts), CLI |
-| `services/` | tab-gate (seller gateway), facilitator, verifier, indexer |
+| `packages/` | Codec, registry reads, key daemon, handshake (HTTP and A2A bindings), buyer and seller SDKs, MCP tools on tabs (`packages/mcp`: the buyer's local proxy for MCP hosts), CLI |
+| `services/` | tab-gate (seller gateway, with its MCP endpoint), facilitator, verifier, indexer |
 | `agents/` | Scout (buyer), Meter and Notary (sellers), Bureau (operator), Lapse (STAGED defaulter) |
-| `apps/web` | Credit-line consent page, dashboards, demo verifier |
-| `e2e/` | `local`: the payment loop on a fake chain; `agents`: the agents end to end; `runs`: testnet run records |
+| `apps/web` | Credit-line consent page, dashboards, demo verifier, the builder pages |
+| `e2e/` | `local`: the payment loop on a fake chain; `agents`: the agents end to end; `testnet`: the golden path and the runners of the records; `runs`: testnet run records |
 | `sim/pg-offline` | LOCAL SIMULATION of Privacy Guardian identity disclosure on locally generated keys (Rust, `concordium_base`) |
 | `infra/` | Railway deployment (topology, Dockerfiles, container entrypoint); see `infra/railway/README.md` |
-| `.github/workflows/` | CI (typecheck, tests, web build, contract tests, secret scan) and the nightly testnet run |
+| `.github/workflows/` | CI (typecheck, tests, web build, contract tests, secret scan), the nightly testnet run and the uptime check |
 | `docs/` | Trust notes, provenance, decisions; the STRIDE threat model is [`docs/threat-model.md`](docs/threat-model.md); a DPIA draft ([`docs/dpia.md`](docs/dpia.md)); the dated [path to production](docs/path-to-production.md); operations runbooks in `docs/runbooks/` |
 
 ## Honest limits
 
 See [`docs/trust-notes.md`](docs/trust-notes.md). In short: accountable is not the same as endorsed;
 the seller underwrites each tab; identity is not uniqueness; testnet identities are test-grade.
-[`docs/threat-model.md`](docs/threat-model.md) lists the threats per component, the mitigations in the
-code, the single points of failure we operate and what changes before mainnet.
+[`docs/threat-model.md`](docs/threat-model.md) lists the threats per component (the MCP surface, the
+A2A binding and card signatures included), the mitigations in the code, the single points of failure we
+operate and what changes before mainnet.
 
 ## Provenance
 
