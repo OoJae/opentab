@@ -30,6 +30,23 @@ export function useAsync<T>(load: () => Promise<T>, deps: DependencyList): Async
   return { ...state, reload };
 }
 
+/**
+ * Scrolls to the element the URL's fragment names once a page has rendered: the browser looks for
+ * it before the app has drawn the page, so a link such as `/guides/agent-wallet#check` would
+ * otherwise open at the top.
+ */
+export function useFragmentTarget(): void {
+  useEffect(() => {
+    let id: string;
+    try {
+      id = decodeURIComponent(window.location.hash.slice(1));
+    } catch {
+      return;
+    }
+    if (id !== '') document.getElementById(id)?.scrollIntoView?.();
+  }, []);
+}
+
 /** Sets the document title while a page is shown. */
 export function useTitle(title: string): void {
   useEffect(() => {

@@ -53,9 +53,44 @@ reads Concordium testnet only.
   service could not read the chain itself ("on-chain lookup failed"): up to 4 requests of up to
   15 s each.
 - `CHANGELOG.md` is in the package.
+- `verify agents --token <id>`: the same five checks for any team's agent, not only OpenTab's.
+- `init` without `--owner-key` prints, for each call the owner signs, a link to the web app's
+  onboarding companion (`<web>/init#p=<InitRequestV1>`; `<web>` is `PUBLIC_BASE_URL`, else
+  `https://app.useopentab.com`), where Browser Wallet sends it, and the exact `--step <step> --tx
+  <transaction hash>` to run again with. 0.1.0 printed the bare payload, which no page took.
+- `init` waiting for the agent wallet's proof says how to make it (raw ed25519 with the wallet's own
+  key; a wallet's message signing does not fit) and links the agentWallet guide. A finished seller
+  is shown the `gate up` command for its token and its keyd key, with `FACILITATOR_URL` and the
+  price table it registered (or a placeholder for it when this run was not given the same
+  `--prices`), so the line runs as printed; `gate up`'s usage lists `--key`.
+- `gate up` says what the host must provide: the image runs tab-gate as uid 1000, so keyd's socket
+  (0600) and, in passthrough mode, the secret file must belong to uid 1000 on a Linux host. Docker
+  Desktop on macOS generally cannot pass a host Unix socket into a container.
 
 ### Changed
 
+- `init` and `line open` link to `https://app.useopentab.com` when `PUBLIC_BASE_URL` is unset. Without
+  it, 0.1.0's `init` put the owner's consent link on the agent's card host (the origin of
+  `--base-url`), which serves no consent page, and 0.1.0's `line open` refused to run.
+- `init` needs `--base-url` for a new plan. 0.1.0 fell back to `<PUBLIC_BASE_URL>/agents/<name>`,
+  which the web app does not serve. A seller's `--base-url` must be an origin with no path: tab-gate
+  answers the handshake at its origin plus `/.well-known/ccd-tab/handshake`, which the card names.
+- `init` without `--owner-key` sends nothing, so it no longer asks to confirm sending.
+- `init` names every missing option at once (0.1.0, run with no options, said "the agent name needs
+  letters or digits"), shows balances in CCD instead of microCCD, and refuses options that name
+  another agent than its saved plan (`plan_mismatch`); 0.1.0 used the plan and ignored them.
+- `init` reports a step that waits for the owner's signature, the agent wallet's proof or the
+  card's hosting as `WAIT`, not `FAIL` (exit code 3 as before; in JSON the check keeps `ok: false`
+  and adds `waiting: true`). While the badge waits for hosting it shows what the last check saw
+  (the card host's answer, or the hosted check-badge's verdict). A finished buyer is shown what
+  comes after the line opens.
+- `init` checks first that the owner and the agent wallet are accounts on testnet, and names the
+  one that is not (`no_account`, for a mistyped address or an account Browser Wallet has not
+  finished creating). 0.1.0 printed `opentab: error: account or block not found.`
+- `init --step <s> --tx <hash>` checks the pasted transaction for every step: sent by the owner,
+  finalized, with the events the step must log, and the plan keeps its hash. 0.1.0 checked it only
+  for `register`; for the later steps it found the change on chain and ignored the hash, so a wrong
+  hash passed unnoticed and the summary showed no transaction.
 - "checked in under N s" (`verify demo` and `verify agents`) is strict: it passes only when the run
   took less than N s. Every read shares the deadline, so a run that reached it had a read cut there.
 - One deadline, `--timeout` seconds from the command's start, bounds every network request of
@@ -71,6 +106,9 @@ reads Concordium testnet only.
 
 ### Fixed
 
+- `gate up` writes `PRICES` in `tab-gate.env` without quotes. 0.1.0 wrote `PRICES='<json>'`, and
+  `docker run --env-file` keeps the quotes as part of the value, so tab-gate stopped at start with
+  `PRICES is not JSON`. With 0.1.0, delete the two single quotes on that line before `docker run`.
 - A bundle download that fails in transit (offline, a name that does not resolve, a refused
   connection, no answer in time) fails with `bundle_unavailable`, the cause and what to do, for
   example `cannot download https://app.useopentab.com/evidence/latest.json: fetch failed (getaddrinfo

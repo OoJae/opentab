@@ -98,6 +98,30 @@ describe('GrpcOnboardChain', () => {
     expect(await missing.status(HASH)).toBe('absent');
   });
 
+  it('reads a balance, and names an address that is no account', async () => {
+    const address = '3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP';
+    const funded = new GrpcOnboardChain(client({ getAccountInfo: async () => ({ accountAvailableBalance: { microCcdAmount: 12_000_000n } }) }), registry);
+    expect(await funded.balance(address)).toBe(12_000_000n);
+    const none = new GrpcOnboardChain(
+      client({
+        getAccountInfo: async () => {
+          throw Object.assign(new Error('account or block not found.'), { name: 'RpcError', code: 'NOT_FOUND', methodName: 'GetAccountInfo', serviceName: 'Queries' });
+        },
+      }),
+      registry,
+    );
+    await expect(none.balance(address)).rejects.toMatchObject({ code: 'no_account', message: expect.stringContaining(`${address} is not an account on this chain`) });
+    const down = new GrpcOnboardChain(
+      client({
+        getAccountInfo: async () => {
+          throw Object.assign(new Error('unavailable'), { code: 'UNAVAILABLE' });
+        },
+      }),
+      registry,
+    );
+    await expect(down.balance(address)).rejects.toThrow('unavailable');
+  });
+
   it('dry-runs with the sender as invoker and maps rejections', async () => {
     const seen: unknown[] = [];
     const chain = new GrpcOnboardChain(

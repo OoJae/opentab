@@ -103,9 +103,21 @@ export class GrpcOnboardChain implements OnboardChain {
     return decodeSellerOfResult(Uint8Array.from(ReturnValue.toBuffer(res.returnValue)));
   }
 
+  /**
+   * The available balance. An address that names no account on the node's chain is refused
+   * `no_account` (the node answers NOT_FOUND), so a mistyped address, or an account Browser Wallet
+   * has not finished creating, is named as such rather than as "account or block not found".
+   */
   async balance(address: string): Promise<bigint> {
-    const info = await this.#client.getAccountInfo(AccountAddress.fromBase58(address));
-    return info.accountAvailableBalance.microCcdAmount;
+    try {
+      const info = await this.#client.getAccountInfo(AccountAddress.fromBase58(address));
+      return info.accountAvailableBalance.microCcdAmount;
+    } catch (err) {
+      if ((err as { code?: unknown } | null)?.code === 'NOT_FOUND') {
+        throw new OnboardError('no_account', `${address} is not an account on this chain: check the address, or wait until Browser Wallet shows the account as created`, { cause: err });
+      }
+      throw err;
+    }
   }
 
   async nextNonce(address: string): Promise<bigint> {

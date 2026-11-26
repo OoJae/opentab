@@ -86,6 +86,20 @@ export function Landing() {
         </ul>
       </section>
 
+      <section aria-labelledby="build-title">
+        <h2 id="build-title">Use it from your agent</h2>
+        <ul className="link-list">
+          <li>
+            <Link to="/build">Build with OpenTab</Link>: onboard an agent with <code>npx @useopentab/cli init</code>, open its line, pay calls on
+            a tab, or put your own API on tabs with tab-gate.
+          </li>
+          <li>
+            <Link to="/guides/agent-wallet">The agentWallet guide</Link>: give an agent a payment wallet that is not its owner, with the raw
+            162-byte proof, and check the result.
+          </li>
+        </ul>
+      </section>
+
       <section aria-labelledby="trust-title">
         <h2 id="trust-title">What it does not promise</h2>
         <ul className="trust-list">

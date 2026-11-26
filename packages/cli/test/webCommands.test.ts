@@ -1,0 +1,98 @@
+/**
+ * The `opentab` commands the web app's /build page and agentWallet guide show
+ * (apps/web/src/guides/commands.ts) must work: each parses with this CLI's own options, names a
+ * command its usage lists, and, unless the page marks it as needing the next release, uses only
+ * what @useopentab/cli 0.1.0 on npm has.
+ */
+import { describe, expect, it } from 'vitest';
+import { COMMANDS } from '../../../apps/web/src/guides/commands.js';
+import { runCli, USAGE } from '../src/cli.js';
+import type { CliIo } from '../src/io.js';
+
+/** Splits shell text into words: quotes, backslash-newline continuations, leading VAR=value dropped. */
+function shellWords(text: string): string[] {
+  const out: string[] = [];
+  let word: string | null = null;
+  let quote: string | null = null;
+  for (const ch of text.replace(/\\\n\s*/g, ' ')) {
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      else word = (word ?? '') + ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      word ??= '';
+    } else if (/\s/.test(ch)) {
+      if (word !== null) out.push(word);
+      word = null;
+    } else word = (word ?? '') + ch;
+  }
+  if (word !== null) out.push(word);
+  while (out[0] !== undefined && /^[A-Z_]+=/.test(out[0])) out.shift();
+  return out;
+}
+
+/** What @useopentab/cli 0.1.0 on npm accepts: the commands of its usage and its options (its dist/bin.js, read 26 Nov 2026). */
+const NPM_0_1_0 = {
+  commands: ['verify tx', 'verify settlement', 'verify line', 'verify tab', 'verify receipts', 'verify demo', 'init', 'line open', 'line status', 'line close', 'tab status', 'tab settle', 'notary repair', 'gate up'],
+  options: [
+    'json', 'help', 'version', 'tx', 'settlement', 'bundle', 'offline', 'timeout', 'role', 'name', 'description', 'owner', 'wallet', 'base-url', 'key-name', 'plan', 'cards-dir',
+    'owner-key', 'wallet-key', 'step', 'wallet-signature', 'prices', 'max-tab-ccd', 'min-tier', 'min-k', 'tabs-per-day', 'admit-badge-invalid', 'yes', 'no-mcp', 'token',
+    'session-key', 'url', 'key', 'max-price', 'through', 'out', 'host-at', 'seller-token', 'upstream', 'public-url', 'mode', 'exact-price', 'image',
+  ],
+};
+
+const entries = Object.entries(COMMANDS) as [string, { readonly text: string; readonly unreleased?: boolean }][];
+const cliCommands = entries.filter(([, c]) => /\bnpx @useopentab\/cli\b/.test(c.text));
+
+function quietIo(err: string[]): CliIo {
+  return {
+    stdout: () => undefined,
+    stderr: (t) => void err.push(t),
+    env: {},
+    readFile: async () => new Uint8Array(),
+    writeFile: async () => undefined,
+    fetch: async () => new Response(null, { status: 599 }),
+    now: () => 0,
+    prompt: async () => '',
+  };
+}
+
+describe('the commands the web pages show', () => {
+  it('splits shell text as a shell would for these commands', () => {
+    expect(shellWords(`A=1 npx x init --name "Acme Bot" \\\n  --prices '{"GET /*":"1"}'`)).toEqual(['npx', 'x', 'init', '--name', 'Acme Bot', '--prices', '{"GET /*":"1"}']);
+  });
+
+  it('includes every opentab command of both pages', () => {
+    expect(cliCommands.length).toBeGreaterThanOrEqual(12);
+  });
+
+  it.each(cliCommands)('%s parses with the CLI’s own options', async (_name, c) => {
+    const argv = shellWords(c.text).slice(2);
+    const err: string[] = [];
+    // --help answers once every option has parsed (strictly), before any configuration or network.
+    const code = await runCli([...argv, '--help'], quietIo(err), () => {
+      throw new Error('no environment in this test');
+    });
+    expect(code, err.join('')).toBe(0);
+    // The command words come before the first option: `init`, or a command and its subcommand.
+    const firstOption = argv.findIndex((w) => w.startsWith('--'));
+    const lead = firstOption === -1 ? argv : argv.slice(0, firstOption);
+    const command = lead.slice(0, lead[0] === 'init' ? 1 : 2).join(' ');
+    expect(USAGE).toContain(`\n  ${command} `);
+    if (c.unreleased !== true) {
+      expect(NPM_0_1_0.commands, `${command} is not in 0.1.0: mark the command unreleased`).toContain(command);
+      for (const option of argv.filter((w) => w.startsWith('--')).map((w) => w.slice(2))) {
+        expect(NPM_0_1_0.options, `--${option} is not in 0.1.0: mark the command unreleased`).toContain(option);
+      }
+    }
+  });
+
+  it('marks what 0.1.0 lacks as needing the next release', () => {
+    // 0.1.0 has no `verify agents`.
+    expect(COMMANDS.verifyAgent.unreleased).toBe(true);
+    expect(COMMANDS.verifyAgents.unreleased).toBe(true);
+    // Without --owner-key, 0.1.0 prints a bare payload and no companion link.
+    expect(COMMANDS.initBuyerBrowserWallet.unreleased).toBe(true);
+    expect(COMMANDS.initResume.unreleased).toBe(true);
+  });
+});

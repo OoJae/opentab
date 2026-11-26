@@ -48,7 +48,8 @@ export function InitPage({ hash }: { hash: string }) {
       {prepared.kind === 'none' ? (
         <Notice tone="info" title="Nothing to sign yet.">
           <p>
-            Run <code>npx @useopentab/cli init</code> in a terminal; it opens this page with its unsigned transactions in the link.
+            Run <code>opentab init</code> without <code>--owner-key</code> in a terminal: it prints a link to this page for each call the owner
+            signs, with the unsigned call in the link. <Link to="/build">Build with OpenTab</Link> walks through it.
           </p>
         </Notice>
       ) : prepared.kind === 'error' ? (
@@ -145,7 +146,8 @@ function InitSteps({ init }: { init: PreparedInit }) {
                   {run.status === 'done' ? (
                     <Notice tone="success" title="Sent.">
                       <p>
-                        Transaction <TxLink hash={run.txHash} full />. Your terminal picks it up once it is finalized.
+                        Transaction <TxLink hash={run.txHash} full />. Run the same <code>opentab init</code> command again with the{' '}
+                        <code>--step</code> it printed and <code>--tx {run.txHash}</code>; it checks the transaction on chain and goes on.
                       </p>
                     </Notice>
                   ) : null}

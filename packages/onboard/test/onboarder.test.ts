@@ -5,9 +5,9 @@ import { agentBadge, verifyCardSignature } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { KeyFileOwnerSigner } from '../src/adapters/keyfile.js';
 import { CCD_TAB_EXTENSION_URI } from '../src/card.js';
-import { Onboarder } from '../src/onboarder.js';
+import { Onboarder, type RunResult } from '../src/onboarder.js';
 import { energyWithMargin } from '../src/tx.js';
-import { createPlan, MemoryPlanStore, parsePlan, type Plan, type PlanStore } from '../src/plan.js';
+import { createPlan, MemoryPlanStore, parsePlan, type Plan, type PlanStore, type StepName } from '../src/plan.js';
 import { checkFunding, planSummary } from '../src/report.js';
 import { BUREAU, walletExportFile } from './fakes.js';
 import { BASE, harness, OTHER, OWNER, OWNER_SEED, specFor, START, WALLET, WALLET_SEED } from './harness.js';
@@ -323,6 +323,7 @@ describe('unsigned payload mode', () => {
     const h = await harness('seller');
     h.cards.hostAll(BASE);
     const companion = h.ownerSigner;
+    const sent = new Map<StepName, string>();
     let r = await h.run({ signer: null });
     let rounds = 0;
     while (r.state === 'awaiting_signature' || r.state === 'pending_hosting') {
@@ -347,10 +348,46 @@ describe('unsigned payload mode', () => {
         { energy: 1200n, nonce: await h.chain.nextNonce(OWNER), expiry: BigInt(START / 1000 + 600) },
       );
       await h.chain.send(signed.blockItemHex);
+      sent.set(r.step ?? 'register', signed.txHash);
       r = await h.run({ signer: null }, { external: { step: r.step ?? 'register', txHash: signed.txHash } });
     }
     expect(r.state).toBe('complete');
     expect(h.chain.txCount).toBe(5);
+    // Each step followed the transaction the page sent, and the plan keeps its hash: the change
+    // was already on chain when the run resumed, but the pasted hash is what was checked.
+    expect([...sent.keys()]).toEqual(['register', 'setAgentWallet', 'sessionKey', 'badge', 'role']);
+    for (const [step, hash] of sent) expect(r.plan.steps[step].txHash, step).toBe(hash);
+    expect(r.plan.steps.setAgentWallet.notes).not.toContain('agentWallet already set on chain');
+  });
+
+  it('refuses a pasted hash that is another step’s transaction, then resumes from the chain', async () => {
+    const h = await harness('seller');
+    const companion = h.ownerSigner;
+    const send = async (p: NonNullable<RunResult['payload']>) => {
+      const signed = await companion.signUpdate(
+        { sender: p.sender, contract: { index: BigInt(p.contract.index), subindex: 0n }, receiveName: p.receiveName, parameter: fromHex(p.parameterHex), amount: 0n },
+        { energy: 1200n, nonce: await h.chain.nextNonce(OWNER), expiry: BigInt(START / 1000 + 600) },
+      );
+      await h.chain.send(signed.blockItemHex);
+      return signed.txHash;
+    };
+    let r = await h.run({ signer: null });
+    const registerTx = await send(r.payload!);
+    r = await h.run({ signer: null }, { external: { step: 'register', txHash: registerTx } });
+    expect(r).toMatchObject({ state: 'awaiting_signature', step: 'setAgentWallet' });
+    await send(r.payload!);
+    // The register transaction pasted for setAgentWallet logged no AgentWalletSet.
+    const wrong = await h.run({ signer: null }, { external: { step: 'setAgentWallet', txHash: registerTx } });
+    expect(wrong).toMatchObject({ state: 'failed', step: 'setAgentWallet', error: { code: 'tx_unexpected' } });
+    // Run again without a hash: the wallet is set on chain, so the step is done without a new transaction.
+    const before = h.chain.txCount;
+    r = await h.run({ signer: null });
+    expect(r).toMatchObject({ state: 'awaiting_signature', step: 'sessionKey' });
+    expect(r.plan.steps.setAgentWallet.notes).toContain('agentWallet already set on chain');
+    // The pasted register hash is not shown as setAgentWallet's transaction.
+    expect(r.plan.steps.setAgentWallet.txHash).toBeNull();
+    expect(r.plan.steps.setAgentWallet.notes).toContain(`transaction ${registerTx} of a failed attempt is not the step's transaction`);
+    expect(h.chain.txCount).toBe(before);
   });
 
   it('refuses an external hash sent by another account, or not on chain', async () => {

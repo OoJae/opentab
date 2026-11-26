@@ -289,11 +289,10 @@ export class Onboarder {
     const { spec } = plan;
     if (spec.agentWallet === spec.owner) throw new OnboardError('wallet_is_owner', 'the agent wallet must be a different account from the owner');
     const tokenId = this.#tokenId();
-    if (rec.status !== 'submitted') {
+    if (rec.status !== 'submitted' && !this.#sentByOwner(rec, 'setAgentWallet')) {
       const agent = await this.#agent(tokenId);
       if (agent.agentWallet === spec.agentWallet) {
-        rec.notes = [...rec.notes, 'agentWallet already set on chain'].slice(-64);
-        return this.#finish(rec, 'done');
+        return this.#doneOnChain(rec, 'agentWallet already set on chain');
       }
     }
     const outcome = await this.#transact('setAgentWallet', async () => {
@@ -370,12 +369,11 @@ export class Onboarder {
     plan.sessionKey = { publicKey: toHex(key.publicKey), keyIdHex: toHex(encodeExternalKeyId(keyId)) };
     rec.data.publicKey = toHex(key.publicKey);
     rec.data.namespace = keyId.namespace;
-    if (rec.status !== 'submitted') {
+    if (rec.status !== 'submitted' && !this.#sentByOwner(rec, 'sessionKey')) {
       const bound = await this.#d.chain.ownerOfKey(keyId);
       if (bound?.status === 'Active') {
         if (bound.owner !== spec.owner) throw new OnboardError('key_taken', `the key is bound to ${bound.owner}, not the owner`);
-        rec.notes = [...rec.notes, 'key already bound to the owner'].slice(-64);
-        return this.#finish(rec, 'done');
+        return this.#doneOnChain(rec, 'key already bound to the owner');
       }
     }
     const outcome = await this.#transact('sessionKey', async () => {
@@ -425,7 +423,7 @@ export class Onboarder {
       card = await this.#storeCard(await this.#badgedCard(badge), 'badged');
     }
     if (rec.status !== 'pending_hosting') {
-      const agent = rec.status === 'submitted' ? null : await this.#agent(tokenId);
+      const agent = rec.status === 'submitted' || this.#sentByOwner(rec, 'badge') ? null : await this.#agent(tokenId);
       if (agent === null || agent.agentUri !== card.url || agent.metadataHash !== card.sha256) {
         const target = card;
         const parameter = encodeSetAgentUriParams({ tokenId, agentUri: target.url, metadataHash: fromHex(target.sha256, 32) });
@@ -551,7 +549,7 @@ export class Onboarder {
     const bureau = planBureau(plan);
     const wantHash = policyHash(policy);
     rec.data.policyHash = toHex(wantHash);
-    if (rec.status !== 'submitted') {
+    if (rec.status !== 'submitted' && !this.#sentByOwner(rec, 'role')) {
       const existing = await this.#d.chain.sellerOf(bureau, tokenId);
       if (
         existing !== null &&
@@ -560,8 +558,7 @@ export class Onboarder {
         externalKeyIdEqual(existing.sessionKey, keyId) &&
         bytesEqual(policyHash(existing.policy), wantHash)
       ) {
-        this.#note(rec, 'seller already registered with this key, wallet and policy');
-        return this.#finish(rec, 'done');
+        return this.#doneOnChain(rec, 'seller already registered with this key, wallet and policy');
       }
     }
     const parameter = encodeRegisterSellerParams({ sellerToken: tokenId, sessionKey: keyId, policy });
@@ -779,6 +776,30 @@ export class Onboarder {
 
   #externalFor(step: StepName): ExternalInput | undefined {
     return this.#external?.step === step ? this.#external : undefined;
+  }
+
+  /**
+   * True when this run carries the hash of the transaction the step's unsigned payload asked the
+   * owner to send (`external: { step, txHash }`). The step then follows that transaction and checks
+   * its events like one it sent itself, instead of finding the change already on chain and finishing
+   * without it: the hash a person pastes is checked, and the plan keeps it.
+   */
+  #sentByOwner(rec: StepRecord, step: StepName): boolean {
+    return rec.status === 'awaiting_signature' && rec.unsigned !== null && this.#externalFor(step)?.txHash !== undefined;
+  }
+
+  /**
+   * Finishes a step whose change is already on chain, without a transaction of this run. A hash
+   * kept from a failed attempt (one rejected, or a pasted hash whose events did not fit) did not
+   * make that change, so the plan does not show it as the step's transaction; a note keeps it.
+   */
+  async #doneOnChain(rec: StepRecord, note: string): Promise<Halt | null> {
+    if (rec.status === 'failed' && rec.txHash !== null) {
+      this.#note(rec, `transaction ${rec.txHash} of a failed attempt is not the step's transaction`);
+      Object.assign(rec, { txHash: null, explorer: null, blockHash: null });
+    }
+    this.#note(rec, note);
+    return this.#finish(rec, 'done');
   }
 
   #note(rec: StepRecord, note: string): void {

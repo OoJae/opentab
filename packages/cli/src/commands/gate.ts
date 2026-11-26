@@ -9,6 +9,9 @@ import { CliError } from '../errors.js';
 import { type Report, ReportBuilder } from '../report.js';
 import type { CommandEnv } from './env.js';
 
+/** The price table of `gate up` and of `init --role seller` when none is given: one CCD a GET. */
+export const DEFAULT_PRICES = '{"GET /*":"1000000"}';
+
 const pricesSchema = z.record(z.string().regex(/^([A-Z]+ )?\/\S*$/).max(256), z.string().regex(/^[1-9][0-9]{0,19}$/)).refine((p) => Object.keys(p).length > 0, 'at least one priced route');
 
 export interface GateArgs {
@@ -62,7 +65,11 @@ export function gateUp(env: CommandEnv, a: GateArgs): Report {
   ];
   if (a.mode === 'passthrough') vars.push(['PASSTHROUGH_SECRET_FILE', '/run/secrets/tab-gate-upstream']);
   if (a.exactPrice !== undefined) vars.push(['EXACT_PRICE_MICROCCD', a.exactPrice]);
-  const envFile = vars.map(([k, v]) => `${k}=${k === 'PRICES' ? `'${v}'` : v}`).join('\n');
+  // No quotes around any value: `docker run --env-file` passes everything after `=` literally, so a
+  // quoted PRICES would reach tab-gate with its quotes and fail to parse as JSON at start. Every value
+  // is one line (PRICES is re-serialized JSON of validated routes, which hold no whitespace but the
+  // space after a method).
+  const envFile = vars.map(([k, v]) => `${k}=${v}`).join('\n');
   const run = [
     'docker run -d --name tab-gate -p 8403:8403',
     '--env-file tab-gate.env',
@@ -77,5 +84,11 @@ export function gateUp(env: CommandEnv, a: GateArgs): Report {
   rb.fact('docker', `\n${run}`);
   rb.fact('build the image', 'docker build -f services/tab-gate/Dockerfile -t opentab-tab-gate .   (from the repository root)');
   rb.fact('needs', 'the seller registered with tab_bureau.registerSeller (opentab init --role seller) and keyd serving the seller key');
+  // The image runs tab-gate as its node user (infra/entrypoint.mjs), and keyd makes its socket 0600
+  // for the user that started it; tab-gate also refuses a secret file other users could read.
+  rb.fact(
+    'host',
+    `tab-gate runs as uid 1000 in the container, so keyd's socket${a.mode === 'passthrough' ? ' and the secret file (mode 600)' : ''} must belong to uid 1000 on the host: a Linux host where keyd runs as uid 1000. Docker Desktop on macOS runs containers in a VM and generally cannot reach a host Unix socket through a bind mount`,
+  );
   return rb.build();
 }

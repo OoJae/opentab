@@ -38,6 +38,16 @@ npx @useopentab/cli verify demo --bundle <path-or-url>
 
 `verify agents` checks that each agent is Active, pays to an agentWallet that is not its owner, serves the card its
 owner pinned on chain, and passes the hosted check-badge. See [`docs/verify-kit.md`](docs/verify-kit.md).
+`verify agents` and `verify demo` without `--bundle` are in CLI 0.1.1, which is not on npm yet; with 0.1.0, run
+`npx @useopentab/cli verify demo --bundle https://app.useopentab.com/evidence/latest.json`.
+
+## Build with OpenTab
+
+- [Build with OpenTab](https://app.useopentab.com/build): onboard your agent with `npx @useopentab/cli init`, have
+  its owner open a credit line, pay calls on tabs with the buyer SDK, or put your own API on tabs behind tab-gate.
+- [The agentWallet guide](https://app.useopentab.com/guides/agent-wallet): give an agent a payment wallet that is not
+  its owner, with the raw ed25519 proof over the 162-byte `setAgentWallet` message, and check the result. On
+  26 Nov 2026, 37 of the 1,232 Active testnet agents had one, 13 of them OpenTab's.
 
 ## Layout
 

@@ -60,6 +60,8 @@ export interface AgentsOptions {
   readonly deadlineMs?: number;
   /** When the budget started (the command's start). Default: now. */
   readonly startedAt?: number;
+  /** The report's subject. Default: OpenTab's agents, as listed in docs/deployments/testnet.json. */
+  readonly title?: string;
   readonly now?: () => number;
 }
 
@@ -70,7 +72,7 @@ export const CHECK_CARD = 'card at agent_uri hashes to the on-chain metadata_has
 export const CHECK_BADGE = 'hosted check-badge answers badge_valid true';
 export const CHECK_SIGNATURE = 'card signature, when present, verifies with a CIS-8 key its owner bound';
 
-const subjectOf = (a: ListedAgent): string => `agent ${a.tokenId} ${a.name} (${a.role})`;
+const subjectOf = (a: ListedAgent): string => `agent ${a.tokenId}${a.name === '' ? '' : ` ${a.name}`}${a.role === null ? '' : ` (${a.role})`}`;
 const short = (hex: string): string => `${hex.slice(0, 8)}…${hex.slice(-4)}`;
 
 function walletCheck(rb: ReportBuilder, view: AgentView): void {
@@ -197,7 +199,7 @@ export async function verifyAgents(ports: AgentCheckPorts, agents: readonly List
   const now = opts.now ?? Date.now;
   const deadlineMs = opts.deadlineMs ?? 60_000;
   const startedAt = opts.startedAt ?? now();
-  const rb = new ReportBuilder("OpenTab's agents on testnet (docs/deployments/testnet.json)");
+  const rb = new ReportBuilder(opts.title ?? "OpenTab's agents on testnet (docs/deployments/testnet.json)");
   const tasks = agents.map((a) => ({ subject: subjectOf(a), run: () => verifyAgent(ports, a) }));
   const { results, timedOut } = await runPool(tasks, { concurrency: opts.concurrency ?? 3, deadlineMs, startedAt, now });
   for (const r of results) rb.child(r);

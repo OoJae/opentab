@@ -20,6 +20,7 @@ export const ONBOARD_ERROR_CODES = [
   'too_many_attempts',
   'plan_invalid',
   'chain_unavailable',
+  'no_account',
 ] as const;
 
 export type OnboardErrorCode = (typeof ONBOARD_ERROR_CODES)[number];
