@@ -73,7 +73,7 @@ and the signed transaction while it is in flight.
 | `register` | CIS-8004 `register` from the owner, with the pre-badge card URL and hash (or the spec's override) | the `Registered` event names the owner; the token id is recorded |
 | `setAgentWallet` | nonce from the chain, the 162-byte message from the codec, the wallet's raw proof, sent by the owner | `AgentWalletSet` names W and `agentOf` shows W ≠ owner |
 | `sessionKey` | keyd key for the role (generated unless it must exist), the CIS-8 canonical bytes, its signature, `registerExternalKey` from the owner | `ExternalKeyRegistered` and `ownerOfKey` Active for the owner |
-| `badge` | `build_agent_badge` with `agent_wallet` = W (cross-checked with `localBadge`), the badged card stored, `setAgentURI` | the served bytes hash to the pinned hash, the local badge recomputation passes with wallet = registry wallet, and hosted check-badge says `badge_valid` (`pending_hosting` until then) |
+| `badge` | `localBadge`, cross-checked with `build_agent_badge` with `agent_wallet` = W (the card carries the local block, so a plan always builds the same bytes), the badged card (signed when the plan says `signCard`) stored, `setAgentURI` | the served bytes hash to the pinned hash, the local badge recomputation passes with wallet = registry wallet, and hosted check-badge says `badge_valid` (`pending_hosting` until then) |
 | `role` | sellers: `registerSeller` with the policy; buyers: the consent URL | `SellerRegistered` with the policy hash; buyers stop at `awaiting_owner` |
 
 Every transaction is dry-run first (`invokeContract` with the owner as invoker), sent with

@@ -375,6 +375,8 @@ export class FakeMcp implements RegistryMcp {
   mode: 'honest' | 'lying' | 'down' = 'honest';
   /** `owner` makes build_agent_badge name the owner as the wallet (the MCP's default). */
   badgeWallet: 'agent' | 'owner' = 'agent';
+  /** When set, `build_agent_badge` answers with this badge description (text outside the checked fields). */
+  badgeDescription: string | null = null;
   hostedBadgeValid = true;
   readonly #chain: FakeChain;
 
@@ -462,7 +464,8 @@ export class FakeMcp implements RegistryMcp {
         const card = JSON.parse(String(a.card_json)) as Record<string, unknown>;
         const owner = String(a.owner_account);
         const wallet = this.badgeWallet === 'owner' ? owner : String(a.agent_wallet);
-        const badge = localBadgeFor(BigInt(String(a.token_id)), owner, wallet);
+        const local = localBadgeFor(BigInt(String(a.token_id)), owner, wallet);
+        const badge = this.badgeDescription === null ? local : { ...local, extension: { ...local.extension, description: this.badgeDescription } };
         const caps = (card.capabilities ?? {}) as Record<string, unknown>;
         const exts = Array.isArray(caps.extensions) ? caps.extensions : [];
         card.capabilities = { ...caps, extensions: [badge.extension, ...exts] };

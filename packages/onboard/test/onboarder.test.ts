@@ -420,6 +420,16 @@ describe('MCP cross-checks', () => {
     expect(r.error?.message).toMatch(/agentWallet/);
   });
 
+  it('pins the local badge block when the MCP one agrees on every checked field but words it differently', async () => {
+    const h = await harness('seller');
+    h.mcp.badgeDescription = 'Another wording';
+    await h.run();
+    const plan = await h.saved();
+    const card = JSON.parse(new TextDecoder().decode(h.cards.stored.get(plan.cards.badged?.sha256 ?? ''))) as { capabilities: { extensions: { description: string }[] } };
+    expect(card.capabilities.extensions[0]?.description).toMatch(/^Verified by Concordium badge/);
+    expect(plan.steps.badge.notes).toContain('build_agent_badge matches the local badge block on every checked field; its text differs, and the local block is used');
+  });
+
   it('notes a down MCP and carries on with the codec and the local badge', async () => {
     const h = await harness('seller');
     h.mcp.mode = 'down';

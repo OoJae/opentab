@@ -8,8 +8,8 @@
  *    refused when the wallet is the owner.
  * 3. `sessionKey`: a keyd key for the role, its CIS-8 canonical binding signature, and
  *    `registerExternalKey` from the owner (`solana-ed25519`).
- * 4. `badge`: MCP `build_agent_badge` with `agent_wallet` = W (cross-checked with the local
- *    block), the content-addressed card (signed by the session key through keyd's `signCard` when
+ * 4. `badge`: the local badge block (cross-checked with MCP `build_agent_badge` with
+ *    `agent_wallet` = W), the content-addressed card (signed by the session key through keyd's `signCard` when
  *    the plan's `signCard` is set, spec §2.12), `setAgentURI`; done once the hosted card passes the
  *    local badge recomputation and the hosted check-badge, `pending_hosting` until then.
  * 5. `role`: `registerSeller` for sellers; the openLine consent URL for buyers (the human step).
@@ -422,7 +422,6 @@ export class Onboarder {
     const { spec } = this.#plan;
     const subject = { tokenId, owner: spec.owner, agentWallet: spec.agentWallet };
     const local = localBadge(subject);
-    let badge = local;
     if (this.#mcp === null) {
       this.#note(rec, 'build_agent_badge skipped: no MCP; using the local badge block');
     } else {
@@ -442,13 +441,16 @@ export class Onboarder {
         const fromMcp = badgeFromMcpCard(mcpCardJson);
         const diffs = badgeDifferences(fromMcp, local);
         if (diffs.length > 0) throw new OnboardError('mcp_mismatch', `MCP badge differs from the local block in ${diffs.join(', ')}`);
-        badge = fromMcp;
-        this.#note(rec, 'build_agent_badge matches the local badge block');
+        // The card carries the local block, so the same plan always builds the same bytes (and,
+        // signed, the same signature): a card rendered ahead of a re-pin is the card pinned. The
+        // MCP block is the cross-check; text outside the checked fields may differ.
+        const same = JSON.stringify(fromMcp) === JSON.stringify(local);
+        this.#note(rec, same ? 'build_agent_badge matches the local badge block' : 'build_agent_badge matches the local badge block on every checked field; its text differs, and the local block is used');
       }
     }
-    const issues = badgeIssues(badge, subject);
+    const issues = badgeIssues(local, subject);
     if (issues.length > 0) throw new OnboardError('badge_invalid', issues.join('; '));
-    return badge;
+    return local;
   }
 
   async #checkHosted(rec: StepRecord, tokenId: bigint, card: { sha256: string; url: string }): Promise<Halt | null> {
