@@ -185,6 +185,19 @@ describe('SpendLedger', () => {
     expect(l.shortfall('notary', 0n)).toBeNull();
   });
 
+  it('drops a seller\'s tab cap when no tab is held any more', () => {
+    const l = new SpendLedger({ ...policy, sellerBudget: 10n, runBudget: 20n, maxCalls: 10 });
+    l.capSeller('notary', 2n);
+    expect(l.reserve('notary', 2n)).toBe(true);
+    expect(l.shortfall('notary', 2n)).toBe('tab_limit');
+    l.uncapSeller('notary');
+    expect(l.shortfall('notary', 2n)).toBeNull();
+    expect(l.remaining('notary')).toBe(8n);
+    // A new tab of 3: reserved so far plus 3 more, not the old tab's cap.
+    l.capSeller('notary', 3n);
+    expect(l.remaining('notary')).toBe(3n);
+  });
+
   it('caps the number of calls and refuses negative amounts', () => {
     const l = new SpendLedger({ ...policy, maxCalls: 1 });
     expect(l.hasRoom('a', -1n)).toBe(false);

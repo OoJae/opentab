@@ -166,12 +166,22 @@ export class SpendLedger {
 
   /**
    * The seller's tab takes `credit` more microCCD (its actual limit less what is outstanding on it):
-   * from now on reservations with the seller stay within it. A cap only ever tightens.
+   * from now on reservations with the seller stay within it. While the same tab is held a cap only
+   * tightens: calls reserved and still in flight are not in its outstanding yet. When no tab is
+   * held any more, {@link SpendLedger.uncapSeller} drops the cap first.
    */
   capSeller(sellerId: string, credit: bigint): void {
     const cap = (this.#reservedBySeller.get(sellerId) ?? 0n) + (credit > 0n ? credit : 0n);
     const before = this.#capBySeller.get(sellerId);
     this.#capBySeller.set(sellerId, before !== undefined && before < cap ? before : cap);
+  }
+
+  /**
+   * No tab is held with the seller (none was, or it was dropped, e.g. no longer Active): an earlier
+   * tab's cap no longer applies, so a new tab or an exact payment is judged on the budgets alone.
+   */
+  uncapSeller(sellerId: string): void {
+    this.#capBySeller.delete(sellerId);
   }
 
   /** Why one more call reserving `amount` with `sellerId` does not fit; null when it fits every cap. */

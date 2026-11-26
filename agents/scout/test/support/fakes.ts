@@ -179,6 +179,11 @@ export class FakePayments implements PaymentsPort {
     this.#held.set(sellerId, held);
   }
 
+  /** Forgets the held tab, as ClientPayments does when it finds the tab no longer Active. */
+  drop(sellerId: string): void {
+    this.#held.delete(sellerId);
+  }
+
   pinExact(seller: SellerConfig, pin: { payTo: string; maxAmount: bigint }): void {
     this.pins.push({ sellerId: seller.id, ...pin });
   }

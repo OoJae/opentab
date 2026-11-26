@@ -87,7 +87,9 @@ Settlement is separate: paid calls make no chain transactions. The CLI settles a
   answers `tabLimitMicroCcd` and `remainingMicroCcd`, `meter_catalog` shows a held tab's
   `limitMicroCcd` and `creditMicroCcd`, a call past the credit is `tab_limit_reached` (not
   attempted), a held tab with less than one call of credit is refused `tab_limit_reached`, and
-  the report's decisions show each tab's limit;
+  the report's decisions show each tab's limit. The cap goes with the tab: once Scout no longer
+  holds it (it was found no longer Active), a new tab or an exact payment is judged on the
+  budgets alone;
 - an exact payment is only made for a 402 whose CCD accepts all pay the vetted wallet within the
   cap (`ExactGuard`); a seller that changes `payTo` after vetting gets a local `409 offer_changed`;
 - keyd also enforces the per-seller budget as each tab's cycle budget (`over_cycle_budget`), and the

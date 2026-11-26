@@ -292,6 +292,36 @@ describe('RunSession.notaryBulkLint (a second seller on its own tab)', () => {
     expect(JSON.parse(await full.session.choosePayment({ seller: 'notary', method: 'tab', reason: 'Use it.' }))).toMatchObject({ outcome: 'refused', policy: expect.stringMatching(/^tab_limit_reached: tab 33 has 1000000 of its 5000000/) });
   });
 
+  it('drops a dropped tab’s cap: a new tab or exact is judged on the budgets alone', async () => {
+    const { session, payments } = sessionWorld({ notarySeller: {} });
+    payments.openLimit = 5n * CCD;
+    await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'tab' });
+    await session.notaryBulkLint({ seller: 'notary', tokens: ['1000', '1001'] });
+    expect(session.ledger.remaining('notary')).toBe(CCD);
+    // The tab is no longer held (ClientPayments drops a tab it finds no longer Active).
+    payments.drop('notary');
+    expect(JSON.parse(await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'a new tab' }))).toMatchObject({
+      outcome: 'accepted',
+      action: 'open_tab',
+      tabLimitMicroCcd: '5000000',
+      remainingMicroCcd: '5000000',
+    });
+    expect(payments.opened).toHaveLength(2);
+    const lints = unquote(await session.notaryBulkLint({ seller: 'notary', tokens: ['1002'] })) as { results: Record<string, unknown>[] };
+    expect(lints.results).toMatchObject([{ token: '1002', ok: true }]);
+
+    // Exact once the tab is gone: a 2 CCD tab filled by two 1 CCD calls no longer caps Meter.
+    const m = sessionWorld();
+    m.payments.hold('meter', { tabId: 32n, maxPricePerCall: CCD, limit: 2n * CCD, outstanding: 0n });
+    await m.session.choosePayment({ seller: 'meter', method: 'tab', reason: 'tab' });
+    await m.session.meterQuery({ seller: 'meter', queries: [{ kind: 'agent_detail', token: '1000' }, { kind: 'agent_detail', token: '1001' }] });
+    expect(m.session.ledger.shortfall('meter', CCD)).toBe('tab_limit');
+    m.payments.drop('meter');
+    expect(JSON.parse(await m.session.choosePayment({ seller: 'meter', method: 'exact', reason: 'one-off' }))).toMatchObject({ outcome: 'accepted', action: 'pay_exact' });
+    const exact = unquote(await m.session.meterQuery({ seller: 'meter', queries: [{ kind: 'agent_detail', token: '1002' }] })) as { method: string; results: Record<string, unknown>[] };
+    expect(exact).toMatchObject({ method: 'exact', results: [{ token: '1002', ok: true }] });
+  });
+
   it('logs why a tab could not be opened: the code, the message and the bureau error name', async () => {
     const { session, payments, log } = sessionWorld({ notarySeller: {} });
     payments.failOpen = true;

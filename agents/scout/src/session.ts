@@ -304,6 +304,8 @@ export class RunSession {
     const offer = seller === undefined ? null : await this.#offer(seller);
     const vet = seller === undefined || offer === null || (offer.tab === null && offer.exact === null) ? null : await this.#vet(seller, offer);
     const held = seller === undefined ? null : this.#d.payments.held(seller);
+    // No tab held (none yet, or it was dropped): a dropped tab's cap must not refuse a new tab or exact.
+    if (seller !== undefined && held === null) this.ledger.uncapSeller(seller.id);
     let decision = decidePayment({ seller, requested: input.method, offer, vet, held, policy, ledger: this.ledger });
     let txHash: string | null = null;
     let tabLimit: bigint | null = null;
