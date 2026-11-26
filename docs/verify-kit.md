@@ -12,7 +12,7 @@ opentab verify line <id> [--tx <openLine tx>]
 opentab verify tab <id> [--tx <openTab tx>] [--settlement <hash>]...
 opentab verify receipts <file> [--offline]
 opentab verify demo [--bundle <path-or-url>]
-opentab verify agents
+opentab verify agents [--token <id>]
 ```
 
 Add `--json` for machine-readable output. The exit code is 0 only when every check passed.
@@ -22,13 +22,20 @@ npm as [`@useopentab/cli`](https://www.npmjs.com/package/@useopentab/cli) (comma
 needs no checkout, only Node.js 22.19 or later:
 
 ```sh
-npx @useopentab/cli verify demo      # the latest run, from https://app.useopentab.com/evidence/latest.json
-npx @useopentab/cli verify agents    # OpenTab's seven agents in the testnet Agent Registry
+npx @useopentab/cli verify demo --bundle https://app.useopentab.com/evidence/latest.json   # the latest run
 npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 bundle>
 npx @useopentab/cli verify tx <hash>
 ```
 
-Without `--bundle`, `verify demo` reads `OPENTAB_EVIDENCE_URL`, else
+npm has 0.1.0, which needs `--bundle` and has no `verify agents`. From 0.1.1 (not on npm yet; from
+a checkout until then), `verify demo` alone reads the latest run, and:
+
+```sh
+opentab verify agents                # OpenTab's seven agents in the testnet Agent Registry
+opentab verify agents --token <id>   # any agent: the same five checks
+```
+
+From 0.1.1, without `--bundle`, `verify demo` reads `OPENTAB_EVIDENCE_URL`, else
 `<PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`,
 the bundle of OpenTab's latest recorded run that the web app serves.
 
@@ -129,6 +136,10 @@ the published CLI carries the list). For each one:
 5. the hosted check-badge,
    `https://agent-registry-mcp.concordium.com/v1/check-badge/<badge>?network=testnet`, answers
    `badge_valid: true` for that badge (an answer about another network or agent is refused).
+
+With `--token <id>`, the same five checks run on that one agent instead, any agent in the registry
+(an external team's, after `opentab init`); its card is fetched from whatever `agent_uri` the chain
+names, through the same SSRF-safe fetch.
 
 Checks 1 to 4 come from the chain and the card alone; check 5 is the Concordium Agent Registry's own
 verdict, reported next to them. Every agent is checked even when another fails, 3 at a time, within

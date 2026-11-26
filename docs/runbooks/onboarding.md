@@ -79,16 +79,28 @@ map) come from the sellers' exported tables, `METER_PRICES` (agents/meter/src/pr
 
 ```sh
 opentab init --role seller --name "Acme Data" --owner <owner> --wallet <agent wallet> \
-  --base-url https://acme.example/agent --owner-key ~/keys/owner.export --wallet-key ~/keys/wallet.export \
+  --base-url https://api.acme.example --owner-key ~/keys/owner.export --wallet-key ~/keys/wallet.export \
   --prices '{"GET /v1/*":"500000"}' --max-tab-ccd 100
 ```
 
-- It checks the owner's balance first and prompts for the testnet faucet; nothing is sent before
-  the owner is funded and the operator confirms (`--yes` skips both prompts).
-- Without `--owner-key` it prints each owner transaction as an unsigned payload for Browser Wallet;
-  run again with `--step <step> --tx <hash>` after sending it. Without `--wallet-key` it prints the
-  162-byte message for the wallet to sign; pass the signature with `--step setAgentWallet --wallet-signature <hex>`.
-- Exit code 3 means "run again" (waiting for a signature or for the card to be hosted).
+- It first checks that the owner and the agent wallet are testnet accounts (`no_account` names the
+  one that is not) and that the owner has at least 10 CCD, prompting for the testnet faucet. With
+  `--owner-key` it then asks before it sends anything. `--yes` skips both prompts, so an unfunded
+  owner stops the run (`unfunded`).
+- Without `--owner-key` nothing is sent from the CLI: for each owner call it prints a link to the
+  web app's onboarding companion (`<web>/init#p=…`, `<web>` being `PUBLIC_BASE_URL`, else
+  `https://app.useopentab.com`), which shows the call and sends it from Browser Wallet, and the raw
+  payload. Run again with `--step <step> --tx <hash>`; the CLI follows that transaction and checks
+  it (sent by the owner, finalized, with the step's events; `tx_unexpected` otherwise). CLI 0.1.0
+  on npm printed only the bare payload and checked the hash for `register` alone; the companion
+  link and the checks come with 0.1.1.
+- Without `--wallet-key` it prints the 162-byte message for the wallet to sign (raw ed25519, not a
+  wallet's message signing; the agentWallet guide at `<web>/guides/agent-wallet` shows how); pass
+  the signature with `--step setAgentWallet --wallet-signature <hex>`.
+- Exit code 3 means "run again": the report says `WAIT` for the owner's signature, the wallet's
+  proof or the card's hosting, and shows what the last hosting check saw.
+- A seller's `--base-url` is a bare origin, the one tab-gate answers on. When it finishes, init
+  prints the `gate up` line to run next, with `FACILITATOR_URL` and the registered price table.
 
 ## When something fails
 
