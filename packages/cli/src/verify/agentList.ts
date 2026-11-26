@@ -50,7 +50,8 @@ export interface ListedAgent {
 
 /** Any agent, named by its token id only (`verify agents --token <id>`): checked like OpenTab's own. */
 export function unlistedAgent(tokenId: bigint): ListedAgent {
-  return { slug: `token-${tokenId}`, name: '', role: null, tokenId, staged: false };
+  // Another team's card need not be signed: a signature it carries is still checked.
+  return { slug: `token-${tokenId}`, name: '', role: null, tokenId, staged: false, cardSigned: false };
 }
 
 /** Parses an `agents` list (by default the committed one); throws `bad_config` when it is malformed. */
