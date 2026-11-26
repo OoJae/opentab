@@ -851,3 +851,45 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   `gate up`, and the CLI's own fetch guard. The web app's /build and agentWallet guide now mark no
   command as unreleased, and every documented MCP host config pins `@useopentab/cli@0.1.1`, which
   closes threat-model finding 17 apart from npm provenance.
+- 26 Nov 2026: wave 5 merged and deployed (`49a73f2`; lapse, lapse-3, indexer, web): what the
+  judge-material fact checks found in the repo, fixed.
+  - **`verify demo` and `verify agents` get a hard deadline** (CLI 0.1.2, unreleased). The 13:02 UTC
+    runs that took about 1,060 s were this laptop sleeping with its lid closed (the power log shows
+    a 1,054 s sleep from 13:02:10 UTC), not the node: Node's timers count time asleep, so every read
+    expired at once on wake. The review of the fix still found real gaps, now closed: a read given up
+    at the deadline left its gRPC call open until the client's own 30 s deadline (registry now
+    cancels it at the transport through a call-signal interceptor that only the CLI's reads use), an
+    HTTP request that ignored its own limit could hold the command, and a pinned badge's card fetch
+    had its own 60 s budget. The commands now end by `--timeout` plus one second against a node that
+    never answers, stalls, resets or answers late (tested against local HTTP/2 servers); items whose
+    reads ran out of time are "not checked", never failed; and a run interrupted by sleep says so
+    (`process paused: …`).
+  - **The web app says only what it checks.** The landing page claimed every voucher, receipt and
+    attestation signature is re-checked in the browser; for the hosted record, which carries no
+    receipt log, none is, and attestations are checked only by `verify demo`. The landing, /verify
+    and the docs now say exactly what each record kind gets, with the 2,000-signature browser limit.
+    The dashboard's "one settlement per N paid calls" was paid calls per sponsored transaction (all
+    kinds), now labelled so; its "first cycle all-in" row left out the identity-proof anchors and is
+    renamed. The indexer's summary now reports CI's share (`ci`) of the figures that count by sender
+    or sponsor, and the dashboard shows it, since the nightly's sponsored transactions are included.
+  - **The STAGED refusal drill is runnable** (`docs/runbooks/lapse-drill.md`, a read-only
+    `pnpm --dir agents/lapse preflight`): a `DRILL_ID` retires a cured drill and opens a fresh tab
+    (Lapse-1 had kept re-attaching to cured tab 31), a cure counts as tripped so a cured drill never
+    pays again under its id, Lapse-3's probe opens at most 1 CCD and no longer needs a model key,
+    and the services log at start whether a drill's settings are complete.
+- 26 Nov 2026 (19:13–19:29 UTC): **the STAGED refusal drill, end to end on testnet** (team agents,
+  everything labelled STAGED; `docs/runbooks/lapse-drill.md`, drill id `2026-11-26`). Lapse-1
+  (1497, line 4) opened tab 39 with Meter (`0da44bc9…fa7e59`, 10 CCD), paid 6 calls by voucher and
+  stopped paying. Meter's tab-gate reported the default 12 min 42 s later from Lapse-1's own vouchers
+  (`294b7b9e…19a1f1`, cycle 0, 0.025 CCD, evidence hash `db838b3a…52e479`), which flagged the owner,
+  O3, until 27 Nov 19:25 UTC. **Lapse-3 (1513), O3's second agent on its own line 5, was then
+  refused by Meter at 19:27:15 UTC with `403 owner_defaulted`** ("the line owner has an unpaid tab
+  reported on chain"), 1 min 23 s after the report: a different agent and a different line, refused
+  for its owner's default. Lapse-1 then cured with one sponsored settleTab (`9d6abae7…e216ca`, 0.03
+  CCD, acked; `TabSettled` and `DefaultCured`), and O3's flag ended (open defaults 0, defaults 2,
+  cures 2). `opentab verify tx` passes on all three transactions, and the preflight passed at each
+  phase. The first `run`, at 19:07, was refused 503 before any transaction: `lapse` had started 1.5 s
+  earlier, and Meter's gate could not fetch Lapse-1's card from a domain that did not route to the
+  new container yet. `serve` now waits until its own card answers at its public URL before a drill
+  command (`550a2f5`; it waited 11 s on the next start). Both services are back to
+  `RUN_ON_START=off`.
