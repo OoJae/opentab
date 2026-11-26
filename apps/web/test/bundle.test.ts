@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { commitmentId, contractAddress, encodeVoucherV1, receiptHash, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
@@ -333,14 +333,18 @@ describe('expectations the node checks (expect.rejectCode, expect.capStepped, an
 });
 
 describe('leftToCli: what the page leaves to opentab verify demo', () => {
-  const t = (kind: TxKind, expect: BundleTransaction['expect'] = null): Pick<BundleTransaction, 'kind' | 'expect'> => ({ kind, expect });
-  const record = (id: string) => parseBundle(readFileSync(join(import.meta.dirname, '..', '..', '..', 'e2e', 'runs', `${id}.json`), 'utf8'));
+  const OPEN = 'a1'.repeat(32);
+  const t = (kind: TxKind, expect: BundleTransaction['expect'] = null, hash = `${kind}-tx`): Pick<BundleTransaction, 'hash' | 'kind' | 'expect'> => ({ hash, kind, expect });
+  const runsDir = join(import.meta.dirname, '..', '..', '..', 'e2e', 'runs');
+  const record = (id: string) => parseBundle(readFileSync(join(runsDir, `${id}.json`), 'utf8'));
+  const UNLISTED_LINE = 'each openLine the record does not list as a line, with its attestation and anchors';
+  const ANCHORS = 'each CCDVRA and CCDVAA anchor: a RegisterData from the verifier’s anchor account that decodes';
 
   it('names the kind checks of the kinds the bundle has, in a fixed order', () => {
-    expect(leftToCli([])).toEqual([]);
-    // Lines, anchors, exact payments and the event-only kinds are checked here: nothing is left over.
-    expect(leftToCli([t('openLine'), t('anchorVRA'), t('anchorVAA'), t('exactPayment'), t('registerSeller'), t('closeTab')])).toEqual([]);
-    expect(leftToCli([t('settleTab'), t('openTab'), t('reportDefault'), t('registerAgent'), t('setAgentWallet'), t('clearFlag')])).toEqual([
+    expect(leftToCli([], [])).toEqual([]);
+    // A listed line (and so its anchors), exact payments and the event-only kinds are checked here: nothing is left over.
+    expect(leftToCli([t('openLine', null, OPEN), t('anchorVRA'), t('anchorVAA'), t('exactPayment'), t('registerSeller'), t('closeTab')], [{ openTx: OPEN }])).toEqual([]);
+    expect(leftToCli([t('settleTab'), t('openTab'), t('reportDefault'), t('registerAgent'), t('setAgentWallet'), t('clearFlag')], [])).toEqual([
       'each tab’s agreement and both its signatures',
       'each settlement’s close voucher, its one transfer to the seller and the bureau’s balance after it',
       'each default report’s vouchers, which re-prove the default',
@@ -349,20 +353,46 @@ describe('leftToCli: what the page leaves to opentab verify demo', () => {
     ]);
   });
 
+  it('counts an openLine as checked only when the record lists its line, and anchors only alongside listed lines', () => {
+    // The record lists another line: this openLine's line, attestation and anchors are not checked here.
+    expect(leftToCli([t('openLine', null, OPEN), t('anchorVRA'), t('anchorVAA')], [{ openTx: 'b2'.repeat(32) }])).toEqual([UNLISTED_LINE, ANCHORS]);
+    // No line listed at all: the openLine and the anchors are left to verify demo.
+    expect(leftToCli([t('openLine', null, OPEN), t('anchorVRA')], [])).toEqual([UNLISTED_LINE, ANCHORS]);
+    // Anchors without any line to name them, or more of a kind than the listed lines can name.
+    expect(leftToCli([t('anchorVAA')], [])).toEqual([ANCHORS]);
+    expect(leftToCli([t('openLine', null, OPEN), t('anchorVRA', null, 'c3'.repeat(32)), t('anchorVRA', null, 'd4'.repeat(32))], [{ openTx: OPEN }])).toEqual([ANCHORS]);
+    // A rejected openLine has no line to list; its own anchors would be surplus too.
+    expect(leftToCli([t('openLine', { rejectCode: -7316 }), t('anchorVRA'), t('anchorVAA')], [])).toEqual([ANCHORS]);
+  });
+
   it('leaves out what the node checks here: an expected rejection, a setAgentURI pin', () => {
-    expect(leftToCli([t('openLine', { rejectCode: -7316 }), t('settleTab', { rejectCode: -1 })])).toEqual([]);
-    expect(leftToCli([t('setAgentURI', { agentToken: '1307', agentUri: 'https://x.example/c.json' })])).toEqual([]);
-    expect(leftToCli([t('setAgentURI')])).toEqual(['the registry event of each setAgentURI']);
+    expect(leftToCli([t('openLine', { rejectCode: -7316 }), t('settleTab', { rejectCode: -1 })], [])).toEqual([]);
+    expect(leftToCli([t('setAgentURI', { agentToken: '1307', agentUri: 'https://x.example/c.json' })], [])).toEqual([]);
+    expect(leftToCli([t('setAgentURI')], [])).toEqual(['the registry event of each setAgentURI']);
   });
 
   it('names what the committed records leave to verify demo', () => {
-    expect(leftToCli(record('2026-11-25-hosted-203920Z').transactions)).toEqual([
+    const hosted = record('2026-11-25-hosted-203920Z');
+    expect(leftToCli(hosted.transactions, hosted.lines)).toEqual([
       'each tab’s agreement and both its signatures',
       'each settlement’s close voucher, its one transfer to the seller and the bureau’s balance after it',
       'each default report’s vouchers, which re-prove the default',
     ]);
     // The repair record's two transactions (the exact payment, the setAgentURI pin) are both checked on the node.
-    expect(leftToCli(record('2026-11-26-notary-repair-071734Z').transactions)).toEqual([]);
-    expect(leftToCli(record('2026-11-26-golden-path-125152Z').transactions)).toContain('the registry event of each registerAgent, setAgentWallet, registerExternalKey');
+    const repair = record('2026-11-26-notary-repair-071734Z');
+    expect(leftToCli(repair.transactions, repair.lines)).toEqual([]);
+    const golden = record('2026-11-26-golden-path-125152Z');
+    expect(leftToCli(golden.transactions, golden.lines)).toContain('the registry event of each registerAgent, setAgentWallet, registerExternalKey');
+  });
+
+  it('finds every successful openLine of every committed record among its lines', () => {
+    const ids = readdirSync(runsDir).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => f.slice(0, -'.json'.length));
+    expect(ids.length).toBeGreaterThan(5);
+    for (const id of ids) {
+      const r = record(id);
+      const left = leftToCli(r.transactions, r.lines);
+      expect(left, id).not.toContain(UNLISTED_LINE);
+      expect(left, id).not.toContain(ANCHORS);
+    }
   });
 });

@@ -497,7 +497,7 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
   const nodeVerdict = nodeSummary(nodeItems.map((t) => nodeChecks.get(t)));
   const lineChecks = useLineChecks(bundle);
   const linesVerdict = linesSummary(bundle.lines.map((l) => lineChecks.get(l)));
-  const notHere = leftToCli(bundle.transactions);
+  const notHere = leftToCli(bundle.transactions, bundle.lines);
   const keyLookups = useKeyLookups(useMemo(() => bundle.receiptLogs.map((l) => l.tabId), [bundle]));
   const valid = checks.filter((c) => c.status === 'valid').length;
   const failed = checks.length - valid;

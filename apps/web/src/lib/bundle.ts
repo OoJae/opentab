@@ -252,14 +252,32 @@ export function needsNode(t: Pick<BundleTransaction, 'kind' | 'expect'>): boolea
  * The kind checks `opentab verify demo` runs on this bundle's transactions that the page does not
  * (packages/cli/src/verify/tx.ts `verifyKind` needs the rest of the kit), in plain words, in a fixed
  * order; empty when it has none of those kinds. A transaction the bundle expects rejected has no
- * kind check. Lines are not here: the page runs `verifyLine` for each.
+ * kind check.
+ *
+ * The page runs `verifyLine` for each line the bundle lists, so an openLine counts as checked only
+ * when its hash is a listed line's `openTx`. Those line checks also verify the CCDVRA and CCDVAA
+ * anchors each listed line names (at most one of each), so the bundle's anchor transactions count as
+ * checked when every openLine it carries is listed and it has no more anchors of a kind than listed
+ * lines. That holds for every committed record (its anchors are its lines' anchors). Which anchors a
+ * line names is only known from the node, so a hand-made bundle that swaps a listed line's anchor
+ * for an unrelated one is not caught here.
  */
-export function leftToCli(transactions: readonly Pick<BundleTransaction, 'kind' | 'expect'>[]): string[] {
+export function leftToCli(transactions: readonly Pick<BundleTransaction, 'hash' | 'kind' | 'expect'>[], lines: readonly Pick<BundleLine, 'openTx'>[]): string[] {
+  const listed = new Set(lines.map((l) => l.openTx));
   // A setAgentURI with pin expectations has its URIUpdated checked on the node here.
-  const checkedHere = (t: Pick<BundleTransaction, 'kind' | 'expect'>): boolean =>
-    t.expect?.rejectCode !== undefined || (t.kind === 'setAgentURI' && [t.expect?.agentToken, t.expect?.agentUri, t.expect?.metadataHash].some((v) => v !== undefined));
+  const checkedHere = (t: Pick<BundleTransaction, 'hash' | 'kind' | 'expect'>): boolean =>
+    t.expect?.rejectCode !== undefined ||
+    (t.kind === 'setAgentURI' && [t.expect?.agentToken, t.expect?.agentUri, t.expect?.metadataHash].some((v) => v !== undefined)) ||
+    (t.kind === 'openLine' && listed.has(t.hash));
   const has = (...kinds: TxKind[]): TxKind[] => kinds.filter((k) => transactions.some((t) => t.kind === k && !checkedHere(t)));
   const out: string[] = [];
+  const unlistedLine = has('openLine').length > 0;
+  if (unlistedLine) out.push('each openLine the record does not list as a line, with its attestation and anchors');
+  const count = (kind: TxKind): number => transactions.filter((t) => t.kind === kind).length;
+  const anchorsOfListedLines = !unlistedLine && count('anchorVRA') <= lines.length && count('anchorVAA') <= lines.length;
+  if (!anchorsOfListedLines && has('anchorVRA', 'anchorVAA').length > 0) {
+    out.push('each CCDVRA and CCDVAA anchor: a RegisterData from the verifier’s anchor account that decodes');
+  }
   if (has('openTab').length > 0) out.push('each tab’s agreement and both its signatures');
   if (has('settleTab').length > 0) out.push('each settlement’s close voucher, its one transfer to the seller and the bureau’s balance after it');
   if (has('reportDefault').length > 0) out.push('each default report’s vouchers, which re-prove the default');
