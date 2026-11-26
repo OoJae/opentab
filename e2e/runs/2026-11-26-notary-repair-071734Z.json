@@ -1,0 +1,39 @@
+{
+  "format": "opentab-evidence/v1",
+  "network": "testnet",
+  "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+  "bureau": "<13064,0>",
+  "generatedAt": "2026-11-26T07:21:15.607Z",
+  "run": {
+    "id": "2026-11-26-notary-repair-071734Z",
+    "label": "CI badge repair on testnet: agent 1307 (CI probe) bought from Notary (agent 1495) by x402 exact and pinned with setAgentURI; CI accounts only",
+    "ci": true
+  },
+  "transactions": [
+    {
+      "hash": "215db144d18e54faac525109ee5e9d0055212e543cbc2e1fd953136eb089c8ae",
+      "kind": "exactPayment",
+      "label": "x402 exact payment for Notary's repair of agent 1307: 25.000000 CCD from CI_WALLET to Notary's regist… | 635 NRG, fee 5.210967 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/215db144d18e54faac525109ee5e9d0055212e543cbc2e1fd953136eb089c8ae",
+      "expect": {
+        "sender": "4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1",
+        "amountMicroCcd": "25000000",
+        "payeeAgent": "1495"
+      }
+    },
+    {
+      "hash": "0b79c9f7511645058f7956af1cc23f87e78a2f4ceaaf9aa31ecef0bfc2b0a4a8",
+      "kind": "setAgentURI",
+      "label": "setAgentURI of agent 1307 by CI_OWNER: the repaired card, hosted by the web app | 1917 NRG, fee 15.731374 CCD paid by CI_OWNER | https://ccdexplorer.io/testnet/transaction/0b79c9f7511645058f7956af1cc23f87e78a2f4ceaaf9aa31ecef0bfc2b0a4a8",
+      "expect": {
+        "sender": "3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP",
+        "agentToken": "1307",
+        "agentUri": "https://app.useopentab.com/ci/cards/agent-1307-2026-11-26-071734Z.json",
+        "metadataHash": "cb17e648dd00e05cbf648fc8c51cb0905051c49aa5f48d5bb3c00805f3d9c1b6",
+        "badgeValid": true
+      }
+    }
+  ],
+  "lines": [],
+  "tabs": [],
+  "receipts": []
+}

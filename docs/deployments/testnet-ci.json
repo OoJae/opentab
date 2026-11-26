@@ -2,7 +2,7 @@
   "format": "opentab-ci-deployment/v1",
   "network": "testnet",
   "bureau": "<13064,0>",
-  "updatedAt": "2026-11-26T07:17:52.309Z",
+  "updatedAt": "2026-11-26T07:20:37.916Z",
   "script": "e2e/testnet/golden-path.ts",
   "note": "CI ONLY. Agents registered under https://ci.opentab.invalid/... and lines attested by the flagged CI attestor (ci_attestors), so the lines are ci = true on chain and excluded from metrics. buyers and extraLines serve the golden path's optional legs. The public agents are registered separately.",
   "sellers": [
@@ -227,6 +227,9 @@
       "hash": "215db144d18e54faac525109ee5e9d0055212e543cbc2e1fd953136eb089c8ae",
       "explorer": "https://ccdexplorer.io/testnet/transaction/215db144d18e54faac525109ee5e9d0055212e543cbc2e1fd953136eb089c8ae"
     },
-    "setAgentUri": null
+    "setAgentUri": {
+      "hash": "0b79c9f7511645058f7956af1cc23f87e78a2f4ceaaf9aa31ecef0bfc2b0a4a8",
+      "explorer": "https://ccdexplorer.io/testnet/transaction/0b79c9f7511645058f7956af1cc23f87e78a2f4ceaaf9aa31ecef0bfc2b0a4a8"
+    }
   }
 }

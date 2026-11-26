@@ -744,3 +744,15 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     `cardSigned: true`, so `verify agents` now fails an unsigned card. It passes 7 of 7: six
     signatures by `ccdtab:session-v1` keys and the Bureau's by its `ccdtab:attestor-v1` key, each
     Active for the agent's owner in CIS-8.
+- 26 Nov 2026 (07:17–07:21 UTC): Notary's first paid badge repair, end to end on testnet, CI accounts
+  only ([`e2e/runs/2026-11-26-notary-repair-071734Z`](../e2e/runs/2026-11-26-notary-repair-071734Z.json)).
+  Agent 1307, the golden path's CI buyer, had a placeholder `agent_uri` and no badge. The free
+  lint failed `card.fetched` and the inline draft `badge.present`. CI_WALLET, the agent's own wallet,
+  paid 25 CCD by x402 exact to Notary's registry agentWallet, the fee paid by our sponsor
+  (`215db144…89c8ae`). The run re-checked Notary's answer (hash, hosting URL, setAgentURI parameter,
+  local badge), committed the card, the web app served it at `/ci/cards/agent-1307-2026-11-26-071734Z.json`,
+  and CI_OWNER pinned it (`0b79c9f7…b0a4a8`). The badge is valid locally and at the hosted
+  check-badge, the indexer counted the repair (`notaryPaidRepairs` and `notaryRepairs`, ours, 0 → 1)
+  a minute after the pin, and `verify demo` passes on the record. The dry run had asked the hosted
+  facilitator's `/verify` about the real payment with a placeholder signature; it passed every policy
+  rule and refused only the signature.
