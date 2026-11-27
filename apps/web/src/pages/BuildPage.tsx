@@ -77,7 +77,7 @@ export function BuildPage() {
             <a href={NPM_CLI} target="_blank" rel="noopener noreferrer">
               <code>@useopentab/cli</code>
             </a>{' '}
-            0.1.1 is on npm (<code>npx @useopentab/cli</code>, command <code>opentab</code>, Node.js 22.19 or later).
+            0.1.2 is on npm (<code>npx @useopentab/cli</code>, command <code>opentab</code>, Node.js 22.19 or later).
             {ANY_UNRELEASED ? (
               <>
                 {' '}Commands marked <Label kind="unreleased" /> need its next release.
@@ -210,7 +210,7 @@ export function BuildPage() {
           <p>
             0.1.0 wrote <code>{`PRICES='{…}'`}</code> into <code>tab-gate.env</code>. Docker’s <code>--env-file</code> keeps the quotes
             as part of the value, and tab-gate then stops at start with <code>PRICES is not JSON</code>. Make the line{' '}
-            <code>{'PRICES={"GET /v1/*":"1000000"}'}</code> before <code>docker run</code>; 0.1.1 writes it so.
+            <code>{'PRICES={"GET /v1/*":"1000000"}'}</code> before <code>docker run</code>; 0.1.1 and later write it so.
           </p>
         </Notice>
         <p>

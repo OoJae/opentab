@@ -911,3 +911,26 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   The link resolves only once the repository is public, so CCDExplorer can show the module as
   verified from then on. `cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1 --source
   tab_bureau.wasm.v1.tar` printed "Source and module match." (exit 0) for the new module too.
+- 27 Nov 2026 (17:29 UTC): **`@useopentab/cli` 0.1.2 published to npm** by the owner, with their
+  security key, from the tarball packed and tested here (`pnpm pack` at `2759b92` with the changelog
+  dated; the published `dist.shasum` `d953ee8e…a0fd0` and `integrity` `sha512-NAKQub+d…4wEmg==` are
+  those of the tested tarball). Before publishing: the CLI suite passed (281 tests), the tarball's
+  contents passed the secret scan and hold no local path, its manifest equals 0.1.1's apart from the
+  version, its `--help` is the same as 0.1.1's, and installed into an empty folder it ran `verify
+  agents` 7 of 7 (5.8 s) and `verify demo` 22 of 22 (5.1 s); `verify demo --timeout 3` ended after
+  3.3 s. After: from an empty folder, `npx @useopentab/cli@0.1.2 verify demo` passed 22 of 22 (11.0 s)
+  and `verify agents` 7 of 7 (9.1 s). 0.1.2 brings the hard deadline of `verify demo` and `verify
+  agents` (the wave 5 entry above) and says which metrics leave a CI line out. The first attempt
+  failed with `E404` on the upload: the npm web login had expired, and npm answers a scoped publish
+  with an expired login 404 rather than 401, without asking for the security key; logging in again
+  fixed it. The web app's /build and guides, the README, the verify kit and the threat model now
+  name 0.1.2, and every documented MCP host config pins `@useopentab/cli@0.1.2` (the `mcp` command
+  is unchanged from 0.1.1; the pin is raised so one version is documented).
+- 27 Nov 2026: the nightly (GitHub run 46001002548, 12:43 UTC) **failed before the golden path**, in
+  the indexer's live suite: when `upgrade-bureau.ts` recorded the 26 Nov source-link upgrade, it
+  replaced the 20 Nov upgrade's transactions in `docs/deployments/testnet.json`, so the test rebuilt
+  the module history from the init and the newest upgrade only and expected two rows where the chain
+  has three. The chain was right. `testnet.json` now lists every upgrade under `upgrades` (20 Nov
+  `e2ddc385…`, `cca64e76…` to `0e9c4127…`; 26 Nov `0bb87cb3…`, to `1d75944d…`), `upgrade-bureau.ts`
+  appends to that list instead of overwriting it, and the live suite reads every entry (5 of 5 on
+  testnet). No golden-path run happened on 27 Nov until the nightly was started again.

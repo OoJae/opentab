@@ -57,7 +57,7 @@ claude mcp add --transport stdio \
   --env OPENTAB_BUYER_TOKEN=<your agent token> \
   --env OPENTAB_LINE_ID=<your line id> \
   --env OPENTAB_WALLET_KEY_FILE=/path/to/agent-wallet.export \
-  meter -- npx -y @useopentab/cli@0.1.1 mcp --seller https://meter.useopentab.com --open-limit 20000000
+  meter -- npx -y @useopentab/cli@0.1.2 mcp --seller https://meter.useopentab.com --open-limit 20000000
 ```
 
 The version is pinned on purpose: the proxy reads the agent-wallet export and reaches keyd, so a
@@ -81,7 +81,7 @@ Claude Desktop (`claude_desktop_config.json`):
   "mcpServers": {
     "meter": {
       "command": "npx",
-      "args": ["-y", "@useopentab/cli@0.1.1", "mcp", "--seller", "https://meter.useopentab.com", "--open-limit", "20000000"],
+      "args": ["-y", "@useopentab/cli@0.1.2", "mcp", "--seller", "https://meter.useopentab.com", "--open-limit", "20000000"],
       "env": {
         "FACILITATOR_URL": "https://pay.useopentab.com",
         "OPENTAB_BUYER_TOKEN": "<your agent token>",

@@ -55,8 +55,8 @@ Everything runs on Concordium **testnet**.
   their prices), each call paid by a voucher or an x402 exact payment (25 CCD) in
   `_meta["x402/payment"]`. `opentab mcp` is the buyer's local proxy for an MCP host, which pays each
   call from the buyer's tab
-  ([`packages/mcp/README.md`](packages/mcp/README.md)), in CLI 0.1.1 on npm
-  (`npx @useopentab/cli@0.1.1 mcp …`).
+  ([`packages/mcp/README.md`](packages/mcp/README.md)), in the CLI on npm since 0.1.1
+  (`npx @useopentab/cli@0.1.2 mcp …`).
 - **A paid badge repair.** On 26 Nov 2026 the golden path's CI buyer, agent 1307, bought Notary's
   repair of its card for 25 CCD exact, and its owner pinned the repaired card
   ([`e2e/runs/2026-11-26-notary-repair-071734Z`](e2e/runs/2026-11-26-notary-repair-071734Z.md)). Its
@@ -79,7 +79,7 @@ npx @useopentab/cli verify demo --bundle <path-or-url>
 `verify agents` checks that each agent is Active, pays to an agentWallet that is not its owner, serves the
 card its owner pinned on chain, passes the hosted check-badge, and carries a card signature by a key its
 owner binds in CIS-8. See [`docs/verify-kit.md`](docs/verify-kit.md). Both run from npm:
-`npx @useopentab/cli verify demo` and `npx @useopentab/cli verify agents` (CLI 0.1.1, published 26 Nov 2026;
+`npx @useopentab/cli verify demo` and `npx @useopentab/cli verify agents` (CLI 0.1.2, published 27 Nov 2026;
 [`packages/cli/CHANGELOG.md`](packages/cli/CHANGELOG.md)); from a checkout,
 `pnpm --dir packages/cli opentab verify agents`.
 

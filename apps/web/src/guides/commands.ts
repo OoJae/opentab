@@ -1,7 +1,7 @@
 /**
  * Every command the /build page and the agentWallet guide show, in one place so the tests can check
  * each of them: an `opentab` command must parse with the CLI's own options (and, unless it is marked
- * `unreleased`, use only what @useopentab/cli 0.1.1, the latest on npm, has); a command run from a checkout must
+ * `unreleased`, use only what @useopentab/cli 0.1.2, the latest on npm, has); a command run from a checkout must
  * name files and scripts the repository has.
  */
 
@@ -15,7 +15,7 @@ export const METER = 'https://meter.useopentab.com';
 export interface Command {
   /** Shell text, shown as is. Lines may continue with a trailing backslash. */
   readonly text: string;
-  /** Needs a CLI version that is not on npm yet (npm has 0.1.1). */
+  /** Needs a CLI version that is not on npm yet (npm has 0.1.2). */
   readonly unreleased?: boolean;
   /** Runs from a checkout of the repository (not published as a package). */
   readonly checkout?: boolean;
