@@ -140,7 +140,7 @@ between them:
   whose 4 attempts, or whose own 60 s, ran out before the deadline fails its check. A request that
   has not ended a quarter of a second after its own time limit is aborted and counted as a timeout.
 
-So the deadline is hard (from 0.1.2, unreleased; 0.1.1 on npm gives up each read at the deadline
+So the deadline is hard (from 0.1.2; 0.1.1 gives up each read at the deadline
 but can leave its gRPC call open for up to 30 s more): whatever the node or a host does (accepts the connection and never answers,
 stops halfway through an answer, resets every connection, answers after the deadline), the command
 reports and exits by `--timeout` plus one second. Anything still pending a second after the deadline
@@ -190,7 +190,7 @@ pnpm --dir packages/cli publish              # prepublishOnly: build, then every
 
 Publishing needs the npm account that owns `@useopentab/cli` and its two-factor code (`--otp`).
 `prepublishOnly` also refuses a CHANGELOG.md whose entry for this version has no release date:
-change `## 0.1.2 (unreleased)` to the day's date, in the form `## 0.1.0 (25 Nov 2026)`, first.
+change `## 0.1.3 (unreleased)` to the day's date, in the form `## 0.1.0 (25 Nov 2026)`, first.
 `pnpm pack` does not check it, so date the entry before packing a tarball for `npm publish`.
 
 `build/build.ts` bundles `src/bin.ts` with esbuild (already in the lockfile through tsx and Vite)
@@ -208,7 +208,7 @@ In this repository the package's `exports` point at the TypeScript source, for t
 (`e2e/*`, `apps/web`). `publishConfig.exports` replaces them with `./package.json` only, and pnpm
 replaces the `workspace:` ranges of the bundled `@opentab/*` devDependencies. Only `pnpm publish`
 or `pnpm pack` does both, so `prepublishOnly` refuses `npm publish` in this directory. To publish
-with npm, pack with pnpm first: `pnpm pack`, then `npm publish useopentab-cli-0.1.2.tgz`. `npm pack` also
+with npm, pack with pnpm first: `pnpm pack`, then `npm publish useopentab-cli-<version>.tgz`. `npm pack` also
 yields a working CLI, but its manifest keeps the development `exports`.
 
 A fresh checkout prints `Failed to create bin … packages/cli/dist/bin.js` warnings during

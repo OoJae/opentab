@@ -3,7 +3,7 @@
 All notable changes to `@useopentab/cli` (command `opentab`). Versions follow semver; the CLI
 reads Concordium testnet only.
 
-## 0.1.2 (unreleased)
+## 0.1.2 (27 Nov 2026)
 
 ### Fixed
 
@@ -29,6 +29,14 @@ reads Concordium testnet only.
   time once it wakes, minutes later. The report, or the error, now says that the process did not
   run for that long (`process paused: …`), and that what was in flight then ran out of time when
   something did.
+
+### Changed
+
+- `verify demo` and `verify line` say which metrics leave a CI run or a CI line out: a CI run is
+  `CI run (flagged CI attestor; its lines are left out of the usage metrics)`, and a CI line's attestor
+  `CI attestor (flagged; the line is left out of the usage metrics)`, where 0.1.1 said `excluded from
+  metrics`. The indexer leaves CI lines out of its line, tab and settlement figures but counts CI's
+  sponsored transactions. Only the wording of these facts changed; no check did.
 
 ## 0.1.1 (26 Nov 2026)
 
