@@ -121,8 +121,17 @@ interface DeploymentRecord {
   admin: string;
   config: { initParameterHex: string };
   previousModuleRefs?: string[];
+  /** Every upgrade, oldest first; the top-level upgrade fields repeat the newest. */
+  upgrades?: UpgradeEntry[];
   explorer?: Record<string, string>;
   [field: string]: unknown;
+}
+interface UpgradeEntry {
+  from: string;
+  to: string;
+  upgradeDeployModuleTx: string | null;
+  upgradeTx: string;
+  upgradedAt: string;
 }
 interface BuildRecord {
   image: { reference: string; digest: string };
@@ -535,6 +544,23 @@ check(sourceAfter !== null && bytesEqual(sourceAfter, local.wasm), 'getModuleSou
 
 if (upgraded) {
   const previous = Array.isArray(record.previousModuleRefs) ? record.previousModuleRefs : [];
+  // Append this upgrade to the history; the top-level fields below name only the newest, so a
+  // record from before `upgrades` existed keeps its one earlier upgrade as the first entry.
+  const earlier: UpgradeEntry[] = Array.isArray(record.upgrades)
+    ? record.upgrades
+    : typeof record.upgradeTx === 'string' && previous.length > 0
+      ? [
+          {
+            from: previous[0] as string,
+            to: oldRef,
+            upgradeDeployModuleTx: typeof record.upgradeDeployModuleTx === 'string' ? record.upgradeDeployModuleTx : null,
+            upgradeTx: record.upgradeTx,
+            upgradedAt: typeof record.upgradedAt === 'string' ? record.upgradedAt : '',
+          },
+        ]
+      : [];
+  const entry: UpgradeEntry = { from: oldRef, to: newRef, upgradeDeployModuleTx: deployTx, upgradeTx: upgrade.hash, upgradedAt: block.blockSlotTime.toISOString() };
+  const upgrades = earlier.some((u) => u.upgradeTx === entry.upgradeTx) ? earlier : [...earlier, entry];
   const updated = {
     ...record,
     moduleRef: newRef,
@@ -549,6 +575,7 @@ if (upgraded) {
     upgradeDeployModuleTx: deployTx,
     upgradeTx: upgrade.hash,
     upgradedAt: block.blockSlotTime.toISOString(),
+    upgrades,
     verifiableBuildImage: buildRecord.image.reference,
     verifiableBuildImageDigest: buildRecord.image.digest,
     verifiableBuildSourceArchiveSha256: buildRecord.sourceArchive.sha256,

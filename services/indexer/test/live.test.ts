@@ -39,8 +39,12 @@ describe.skipIf(!live)('live testnet (read-only)', () => {
 
   it('reads the module history of tab_bureau from its init and upgrade blocks, and the module it runs now', async () => {
     const { sql, close } = await newDb();
-    const record = deployment as unknown as { moduleRef: string; previousModuleRefs: string[]; upgradeTx: string };
-    const blocks = [await chain.finalizedTxBlock(deployment.initTx), await chain.finalizedTxBlock(record.upgradeTx)];
+    // Every upgrade the record lists, in order (20 Nov: cca64e76 to 0e9c4127; 26 Nov: the source link, 1d75944d).
+    const record = deployment as unknown as { moduleRef: string; previousModuleRefs: string[]; upgrades: { from: string; to: string; upgradeTx: string }[] };
+    expect(record.upgrades.map((u) => u.from)).toEqual(record.previousModuleRefs);
+    expect(record.upgrades.at(-1)?.to).toBe(record.moduleRef);
+    const blocks = [await chain.finalizedTxBlock(deployment.initTx)];
+    for (const u of record.upgrades) blocks.push(await chain.finalizedTxBlock(u.upgradeTx));
     for (const hash of blocks) {
       expect(hash).not.toBeNull();
       const info = await chain.blockInfo(hash as string);
@@ -48,7 +52,7 @@ describe.skipIf(!live)('live testnet (read-only)', () => {
     }
     expect((await bureauModuleHistory(sql)).map((e) => [e.kind, e.previous, e.moduleRef, e.txHash])).toEqual([
       ['init', null, record.previousModuleRefs[0], deployment.initTx],
-      ['upgrade', record.previousModuleRefs[0], record.moduleRef, record.upgradeTx],
+      ...record.upgrades.map((u) => ['upgrade', u.from, u.to, u.upgradeTx]),
     ]);
     await close();
     const watch = new BureauModuleWatch({ chain, bureau: BUREAU, expected: record.moduleRef, log: silentLogger });
