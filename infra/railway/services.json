@@ -754,6 +754,37 @@
       },
       "variablesAfterAgents": {},
       "secretVariables": []
+    },
+    {
+      "name": "uptime",
+      "description": "Uptime monitor: runs scripts/ops/uptime.ts's checks on every public endpoint once a minute, stores each round on its volume and serves the measured availability",
+      "root": "services/uptime",
+      "buildContext": ".",
+      "dockerfile": "services/uptime/Dockerfile",
+      "startCommand": [
+        "node",
+        "/repo/infra/entrypoint.mjs",
+        "tsx",
+        "src/main.ts"
+      ],
+      "healthcheckPath": "/healthz",
+      "publicRole": null,
+      "publicDomain": "railway-generated",
+      "port": 8080,
+      "privatePorts": [],
+      "keyd": false,
+      "volume": "/data",
+      "replicas": 1,
+      "deployTier": 2,
+      "variables": {
+        "RAILWAY_DOCKERFILE_PATH": "services/uptime/Dockerfile",
+        "PORT": "8080",
+        "DOMAIN": "${{shared.PUBLIC_DOMAIN}}",
+        "INTERVAL_MS": "60000",
+        "DATA_DIR": "/data/uptime"
+      },
+      "variablesAfterAgents": {},
+      "secretVariables": []
     }
   ]
 }

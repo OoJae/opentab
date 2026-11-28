@@ -143,6 +143,17 @@ describe('topology', () => {
     expect(expected).toBe(build.module.moduleRef);
   });
 
+  it('serves only the uptime monitor at a Railway domain, probing the shared PUBLIC_DOMAIN from its volume', () => {
+    expect(SERVICES.filter((s) => s.railwayDomain === true).map((s) => s.name)).toEqual(['uptime']);
+    for (const s of SERVICES) if (s.railwayDomain === true) expect(s.publicRole, s.name).toBeNull();
+    const uptime = byName.get('uptime')!;
+    expect(uptime.env.DOMAIN).toBe('${{shared.PUBLIC_DOMAIN}}');
+    expect(uptime.env.DATA_DIR?.startsWith(`${uptime.volume}/`)).toBe(true);
+    expect([uptime.keyd, uptime.secrets.length]).toEqual([false, 0]);
+    const json = JSON.parse(servicesJson()) as { services: { name: string; publicDomain: string | null }[] };
+    expect(json.services.find((s) => s.name === 'uptime')?.publicDomain).toBe('railway-generated');
+  });
+
   it('keeps volumes and in-process state on one replica', () => {
     for (const s of SERVICES) if (s.volume !== null) expect(s.singleReplica, s.name).toBe(true);
     for (const n of ['indexer', 'facilitator', 'notary', 'tab-gate-meter', 'tab-gate-notary']) expect(byName.get(n)?.singleReplica, n).toBe(true);

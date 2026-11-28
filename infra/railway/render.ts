@@ -123,7 +123,7 @@ export function servicesJson(): string {
       startCommand: s.name === 'cvs' ? s.command : ['node', '/repo/infra/entrypoint.mjs', ...s.command],
       healthcheckPath: s.healthcheckPath,
       publicRole: s.publicRole,
-      publicDomain: s.publicRole === null ? null : `${s.publicRole}.\${{shared.PUBLIC_DOMAIN}}`,
+      publicDomain: s.publicRole !== null ? `${s.publicRole}.\${{shared.PUBLIC_DOMAIN}}` : s.railwayDomain === true ? 'railway-generated' : null,
       port: s.port,
       privatePorts: s.privatePorts ?? [],
       keyd: s.keyd,

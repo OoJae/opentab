@@ -60,6 +60,11 @@ export interface RailwayService {
   /** The public subdomain role, or null for a private service (reached on the private network only). */
   readonly publicRole: PublicRole | null;
   /**
+   * Served publicly at Railway's generated domain (`<name>-production-….up.railway.app`) rather than
+   * at a role on PUBLIC_DOMAIN (only a service without a public role).
+   */
+  readonly railwayDomain?: boolean;
+  /**
    * The port Railway targets: the service's `PORT` variable, where Railway probes the health check
    * path, and the public domain's target port.
    */
@@ -678,6 +683,30 @@ export const SERVICES: readonly RailwayService[] = [
       BUREAU_INDEX,
       NETWORK: 'testnet',
       EVIDENCE_URL: '/evidence/latest.json',
+    },
+    secrets: [],
+  },
+  {
+    name: 'uptime',
+    description: "Uptime monitor: runs scripts/ops/uptime.ts's checks on every public endpoint once a minute, stores each round on its volume and serves the measured availability",
+    root: 'services/uptime',
+    dockerfile: 'services/uptime/Dockerfile',
+    command: ['tsx', 'src/main.ts'],
+    buildCommand: null,
+    healthcheckPath: '/healthz',
+    publicRole: null,
+    // Not a role on PUBLIC_DOMAIN: the GitHub check (infra/test/uptime.test.ts) would then probe
+    // it too, before its DNS records exist.
+    railwayDomain: true,
+    port: 8080,
+    keyd: false,
+    volume: '/data',
+    singleReplica: true,
+    env: {
+      PORT: '8080',
+      DOMAIN: domain,
+      INTERVAL_MS: '60000',
+      DATA_DIR: '/data/uptime',
     },
     secrets: [],
   },

@@ -584,7 +584,8 @@ describe('domain day, executed', () => {
     expect(c.filter((x) => /^deploy /.test(x)).sort()).toEqual(
       [
         ...FIRST_TIER.map((n) => `deploy ${n} first-tier`),
-        ...['meter', 'notary', 'scout', 'bureau', 'lapse', 'lapse-3'].map((n) => `deploy ${n} agents`),
+        // The uptime monitor is a second-tier service that is not a tab-gate: it starts with the agents.
+        ...['meter', 'notary', 'scout', 'bureau', 'lapse', 'lapse-3', 'uptime'].map((n) => `deploy ${n} agents`),
         'deploy tab-gate-meter tab-gates',
         'deploy tab-gate-notary tab-gates',
         'deploy indexer indexer-tab-gates',

@@ -1,0 +1,109 @@
+/**
+ * The monitor's HTTP API (public, read-only, no secrets):
+ *
+ * - `GET /healthz`: `ok`, or `degraded` when no round has finished for three intervals;
+ * - `GET /v1/uptime?from=<ISO>&to=<ISO>`: the report of a window (default: the last 24 hours; at
+ *   most 31 days), JSON (`opentab-uptime-report/v1`);
+ * - `GET /v1/uptime.md?from=&to=`: the same report as Markdown;
+ * - `GET /v1/samples`: the stored days; `GET /v1/samples/<YYYY-MM-DD>.jsonl`: a day's raw rounds;
+ * - `GET /`: what is served, and the newest round.
+ */
+import { readFile } from 'node:fs/promises';
+import type { Logger } from '@opentab/agent-kit';
+import { Hono } from 'hono';
+import { type ReportOptions, reportMarkdown, uptimeReport } from './report.js';
+import type { Sample, SampleStore } from './samples.js';
+
+export const DEFAULT_WINDOW_MS = 86_400_000;
+export const MAX_WINDOW_MS = 31 * 86_400_000;
+
+export interface UptimeAppOptions {
+  readonly store: SampleStore;
+  readonly intervalMs: number;
+  readonly roles: readonly string[];
+  readonly domain: string;
+  readonly latest: () => Sample | null;
+  /** When the process started: before the first round, `/healthz` waits three intervals from it. */
+  readonly startedAt: number;
+  readonly now?: () => number;
+  readonly log?: Logger;
+}
+
+type Window = { readonly from: number; readonly to: number } | { readonly error: string };
+
+/** The window a request asks for. */
+export function parseWindow(fromParam: string | undefined, toParam: string | undefined, now: number): Window {
+  const parse = (v: string | undefined): number | null | undefined => (v === undefined || v === '' ? undefined : Number.isNaN(Date.parse(v)) ? null : Date.parse(v));
+  const to = parse(toParam);
+  const from = parse(fromParam);
+  if (to === null || from === null) return { error: 'from and to must be ISO 8601 instants, e.g. 2026-12-09T00:00:00Z' };
+  const end = to ?? now;
+  const start = from ?? end - DEFAULT_WINDOW_MS;
+  if (start >= end) return { error: 'from must be before to' };
+  if (end - start > MAX_WINDOW_MS) return { error: 'a window is at most 31 days' };
+  return { from: start, to: end };
+}
+
+export function createUptimeApp(o: UptimeAppOptions): Hono {
+  const now = o.now ?? Date.now;
+  const app = new Hono();
+  app.use(async (c, next) => {
+    await next();
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Access-Control-Allow-Origin', '*');
+    if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-cache');
+  });
+
+  app.get('/healthz', (c) => {
+    const t = now();
+    const latest = o.latest();
+    const ageMs = latest === null ? null : t - Date.parse(latest.at);
+    const stale = (ageMs ?? t - o.startedAt) > 3 * o.intervalMs;
+    return c.json({ status: stale ? 'degraded' : 'ok', name: 'uptime', intervalMs: o.intervalMs, lastRoundAt: latest?.at ?? null, lastRoundAgeMs: ageMs });
+  });
+
+  const report = async (fromParam: string | undefined, toParam: string | undefined) => {
+    const t = now();
+    const w = parseWindow(fromParam, toParam, t);
+    if ('error' in w) return w;
+    const { samples, malformed } = await o.store.read(w.from - 2 * o.intervalMs, w.to);
+    const opts: ReportOptions = { from: w.from, to: w.to, now: t, intervalMs: o.intervalMs, roles: o.roles, domain: o.domain, malformedLines: malformed };
+    return uptimeReport(samples, opts);
+  };
+  app.get('/v1/uptime', async (c) => {
+    const r = await report(c.req.query('from'), c.req.query('to'));
+    return 'error' in r ? c.json({ error: 'bad_request', message: r.error }, 400) : c.json(r);
+  });
+  app.get('/v1/uptime.md', async (c) => {
+    const r = await report(c.req.query('from'), c.req.query('to'));
+    if ('error' in r) return c.json({ error: 'bad_request', message: r.error }, 400);
+    return c.body(reportMarkdown(r), 200, { 'content-type': 'text/markdown; charset=utf-8' });
+  });
+
+  app.get('/v1/samples', async (c) => c.json({ days: (await o.store.days()).map((d) => ({ ...d, url: `/v1/samples/${d.day}.jsonl` })) }));
+  app.get('/v1/samples/:file', async (c) => {
+    const m = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(c.req.param('file'));
+    const file = m === null ? null : o.store.file(m[1]!);
+    if (file === null) return c.json({ error: 'not_found', message: 'no such day (use YYYY-MM-DD.jsonl)' }, 404);
+    const text = await readFile(file, 'utf8').catch(() => null);
+    if (text === null) return c.json({ error: 'not_found', message: 'no rounds stored for that day' }, 404);
+    return c.body(text, 200, { 'content-type': 'application/x-ndjson; charset=utf-8' });
+  });
+
+  app.get('/', (c) =>
+    c.json({
+      name: 'uptime',
+      description: `OpenTab's uptime monitor: probes the public endpoints of <role>.${o.domain} every interval and reports their measured availability`,
+      intervalMs: o.intervalMs,
+      roles: o.roles,
+      routes: ['/healthz', '/v1/uptime?from=<ISO>&to=<ISO>', '/v1/uptime.md?from=<ISO>&to=<ISO>', '/v1/samples', '/v1/samples/<YYYY-MM-DD>.jsonl'],
+      latest: o.latest(),
+    }),
+  );
+  app.notFound((c) => c.json({ error: 'not_found', message: 'no such route' }, 404));
+  app.onError((err, c) => {
+    o.log?.('error', 'unhandled error', { path: c.req.path, error: err instanceof Error ? err.message : String(err) });
+    return c.json({ error: 'internal_error', message: 'internal error' }, 500);
+  });
+  return app;
+}
