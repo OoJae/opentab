@@ -1,4 +1,5 @@
-# Every 30 minutes while the repository is private (each run bills a job-minute; set */15 once it is
+# Scheduled every 30 minutes while the repository is private (GitHub started it about three times a day on 26–28 Nov (runs 5.8 to 10.2 hours apart): GitHub delays or
+# drops scheduled runs, so they are spot checks, not an uptime measurement). Each run bills a job-minute; set */15 once it is
 # public, when Actions minutes are free): the public endpoints of the hosted services answer
 # (scripts/ops/uptime.ts). For app, index, pay, verify, meter, notary, scout, bureau and lapse on
 # useopentab.com, /healthz must answer 200 with no degraded or down status (a low sponsor or relay

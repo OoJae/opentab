@@ -38,7 +38,7 @@ Everything runs on Concordium **testnet**.
 - **Hosted services** on `<role>.useopentab.com`: the web app (`app`), the facilitator (`pay`), the
   Bureau's consent attestor (`verify`), the indexer (`index`) and the agents (`meter`, `notary`, `scout`,
   `bureau`, `lapse`); thirteen Railway services in all ([`infra/railway/README.md`](infra/railway/README.md)).
-  [`.github/workflows/uptime.yml`](.github/workflows/uptime.yml) checks them every 30 minutes.
+  [`.github/workflows/uptime.yml`](.github/workflows/uptime.yml) checks them, scheduled every 30 minutes while the repository is private; GitHub started it about three times a day on 26–28 Nov (runs 5.8 to 10.2 hours apart), so its runs are spot checks, not an uptime measurement.
 - **Paid calls on tabs.** Meter sells decoded registry data at 0.005 CCD a call on a tab (3 CCD for
   `ask`), or 25 CCD as one x402 exact payment ([`agents/meter/README.md`](agents/meter/README.md)); Notary
   sells card lints on tabs and badge repairs for 25 CCD exact

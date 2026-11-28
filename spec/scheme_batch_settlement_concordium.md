@@ -819,8 +819,8 @@ How this binding answers the seven requirements of the generic scheme:
 
 ### Upstream proposal
 
-The version proposed for `specs/schemes/batch-settlement/` of x402-foundation/x402 (draft pull
-request [#4456](https://github.com/x402-foundation/x402/pull/4456), opened 26 Nov 2026) is
+The version proposed for `specs/schemes/batch-settlement/` of x402-foundation/x402 (pull
+request [#4456](https://github.com/x402-foundation/x402/pull/4456), opened 26 Nov 2026, ready for review since 28 Nov) is
 self-contained:
 
 - it inlines the byte layouts of `VoucherV1`, `ReceiptV1`, `CloseVoucherV1`, `CloseAckV1`,

@@ -169,8 +169,10 @@ record the transfer. With outside teams using the sponsor, spend rises with thei
 
 ## Watching the window (9–11 Dec)
 
-- Uptime: a failed run of `uptime.yml` means up to 15 minutes counted as down. Count the runs
-  afterwards:
+- Uptime: `uptime.yml` is scheduled every 15 minutes once the repository is public (30 while it is
+  private), but GitHub started it about three times a day on 26–28 Nov (runs 5.8 to 10.2 hours apart). Its runs are spot checks: a 99% figure for 9–11 Dec (about 43 minutes down
+  allowed) needs a monitor that checks at least every few minutes outside GitHub Actions. Count the
+  workflow's runs, and the gaps between them, afterwards:
 
   ```sh
   gh run list --workflow uptime.yml --limit 400 --json conclusion,createdAt \
