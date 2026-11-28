@@ -997,3 +997,16 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   Railway's network, misses outages shorter than a minute and sends no alerts (it logs
   `endpoint down` / `endpoint up again`). It is served at its Railway domain, not at a role on
   `useopentab.com`: a role would make the GitHub check probe it before DNS records exist for it.
+- 28 Nov 2026 (owner approved the restart): **Scout restarted** at 20:36 UTC so its service drops
+  Notary tab 35 (closed for the burst's room; `tabs restored attached=1 dropped=1`). The restart
+  reused the 26 Nov deployment, whose variables still had `RUN_ON_START=run` (set to `off` since
+  without a redeploy), so it started a paid report run that was not planned: run
+  `20261128T203609Z-6ed20e`, 1,365 paid calls with none failed (1,363 to Meter on the held tab 33,
+  2 to Notary on a new tab 48, line 3, opened by Scout's own wallet), 1,273 Active agents, report
+  hash `66fa0e1b…8915`, anchored by `10b5324f…` (RegisterData from W_scout). Both cycles settled on
+  time: tab 33 cycle 155, 6.815 CCD (`c0b1c063…`), and tab 48 cycle 0, 4 CCD (`d942c65b…`, 26 s
+  after the cycle ended), each with the seller's CloseAck. The settlement check logged
+  `UNAVAILABLE` twice per seller before that (node reads). At 21:15 UTC Scout was redeployed with
+  the same image so the running deployment has `RUN_ON_START=off` (a restart on failure would
+  otherwise start another paid run): `runOnStart=false`, tabs 33 and 48 attached. The next
+  scheduled run is 7 days after that start, 5 Dec 2026 about 21:16 UTC.
