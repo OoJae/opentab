@@ -34,7 +34,7 @@ shell). It runs again on every restart, so each mode is safe to repeat:
 |---|---|---|
 | `off` | serves its card and `GET /v1/status` | serves its card |
 | `run` | with a `DRILL_ID` new to its state file: retires the old drill (only if it is cured, Closed, gone or never paid a call), opens a fresh tab with Meter, makes `SWITCH_AFTER_CALLS` paid calls, never settles. With the same `DRILL_ID`: re-attaches to that drill's tab and makes no call once the switch has tripped or the drill is cured. A `DRILL_ID` an earlier drill used is refused (`drill_id_used`) | refused (`probe_agent`) before anything is read or sent: a run would open a tab on line 5 and default it |
-| `probe` | not used by this drill (on 25 Nov Lapse-1 probed itself as a fallback; it is refused the same way) | reads its line's standing; while O3 is flagged, runs the handshake with Meter, proposing at most 1 CCD, and records the refusal. While O3 is not flagged it sends nothing (a seller would open a real tab) |
+| `probe` | not used by this drill (on 25 Nov Lapse-1 probed itself as a fallback; it is refused the same way) | reads its line's standing; while O3 is flagged, runs the handshake with the seller `METER_URL` names (Meter unless set otherwise; Notary on 28 Nov), proposing at most 1 CCD, and records the refusal with the exchange it sent. While O3 is not flagged it sends nothing (a seller would open a real tab); with `PROBE_WAIT_MS` it waits for the flag first |
 | `cure` | one sponsored `settleTab` on the drill's tab if it is Defaulted; otherwise reports `not_defaulted` and does nothing | not used |
 
 Until this change, `run` on `lapse` re-attached to tab 31 from 25 Nov (cured, switch tripped) and
@@ -166,6 +166,33 @@ railway redeploy --service lapse-3 --yes
   body was `{"error":"owner_defaulted","message":"the line owner has an unpaid tab reported on chain"}`
   (tab-gate sends no `explain` link).
 - Check: `https://index.useopentab.com/v1/bureau/lines/5`: `view.openTabs: []`.
+
+**Step 3, at a second seller and armed before the report** (Notary's public gate, as on 28 Nov)
+
+The probe can dial any seller that reads the bureau, and can wait for the flag, so that it is
+refused within seconds of `DefaultReported` instead of after a redeploy. Set this on `lapse-3`
+before step 1 and redeploy it; it waits, reading the standing every `PROBE_POLL_MS` (default 2 s):
+
+```sh
+railway variable set METER_URL=https://notary.useopentab.com METER_SELLER_TOKEN=1495 \
+  'METER_QUERIES=[{"id":"lint-bulk","method":"POST","path":"/v1/lint/bulk","description":"Notary detailed lint (the offer only)"}]' \
+  PROBE_WAIT_MS=1800000 RUN_ON_START=probe --service lapse-3 --environment production --skip-deploys
+railway redeploy --service lapse-3 --yes
+```
+
+- Notary prices only `POST /v1/lint/bulk`, so the query names `"method": "POST"`: the probe asks for
+  the offer by POST with `{}`, and tab-gate answers 402 before it reads the body. `run` refuses a
+  POST query; Lapse-3 never runs one.
+- Check: `[STAGED] waiting for the line owner to be flagged` (`waitMs`, `pollMs`), then, after the
+  report, `[STAGED] probe finished` with `"flagSeenAt"`, `"waitedMs"` and `"exchange"`: the URL
+  dialled (`https://notary.useopentab.com/.well-known/ccd-tab/handshake`), the answer's time,
+  status and body, the signed hello as sent and a `curl` of it. Sent again, the hello is refused as
+  a replay while fresh and as expired after (30 s): the curl shows what was sent, it does not
+  reproduce the refusal later.
+- Meter and Notary have the same owner (O1): the refusal is by a second seller agent, gate service
+  and session key, not by a second operator.
+- After the drill, set `lapse-3` back to Meter (`METER_URL`, `METER_SELLER_TOKEN`) and remove
+  `METER_QUERIES` and `PROBE_WAIT_MS`, as step 5 does.
 
 **Step 4. Lapse-1 cures** (`lapse`, about a minute after the redeploy)
 

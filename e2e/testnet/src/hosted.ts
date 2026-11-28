@@ -511,9 +511,9 @@ function settledText(s: Pick<HostedSummary, 'settledCalls' | 'settlementCount' |
   return s.settledCalls === null ? `${settlements}; paid calls not counted` : `${countText(s.settledCalls)} paid calls settled in ${settlements}`;
 }
 
-/** `400 calls on 16 lanes in 5.5 s, W_scout nonce unchanged`: what the run measured, in a few words. */
+/** `400 calls on 16 lanes in 5.5 s, wallet nonce unchanged`: what the run measured, in a few words. */
 function burstText(b: HostedBurst): string {
-  const nonce = b.nonceBefore === b.nonceAfter ? 'buyer wallet nonce unchanged' : `buyer wallet nonce ${b.nonceBefore} to ${b.nonceAfter}`;
+  const nonce = b.nonceBefore === b.nonceAfter ? 'wallet nonce unchanged' : `wallet nonce ${b.nonceBefore} to ${b.nonceAfter}`;
   return `${countText(b.calls)} calls on ${b.lanes} lanes in ${(b.durationMs / 1000).toFixed(1)} s, ${nonce}`;
 }
 

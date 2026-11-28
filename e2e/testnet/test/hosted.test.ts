@@ -556,7 +556,7 @@ describe('hosted evidence: a burst with its receipt log, and refusals at public 
     const e = hostedEvidence(input({ spec, receipts: [log('7')] }));
     expect(e.bundle.receipts.map((r) => r.tabId)).toEqual(['7']);
     expect(evidenceBundleSchema.safeParse(e.bundle).success).toBe(true);
-    expect(e.bundle.run.label).toContain('; 400 calls on 16 lanes in 5.5 s, buyer wallet nonce unchanged; ');
+    expect(e.bundle.run.label).toContain('; 400 calls on 16 lanes in 5.5 s, wallet nonce unchanged; ');
     expect(e.summary.refusals).toEqual([{ ...refusal, afterDefaultMs: 2_200, defaultTx: DEFAULT_8.hash }]);
     const md = hostedMarkdown(e, { bureau: BUREAU, accountNames: NAMES, agents: SPEC.agents });
     expect(md).toContain('## Burst: paid calls with no chain transaction');

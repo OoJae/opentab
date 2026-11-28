@@ -934,3 +934,54 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   `e2ddc385…`, `cca64e76…` to `0e9c4127…`; 26 Nov `0bb87cb3…`, to `1d75944d…`), `upgrade-bureau.ts`
   appends to that list instead of overwriting it, and the live suite reads every entry (5 of 5 on
   testnet). No golden-path run happened on 27 Nov until the nightly was started again.
+- 28 Nov 2026: the x402 spec pull request
+  [x402-foundation/x402#4456](https://github.com/x402-foundation/x402/pull/4456) was **marked ready
+  for review**, after the owner reviewed it end to end; its AI disclosure now says so in the past
+  tense, as upstream's CONTRIBUTING.md asks of AI-assisted work.
+- 28 Nov 2026 (18:37–18:59 UTC): **hosted evidence for the video**, in one record,
+  [`e2e/runs/2026-11-28-hosted-185829Z`](../e2e/runs/2026-11-28-hosted-185829Z.md) (spec
+  `scripts/evidence/hosted-2026-11-28.json`); `npx @useopentab/cli@0.1.2 verify demo --bundle` passes
+  it 22 of 22. It becomes `/evidence/latest.json`.
+  - **Scout's burst** (`e2e/testnet/scout-burst.ts`): Scout's identity, line 3 (production
+    attestor) and wallet W_scout, against Meter's public gate and the hosted facilitator, from the
+    operator's machine with a local keyd on Scout's key and a fresh state (the hosted Scout and its
+    keyd never saw the tab). Notary's tab 35 was closed by W_notary first (`ef488a9b…`) to free room
+    on line 3 (Meter and Notary share owner O1, so their tabs share the 25 CCD a seller); tab 46
+    opened (`521e0218…`), 400 paid calls on 16 lanes in 64.5 s with W_scout's next nonce 20 before and
+    after, one settleTab (`91a26f10…`, 1.6 CCD, Meter's CloseAck), closeTab by W_meter (`7fb782ae…`)
+    so no later settlement leaves the log behind. The record carries the receipt log, so `verify demo`
+    re-checks every voucher and receipt against line 3's pinned key and the tab. 320 calls were
+    charged 0.005 CCD; 80 were Meter's registry-fallback answers (its indexer read did not answer in
+    time under the burst), receipted at 0 as Meter's pricing says. Until now only the CI buyer had
+    this evidence.
+  - **A second seller refuses**: the STAGED drill 2026-11-28, armed this time. Lapse-3's probe was
+    pointed at Notary (`METER_URL`, a POST offer query, since Notary prices only `POST
+    /v1/lint/bulk`) and set to wait for the flag (`PROBE_WAIT_MS`). Lapse-1 opened tab 47 with Meter
+    (`cf8ae148…`), paid 6 calls and stopped; Meter's gate reported the default (`fc24fa47…`, block
+    18:56:57.8 UTC); Lapse-3 saw the flag at 18:57:00.9 and Notary's public gate,
+    `https://notary.useopentab.com/.well-known/ccd-tab/handshake`, answered 403 owner_defaulted at
+    18:57:02.452, 4.6 s after the report's block. The record holds the hello as sent and a curl of
+    it (a replay is refused as such; the bytes show the signature under line 5's pinned key, the
+    seller and URL named, and the time). Lapse-1 cured (`7486c59f…`); O3 is unflagged (3 staged
+    defaults, 3 cures in total). Meter and Notary have the same owner: a second seller agent, gate
+    and session key, not a second operator. Both services are back to `off`, Lapse-3 on Meter.
+    Tab 47 stays Active on line 4 (5 CCD), so the next drill closes a tab first.
+  - The runbook (`docs/runbooks/lapse-drill.md`) has the Notary variant. The hosted spec format
+    takes receipt logs, a burst measurement and refusals; the last two are in the label and the
+    Markdown only (the bundle has no field for them, and a seller's refusal is not signed).
+- 28 Nov 2026: **the dashboard's € figures reconciled with the chain**, the build plan's ±1% check:
+  `scripts/ops/reconcile-euro.ts` reads every transaction behind each € per paid call line from the
+  node, converts each fee at its own block's `microGTUPerEuro`, recomputes the calls from the decoded
+  close vouchers, and compares. Record
+  [`e2e/runs/2026-11-28-euro-reconcile-190458Z`](../e2e/runs/2026-11-28-euro-reconcile-190458Z.md):
+  exact 12,700 µEUR (18 of 18 transactions, 0.000% apart), steady-state tab 104 µEUR (0.083%),
+  first cycle 946 µEUR (0.042%), the "N× lower" ratio 122.1× (0.070%); every fee equals ⌈energy ×
+  euroPerEnergy × microGTUPerEuro⌉ at its block. For it the indexer's ledger now lists every
+  transaction of a line (up to 100) with `txCount`, read in one snapshot; before, it listed the
+  newest 10. Which exact payments exist still rests on the indexer's count (the node has no index of
+  a sponsor's transactions); each is checked on chain.
+- 28 Nov 2026: the uptime workflow, scheduled every 30 minutes, ran about three times a day on
+  26–28 Nov (5.8 to 10.2 h apart): GitHub delays or drops scheduled runs, so they are spot checks.
+  The docs now say so; a 99% figure for 9–11 Dec needs a monitor outside GitHub Actions. Also seen:
+  Scout's hosted settlement check logged `settlement failed ... UNAVAILABLE` 7 times since 26 Nov
+  (node reads; nothing was owed, tab 33 last settled on time on 26 Nov).

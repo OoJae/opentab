@@ -1,0 +1,81 @@
+{
+  "format": "opentab-hosted-evidence-spec/v1",
+  "title": "28 Nov: Scout's burst; STAGED refusal at Notary",
+  "agents": {
+    "1492": "Scout",
+    "1494": "Meter",
+    "1495": "Notary",
+    "1497": "Lapse-1 STAGED",
+    "1513": "Lapse-3 STAGED"
+  },
+  "transactions": [
+    {
+      "hash": "a4c151ded449590f5077c54a73614cf71750153bf702d50531b38c3053781b79",
+      "note": "Scout's line (25 Nov owner consent in Browser Wallet)"
+    },
+    {
+      "hash": "1cb743691c0406589b04a29011d6800b1c660a19cc84f08af3272fcd1bebd054",
+      "note": "Lapse-1's line (25 Nov owner consent)"
+    },
+    {
+      "hash": "a6f3410740a4c82d435de057b7ad527556a7d0f07ebcabe1e923e165e98319fa",
+      "note": "Lapse-3's line (26 Nov owner consent)"
+    },
+    {
+      "hash": "ef488a9b7ac7449414b38a20875ea6646cb975f11d44a0ac1df7637a868df4de",
+      "note": "room for the burst tab: Notary's tab 35 closed by its seller wallet"
+    },
+    {
+      "hash": "521e02184570493ca95c64084b0b441e338d918ba92d6f805f43f74efd7a5771",
+      "note": "burst tab 46 opened by W_scout after the handshake"
+    },
+    {
+      "hash": "91a26f101fd125162d653246ff88c213e6f02a0fa7a9008966b29369f0c0af70",
+      "note": "the burst's one settlement, from W_scout, with Meter's CloseAck"
+    },
+    {
+      "hash": "7fb782ae5715a5989114acb2a5db455a24fbce31d581fc6e1bd89d3514bd8cfc",
+      "note": "burst tab 46 closed by W_meter, so the receipt log stays complete"
+    },
+    {
+      "hash": "cf8ae148394074643842a71b01115dcf43bcf2728c650fdcbfa552e00817112a",
+      "note": "STAGED drill 2026-11-28: Lapse-1 opens tab 47 with Meter, pays 6 calls, stops"
+    },
+    {
+      "hash": "fc24fa47f7da2df9b8f2531f1afc71a1137f640928e117bb728ac31f2e936777",
+      "note": "STAGED drill: Meter's gate reports Lapse-1's default from its own vouchers"
+    },
+    {
+      "hash": "7486c59fdedd0dc0ca93a1cbe7dc3e2d149721fc0a0e26c7a925506e919a3e62",
+      "note": "STAGED drill: Lapse-1 cures"
+    }
+  ],
+  "receipts": [
+    "scripts/evidence/2026-11-28-scout-burst-tab46.receipts.json"
+  ],
+  "burst": {
+    "tabId": "46",
+    "buyer": "Scout",
+    "wallet": "4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj",
+    "calls": 400,
+    "lanes": 16,
+    "durationMs": 64515,
+    "nonceBefore": "20",
+    "nonceAfter": "20",
+    "where": "Scout's identity (agent 1492, line 3, W_scout) against Meter's public gate and the hosted facilitator, from the operator's machine (e2e/testnet/scout-burst.ts), not Railway. 320 calls charged 0.005 CCD; 80 registry-fallback answers at 0."
+  },
+  "refusals": [
+    {
+      "at": "2026-11-28T18:57:02.452Z",
+      "buyer": "Lapse-3 STAGED",
+      "seller": "Notary",
+      "url": "https://notary.useopentab.com/.well-known/ccd-tab/handshake",
+      "status": 403,
+      "code": "owner_defaulted",
+      "requestBody": "{\"hello\":{\"aud\":{\"badge\":\"JyP9XwjyDmqNDjbdVVuap\",\"url\":\"https://notary.useopentab.com/.well-known/ccd-tab/handshake\"},\"exp\":1795892251,\"iat\":1795892221,\"iss\":{\"badge\":\"JyP9YHSdzEp59ysfKxdZy\",\"lineId\":\"5\",\"sessionKey\":\"d04d2cdb4db416e10e0c69aa697f7f1c8ece9382014ce474817129683a1a4cd9\"},\"nonce\":\"UeKd_3_loD3MCu3wDEi0NQ\",\"terms\":{\"cycleMs\":120000,\"limit\":\"1000000\",\"maxLanes\":4}},\"sig\":\"7679681a4b5d536fee915f16d85a44385af1be1a193c1140e16d1b7f1c32593ed279687098f3fafbd8bdb4ea7d8f5de82f29edbe293c2467564a335ccc452e08\"}",
+      "responseBody": "{\"error\":\"owner_defaulted\",\"message\":\"the line owner has an unpaid tab reported on chain\"}",
+      "curl": "curl -sS -i -X POST -H 'content-type: application/json' -H 'accept: application/json' --data-binary '{\"hello\":{\"aud\":{\"badge\":\"JyP9XwjyDmqNDjbdVVuap\",\"url\":\"https://notary.useopentab.com/.well-known/ccd-tab/handshake\"},\"exp\":1795892251,\"iat\":1795892221,\"iss\":{\"badge\":\"JyP9YHSdzEp59ysfKxdZy\",\"lineId\":\"5\",\"sessionKey\":\"d04d2cdb4db416e10e0c69aa697f7f1c8ece9382014ce474817129683a1a4cd9\"},\"nonce\":\"UeKd_3_loD3MCu3wDEi0NQ\",\"terms\":{\"cycleMs\":120000,\"limit\":\"1000000\",\"maxLanes\":4}},\"sig\":\"7679681a4b5d536fee915f16d85a44385af1be1a193c1140e16d1b7f1c32593ed279687098f3fafbd8bdb4ea7d8f5de82f29edbe293c2467564a335ccc452e08\"}' 'https://notary.useopentab.com/.well-known/ccd-tab/handshake'",
+      "note": "Lapse-3 was armed before the report (PROBE_WAIT_MS), saw the flag at 2026-11-28T18:57:00.912Z and dialled at once; Meter and Notary have the same owner (O1)."
+    }
+  ]
+}

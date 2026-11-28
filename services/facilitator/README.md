@@ -104,15 +104,28 @@ pnpm --dir services/facilitator typecheck
 | Signing | keyd's `KeyFileAccountSigner` with TEST-ONLY keys | keyd's `KeyFileAccountSigner` from key files (dev, CI, testnet); keyd's ccd-signer-backed `CcdSignerAccountSigner` has the same shape |
 | x402 `exact` checks | the real `@x402/concordium` 2.31.0 scheme, against the fake chain | same, against testnet |
 
-## Needs funded testnet accounts
+## Proven on testnet
 
-Every path is unit-tested against the fake chain; these need a funded sponsor S and relay R, a
-deployed `tab_bureau`, and real agents before they are proven on chain:
+Every path is unit-tested against the fake chain. Each has also run on testnet, through the hosted
+facilitator or the golden path's local one, with sponsor SPONSOR and relay SPONSOR2:
 
-- a sponsored `settleTab` with a non-zero attached amount through `/redeem` (Protocol 10
-  `AccountTransactionV1`, dry-run energy, forwarding to the seller wallet);
-- a sponsored `openTab` / `closeTab` through `/sponsor/submit`;
-- a `/sponsor/build` transaction signed and submitted by Browser Wallet `sendSponsoredTransaction`;
-- an x402 `exact` CCD payment end to end (client `ExactConcordiumScheme` → `/verify` → `/settle`);
-- a relayed `reportDefault` with a seller-signed `ReportV1`;
-- the EUR figures against real `euroPerEnergy` / `microGTUPerEuro` and real sponsor fees.
+- a sponsored `settleTab` with a non-zero attached amount through `/redeem`, forwarded to the
+  seller's wallet in the same transaction: [`7ccc00ad…`](https://ccdexplorer.io/testnet/transaction/7ccc00adfa013708804f6329d224dd99c4ded899f91892faeb424b793346a59b)
+  (0.4 CCD, 19 Nov, CI), and Scout's settlements to Meter in the hosted records;
+- a sponsored `openTab` and `closeTab` through `/sponsor/submit`: [`1df9cdc6…`](https://ccdexplorer.io/testnet/transaction/1df9cdc6041a55f111193f7e249ec34637c649cc23daeb218131e0d5e12f899a)
+  and [`3f3e8d88…`](https://ccdexplorer.io/testnet/transaction/3f3e8d886db48ead158ed6e1f2a1c69f05bb20576314200cbeb4ffe2914fd284) (19 Nov, CI);
+- a `/sponsor/build` transaction: [`0ace9c2d…`](https://ccdexplorer.io/testnet/transaction/0ace9c2def2825fff46cb55fa1910850c3de36a4541fe8b0b9585bcae2823682)
+  (registerSeller, 19 Nov, CI), and signed in Browser Wallet with `sendSponsoredTransaction`, the
+  owners' `openLine` calls from 25 Nov, for example [`a4c151de…`](https://ccdexplorer.io/testnet/transaction/a4c151ded449590f5077c54a73614cf71750153bf702d50531b38c3053781b79)
+  (line 3). Browser Wallet has signed only zero-amount calls; every payable `settleTab` is signed
+  server-side and goes through `/redeem`;
+- an x402 `exact` CCD payment end to end (client `ExactConcordiumScheme` → `/verify` → `/settle`):
+  [`3d191c87…`](https://ccdexplorer.io/testnet/transaction/3d191c873848e672416f21cb2310182c987753c7f0d4e228565d0c6f21deadee) (0.05 CCD, 19 Nov, CI);
+- a relayed `reportDefault` with a seller-signed `ReportV1`: [`2ff82dcc…`](https://ccdexplorer.io/testnet/transaction/2ff82dccfb41aba65c60cf5779acc6baf8a573471cadce427498d97829600da9)
+  (19 Nov, CI) and [`b537f007…`](https://ccdexplorer.io/testnet/transaction/b537f00742b32946924d9f4c5c5d9cf60c0273411d1431556f4f32d38b7c34ee)
+  (the 25 Nov STAGED drill, sent by SPONSOR2);
+- the EUR figures against the chain's own `euroPerEnergy` / `microGTUPerEuro` and real sponsor
+  fees: `scripts/ops/reconcile-euro.ts` recomputed the dashboard's € per paid call from the node on
+  28 Nov (every fee read from its transaction and converted at its block's rate) and found each
+  line within 0.1% of the dashboard's figure, with every fee equal to ⌈energy × `euroPerEnergy` ×
+  `microGTUPerEuro`⌉ at its block ([`e2e/runs/2026-11-28-euro-reconcile-190458Z`](../../e2e/runs/2026-11-28-euro-reconcile-190458Z.md)).
