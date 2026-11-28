@@ -2,7 +2,7 @@
  * The `opentab` commands the web app's /build page and agentWallet guide show
  * (apps/web/src/guides/commands.ts) must work: each parses with this CLI's own options, names a
  * command its usage lists, and, unless the page marks it as needing the next release, uses only
- * what @useopentab/cli 0.1.2, the latest on npm, has.
+ * what @useopentab/cli 0.1.3, the latest on npm, has.
  */
 import { describe, expect, it } from 'vitest';
 import { COMMANDS } from '../../../apps/web/src/guides/commands.js';
@@ -32,12 +32,13 @@ function shellWords(text: string): string[] {
 }
 
 /**
- * What @useopentab/cli 0.1.2 on npm accepts: the commands of its usage and its options (its
- * `--help` and dist/bin.js, read 27 Nov 2026; 0.1.1's `--help` is the same). 0.1.0 had the same
+ * What @useopentab/cli 0.1.3 on npm accepts: the commands of its usage and its options (its
+ * `--help` and dist/bin.js, read 27 Nov 2026 for 0.1.2; 0.1.3's `--help`, read 28 Nov, is the same,
+ * as is 0.1.1's). 0.1.0 had the same
  * options and lacked `verify agents` and `mcp` (`mcp` parses options of its own).
  */
 const NPM_LATEST = {
-  version: '0.1.2',
+  version: '0.1.3',
   commands: ['verify tx', 'verify settlement', 'verify line', 'verify tab', 'verify receipts', 'verify demo', 'verify agents', 'init', 'line open', 'line status', 'line close', 'tab status', 'tab settle', 'notary repair', 'gate up', 'mcp'],
   options: [
     'json', 'help', 'version', 'tx', 'settlement', 'bundle', 'offline', 'timeout', 'role', 'name', 'description', 'owner', 'wallet', 'base-url', 'key-name', 'plan', 'cards-dir',

@@ -27,7 +27,7 @@ npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 
 npx @useopentab/cli verify tx <hash>
 ```
 
-npm has 0.1.2 (published 27 Nov 2026). 0.1.0 needs `--bundle` and has no `verify agents`. From 0.1.1,
+npm has 0.1.3 (published 28 Nov 2026; it checks the same things as 0.1.2, faster). 0.1.0 needs `--bundle` and has no `verify agents`. From 0.1.1,
 `verify demo` alone reads the latest run, and:
 
 ```sh

@@ -1024,3 +1024,11 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   record took 33.6 s at the same time (15.6 s earlier in the day). The margin under the 60 s budget
   is thinner: tab 33's 9 settlements are checked one after another. The 18:58 record stays as it
   was.
+- 28 Nov 2026 22:13 UTC: **@useopentab/cli 0.1.3 published** by the owner (security key; shasum
+  `980d5a20…`, the tarball tested before). `verify demo` makes each read that cannot change once per
+  run and checks a tab's settlements four at a time, so it is faster on records with long tabs and
+  no check changed. Run from an empty folder, `npx @useopentab/cli@latest verify demo` passed the
+  default record (2026-11-28-hosted-211449Z) 36 of 36 in 12.9 s. Its `--help` is the same as
+  0.1.2's. The web app, the README, the verify kit, the threat model and the documented MCP host
+  configs now name 0.1.3. The owner's second `npm publish` was refused with "cannot publish over"
+  0.1.3, which showed that the first one had gone through.
