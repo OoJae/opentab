@@ -177,6 +177,26 @@ describe('verify tab', () => {
     expect(r.facts['seller wallet (snapshot)']).toBe(SELLER_WALLET);
   });
 
+  it('verifies its settlements at once, reporting them in the order given', async () => {
+    const w = makeWorld();
+    let inFlight = 0;
+    let most = 0;
+    const real = w.chain.transaction.bind(w.chain);
+    w.chain.transaction = async (hash: string) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return real(hash);
+    };
+    const list = [w.hashes.settle, w.hashes.openLine, w.hashes.settle];
+    const r = await verifyTab(w.ctx, w.tabId, w.hashes.openTab, list);
+    expect(most).toBeGreaterThan(1);
+    expect(r.children.map((c) => c.subject)).toEqual(list.map((h) => `settlement ${h}`));
+    expect(failed(r)).toContain(`settlement ${w.hashes.openLine.slice(0, 12)}… is for this tab`);
+    expect(r.children[0]!.ok && r.children[2]!.ok).toBe(true);
+  });
+
   it('fails a seller signature by another key and a settlement of another tab', async () => {
     const w = makeWorld();
     w.chain.setView('tabOf', encodeTabOfParams(7n), encodeTabOfResult({ ...w.tabBefore, sellerKey: ed25519PublicKey(seed('rotated')) }), blockHash(30));
@@ -396,6 +416,29 @@ describe('verify demo', () => {
     const r = await verifyDemo({ ...w.ctx, chain: counting }, w.bundle());
     expect(failed(r)).toEqual([]);
     expect(r.facts['node reads retried']).toBe('3');
+  });
+
+  it('reads each transaction once per run, starts the tabs first and reports in bundle order', async () => {
+    const w = makeWorld();
+    const asked: string[] = [];
+    const real = w.chain.transaction.bind(w.chain);
+    w.chain.transaction = async (hash: string) => {
+      asked.push(hash);
+      return real(hash);
+    };
+    const bundle = w.bundle();
+    const r = await verifyDemo(w.ctx, bundle, { concurrency: 1 });
+    expect(failed(r)).toEqual([]);
+    expect(asked.length).toBe(new Set(asked).size);
+    // With one worker the tab (the item with settlements) runs first: its openTab is the first read.
+    expect(asked[0]).toBe(bundle.tabs[0]!.openTx);
+    // Subjects may carry a note after the item, e.g. "(STAGED default)".
+    expect(r.children.map((c) => c.subject.replace(/ \(.*\)$/, ''))).toEqual([
+      ...bundle.transactions.map((t) => `tx ${t.hash}`),
+      ...bundle.lines.map((l) => `line ${l.lineId}`),
+      ...bundle.tabs.map((t) => `tab ${t.tabId}`),
+      ...bundle.receipts.map((x) => `receipts of tab ${x.tabId}`),
+    ]);
   });
 
   it('fails a bundle for another bureau or with nothing in it', async () => {

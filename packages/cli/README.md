@@ -190,7 +190,7 @@ pnpm --dir packages/cli publish              # prepublishOnly: build, then every
 
 Publishing needs the npm account that owns `@useopentab/cli` and its two-factor code (`--otp`).
 `prepublishOnly` also refuses a CHANGELOG.md whose entry for this version has no release date:
-change `## 0.1.3 (unreleased)` to the day's date, in the form `## 0.1.0 (25 Nov 2026)`, first.
+change `## 0.1.4 (unreleased)` to the day's date, in the form `## 0.1.0 (25 Nov 2026)`, first.
 `pnpm pack` does not check it, so date the entry before packing a tarball for `npm publish`.
 
 `build/build.ts` bundles `src/bin.ts` with esbuild (already in the lockfile through tsx and Vite)

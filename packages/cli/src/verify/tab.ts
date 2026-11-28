@@ -1,6 +1,7 @@
 /**
  * `opentab verify tab <id>`: a tab is re-derived from its openTab transaction, then each of its
- * settlements is verified (`verify settlement`).
+ * settlements is verified (`verify settlement`), up to {@link SETTLEMENT_CONCURRENCY} at once (a
+ * tab of a long-running buyer has many), and reported in the order given.
  *
  * - the transaction is a finalized, successful `tab_bureau.openTab` that logged `TabOpened` for
  *   this tab, its line and its seller;
@@ -21,6 +22,20 @@ import {
 import { type Report, ReportBuilder } from '../report.js';
 import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, lineOf, tabOf, type VerifyContext } from './common.js';
 import { verifySettlement } from './settlement.js';
+
+/** Settlements of one tab verified at once. */
+export const SETTLEMENT_CONCURRENCY = 4;
+
+/** `f` over `items`, at most `limit` at once, results in the order of `items`. */
+async function mapLimit<T, R>(items: readonly T[], limit: number, f: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array<R>(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (let i = next++; i < items.length; i = next++) out[i] = await f(items[i] as T);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
 
 export async function verifyTab(ctx: VerifyContext, tabId: bigint, openTx: string, settlements: readonly string[] = []): Promise<Report> {
   const rb = new ReportBuilder(`tab ${tabId}`);
@@ -63,13 +78,13 @@ export async function verifyTab(ctx: VerifyContext, tabId: bigint, openTx: strin
       }
     }
   }
-  const now = await tabOf(ctx, tabId);
+  const [now, reports] = await Promise.all([tabOf(ctx, tabId), mapLimit(settlements, SETTLEMENT_CONCURRENCY, (s) => verifySettlement(ctx, s))]);
   if (now !== null) {
     rb.fact('status now', now.status);
     rb.fact('settled total now', ccd(now.settledTotal));
   }
-  for (const s of settlements) {
-    const report = await verifySettlement(ctx, s);
+  for (const [i, s] of settlements.entries()) {
+    const report = reports[i]!;
     rb.check(`settlement ${s.slice(0, 12)}… is for this tab`, report.facts.tab === tabId.toString());
     rb.child(report);
   }

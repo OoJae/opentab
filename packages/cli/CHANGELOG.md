@@ -3,6 +3,19 @@
 All notable changes to `@useopentab/cli` (command `opentab`). Versions follow semver; the CLI
 reads Concordium testnet only.
 
+## 0.1.3 (28 Nov 2026)
+
+### Changed
+
+- `verify demo` checks a bundle about twice as fast when its items read the same transactions,
+  as a hosted record's do. A run now reads each finalized transaction, and each view, balance
+  or registry agent at a named block, once, and items that need the same read share it. Reads of
+  the last finalized block, of a transaction not finalized yet, and reads that failed are made
+  again. A tab's settlements are verified four at a time instead of one after another. The items
+  with the most settlements start first, and the report keeps the bundle's order. On the
+  28 Nov hosted record (36 items, a tab with 9 settlements), `verify demo` took 19.7 to 20.9 s
+  where 0.1.2 took 37.9 to 45.1 s against the same public node minutes apart. No check changed.
+
 ## 0.1.2 (27 Nov 2026)
 
 ### Fixed

@@ -2,13 +2,15 @@
  * `opentab verify demo`: re-checks a whole evidence bundle from public chain data (every
  * transaction, line, tab, settlement and receipt log) with bounded concurrency and a time limit
  * (60 s by default, counted from the command's start), and reports how long it took and how many
- * node reads were retried after a transient error.
+ * node reads were retried after a transient error. Reads that cannot change are made once per run
+ * (memo.ts), and the tabs with the most settlements start first.
  */
 import { contractAddressEqual, parseContractAddress } from '@opentab/codec';
 import type { EvidenceBundle } from '../bundle.js';
 import { type Report, ReportBuilder } from '../report.js';
 import type { VerifyContext } from './common.js';
 import { verifyLine } from './line.js';
+import { memoizeChain } from './memo.js';
 import { NOT_CHECKED_FACT, type PoolTask, runPool, timeDetail } from './pool.js';
 import { verifyReceipts } from './receipts.js';
 import { verifyTab } from './tab.js';
@@ -39,13 +41,31 @@ export async function verifyDemo(ctx: VerifyContext, bundle: EvidenceBundle, opt
     rb.check('run finished (not a partial record)', false, `partial record: the run stopped in ${partial.stoppedIn}: ${partial.reason}`);
   }
 
+  // One run reads the same finalized transactions and block views many times (an openTab item runs
+  // its tab's checks, a settleTab item its settlement's, a tab item all its settlements'): read once.
+  const run: VerifyContext = { ...ctx, chain: memoizeChain(ctx.chain) };
   const tasks: PoolTask[] = [
-    ...bundle.transactions.map((t) => ({ subject: `tx ${t.hash}`, run: () => verifyTx(ctx, t.hash, t) })),
-    ...bundle.lines.map((l) => ({ subject: `line ${l.lineId}`, run: () => verifyLine(ctx, BigInt(l.lineId), l.openTx) })),
-    ...bundle.tabs.map((t) => ({ subject: `tab ${t.tabId}`, run: () => verifyTab(ctx, BigInt(t.tabId), t.openTx, t.settlements) })),
-    ...bundle.receipts.map((r) => ({ subject: `receipts of tab ${r.tabId}`, run: () => verifyReceipts(r, ctx, ctx.genesis) })),
+    ...bundle.transactions.map((t) => ({ subject: `tx ${t.hash}`, run: () => verifyTx(run, t.hash, t) })),
+    ...bundle.lines.map((l) => ({ subject: `line ${l.lineId}`, run: () => verifyLine(run, BigInt(l.lineId), l.openTx) })),
+    ...bundle.tabs.map((t) => ({ subject: `tab ${t.tabId}`, run: () => verifyTab(run, BigInt(t.tabId), t.openTx, t.settlements) })),
+    ...bundle.receipts.map((r) => ({ subject: `receipts of tab ${r.tabId}`, run: () => verifyReceipts(r, run, run.genesis) })),
   ];
-  const { results, timedOut } = await runPool(tasks, { concurrency: opts.concurrency ?? 8, deadlineMs, startedAt: started, now });
+  // The longest items start first (a tab with the most settlements reads in rounds), so the pool
+  // does not finish on one; the report keeps the bundle's order.
+  const weight = (i: number): number => {
+    const tab = i - bundle.transactions.length - bundle.lines.length;
+    return tab >= 0 && tab < bundle.tabs.length ? 1 + (bundle.tabs[tab]?.settlements.length ?? 0) : 0;
+  };
+  const order = tasks.map((_, i) => i).sort((a, b) => weight(b) - weight(a) || a - b);
+  const pooled = await runPool(
+    order.map((i) => tasks[i]!),
+    { concurrency: opts.concurrency ?? 8, deadlineMs, startedAt: started, now },
+  );
+  const results: Report[] = new Array<Report>(tasks.length);
+  order.forEach((i, k) => {
+    results[i] = pooled.results[k]!;
+  });
+  const timedOut = pooled.timedOut;
   for (const r of results) rb.child(r);
   const elapsed = now() - started;
   rb.check('bundle has something to check', tasks.length > 0, `${tasks.length} items`);
