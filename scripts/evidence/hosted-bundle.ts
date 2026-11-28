@@ -12,8 +12,8 @@
  *
  *   pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"
  *
- * Read-only: public testnet node reads (transactions, tabOf, lineOf) and docs/provenance.md for the
- * team accounts' names. It sends nothing and reads no key.
+ * Read-only: public testnet node reads (transactions, tabOf, lineOf), docs/provenance.md for the
+ * team accounts' names, and the receipt-log files the spec names. It sends nothing and reads no key.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -23,6 +23,7 @@ import { Chain, type TxFacts } from '../../e2e/testnet/src/chain.js';
 import { BUREAU } from '../../e2e/testnet/src/config.js';
 import { assertTestnetGenesis, testnetNode } from '../../e2e/testnet/src/grpc.js';
 import { hostedEvidence, hostedMarkdown, hostedSpecSchema, lineAnchors, referencedIds } from '../../e2e/testnet/src/hosted.js';
+import { parseReceiptLog } from '../../packages/cli/src/bundle.js';
 import { inferKind } from '../../packages/cli/src/verify/tx.js';
 import { parseProvenance } from '../../services/indexer/src/provenance.js';
 
@@ -40,6 +41,8 @@ async function main(): Promise<number> {
     return 2;
   }
   const spec = hostedSpecSchema.parse(JSON.parse(await readFile(specPath, 'utf8')));
+  // Receipt logs the spec names, repository-relative (strictly parsed: a malformed log stops the build).
+  const receipts = await Promise.all((spec.receipts ?? []).map(async (file) => parseReceiptLog(new Uint8Array(await readFile(path.join(ROOT, file))))));
   const provenance = parseProvenance(await readFile(path.join(ROOT, 'docs', 'provenance.md'), 'utf8'));
   const accountNames = new Map([...provenance.accounts].map(([label, address]) => [address, label]));
 
@@ -90,6 +93,7 @@ async function main(): Promise<number> {
     bureau: BUREAU,
     generatedAt: new Date().toISOString(),
     kindOf: inferKind,
+    receipts,
   });
   const json = `${JSON.stringify(evidence.bundle, null, 2)}\n`;
   const md = hostedMarkdown(evidence, { bureau: BUREAU, accountNames, agents: spec.agents });

@@ -85,6 +85,21 @@ describe('discover', () => {
     expect(found).toMatchObject({ sellerToken: 77n, maxPricePerCall: PRICE, bureau: BUREAU });
   });
 
+  it('asks by POST with an empty JSON body when told to, by GET otherwise', async () => {
+    const seen: { method: string; body: string; type: string | null }[] = [];
+    const recording: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      seen.push({ method: req.method, body: await req.text(), type: req.headers.get('content-type') });
+      return answer402([offer()])(input, init);
+    };
+    await client(recording).discover(`${ORIGIN}/v1/lint/bulk`, { method: 'POST' });
+    await client(recording).discover(`${ORIGIN}/v1/a`);
+    expect(seen).toEqual([
+      { method: 'POST', body: '{}', type: 'application/json' },
+      { method: 'GET', body: '', type: null },
+    ]);
+  });
+
   it('refuses answers without a tab offer, on another network or bureau', async () => {
     await expect(client(async () => new Response('ok')).discover(`${ORIGIN}/v1/a`)).rejects.toSatisfy(code('no_tab_offer'));
     await expect(client(answer402([{ ...offer(), scheme: 'exact' }])).discover(`${ORIGIN}/v1/a`)).rejects.toSatisfy(code('no_tab_offer'));

@@ -1,0 +1,33 @@
+{
+  "tabId": "46",
+  "calls": 400,
+  "statuses": {
+    "200": 400
+  },
+  "lanes": 16,
+  "durationMs": 64515,
+  "nonceBefore": "20",
+  "nonceAfter": "20",
+  "settledMicroCcd": "1600000",
+  "receiptsFile": "scripts/evidence/2026-11-28-scout-burst-tab46.receipts.json",
+  "transactions": [
+    {
+      "hash": "ef488a9b7ac7449414b38a20875ea6646cb975f11d44a0ac1df7637a868df4de",
+      "note": "tab 35 closed by its seller wallet, freeing room on line 3 for the burst tab"
+    },
+    {
+      "hash": "521e02184570493ca95c64084b0b441e338d918ba92d6f805f43f74efd7a5771",
+      "note": "burst tab 46: Scout with Meter, opened by W_scout after the handshake"
+    },
+    {
+      "hash": "91a26f101fd125162d653246ff88c213e6f02a0fa7a9008966b29369f0c0af70",
+      "note": "burst tab 46: settleTab of the burst, one transaction from W_scout"
+    },
+    {
+      "hash": "7fb782ae5715a5989114acb2a5db455a24fbce31d581fc6e1bd89d3514bd8cfc",
+      "note": "burst tab 46 closed by W_meter after its settlement, so the receipt log stays complete"
+    }
+  ],
+  "closeTx": "7fb782ae5715a5989114acb2a5db455a24fbce31d581fc6e1bd89d3514bd8cfc",
+  "startedAt": "2026-11-28T18:37:33.278Z"
+}

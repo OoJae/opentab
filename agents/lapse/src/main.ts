@@ -18,7 +18,7 @@
 import { agentCards, createClaude, createLogger, EnvError, type Logger, startServer } from '@opentab/agent-kit';
 import { GrpcClientChain, HttpFacilitator, OpenTabClient } from '@opentab/client';
 import { testnetGenesis } from '@opentab/codec';
-import { linkedStandingKey, registryAdapters } from '@opentab/handshake';
+import { fetchTransport, linkedStandingKey, registryAdapters } from '@opentab/handshake';
 import { KeydClient, KeyFileAccountSigner } from '@opentab/keyd';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { clientTabs } from './adapters/client.js';
@@ -26,6 +26,7 @@ import { createLapseApp } from './app.js';
 import { lapseCard } from './card.js';
 import { type DrillCommand, type DrillConfig, drillSettingsProblems, loadDrillConfig, loadServeConfig } from './config.js';
 import { cureLapse } from './cure.js';
+import { type HandshakeExchange, recordingTransport } from './exchange.js';
 import { runLapse } from './loop.js';
 import type { LapseChain } from './ports.js';
 import { probeLapse } from './probe.js';
@@ -39,6 +40,8 @@ async function drillDeps(config: DrillConfig, log: Logger) {
   const keyd = new KeydClient({ socketPath: config.keydSocket });
   const handshake = registryAdapters({ client: grpc, bureau: config.bureau });
   const clientChain = new GrpcClientChain(grpc, { bureau: config.bureau });
+  // Every hello over the HTTP binding and its answer, for the probe's report (exchange.ts).
+  const exchanges: HandshakeExchange[] = [];
   const client = new OpenTabClient({
     genesis: testnetGenesis(),
     bureau: config.bureau,
@@ -49,6 +52,7 @@ async function drillDeps(config: DrillConfig, log: Logger) {
     chain: clientChain,
     facilitator: new HttpFacilitator({ baseUrl: config.facilitatorUrl }),
     handshakeChain: handshake.chain,
+    handshakeTransport: recordingTransport(fetchTransport(), exchanges),
     // Meter's badge and card are checked before every handshake (HANDSHAKE_SELLER_CHECKS).
     ...(config.sellerChecks ? { cards: handshake.cards, badges: handshake.badges } : {}),
   });
@@ -57,6 +61,7 @@ async function drillDeps(config: DrillConfig, log: Logger) {
   const tabs = clientTabs({
     client,
     offerUrl: queryUrl(config.meterUrl, first, config.agentToken),
+    ...(first.method === undefined ? {} : { offerMethod: first.method }),
     sellerToken: config.meterSellerToken,
     limit: config.tabLimit,
     cycleMs: config.drill.cycleMs,
@@ -74,14 +79,26 @@ async function drillDeps(config: DrillConfig, log: Logger) {
     },
   };
   const model = config.anthropicApiKey === null ? undefined : createClaude({ apiKey: config.anthropicApiKey, onUsage: (u) => log('info', 'claude usage', { ...u }) });
-  return { tabs, chain, model, store: new FileStateStore(config.stateFile) };
+  return { tabs, chain, model, exchanges, store: new FileStateStore(config.stateFile) };
 }
 
 /** Runs drill command `name` once and returns its (STAGED) report. */
 async function drillCommand(name: DrillCommand, config: DrillConfig, log: Logger, signal?: AbortSignal): Promise<unknown> {
-  const { tabs, chain, model, store } = await drillDeps(config, log);
+  const { tabs, chain, model, exchanges, store } = await drillDeps(config, log);
   if (name === 'cure') return cureLapse({ agent: config.agent, tabs, store, log });
-  if (name === 'probe') return probeLapse({ agent: config.agent, tabs, chain, store, log });
+  if (name === 'probe') {
+    return probeLapse({
+      agent: config.agent,
+      tabs,
+      chain,
+      store,
+      log,
+      exchanges,
+      waitMs: config.probeWaitMs,
+      pollMs: config.probePollMs,
+      ...(signal === undefined ? {} : { signal }),
+    });
+  }
   return runLapse({
     agent: config.agent,
     agentToken: config.agentToken,

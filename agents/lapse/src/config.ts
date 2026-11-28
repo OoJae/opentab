@@ -64,6 +64,9 @@ export interface DrillConfig extends ServeConfig {
    * the on-chain metadata_hash and declares the handshake URL dialled (`HANDSHAKE_SELLER_CHECKS`).
    */
   readonly sellerChecks: boolean;
+  /** `probe` only: wait up to this long for the owner to be flagged, reading every `probePollMs` (`PROBE_WAIT_MS`, `PROBE_POLL_MS`). */
+  readonly probeWaitMs: number;
+  readonly probePollMs: number;
 }
 
 const serveShape = {
@@ -104,6 +107,9 @@ const drillShape = {
   LLM_PLANNER: z.enum(['on', 'off']).default('on'),
   ANTHROPIC_API_KEY: envFields.anthropicApiKey().optional(),
   HANDSHAKE_SELLER_CHECKS: z.enum(['on', 'off']).default('on'),
+  // probe: wait for the flag (armed before the report), then dial at once.
+  PROBE_WAIT_MS: envFields.int(0, 3_600_000, 0),
+  PROBE_POLL_MS: envFields.int(500, 60_000, 2_000),
 };
 
 function badgeFrom(text: string | undefined, problems: { variable: string; message: string }[]): BadgeParams | null {
@@ -176,8 +182,11 @@ export function loadDrillConfig(env: Readonly<Record<string, string | undefined>
     try {
       meterQueries = parseMeterQueries(e.METER_QUERIES);
     } catch {
-      problems.push({ variable: 'METER_QUERIES', message: 'expected a JSON array of { id, path, description }' });
+      problems.push({ variable: 'METER_QUERIES', message: 'expected a JSON array of { id, path, description, method? }' });
     }
+  }
+  if (command === 'run' && meterQueries.some((q) => (q.method ?? 'GET') !== 'GET')) {
+    problems.push({ variable: 'METER_QUERIES', message: 'run buys by GET only; a POST query is for probe' });
   }
   const drill: DrillTiming = { cycleMs: e.DRILL_CYCLE_MS, graceMs: e.DRILL_GRACE_MS ?? e.DRILL_CYCLE_MS / 10n, settleWindowMs: e.DRILL_SETTLE_WINDOW_MS };
   for (const p of timingProblems(drill)) problems.push({ variable: 'DRILL_*', message: p });
@@ -204,5 +213,7 @@ export function loadDrillConfig(env: Readonly<Record<string, string | undefined>
     drill,
     anthropicApiKey: planner ? (e.ANTHROPIC_API_KEY ?? null) : null,
     sellerChecks: e.HANDSHAKE_SELLER_CHECKS === 'on',
+    probeWaitMs: e.PROBE_WAIT_MS,
+    probePollMs: e.PROBE_POLL_MS,
   };
 }

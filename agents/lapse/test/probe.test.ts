@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INITIAL_STATE, MemoryStateStore, ownerFlag, type ProbeOptions, probeLapse, STAGED_NOTICE } from '../src/index.js';
+import { type HandshakeExchange, INITIAL_STATE, MemoryStateStore, ownerFlag, type ProbeOptions, probeLapse, STAGED_NOTICE } from '../src/index.js';
 import { FakeChain, FakeTabs, flaggedStanding, memoryLogger, OPENED_AT, standing } from './fixtures.js';
 
 const NOW = OPENED_AT;
@@ -35,8 +35,50 @@ describe('probeLapse', () => {
       remoteMessage: 'the line owner has an unpaid tab reported on chain',
       ownerFlagged: true,
       ownerFlagUntil: new Date(NOW - 60_000 + 86_400_000).toISOString(),
+      flagSeenAt: new Date(NOW).toISOString(),
+      waitedMs: 0,
+      exchange: null,
     });
     expect(lines[0]).toMatchObject({ level: 'info', staged: true, agent: 'Lapse-3', remoteCode: 'owner_defaulted' });
+  });
+
+  it('carries the recorded handshake exchange, with a curl that sends the same request', async () => {
+    const o = probe();
+    const exchanges: HandshakeExchange[] = [{ url: 'https://old.example/h', requestBody: '{}', status: 200, responseBody: '{}', at: NOW - 1 }];
+    const hello = `{"hello":{"aud":{"url":"https://notary.opentab.example/.well-known/ccd-tab/handshake"}},"sig":"ab'cd"}`;
+    o.tabs.openError = sellerRefusal(403, 'owner_defaulted');
+    o.tabs.beforeOpen = () => {
+      exchanges.push({ url: 'https://notary.opentab.example/.well-known/ccd-tab/handshake', requestBody: hello, status: 403, responseBody: '{"error":"owner_defaulted"}', at: NOW + 120 });
+    };
+    const report = await probeLapse({ ...o, exchanges });
+    expect(report).toMatchObject({ verdict: 'owner_defaulted', exchange: { url: 'https://notary.opentab.example/.well-known/ccd-tab/handshake', status: 403, at: new Date(NOW + 120).toISOString(), requestBody: hello, responseBody: '{"error":"owner_defaulted"}' } });
+    const curl = report.verdict === 'owner_defaulted' ? report.exchange?.curl : undefined;
+    expect(curl).toBe(
+      `curl -sS -i -X POST -H 'content-type: application/json' -H 'accept: application/json' --data-binary '{"hello":{"aud":{"url":"https://notary.opentab.example/.well-known/ccd-tab/handshake"}},"sig":"ab'\\''cd"}' 'https://notary.opentab.example/.well-known/ccd-tab/handshake'`,
+    );
+  });
+
+  it('waits for the flag when told to, then dials at once', async () => {
+    const o = probe({ flagged: false });
+    let clock = NOW;
+    const reads: number[] = [];
+    const flaggedAt = NOW + 6_000;
+    o.chain.lineStanding = async () => {
+      reads.push(clock);
+      return { own: clock >= flaggedAt ? flaggedStanding(flaggedAt) : standing(), linked: null };
+    };
+    o.tabs.openError = sellerRefusal(403, 'owner_defaulted');
+    const report = await probeLapse({ ...o, now: () => clock, sleep: async (ms) => void (clock += ms), waitMs: 60_000, pollMs: 2_000 });
+    expect(report).toMatchObject({ verdict: 'owner_defaulted', waitedMs: 6_000, flagSeenAt: new Date(flaggedAt).toISOString() });
+    expect(reads).toEqual([NOW, NOW + 2_000, NOW + 4_000, NOW + 6_000]);
+  });
+
+  it('gives up waiting at the limit and sends nothing', async () => {
+    const o = probe({ flagged: false });
+    let clock = NOW;
+    const report = await probeLapse({ ...o, now: () => clock, sleep: async (ms) => void (clock += ms), waitMs: 5_000, pollMs: 2_000 });
+    expect(report).toMatchObject({ verdict: 'owner_not_flagged', attempted: false, waitedMs: 4_000 });
+    expect(o.tabs.opened).toEqual([]);
   });
 
   it.each([

@@ -104,12 +104,15 @@ export class FakeTabs implements LapseTabs {
   readonly attached: bigint[] = [];
   readonly tab: FakeTab;
   openError: Error | null = null;
+  /** Runs at the start of every openTab (a test records a handshake exchange here). */
+  beforeOpen: (() => void) | null = null;
 
   constructor(tab: FakeTab = new FakeTab()) {
     this.tab = tab;
   }
 
   async openTab(): Promise<LapseTab> {
+    this.beforeOpen?.();
     if (this.openError !== null) throw this.openError;
     this.opened.push(this.tab);
     return this.tab;

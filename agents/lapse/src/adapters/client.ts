@@ -9,8 +9,10 @@ import type { LapseTab, LapseTabs } from '../ports.js';
 
 export interface ClientTabsOptions {
   readonly client: Pick<OpenTabClient, 'discover' | 'openTab' | 'attach'>;
-  /** A priced Meter URL whose 402 carries the ccd-tab/v1 offer. */
+  /** A priced seller URL whose 402 carries the ccd-tab/v1 offer. */
   readonly offerUrl: string;
+  /** How the offer is asked for (default GET; POST sends `{}`). */
+  readonly offerMethod?: 'GET' | 'POST';
   /** Meter's seller token; the offer must name it. */
   readonly sellerToken: bigint;
   /** Proposed tab limit (microCCD), cycle length and lanes. */
@@ -21,8 +23,8 @@ export interface ClientTabsOptions {
 
 export function clientTabs(o: ClientTabsOptions): LapseTabs {
   const offer = async () => {
-    const found = await o.client.discover(o.offerUrl);
-    if (found.sellerToken !== o.sellerToken) throw new Error(`the offer names seller ${found.sellerToken}, not Meter ${o.sellerToken}`);
+    const found = await o.client.discover(o.offerUrl, o.offerMethod === undefined ? {} : { method: o.offerMethod });
+    if (found.sellerToken !== o.sellerToken) throw new Error(`the offer names seller ${found.sellerToken}, not the configured ${o.sellerToken}`);
     return found;
   };
   return {

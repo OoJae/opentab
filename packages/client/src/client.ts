@@ -167,9 +167,15 @@ export class OpenTabClient {
   /**
    * Requests `url` without payment and reads the seller's ccd-tab/v1 batch-settlement offer from its
    * 402. Throws `no_tab_offer` when the answer is not a 402 offering a tab on this bureau.
+   * `method: 'POST'` asks with an empty JSON object (`{}`), for a seller whose priced route takes
+   * only POST (Notary's `POST /v1/lint/bulk`); a tab-gate answers 402 before it reads the body.
    */
-  async discover(url: string): Promise<BatchSettlementOffer> {
-    const res = await this.#fetch(url, { headers: { accept: 'application/json' }, redirect: 'manual' });
+  async discover(url: string, opts: { readonly method?: 'GET' | 'POST' } = {}): Promise<BatchSettlementOffer> {
+    const init: RequestInit =
+      opts.method === 'POST'
+        ? { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: '{}', redirect: 'manual' }
+        : { headers: { accept: 'application/json' }, redirect: 'manual' };
+    const res = await this.#fetch(url, init);
     await res.body?.cancel().catch(() => undefined);
     const header = res.headers.get(PAYMENT_REQUIRED_HEADER);
     if (res.status !== 402 || header === null) throw new ClientError('no_tab_offer', `${url} answered ${res.status} without PAYMENT-REQUIRED`);

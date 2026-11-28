@@ -12,6 +12,14 @@
  * label starts with "HOSTED (not CI)". Building one fails when a line it touches was opened with the
  * flagged CI attestor.
  *
+ * A spec may add what the chain cannot show, each labelled as the operator's own record: receipt
+ * logs of a tab the record opens (`receipts`, files the agent's run wrote; they go into the bundle,
+ * and `verify demo` re-checks every voucher and receipt against the line and tab on chain), a burst
+ * measurement (`burst`: the buyer wallet's next account nonce before and after, which the run read),
+ * and refusals at sellers' public gates (`refusals`: the request sent and the answer, with a curl).
+ * The burst and the refusals are in the label and the Markdown only: the bundle has no field for
+ * them, and the seller's refusal is not signed.
+ *
  * Pure functions: scripts/evidence/hosted-bundle.ts reads the chain and writes the files.
  */
 import {
@@ -29,7 +37,7 @@ import {
   type TabView,
   toHex,
 } from '@opentab/codec';
-import type { EvidenceBundle, TxKind } from '@useopentab/cli/bundle';
+import type { EvidenceBundle, ReceiptLog, TxKind } from '@useopentab/cli/bundle';
 import { z } from 'zod';
 import type { TxFacts } from './chain.js';
 import { clip, evidenceBundle, explorerAccount, explorerInstance, explorerTx, type TxMeasure } from './evidence.js';
@@ -37,6 +45,39 @@ import { clip, evidenceBundle, explorerAccount, explorerInstance, explorerTx, ty
 export const HOSTED_SPEC_FORMAT = 'opentab-hosted-evidence-spec/v1';
 
 const hex32 = z.string().regex(/^[0-9a-f]{64}$/, '32 bytes of lowercase hex');
+const u64 = z.string().regex(/^(0|[1-9][0-9]{0,19})$/);
+const iso = z.string().datetime({ offset: false });
+
+/** A burst of paid calls on one tab, as the run measured it. */
+const burstSchema = z.strictObject({
+  tabId: u64,
+  /** The buyer agent's display name. */
+  buyer: z.string().min(1).max(48),
+  /** The buyer wallet whose next account nonce was read (base58). */
+  wallet: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{50}$/),
+  calls: z.number().int().min(1).max(100_000),
+  lanes: z.number().int().min(1).max(16),
+  durationMs: z.number().int().min(0),
+  nonceBefore: u64,
+  nonceAfter: u64,
+  /** Where the buyer process ran and what it dialled, in a sentence. */
+  where: z.string().min(1).max(240),
+});
+
+/** A seller's public gate refusing a buyer, as the buyer's process sent and recorded it. */
+const refusalSchema = z.strictObject({
+  at: iso,
+  /** The refused buyer agent and the refusing seller agent (display names). */
+  buyer: z.string().min(1).max(48),
+  seller: z.string().min(1).max(48),
+  url: z.string().url().max(256),
+  status: z.number().int().min(100).max(599),
+  code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+  requestBody: z.string().min(1).max(8192),
+  responseBody: z.string().max(4096),
+  curl: z.string().min(1).max(16_384),
+  note: z.string().min(1).max(240).optional(),
+});
 
 /** What to gather: the transactions (hashes) and how to name what they touch. */
 export const hostedSpecSchema = z.strictObject({
@@ -50,8 +91,14 @@ export const hostedSpecSchema = z.strictObject({
     .min(1)
     .max(1000)
     .refine((txs) => new Set(txs.map((t) => t.hash)).size === txs.length, 'a transaction is listed twice'),
+  /** Receipt-log files (repository-relative), each of a tab whose openTab the record lists. */
+  receipts: z.array(z.string().min(1).max(256)).max(16).optional(),
+  burst: burstSchema.optional(),
+  refusals: z.array(refusalSchema).max(8).optional(),
 });
 export type HostedSpec = z.infer<typeof hostedSpecSchema>;
+export type HostedBurst = z.infer<typeof burstSchema>;
+export type HostedRefusal = z.infer<typeof refusalSchema>;
 
 /** The kind of a transaction, as the verify kit infers it (`inferKind` of @useopentab/cli). */
 export type KindOf = (tx: TxFacts) => TxKind;
@@ -209,6 +256,8 @@ export interface HostedInput {
   readonly bureau: ContractAddress;
   readonly generatedAt: string;
   readonly kindOf: KindOf;
+  /** The spec's receipt logs, read and parsed (`parseReceiptLog`), in the spec's order. */
+  readonly receipts?: readonly ReceiptLog[];
 }
 
 export interface HostedSummary {
@@ -224,6 +273,9 @@ export interface HostedSummary {
   readonly cures: number;
   readonly first: Date;
   readonly last: Date;
+  readonly burst: HostedBurst | null;
+  /** Each refusal with the time since the newest DefaultReported before it, when the record has one. */
+  readonly refusals: readonly (HostedRefusal & { readonly afterDefaultMs: number | null; readonly defaultTx: string | null })[];
 }
 
 export interface HostedEvidence {
@@ -383,6 +435,29 @@ export function hostedEvidence(input: HostedInput): HostedEvidence {
     };
   });
 
+  const receipts = input.receipts ?? [];
+  for (const log of receipts) {
+    const tab = tabs.find((t) => t.tabId.toString() === log.tabId);
+    if (tab === undefined || tab.openTx === null) throw new HostedEvidenceError(`a receipt log names tab ${log.tabId}, whose openTab the record does not list`);
+    if (log.bureau !== formatContractAddress(bureau)) throw new HostedEvidenceError(`the receipt log of tab ${log.tabId} names bureau ${log.bureau}`);
+    if (log.genesis !== toHex(input.genesis)) throw new HostedEvidenceError(`the receipt log of tab ${log.tabId} names another network`);
+  }
+  if (new Set(receipts.map((r) => r.tabId)).size !== receipts.length) throw new HostedEvidenceError('two receipt logs name the same tab');
+  const burst = spec.burst ?? null;
+  if (burst !== null) {
+    const tab = tabs.find((t) => t.tabId.toString() === burst.tabId);
+    if (tab === undefined || tab.openTx === null) throw new HostedEvidenceError(`the burst names tab ${burst.tabId}, whose openTab the record does not list`);
+    if (!receipts.some((r) => r.tabId === burst.tabId)) throw new HostedEvidenceError(`the burst on tab ${burst.tabId} has no receipt log`);
+  }
+  const defaultsAt = all
+    .filter((tx) => tx.bureauEvents.some((e) => e.type === 'DefaultReported'))
+    .map((tx) => ({ hash: tx.hash, at: Number(tx.blockTime) }));
+  const refusals = (spec.refusals ?? []).map((r) => {
+    const at = Date.parse(r.at);
+    const before = defaultsAt.filter((d) => d.at <= at).at(-1);
+    return { ...r, afterDefaultMs: before === undefined ? null : at - before.at, defaultTx: before?.hash ?? null };
+  });
+
   const allSettlements = tabs.flatMap((t) => t.settlements);
   const settledCalls = allSettlements.every((s) => s.calls !== null) ? allSettlements.reduce((a, s) => a + (s.calls ?? 0n), 0n) : null;
   const events = all.flatMap((tx) => tx.bureauEvents);
@@ -401,6 +476,8 @@ export function hostedEvidence(input: HostedInput): HostedEvidence {
     cures: events.filter((e) => e.type === 'DefaultCured').length,
     first: new Date(Number(first.blockTime)),
     last: new Date(Number(last.blockTime)),
+    burst,
+    refusals,
   };
 
   const bundle = evidenceBundle({
@@ -413,7 +490,7 @@ export function hostedEvidence(input: HostedInput): HostedEvidence {
     transactions: measures,
     lines: openedLines.map((l) => ({ lineId: l.lineId, openTx: l.openTx })),
     tabs: tabs.flatMap((t) => (t.openTx === null ? [] : [{ tabId: t.tabId, openTx: t.openTx, settlements: t.settlements.map((s) => s.hash) }])),
-    receipts: [],
+    receipts,
   });
   const registeredData = new Map(all.flatMap((tx) => (tx.registeredData === null ? [] : [[tx.hash, tx.registeredData] as const])));
   return { bundle, measures, summary, registeredData };
@@ -434,10 +511,17 @@ function settledText(s: Pick<HostedSummary, 'settledCalls' | 'settlementCount' |
   return s.settledCalls === null ? `${settlements}; paid calls not counted` : `${countText(s.settledCalls)} paid calls settled in ${settlements}`;
 }
 
+/** `400 calls on 16 lanes in 5.5 s, W_scout nonce unchanged`: what the run measured, in a few words. */
+function burstText(b: HostedBurst): string {
+  const nonce = b.nonceBefore === b.nonceAfter ? 'buyer wallet nonce unchanged' : `buyer wallet nonce ${b.nonceBefore} to ${b.nonceAfter}`;
+  return `${countText(b.calls)} calls on ${b.lanes} lanes in ${(b.durationMs / 1000).toFixed(1)} s, ${nonce}`;
+}
+
 /** `run.label`: hosted, not CI, and the headline figures, within the bundle's label limit. */
 export function hostedLabel(s: HostedSummary): string {
   const parts = [
     `HOSTED (not CI): ${s.title}`,
+    ...(s.burst === null ? [] : [burstText(s.burst)]),
     ...(s.lines.length === 0 ? [] : [`line${s.lines.length === 1 ? '' : 's'} ${list(s.lines.map((l) => l.lineId))} (production attestor)`]),
     ...(s.tabs.length === 0 ? [] : [`tab${s.tabs.length === 1 ? '' : 's'} ${list(s.tabs.map((t) => t.tabId))}`]),
     settledText(s),
@@ -467,8 +551,10 @@ export function hostedMarkdown(e: HostedEvidence, o: { readonly bureau: Contract
     'usage metrics, as every team account is (docs/provenance.md). An agent named STAGED is a staged defaulter the team runs; its default',
     'and cure are a rehearsal of the protocol, not a customer\'s default.',
     `Machine-readable record: \`${id}.json\` (\`opentab-evidence/v1\`, \`run.ci = false\`), built from the transaction hashes by`,
-    '`scripts/evidence/hosted-bundle.ts`; `opentab verify demo --bundle` re-checks it. It holds no receipt logs: the vouchers and receipts',
-    'stay with the agents.',
+    '`scripts/evidence/hosted-bundle.ts`; `opentab verify demo --bundle` re-checks it.',
+    bundle.receipts.length === 0
+      ? 'It holds no receipt logs: the vouchers and receipts stay with the agents.'
+      : `It holds the receipt log${bundle.receipts.length === 1 ? '' : 's'} of tab${bundle.receipts.length === 1 ? '' : 's'} ${bundle.receipts.map((r) => r.tabId).join(', ')}, which \`verify demo\` re-checks voucher by voucher against the line and tab on chain.`,
     '',
     `- Transactions: ${measures.length}, finalized ${s.first.toISOString()} to ${s.last.toISOString()}`,
     s.settledCalls === null
@@ -493,6 +579,49 @@ export function hostedMarkdown(e: HostedEvidence, o: { readonly bureau: Contract
       const settled = t.settlements.map((x) => `${txLink(x.hash)} (${x.calls === null ? '?' : countText(x.calls)}, ${ccdText(x.amount)}${x.onTime ? '' : ', late'}${x.cured ? ', cure' : ''})`).join('<br>');
       out.push(
         `| ${t.tabId} | ${t.view.lineId} | ${cell(buyer)} → ${cell(agentName(t.view.sellerToken))} | ${ccdText(t.view.limit)}, ${durationText(t.view.cycleMs)}, ${durationText(t.view.graceMs)} | ${settled === '' ? 'none' : settled} | ${t.view.status} |`,
+      );
+    }
+  }
+  if (s.burst !== null) {
+    const b = s.burst;
+    const log = bundle.receipts.find((r) => r.tabId === b.tabId);
+    out.push(
+      '',
+      '## Burst: paid calls with no chain transaction',
+      '',
+      `${b.where}`,
+      '',
+      '| What | Value |',
+      '|---|---|',
+      `| Tab | ${b.tabId} (${cell(b.buyer)}) |`,
+      `| Calls | ${countText(b.calls)} on ${b.lanes} lanes in ${(b.durationMs / 1000).toFixed(2)} s |`,
+      `| Receipt log in this record | ${log === undefined ? 'none' : `${countText(log.calls.length)} calls, every voucher and receipt signed`} |`,
+      `| ${name(b.wallet)} next account nonce before / after the burst | ${b.nonceBefore} / ${b.nonceAfter} |`,
+      '',
+      'The nonce figures are the run\'s own reads (`getNextAccountNonce`), not re-checked by `verify demo`; the tab\'s openTab and settleTab',
+      'in the transactions below are the wallet\'s transactions around the burst.',
+    );
+  }
+  if (s.refusals.length > 0) {
+    out.push('', "## Refusals at sellers' public gates", '');
+    for (const r of s.refusals) {
+      const after = r.afterDefaultMs === null || r.defaultTx === null ? '' : `, ${(r.afterDefaultMs / 1000).toFixed(1)} s after the block of DefaultReported ${txLink(r.defaultTx)}`;
+      out.push(
+        `- ${r.at}: ${cell(r.seller)} refused ${cell(r.buyer)} at \`${r.url}\` with **${r.status} ${r.code}**${after}.${r.note === undefined ? '' : ` ${r.note}`}`,
+        '',
+        '  The request as sent, and the seller\'s answer (the answer is the seller\'s own; it is not signed):',
+        '',
+        '  ```sh',
+        `  ${r.curl}`,
+        '  ```',
+        '',
+        '  ```json',
+        `  ${r.responseBody}`,
+        '  ```',
+        '',
+        '  Sent again, the hello is refused as a replay while it is fresh and as expired after (30 s): what the bytes still show is the',
+        "  hello's signature under the line's pinned session key, the seller and URL it names, and its time.",
+        '',
       );
     }
   }

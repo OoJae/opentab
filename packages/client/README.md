@@ -33,6 +33,7 @@ const client = new OpenTabClient({
 });
 
 const offer = await client.discover('https://api.seller.example/v1/quote');
+// A route that takes only POST: client.discover(url, { method: 'POST' }) asks with `{}`.
 const { tab, limit } = await client.openTab({ url: 'https://api.seller.example', sellerToken: offer.sellerToken,
   payTo: offer.payTo, limit: 50_000_000n, cycleMs: 86_400_000n, maxLanes: 16, maxPricePerCall: offer.maxPricePerCall });
 // `limit` is what the tab got: at most 50 CCD, at most the room the line leaves for this seller.

@@ -80,8 +80,8 @@ describe('clientTabs', () => {
       calls,
       tab,
       client: {
-        discover: async (url: string) => {
-          calls.push({ method: 'discover', args: [url] });
+        discover: async (url: string, opts?: unknown) => {
+          calls.push({ method: 'discover', args: opts === undefined ? [url] : [url, opts] });
           return { ...offer, sellerToken };
         },
         openTab: async (req: unknown) => {
@@ -111,8 +111,15 @@ describe('clientTabs', () => {
   it('refuses an offer from another seller', async () => {
     const f = fakeClient(13n);
     const tabs = clientTabs({ client: f.client as never, offerUrl: 'https://meter.opentab.example/v1/agents/41', sellerToken: 12n, limit: 1n, cycleMs: 120_000n, maxLanes: 1 });
-    await expect(tabs.openTab()).rejects.toThrow(/not Meter/);
+    await expect(tabs.openTab()).rejects.toThrow(/names seller 13, not the configured 12/);
     expect(f.calls.map((c) => c.method)).toEqual(['discover']);
+  });
+
+  it('asks for the offer by POST when the query says so (Notary)', async () => {
+    const f = fakeClient();
+    const tabs = clientTabs({ client: f.client as never, offerUrl: 'https://notary.opentab.example/v1/lint/bulk', offerMethod: 'POST', sellerToken: 12n, limit: 1n, cycleMs: 120_000n, maxLanes: 1 });
+    await tabs.openTab();
+    expect(f.calls[0]).toEqual({ method: 'discover', args: ['https://notary.opentab.example/v1/lint/bulk', { method: 'POST' }] });
   });
 });
 
@@ -153,6 +160,15 @@ describe('configuration', () => {
     expect(loadDrillConfig({ ...drill, DRILL_GRACE_MS: '60000', DRILL_SETTLE_WINDOW_MS: '60000' }).drill).toEqual(COMPRESSED_DRILL);
     expect(loadDrillConfig({ ...drill, HANDSHAKE_SELLER_CHECKS: 'off' }).sellerChecks).toBe(false);
     expect(() => loadDrillConfig({ ...drill, HANDSHAKE_SELLER_CHECKS: 'yes' })).toThrow(EnvError);
+    expect(loadDrillConfig(drill)).toMatchObject({ probeWaitMs: 0, probePollMs: 2_000 });
+    expect(loadDrillConfig({ ...drill, PROBE_WAIT_MS: '900000', PROBE_POLL_MS: '1000' }, 'probe')).toMatchObject({ probeWaitMs: 900_000, probePollMs: 1_000 });
+    expect(() => loadDrillConfig({ ...drill, PROBE_WAIT_MS: '7200000' }, 'probe')).toThrow(/PROBE_WAIT_MS/);
+  });
+
+  it('a POST query is for probe only: run buys by GET', () => {
+    const notary = { ...drill, METER_QUERIES: '[{"id":"lint-bulk","method":"POST","path":"/v1/lint/bulk","description":"Notary detailed lint"}]' };
+    expect(loadDrillConfig(notary, 'probe').meterQueries[0]).toMatchObject({ method: 'POST' });
+    expect(() => loadDrillConfig(notary, 'run')).toThrow(/METER_QUERIES/);
   });
 
   it('refuses drill timings the bureau would refuse, without echoing values', () => {

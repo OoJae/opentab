@@ -14,7 +14,7 @@ import {
   utf8,
 } from '@opentab/codec';
 import { inferKind } from '@useopentab/cli';
-import { evidenceBundleSchema, type TxKind } from '@useopentab/cli/bundle';
+import { evidenceBundleSchema, type ReceiptLog, type TxKind } from '@useopentab/cli/bundle';
 import { describe, expect, it } from 'vitest';
 import type { TxFacts } from '../src/chain.js';
 import { BUREAU } from '../src/config.js';
@@ -513,5 +513,73 @@ describe('the hosted evidence bundle', () => {
     expect(md).toContain('- Settled: 11 paid calls in 3 settlements, 11 CCD to sellers');
     expect(md).toContain(`| [${REPORT.hash.slice(0, 8)}…](${explorerTx(REPORT.hash)}) | \`${toHex(REPORT_HASH)}\` |`);
     expect(md).toContain(`opentab verify demo --bundle "$PWD/e2e/runs/${e.summary.runId}.json"`);
+  });
+});
+
+describe('hosted evidence: a burst with its receipt log, and refusals at public gates', () => {
+  const log = (tabId: string, over: Partial<ReceiptLog> = {}): ReceiptLog => ({
+    format: 'opentab-receipts/v1',
+    genesis: toHex(genesis),
+    bureau: '<13064,0>',
+    tabId,
+    buyerKey: toHex(bytes('session key')),
+    sellerKey: toHex(bytes('seller key')),
+    calls: [],
+    ...over,
+  });
+  const burst = {
+    tabId: '7',
+    buyer: 'Scout',
+    wallet: W_SCOUT,
+    calls: 400,
+    lanes: 16,
+    durationMs: 5_460,
+    nonceBefore: '12',
+    nonceAfter: '12',
+    where: "Scout's identity, line 3 and wallet, from the operator's machine, against the hosted Meter and facilitator.",
+  };
+  const refusalAt = new Date(Number(DEFAULT_8.blockTime) + 2_200).toISOString();
+  const refusal = {
+    at: refusalAt,
+    buyer: 'Lapse-3 (STAGED)',
+    seller: 'Notary',
+    url: 'https://notary.useopentab.com/.well-known/ccd-tab/handshake',
+    status: 403,
+    code: 'owner_defaulted',
+    requestBody: '{"hello":{},"sig":"00"}',
+    responseBody: '{"error":"owner_defaulted","message":"the line owner has an unpaid tab reported on chain"}',
+    curl: "curl -sS -i -X POST --data-binary '{}' 'https://notary.useopentab.com/.well-known/ccd-tab/handshake'",
+  };
+
+  it('puts the receipt log in the bundle, and the burst and refusal in the label and Markdown', () => {
+    const spec = { ...SPEC, receipts: ['scripts/evidence/x.receipts.json'], burst, refusals: [refusal] };
+    const e = hostedEvidence(input({ spec, receipts: [log('7')] }));
+    expect(e.bundle.receipts.map((r) => r.tabId)).toEqual(['7']);
+    expect(evidenceBundleSchema.safeParse(e.bundle).success).toBe(true);
+    expect(e.bundle.run.label).toContain('; 400 calls on 16 lanes in 5.5 s, buyer wallet nonce unchanged; ');
+    expect(e.summary.refusals).toEqual([{ ...refusal, afterDefaultMs: 2_200, defaultTx: DEFAULT_8.hash }]);
+    const md = hostedMarkdown(e, { bureau: BUREAU, accountNames: NAMES, agents: SPEC.agents });
+    expect(md).toContain('## Burst: paid calls with no chain transaction');
+    expect(md).toContain('next account nonce before / after the burst | 12 / 12 |');
+    expect(md).toContain('It holds the receipt log of tab 7');
+    expect(md).toContain(`Notary refused Lapse-3 (STAGED) at \`${refusal.url}\` with **403 owner_defaulted**, 2.2 s after the block of DefaultReported`);
+    expect(md).toContain(refusal.curl);
+    expect(md).not.toContain('It holds no receipt logs');
+  });
+
+  it('refuses a receipt log or burst of a tab the record does not open, and a log on another network or bureau', () => {
+    expect(() => hostedEvidence(input({ receipts: [log('9')] }))).toThrow(/tab 9, whose openTab the record does not list/);
+    expect(() => hostedEvidence(input({ receipts: [log('7', { bureau: '<1,0>' })] }))).toThrow(/names bureau/);
+    expect(() => hostedEvidence(input({ receipts: [log('7', { genesis: toHex(bytes('other')) })] }))).toThrow(/another network/);
+    expect(() => hostedEvidence(input({ receipts: [log('7'), log('7')] }))).toThrow(/same tab/);
+    expect(() => hostedEvidence(input({ spec: { ...SPEC, burst } }))).toThrow(/has no receipt log/);
+    expect(() => hostedEvidence(input({ spec: { ...SPEC, burst: { ...burst, tabId: '9' } }, receipts: [log('7')] }))).toThrow(/burst names tab 9/);
+  });
+
+  it('accepts the new spec fields only in their strict shapes', () => {
+    expect(hostedSpecSchema.safeParse({ ...SPEC, burst, refusals: [refusal], receipts: ['a.json'] }).success).toBe(true);
+    expect(hostedSpecSchema.safeParse({ ...SPEC, burst: { ...burst, lanes: 17 } }).success).toBe(false);
+    expect(hostedSpecSchema.safeParse({ ...SPEC, refusals: [{ ...refusal, code: 'Owner Defaulted' }] }).success).toBe(false);
+    expect(hostedSpecSchema.safeParse({ ...SPEC, refusals: [{ ...refusal, extra: 1 }] }).success).toBe(false);
   });
 });

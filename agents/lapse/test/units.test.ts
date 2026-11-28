@@ -187,9 +187,17 @@ describe('Meter queries', () => {
     ['an absolute URL', '[{"id":"a","path":"https://evil.example/x","description":"d"}]'],
     ['another placeholder', '[{"id":"a","path":"/v1/{owner}","description":"d"}]'],
     ['a duplicate id', '[{"id":"a","path":"/a","description":"d"},{"id":"a","path":"/b","description":"d"}]'],
-    ['an unknown field', '[{"id":"a","path":"/a","description":"d","method":"POST"}]'],
+    ['an unknown field', '[{"id":"a","path":"/a","description":"d","verb":"POST"}]'],
+    ['a method other than GET or POST', '[{"id":"a","path":"/a","description":"d","method":"PUT"}]'],
   ])('refuses %s', (_name, json) => {
     expect(() => parseMeterQueries(json)).toThrow(/METER_QUERIES/);
+  });
+
+  it('keeps a POST method, and leaves it out when none is given', () => {
+    expect(parseMeterQueries('[{"id":"lint-bulk","method":"POST","path":"/v1/lint/bulk","description":"Notary detailed lint"}]')).toEqual([
+      { id: 'lint-bulk', path: '/v1/lint/bulk', description: 'Notary detailed lint', method: 'POST' },
+    ]);
+    expect(parseMeterQueries('[{"id":"a","path":"/a","description":"d"}]')[0]).not.toHaveProperty('method');
   });
 });
 
