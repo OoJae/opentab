@@ -66,7 +66,9 @@ Everything runs on Concordium **testnet**.
 ## Verify it
 
 Every recorded run in `e2e/runs/` can be re-checked from public chain data with the verify kit. From a
-checkout: `pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"`. Without a
+checkout: `pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"`. (The
+`<date>-euro-reconcile-<time>Z` records there are not runs: they recompute the dashboard's € figures from
+the chain, and `pnpm exec tsx scripts/ops/reconcile-euro.ts` makes a new one.) Without a
 checkout, use the CLI published on npm as [`@useopentab/cli`](https://www.npmjs.com/package/@useopentab/cli)
 (Node.js 22.19 or later):
 

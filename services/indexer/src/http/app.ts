@@ -18,7 +18,7 @@ import type { Sql } from '../db/sql.js';
 import type { FollowerStatus } from '../ingest/follower.js';
 import { type Logger, messageOf } from '../log.js';
 import type { PaidCallReading } from '../metrics/prometheus.js';
-import { ledger, type MetricsConfig, metricsSummary } from '../metrics/summary.js';
+import { ledgerSnapshot, type MetricsConfig, metricsSummary } from '../metrics/summary.js';
 import { explain } from '../standing/explain.js';
 import type { LiveTxLookup } from './liveTx.js';
 import {
@@ -322,7 +322,7 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.get('/v1/metrics/summary', async (c) => c.json(await metricsSummary(deps.sql, deps.metrics, deps.paidCalls(), now())));
-  app.get('/v1/metrics/ledger', async (c) => c.json(await ledger(deps.sql, deps.metrics)));
+  app.get('/v1/metrics/ledger', async (c) => c.json(await ledgerSnapshot(deps.sql, deps.metrics)));
   app.get('/v1/anchors', async (c) => c.json(await listAnchors(deps.sql)));
 
   // --- events -------------------------------------------------------------------------------------

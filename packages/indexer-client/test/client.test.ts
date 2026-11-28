@@ -6,6 +6,9 @@ import {
   hexSchema,
   IndexerApiError,
   IndexerClient,
+  LEDGER_LINE_MAX_HASHES,
+  ledgerLineSchema,
+  ledgerSchema,
   metricsSchema,
   ratioSchema,
   reviewRequestSchema,
@@ -78,6 +81,18 @@ describe('schemas', () => {
         transfers: [{ from: '<13064,0>', to: OWNER, amountMicroCcd: '5' }],
       }).success,
     ).toBe(true);
+  });
+
+  it('read a ledger line with its transaction count, and one from an indexer that predates it', () => {
+    const hashes = Array.from({ length: LEDGER_LINE_MAX_HASHES }, (_, i) => i.toString(16).padStart(64, '0'));
+    const line = { perCallEurMicro: '12700', basis: 'Mean fee of 180 sponsored exact-payment transfers', txHashes: hashes, txCount: '180' };
+    expect(ledgerLineSchema.parse(line)).toEqual(line);
+    // Before txCount: the line parses without it, and the reader cannot tell a full list from a sample.
+    expect(ledgerLineSchema.parse({ perCallEurMicro: '12700', basis: line.basis, txHashes: hashes.slice(0, 10) }).txCount).toBeUndefined();
+    expect(ledgerLineSchema.safeParse({ ...line, txHashes: [...hashes, 'ff'.repeat(32)] }).success).toBe(false);
+    expect(ledgerLineSchema.safeParse({ ...line, txCount: 180 }).success).toBe(false);
+    const empty = { perCallEurMicro: null, basis: 'none yet', txHashes: [], txCount: '0' };
+    expect(ledgerSchema.parse({ exact: empty, steadyStateTab: empty, firstCycleAllIn: empty }).exact.txCount).toBe('0');
   });
 
   it('keep review requests strict and bounded', () => {

@@ -358,10 +358,20 @@ export const metricsSummarySchema = z.object({
 });
 export type MetricsSummary = z.infer<typeof metricsSummarySchema>;
 
+/** The most hashes a ledger line lists. */
+export const LEDGER_LINE_MAX_HASHES = 100;
+
+/**
+ * One line of the € ledger. `txHashes` are the transactions its figure is computed from, newest
+ * first, at most {@link LEDGER_LINE_MAX_HASHES}; `txCount` is how many there are, so the list is
+ * complete exactly when its length equals `txCount`. An indexer deployed before `txCount` listed at
+ * most 10 (30 for `firstCycleAllIn`) and does not send it.
+ */
 export const ledgerLineSchema = z.object({
   perCallEurMicro: decimalSchema.nullable(),
   basis: z.string().max(1000),
-  txHashes: z.array(hash32Schema).max(100),
+  txHashes: z.array(hash32Schema).max(LEDGER_LINE_MAX_HASHES),
+  txCount: decimalSchema.optional(),
 });
 export type LedgerLine = z.infer<typeof ledgerLineSchema>;
 export const ledgerSchema = z.object({

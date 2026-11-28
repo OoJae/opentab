@@ -26,9 +26,14 @@
  * line), so nightly CI settlements never enter the per-call figures. Exact payments are not tied to
  * a line and are counted by sponsor, as in the usage metrics, whoever sent them; the line's basis
  * says how many CI accounts sent.
+ *
+ * Each line lists the transactions its figure is computed from, newest first, up to
+ * {@link LEDGER_HASHES} (the cap of `ledgerLineSchema`), and says how many there are in `txCount`: the
+ * list is complete exactly when its length equals `txCount`, so a reader can recompute the figure
+ * from the chain (scripts/ops/reconcile-euro.ts).
  */
-import type { Ledger, LedgerLine, Metrics, MetricsSummary, PaidCallsSource } from '@opentab/indexer-client';
-import type { Queryable } from '../db/sql.js';
+import { LEDGER_LINE_MAX_HASHES, type Ledger, type LedgerLine, type Metrics, type MetricsSummary, type PaidCallsSource } from '@opentab/indexer-client';
+import type { Queryable, Sql } from '../db/sql.js';
 import { roundDiv } from './eur.js';
 import type { PaidCallReading } from './prometheus.js';
 
@@ -194,7 +199,8 @@ export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: 
   };
 }
 
-const LEDGER_HASHES = 10;
+/** The most hashes one ledger line lists (`ledgerLineSchema`'s cap); past it, the newest are listed and `txCount` says how many there are. */
+export const LEDGER_HASHES = LEDGER_LINE_MAX_HASHES;
 
 export async function ledger(q: Queryable, cfg: MetricsConfig): Promise<Ledger> {
   const sponsors = [...cfg.sponsors];
@@ -211,11 +217,12 @@ export async function ledger(q: Queryable, cfg: MetricsConfig): Promise<Ledger> 
   const n = BigInt(exactAgg.n);
   const exact: LedgerLine =
     n === 0n
-      ? { perCallEurMicro: null, basis: 'No sponsored exact payment has been measured yet.', txHashes: [] }
+      ? { perCallEurMicro: null, basis: 'No sponsored exact payment has been measured yet.', txHashes: [], txCount: '0' }
       : {
           perCallEurMicro: roundDiv(BigInt(exactAgg.eur), n).toString(),
           basis: `Mean fee of ${n} sponsored exact-payment transfers (${exactAgg.ci} of them sent by CI accounts); each paid call is one transaction.`,
           txHashes: exactHashes.map((r) => r.hash),
+          txCount: n.toString(),
         };
 
   const steadyAgg = (await q.query<{ n: string; eur: string; calls: string }>(
@@ -226,16 +233,17 @@ export async function ledger(q: Queryable, cfg: MetricsConfig): Promise<Ledger> 
   const steadyHashes = await q.query<{ hash: string }>(
     `SELECT s.tx_hash AS hash FROM settlements s JOIN txs t ON t.hash = s.tx_hash JOIN tabs tb ON tb.tab_id = s.tab_id JOIN lines l ON l.line_id = tb.line_id
      WHERE NOT s.first_for_tab AND s.calls > 0 AND t.cost_eur_micro IS NOT NULL AND NOT l.ci
-     ORDER BY s.block_height DESC LIMIT ${LEDGER_HASHES}`,
+     ORDER BY s.block_height DESC, t.tx_index DESC LIMIT ${LEDGER_HASHES}`,
   );
   const steadyCalls = BigInt(steadyAgg.calls);
   const steadyStateTab: LedgerLine =
     steadyCalls === 0n
-      ? { perCallEurMicro: null, basis: 'No settlement after a tab’s first cycle has been measured yet.', txHashes: [] }
+      ? { perCallEurMicro: null, basis: 'No settlement after a tab’s first cycle has been measured yet.', txHashes: [], txCount: '0' }
       : {
           perCallEurMicro: roundDiv(BigInt(steadyAgg.eur), steadyCalls).toString(),
           basis: `Fees of ${steadyAgg.n} settleTab transactions after each tab's first cycle, divided by the ${steadyCalls} calls their close vouchers proved.`,
           txHashes: steadyHashes.map((r) => r.hash),
+          txCount: steadyAgg.n,
         };
 
   const firsts = await q.query<{ settle: string; open_tab: string; open_line: string | null; eur: string; calls: string }>(
@@ -252,18 +260,31 @@ export async function ledger(q: Queryable, cfg: MetricsConfig): Promise<Ledger> 
      WHERE s.first_for_tab AND s.calls > 0 AND NOT l.ci
        AND st.cost_eur_micro IS NOT NULL AND ot.cost_eur_micro IS NOT NULL
        AND (NOT line_first OR lt.cost_eur_micro IS NOT NULL)
-     ORDER BY s.block_height DESC`,
+     ORDER BY s.block_height DESC, st.tx_index DESC`,
   );
   const firstCalls = firsts.reduce((a, r) => a + BigInt(r.calls), 0n);
   const firstEur = firsts.reduce((a, r) => a + BigInt(r.eur), 0n);
-  const firstHashes = [...new Set(firsts.flatMap((r) => [r.settle, r.open_tab, ...(r.open_line === null ? [] : [r.open_line])]))].slice(0, 3 * LEDGER_HASHES);
+  const firstTxs = [...new Set(firsts.flatMap((r) => [r.settle, r.open_tab, ...(r.open_line === null ? [] : [r.open_line])]))];
   const firstCycleAllIn: LedgerLine =
     firstCalls === 0n
-      ? { perCallEurMicro: null, basis: 'No first-cycle settlement has been measured yet.', txHashes: [] }
+      ? { perCallEurMicro: null, basis: 'No first-cycle settlement has been measured yet.', txHashes: [], txCount: '0' }
       : {
           perCallEurMicro: roundDiv(firstEur, firstCalls).toString(),
           basis: `openLine, openTab and first settleTab fees of ${firsts.length} tabs (each line's fee counted once), divided by the ${firstCalls} calls their first settlements proved.`,
-          txHashes: firstHashes,
+          txHashes: firstTxs.slice(0, LEDGER_HASHES),
+          txCount: firstTxs.length.toString(),
         };
   return { exact, steadyStateTab, firstCycleAllIn };
+}
+
+/**
+ * {@link ledger} over one snapshot of the database (a read-only REPEATABLE READ transaction): the
+ * follower applies blocks meanwhile, and each line's figure, `txCount` and hashes come from separate
+ * statements, which must see the same transactions.
+ */
+export function ledgerSnapshot(sql: Sql, cfg: MetricsConfig): Promise<Ledger> {
+  return sql.transaction(async (q) => {
+    await q.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    return ledger(q, cfg);
+  });
 }

@@ -390,11 +390,20 @@ not in it, whatever the name says.
 `exact` counts sponsored transfers by sponsor, whoever sent them; they are not tied to a line, so
 CI's exact payments are included, and its basis says how many CI accounts sent.
 
+`txHashes` are the transactions a line's figure is computed from, newest first, at most 100;
+`txCount` is how many there are (decimal string, `"0"` on a null line). The list is complete exactly
+when its length equals `txCount`, so the figure can be recomputed from the chain
+(`scripts/ops/reconcile-euro.ts`): for `exact` the sponsored transfers, for `steadyStateTab` the
+settleTab transactions, for `firstCycleAllIn` each counted tab's first settleTab and openTab and the
+openLine of each line counted once. The three lines are read from one snapshot of the index, so a
+line's figure, `txCount` and hashes agree while the follower applies blocks. An indexer deployed
+before `txCount` listed at most 10 hashes per line (30 for `firstCycleAllIn`) and does not send it.
+
 ```json
 {
-  "exact": { "perCallEurMicro": "2500", "basis": "Mean fee of 2 sponsored exact-payment transfers (1 of them sent by CI accounts); each paid call is one transaction.", "txHashes": ["<64 hex>"] },
-  "steadyStateTab": { "perCallEurMicro": "3333", "basis": "Fees of 1 settleTab transactions after each tab's first cycle, divided by the 3 calls their close vouchers proved.", "txHashes": ["<64 hex>"] },
-  "firstCycleAllIn": { "perCallEurMicro": "12857", "basis": "openLine, openTab and first settleTab fees of 2 tabs (each line's fee counted once), divided by the 7 calls their first settlements proved.", "txHashes": ["<64 hex>"] }
+  "exact": { "perCallEurMicro": "2500", "basis": "Mean fee of 2 sponsored exact-payment transfers (1 of them sent by CI accounts); each paid call is one transaction.", "txHashes": ["<64 hex>", "<64 hex>"], "txCount": "2" },
+  "steadyStateTab": { "perCallEurMicro": "3333", "basis": "Fees of 1 settleTab transactions after each tab's first cycle, divided by the 3 calls their close vouchers proved.", "txHashes": ["<64 hex>"], "txCount": "1" },
+  "firstCycleAllIn": { "perCallEurMicro": "12857", "basis": "openLine, openTab and first settleTab fees of 2 tabs (each line's fee counted once), divided by the 7 calls their first settlements proved.", "txHashes": ["<64 hex>", "…"], "txCount": "6" }
 }
 ```
 

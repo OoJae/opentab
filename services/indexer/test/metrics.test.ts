@@ -1,9 +1,9 @@
-import { metricsSummarySchema } from '@opentab/indexer-client';
+import { ledgerSchema, metricsSummarySchema } from '@opentab/indexer-client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Sql } from '../src/db/sql.js';
 import { microCcdToMicroEur, roundDiv } from '../src/metrics/eur.js';
 import { PaidCallScraper, parsePrometheus, total } from '../src/metrics/prometheus.js';
-import { ledger, type MetricsConfig, metricsSummary, ratio } from '../src/metrics/summary.js';
+import { LEDGER_HASHES, ledger, ledgerSnapshot, type MetricsConfig, metricsSummary, ratio } from '../src/metrics/summary.js';
 import { silentLogger } from '../src/log.js';
 import { addr, O2, SPONSOR, TEAM, W_NOTARY, W_SCOUT } from './helpers/builders.js';
 import { txHash } from './helpers/chain.js';
@@ -226,16 +226,51 @@ describe('ledger', () => {
       perCallEurMicro: '2500',
       basis: 'Mean fee of 2 sponsored exact-payment transfers (0 of them sent by CI accounts); each paid call is one transaction.',
       txHashes: [txHash('externalExact'), txHash('repair')],
+      txCount: '2',
     });
     // Steady state: settle1 (20 000 microCCD = 10 000 microEUR) proved 3 calls.
     expect(l.steadyStateTab.perCallEurMicro).toBe(roundDiv(10_000n, 3n).toString());
     expect(l.steadyStateTab.txHashes).toEqual([txHash('settle1')]);
+    expect(l.steadyStateTab.txCount).toBe('1');
     // First cycle all-in: tab 1 = openLine 40 000 + openTab 30 000 + settle0 50 000 microCCD over 3 calls;
     // tab 2 = openLine2 40 000 + openTab2 10 000 + cure 10 000 microCCD over 4 calls.
     expect(l.firstCycleAllIn.perCallEurMicro).toBe(roundDiv(60_000n + 30_000n, 7n).toString());
     expect(l.firstCycleAllIn.txHashes.sort()).toEqual(
       [txHash('settle0'), txHash('openTab'), txHash('openLine'), txHash('cure'), txHash('openTab2'), txHash('openLine2')].sort(),
     );
+    expect(l.firstCycleAllIn.txCount).toBe('6');
+    // Every line lists each transaction its figure is computed from.
+    for (const line of [l.exact, l.steadyStateTab, l.firstCycleAllIn]) expect(String(line.txHashes.length)).toBe(line.txCount);
+  });
+
+  it('lists every transaction of a line up to the schema cap, newest first, and counts them all', async () => {
+    const many = await newDb();
+    await followAll(await worldFollower(many.sql, buildWorld()));
+    // 18 more sponsored exact payments (past the 10 an earlier indexer listed), then 85 more (past the cap).
+    const pay = async (from: number, to: number): Promise<void> => {
+      for (let i = from; i < to; i++) {
+        await many.sql.query(
+          `INSERT INTO txs (hash, block_height, block_hash, tx_index, at_ms, kind, sender, sponsor, cost_micro_ccd, sponsor_cost_micro_ccd, cost_eur_micro, entrypoint, transfer_to, detail)
+           VALUES ($1, $2, $3, 0, 0, 'transfer', $4, $5, 0, 2000, 1000, NULL, $6, '{}'::jsonb)`,
+          [txHash(`exact ${i}`), String(10_000 + i), 'ef'.repeat(32), EXT_OWNER, SPONSOR, W_NOTARY],
+        );
+      }
+    };
+    await pay(0, 18);
+    const l = ledgerSchema.parse(await ledger(many.sql, CFG));
+    expect(l.exact.txCount).toBe('20');
+    expect(l.exact.txHashes).toHaveLength(20);
+    expect(l.exact.txHashes.slice(0, 2)).toEqual([txHash('exact 17'), txHash('exact 16')]);
+    expect(l.exact.txHashes.slice(-2)).toEqual([txHash('externalExact'), txHash('repair')]);
+    await pay(18, 103);
+    const capped = ledgerSchema.parse(await ledger(many.sql, CFG));
+    expect(capped.exact.txCount).toBe('105');
+    expect(capped.exact.txHashes).toHaveLength(LEDGER_HASHES);
+    expect(capped.exact.txHashes[0]).toBe(txHash('exact 102'));
+    expect(capped.exact.txHashes).not.toContain(txHash('repair'));
+    // (6 000 + 4 000 + 103 × 2 000 microCCD) at 2 CCD/EUR over 105 payments.
+    expect(capped.exact.perCallEurMicro).toBe(roundDiv(5_000n + 103n * 1_000n, 105n).toString());
+    await many.close();
   });
 
   it('excludes CI lines, as the usage metrics do', async () => {
@@ -253,12 +288,25 @@ describe('ledger', () => {
     await ci.close();
   });
 
+  it('reads the ledger from one snapshot, read-only', async () => {
+    expect(await ledgerSnapshot(sql, CFG)).toEqual(await ledger(sql, CFG));
+    const statements: string[] = [];
+    const spy: Sql = {
+      ...sql,
+      transaction: (fn) => sql.transaction((q) => fn({ query: (text, params) => (statements.push(text), q.query(text, params)) })),
+    };
+    await ledgerSnapshot(spy, CFG);
+    expect(statements[0]).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    expect(statements.length).toBeGreaterThan(4);
+  });
+
   it('is null with a reason when nothing has been measured', async () => {
     const empty = await newDb();
     const l = await ledger(empty.sql, CFG);
     for (const line of [l.exact, l.steadyStateTab, l.firstCycleAllIn]) {
       expect(line.perCallEurMicro).toBeNull();
       expect(line.txHashes).toEqual([]);
+      expect(line.txCount).toBe('0');
       expect(line.basis.length).toBeGreaterThan(10);
     }
     await empty.close();
