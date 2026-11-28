@@ -1010,3 +1010,17 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   the same image so the running deployment has `RUN_ON_START=off` (a restart on failure would
   otherwise start another paid run): `runOnStart=false`, tabs 33 and 48 attached. The next
   scheduled run is 7 days after that start, 5 Dec 2026 about 21:16 UTC.
+- 28 Nov 2026 (owner asked): **a hosted record of Scout's report run**,
+  [`e2e/runs/2026-11-28-hosted-211449Z`](../e2e/runs/2026-11-28-hosted-211449Z.md) (spec
+  `scripts/evidence/hosted-2026-11-28-run.json`). It now becomes `/evidence/latest.json`, so it is a
+  superset of the 18:58 record: the burst with its receipt log, the STAGED drill and Notary's
+  refusal, plus run `20261128T203609Z-6ed20e`. That run comprises tab 48's openTab, the settlements of
+  tab 33 cycle 155 and of tab 48 cycle 0, and the report anchor. The record also carries tab 33's
+  openTab and all its earlier settlements (25–26 Nov, labelled with the record each first appeared
+  in), because the bundle counts a tab's calls only when its settlements chain from the first. The
+  totals: 28 transactions; 7,944 paid calls settled in 11 settlements (43.31 CCD). The label is
+  "Scout burst and run; STAGED refusal", the longest title that fits the 256-character label.
+  `npx @useopentab/cli@0.1.2 verify demo --bundle` passes all 36 items in 40.3 to 50.7 s. The 18:58
+  record took 33.6 s at the same time (15.6 s earlier in the day). The margin under the 60 s budget
+  is thinner: tab 33's 9 settlements are checked one after another. The 18:58 record stays as it
+  was.

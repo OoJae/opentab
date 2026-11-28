@@ -272,7 +272,8 @@ of record are committed there:
   `scripts/evidence/hosted-2026-11-25.json`). It reads testnet only: each listed transaction, the
   CCDVRA/CCDVAA anchors its openLine names, and `tabOf`/`lineOf`; it refuses a line opened with the
   CI attestor, and states the calls each settlement proved only while a tab's settlements chain from
-  zero. It holds no receipt logs.
+  zero. It holds receipt logs only when its spec names them (the 28 Nov records hold the 400-call
+  burst's), and `verify demo` re-checks them.
 
 `<PUBLIC_BASE_URL>/evidence/latest.json` serves the newest hosted record, else the newest golden-path
 default record. The schema is `evidenceBundleSchema` in `packages/cli/src/bundle.ts`; it is parsed

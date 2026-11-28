@@ -47,9 +47,12 @@ Everything runs on Concordium **testnet**.
 - **Paid calls on tabs.** Meter sells decoded registry data at 0.005 CCD a call on a tab (3 CCD for
   `ask`), or 25 CCD as one x402 exact payment ([`agents/meter/README.md`](agents/meter/README.md)); Notary
   sells card lints on tabs and badge repairs for 25 CCD exact
-  ([`agents/notary/README.md`](agents/notary/README.md)). Scout, the buyer, pays Meter on a tab. The
-  hosted record [`e2e/runs/2026-11-25-hosted-203920Z`](e2e/runs/2026-11-25-hosted-203920Z.md) (not CI)
-  has 3,573 paid calls settled in 5 settlements, and a STAGED default with its cure.
+  ([`agents/notary/README.md`](agents/notary/README.md)). Scout, the buyer, pays Meter and Notary on
+  tabs. The hosted record [`e2e/runs/2026-11-28-hosted-211449Z`](e2e/runs/2026-11-28-hosted-211449Z.md)
+  (not CI; what `npx @useopentab/cli verify demo` checks by default) has 7,944 paid calls settled in 11
+  settlements. Among them are Scout's hosted report run of 28 Nov (1,365 paid calls, 1,273 agents) and
+  a 400-call burst whose receipt log is in the record. It also has a STAGED default with its cure,
+  and Notary's gate refusing the defaulter's owner.
 - **The handshake** that opens a tab runs over HTTPS (`/.well-known/ccd-tab/handshake`) or over A2A
   JSON-RPC (spec §5.1): Meter's and Notary's agents serve `POST /a2a/v1` and relay each hello to their
   tab-gate, which answers both bindings with one responder. Its P1 checks (badges recomputed, the line
