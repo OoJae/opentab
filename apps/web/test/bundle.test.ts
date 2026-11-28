@@ -386,7 +386,10 @@ describe('leftToCli: what the page leaves to opentab verify demo', () => {
   });
 
   it('finds every successful openLine of every committed record among its lines', () => {
-    const ids = readdirSync(runsDir).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => f.slice(0, -'.json'.length));
+    // The € reconcile records (scripts/ops/reconcile-euro.ts, opentab-euro-reconcile/v1) sit beside the run records and are not bundles.
+    const ids = readdirSync(runsDir)
+      .filter((f) => f.endsWith('.json') && f !== 'index.json' && !/-euro-reconcile-\d{6}Z\.json$/.test(f))
+      .map((f) => f.slice(0, -'.json'.length));
     expect(ids.length).toBeGreaterThan(5);
     for (const id of ids) {
       const r = record(id);
