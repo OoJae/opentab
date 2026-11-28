@@ -16,6 +16,12 @@ import type { Sample, SampleStore } from './samples.js';
 
 export const DEFAULT_WINDOW_MS = 86_400_000;
 export const MAX_WINDOW_MS = 31 * 86_400_000;
+/**
+ * Reports computed at once; more are answered 429. A 31-day window parses about 45 MB of rounds, and
+ * the probe loop shares the process, so a flood of reports must not slow the rounds into false
+ * timeouts (the store yields between day files).
+ */
+export const MAX_CONCURRENT_REPORTS = 2;
 
 export interface UptimeAppOptions {
   readonly store: SampleStore;
@@ -27,6 +33,8 @@ export interface UptimeAppOptions {
   readonly startedAt: number;
   readonly now?: () => number;
   readonly log?: Logger;
+  /** Default {@link MAX_CONCURRENT_REPORTS}. */
+  readonly maxConcurrentReports?: number;
 }
 
 type Window = { readonly from: number; readonly to: number } | { readonly error: string };
@@ -62,21 +70,29 @@ export function createUptimeApp(o: UptimeAppOptions): Hono {
     return c.json({ status: stale ? 'degraded' : 'ok', name: 'uptime', intervalMs: o.intervalMs, lastRoundAt: latest?.at ?? null, lastRoundAgeMs: ageMs });
   });
 
+  let computing = 0;
   const report = async (fromParam: string | undefined, toParam: string | undefined) => {
     const t = now();
     const w = parseWindow(fromParam, toParam, t);
-    if ('error' in w) return w;
-    const { samples, malformed } = await o.store.read(w.from - 2 * o.intervalMs, w.to);
-    const opts: ReportOptions = { from: w.from, to: w.to, now: t, intervalMs: o.intervalMs, roles: o.roles, domain: o.domain, malformedLines: malformed };
-    return uptimeReport(samples, opts);
+    if ('error' in w) return { status: 400 as const, error: 'bad_request', message: w.error };
+    if (computing >= (o.maxConcurrentReports ?? MAX_CONCURRENT_REPORTS)) return { status: 429 as const, error: 'too_many_requests', message: 'reports are being computed; retry in a few seconds' };
+    computing++;
+    try {
+      const { samples, malformed } = await o.store.read(w.from - 2 * o.intervalMs, w.to);
+      const opts: ReportOptions = { from: w.from, to: w.to, now: t, intervalMs: o.intervalMs, roles: o.roles, domain: o.domain, malformedLines: malformed };
+      return uptimeReport(samples, opts);
+    } finally {
+      computing--;
+    }
   };
   app.get('/v1/uptime', async (c) => {
     const r = await report(c.req.query('from'), c.req.query('to'));
-    return 'error' in r ? c.json({ error: 'bad_request', message: r.error }, 400) : c.json(r);
+    if ('error' in r) return c.json({ error: r.error, message: r.message }, r.status, r.status === 429 ? { 'Retry-After': '5' } : {});
+    return c.json(r);
   });
   app.get('/v1/uptime.md', async (c) => {
     const r = await report(c.req.query('from'), c.req.query('to'));
-    if ('error' in r) return c.json({ error: 'bad_request', message: r.error }, 400);
+    if ('error' in r) return c.json({ error: r.error, message: r.message }, r.status, r.status === 429 ? { 'Retry-After': '5' } : {});
     return c.body(reportMarkdown(r), 200, { 'content-type': 'text/markdown; charset=utf-8' });
   });
 

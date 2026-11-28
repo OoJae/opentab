@@ -985,3 +985,15 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   The docs now say so; a 99% figure for 9–11 Dec needs a monitor outside GitHub Actions. Also seen:
   Scout's hosted settlement check logged `settlement failed ... UNAVAILABLE` 7 times since 26 Nov
   (node reads; nothing was owed, tab 33 last settled on time on 26 Nov).
+- 28 Nov 2026 (owner approved): **an uptime monitor on Railway**, because the GitHub workflow cannot
+  back an availability figure. `services/uptime` runs `scripts/ops/uptime.ts`'s `checkEndpoint` (the
+  workflow's checks, so "up" means the same) on the nine public endpoints at every minute boundary,
+  appends each round to a daily JSONL file on its volume, and serves the time-weighted availability
+  of a window at `https://uptime-production-ed3c518e.up.railway.app/v1/uptime(.md)?from=&to=`, with
+  the raw rounds at `/v1/samples/<day>.jsonl`. A round's state holds until the next round, for at
+  most two minutes; time no round covers is a gap, reported apart and counted neither up nor down,
+  and the report gives the coverage. First round 28 Nov 20:47:21 UTC, all nine up. Limits, in its
+  README: it runs on Railway like the services (a Railway-wide outage shows as a gap), probes from
+  Railway's network, misses outages shorter than a minute and sends no alerts (it logs
+  `endpoint down` / `endpoint up again`). It is served at its Railway domain, not at a role on
+  `useopentab.com`: a role would make the GitHub check probe it before DNS records exist for it.

@@ -13,10 +13,12 @@ The freeze holds through 11 Dec, while testnet v1 must stay up (target: at least
 3. Each service's variables match `infra/railway/services.json`. In particular the facilitator has
    `OWNER_DAILY_BUDGET_EUR=5` and `LOW_FLOAT_CCD=1600` ([Sponsor and relay float](#sponsor-and-relay-float)).
 4. The float check below passes, with at least three days of spend above the threshold.
-5. The uptime workflow (`.github/workflows/uptime.yml`) is enabled on `main` and its last runs
-   passed. Run it once by hand too (`node scripts/ops/uptime.ts`). GitHub e-mails a failed
-   scheduled run to whoever last changed the workflow's `cron` line, so that person must be
-   watching.
+5. The uptime monitor (`services/uptime`, https://uptime-production-ed3c518e.up.railway.app) runs the freeze commit,
+   its `/healthz` says `ok`, and `/v1/uptime.md` shows no outage in the last 24 hours. The uptime
+   workflow (`.github/workflows/uptime.yml`) is enabled on `main` and its last runs passed. Run it
+   once by hand too (`node scripts/ops/uptime.ts`). GitHub e-mails a failed scheduled run to
+   whoever last changed the workflow's `cron` line, so that person must be watching. The monitor
+   sends no alerts: its transitions are in its Railway logs (`endpoint down`, `endpoint up again`).
 6. The registries run the pinned modules: `pnpm exec tsx scripts/testnet/repin-registry.ts` (read
    only) says `nothing to re-pin`.
 7. The verifiable build is re-checked on a clean machine (`docs/verify-kit.md`, "The bureau
@@ -169,10 +171,21 @@ record the transfer. With outside teams using the sponsor, spend rises with thei
 
 ## Watching the window (9–11 Dec)
 
-- Uptime: `uptime.yml` is scheduled every 15 minutes once the repository is public (30 while it is
-  private), but GitHub started it about three times a day on 26–28 Nov (runs 5.8 to 10.2 hours apart). Its runs are spot checks: a 99% figure for 9–11 Dec (about 43 minutes down
-  allowed) needs a monitor that checks at least every few minutes outside GitHub Actions. Count the
-  workflow's runs, and the gaps between them, afterwards:
+- Uptime: the monitor checks every public endpoint once a minute. A 99% figure for 9–11 Dec allows
+  about 43 minutes down. Its report of the window counts time it did not see as gaps, apart from
+  up and down, so read the coverage line too, and keep the raw rounds with the record:
+
+  ```sh
+  U=https://uptime-production-ed3c518e.up.railway.app
+  curl -sS "$U/v1/uptime.md?from=2026-12-09T00:00:00Z&to=2026-12-12T00:00:00Z"
+  curl -sS "$U/v1/uptime?from=2026-12-09T00:00:00Z&to=2026-12-12T00:00:00Z" > uptime-2026-12-09-11.json
+  for d in 09 10 11; do curl -sS "$U/v1/samples/2026-12-$d.jsonl" > samples-2026-12-$d.jsonl; done
+  ```
+
+  The monitor runs on Railway, like the services. `uptime.yml` runs the same checks from GitHub,
+  scheduled every 15 minutes once the repository is public (30 while it is private), but GitHub
+  started it only about three times a day on 26–28 Nov (runs 5.8 to 10.2 hours apart). Count its
+  runs afterwards:
 
   ```sh
   gh run list --workflow uptime.yml --limit 400 --json conclusion,createdAt \

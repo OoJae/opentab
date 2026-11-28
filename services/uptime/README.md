@@ -26,7 +26,12 @@ redeploys. The monitor needs no secret, reads no chain and sends public HTTPS re
 | `GET /healthz` | `ok`, or `degraded` when no round has finished in three intervals |
 | `GET /` | The routes and the newest round |
 
-The judging window, 9 to 11 Dec 2026, is
+At most two reports are computed at once; further requests get 429 with `Retry-After: 5`. That
+way a flood of report requests cannot slow the probe rounds, which share the process, into false
+timeouts.
+
+It is served at <https://uptime-production-ed3c518e.up.railway.app>. The judging window, 9 to 11 Dec
+2026, is
 `/v1/uptime.md?from=2026-12-09T00:00:00Z&to=2026-12-12T00:00:00Z`.
 
 ## How availability is computed

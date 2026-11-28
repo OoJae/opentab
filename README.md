@@ -37,8 +37,13 @@ Everything runs on Concordium **testnet**.
   true`). `opentab verify agents` checks both.
 - **Hosted services** on `<role>.useopentab.com`: the web app (`app`), the facilitator (`pay`), the
   Bureau's consent attestor (`verify`), the indexer (`index`) and the agents (`meter`, `notary`, `scout`,
-  `bureau`, `lapse`); thirteen Railway services in all ([`infra/railway/README.md`](infra/railway/README.md)).
-  [`.github/workflows/uptime.yml`](.github/workflows/uptime.yml) checks them, scheduled every 30 minutes while the repository is private; GitHub started it about three times a day on 26–28 Nov (runs 5.8 to 10.2 hours apart), so its runs are spot checks, not an uptime measurement.
+  `bureau`, `lapse`); fourteen Railway services in all ([`infra/railway/README.md`](infra/railway/README.md)).
+  The uptime monitor ([`services/uptime`](services/uptime/README.md), on Railway since 28 Nov) checks
+  every one of them once a minute and serves the measured availability at
+  [uptime-production-ed3c518e.up.railway.app/v1/uptime.md](https://uptime-production-ed3c518e.up.railway.app/v1/uptime.md). It runs on Railway too, so a Railway-wide outage
+  shows there as a gap, not as up time. [`.github/workflows/uptime.yml`](.github/workflows/uptime.yml)
+  runs the same checks from GitHub: it is scheduled every 30 minutes while the repository is private,
+  but GitHub started it only about three times a day on 26–28 Nov.
 - **Paid calls on tabs.** Meter sells decoded registry data at 0.005 CCD a call on a tab (3 CCD for
   `ask`), or 25 CCD as one x402 exact payment ([`agents/meter/README.md`](agents/meter/README.md)); Notary
   sells card lints on tabs and badge repairs for 25 CCD exact

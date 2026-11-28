@@ -12,7 +12,8 @@ Nothing in this directory runs a Railway command or deploys anything by itself.
 
 Every service builds from the repository root (Railway: leave **Root Directory** empty and set
 `RAILWAY_DOCKERFILE_PATH`). Public services get `https://<role>.<domain>`; the others are reached
-only on Railway's private network (`http://<service>.railway.internal:<port>`).
+only on Railway's private network (`http://<service>.railway.internal:<port>`), apart from the uptime
+monitor, which is served at its Railway-generated domain (`railwayDomain` in the topology).
 
 | Service | Runs | Dockerfile | Port | Public role | keyd | Volume |
 |---|---|---|---|---|---|---|
@@ -29,6 +30,7 @@ only on Railway's private network (`http://<service>.railway.internal:<port>`).
 | `lapse` | Lapse-1/Lapse-2 (STAGED) | `agents/lapse/Dockerfile` | 8080 | `lapse` | `lapse1` | `/data` |
 | `lapse-3` | Lapse-3 (STAGED): the defaulted owner's second agent, for the refusal check; its card is served by `lapse` | `agents/lapse/Dockerfile` | 8080 | private | `lapse3` | `/data` |
 | `web` | the web app | `apps/web/Dockerfile` | 8080 | `app` | | |
+| `uptime` | the uptime monitor: `scripts/ops/uptime.ts`'s checks on every public role once a minute, each round stored on the volume, the availability served ([`services/uptime`](../../services/uptime/README.md)) | `services/uptime/Dockerfile` | 8080 | Railway domain (`uptime-production-ed3c518e.up.railway.app`) | | `/data` |
 
 `api.<domain>` is reserved for a stand-alone tab-gate put directly in front of an HTTP API; OpenTab's
 own sellers don't use it (each agent's public edge forwards tab routes to its private tab-gate, so
@@ -589,5 +591,6 @@ Nothing went to Railway or to the chain; the services only read the public testn
 | `scripts/deploy/railway-secrets.ts` | sets the secret variables from the local key files |
 | `scripts/deploy/domain-day.ts`, `scripts/deploy/domain-day/` | the domain-day orchestrator: steps (`orchestrator.ts`), ports, the Railway CLI, DNS and Vercel adapters, state file |
 | `infra/test/` | tests of the topology, the generated files, the entrypoint, the secrets script, register-agents.ts, domain day (with fakes), the uptime check and the re-pin decision |
+| `services/uptime` | the uptime monitor (Railway): those checks once a minute, every round kept, `/v1/uptime` reports (time-weighted, gaps apart) |
 | `scripts/ops/uptime.ts`, `.github/workflows/uptime.yml` | scheduled every 30 minutes while the repository is private (GitHub started it about three times a day on 26–28 Nov (runs 5.8 to 10.2 hours apart)): each public role's `/healthz`, each agent's pinned card (committed, with one `urn:ccd-tab:cis8:` signature), the sellers' tab-gates through their edges (terms, the A2A hello relay, Meter's MCP `tools/list`) and the web app's builder pages (no secrets) |
 | `docs/runbooks/freeze.md`, `docs/runbooks/registry-upgrade.md` | the deploy freeze (pinned commits, rollback, the sponsor float) and the way back from a registry upgrade (`scripts/testnet/repin-registry.ts`) |

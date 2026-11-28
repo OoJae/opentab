@@ -198,6 +198,7 @@ export function duration(ms: number): string {
   return parts.filter(Boolean).join(' ');
 }
 
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 const cell = (s: string): string => s.replaceAll('|', '\\|').replaceAll('\n', ' ');
 
 /** The report as Markdown. */
@@ -206,7 +207,7 @@ export function reportMarkdown(r: UptimeReport): string {
     `# Uptime of OpenTab's public endpoints`,
     '',
     `${r.window.from} to ${r.window.to} (${duration(r.window.ms)}), \`<role>.${r.domain}\`, one probe round every ${duration(r.intervalMs)}.`,
-    `All endpoints up at once: **${percent(r.allUp.availability)}** of the time the monitor saw; it saw ${percent(r.coverage)} of the window (${r.rounds} rounds, ${r.gaps.length} gaps).`,
+    `All endpoints up at once: **${percent(r.allUp.availability)}** of the time the monitor saw; it saw ${percent(r.coverage)} of the window (${plural(r.rounds, 'round')}, ${plural(r.gaps.length, 'gap')}).`,
     '',
     '| Endpoint | Availability | Down | Outages | Rounds |',
     '|---|---|---|---|---|',

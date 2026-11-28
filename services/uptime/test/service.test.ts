@@ -151,6 +151,22 @@ describe('the HTTP API', () => {
     expect((await a.request('/v1/samples/..%2Fsecrets.jsonl')).status).toBe(404);
   });
 
+  it('answers 429 while the maximum number of reports is being computed', async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const store = new SampleStore(dir);
+    const slow = Object.assign(Object.create(store) as SampleStore, { read: async (f: number, t: number) => (await gate, store.read(f, t)) });
+    const a = createUptimeApp({ store: slow, intervalMs: MIN, roles: ['app'], domain: 'useopentab.com', latest: () => null, startedAt: T0, now: () => T0, maxConcurrentReports: 1 });
+    const first = a.request('/v1/uptime');
+    const busy = await a.request('/v1/uptime.md');
+    expect([busy.status, busy.headers.get('retry-after')]).toEqual([429, '5']);
+    release();
+    expect((await first).status).toBe(200);
+    expect((await a.request('/v1/uptime')).status).toBe(200);
+  });
+
   it('refuses a malformed or too long window', async () => {
     const a = app(null, T0);
     expect((await a.request('/v1/uptime?from=yesterday')).status).toBe(400);
