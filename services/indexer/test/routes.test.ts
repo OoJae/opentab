@@ -305,6 +305,11 @@ describe('transactions, metrics, anchors and health', () => {
     expect(m.paidCallsSource).toBeNull();
     const l = await get(app, '/v1/metrics/ledger', ledgerSchema);
     expect(l.exact.perCallEurMicro).not.toBeNull();
+    // Each line says how many transactions it is computed from, and lists them all (here, under the cap).
+    for (const line of [l.exact, l.steadyStateTab, l.firstCycleAllIn]) {
+      expect(line.txCount).toBeDefined();
+      expect(String(line.txHashes.length)).toBe(line.txCount);
+    }
     await sql.query(
       `INSERT INTO anchors (day, root, leaves, as_of_height, status, tx_hash, created_at_ms) VALUES
        ('2026-11-18', $1, 3, 10, 'finalized', $2, 0), ('2026-11-19', $3, 3, 11, 'submitted', $2, 0)`,

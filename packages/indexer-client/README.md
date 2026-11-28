@@ -47,7 +47,8 @@ Schemas: `agentSummarySchema`, `agentDetailSchema`, `agentEventSchema`, `badgeRe
 `sellerRecordSchema`/`lineRecordSchema`/`tabRecordSchema` (with the view schemas),
 `bureauModuleSchema` and `bureauModuleEntrySchema`,
 `standingSchema`, `explainSchema`, `reviewRequestSchema`, `reviewAcceptedSchema`, `txDetailSchema`,
-`metricsSchema`, `metricsSummarySchema`, `ledgerSchema`, `anchorsSchema`, `healthSchema`, the SSE
+`metricsSchema`, `metricsSummarySchema`, `ledgerSchema` (three `ledgerLineSchema` lines, each with
+at most `LEDGER_LINE_MAX_HASHES` hashes and their `txCount`), `anchorsSchema`, `healthSchema`, the SSE
 event schemas, `pageSchema(item)`, and the scalars (`decimalSchema`, `ratioSchema`, `hexSchema`,
 `hash32Schema`, `accountSchema`, `contractSchema`, `isoTimeSchema`, `standingKeySchema`).
 
