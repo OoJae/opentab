@@ -102,7 +102,7 @@ describe('verify erc8004: a post the exporter made', () => {
       'every located tab_bureau event is final on the node and the tab views agree',
       'the standing recomputes from tab_bureau events',
       'each listed settlement is a tab_bureau.settleTab that logged its TabSettled',
-      'the value follows the rule (≥ 95.00%, the recomputed share, enough cycles, no default)',
+      'the value follows the rule (≥ 90.00%, the recomputed share, enough cycles, no default)',
     ]);
     expect(r.facts).toMatchObject({ 'ERC-8004 agent': '7', poster: METER_KEY.address, 'feedback index': '1', standing: '20 of 20 cycles on time and acknowledged', 'seller key now': 'still bound', 'consent now': 'still given' });
   });
@@ -125,7 +125,7 @@ describe('verify erc8004: a post the exporter made', () => {
   it('fails the standing and the rule when the chain has a late cycle the file does not count', async () => {
     const { world, evm, txHash } = await posted();
     world.settle('2026-11-29T00:00:00Z', 0n, 25, false);
-    expect(failed(await verify(world, evm, txHash))).toEqual(['the standing recomputes from tab_bureau events', 'the value follows the rule (≥ 95.00%, the recomputed share, enough cycles, no default)']);
+    expect(failed(await verify(world, evm, txHash))).toEqual(['the standing recomputes from tab_bureau events', 'the value follows the rule (≥ 90.00%, the recomputed share, enough cycles, no default)']);
   });
 
   it('fails a file whose hash is not the logged one', async () => {
@@ -137,8 +137,8 @@ describe('verify erc8004: a post the exporter made', () => {
 
   it('fails a forged value below the rule, even with a matching hash', async () => {
     const { world, evm, calldata } = await posted();
-    const tx = forge(evm, calldata, (f) => ({ ...f, value: 9000 }));
-    expect(failed(await verify(world, evm, tx))).toEqual(['the value follows the rule (≥ 95.00%, the recomputed share, enough cycles, no default)']);
+    const tx = forge(evm, calldata, (f) => ({ ...f, value: 8500 }));
+    expect(failed(await verify(world, evm, tx))).toEqual(['the value follows the rule (≥ 90.00%, the recomputed share, enough cycles, no default)']);
   });
 
   it('fails a file that names another window end block', async () => {
@@ -172,7 +172,7 @@ describe('verify erc8004 over the recorded testnet answers (golden)', () => {
     expect(byName.get('the window’s boundary blocks are right')?.ok).toBe(true);
     expect(byName.get('every located tab_bureau event is final on the node and the tab views agree')?.ok).toBe(true);
     expect(byName.get('the standing recomputes from tab_bureau events')).toMatchObject({ ok: false, detail: 'file 10/10, chain 9/10; 0 open defaults, 0 in the window' });
-    expect(byName.get('the value follows the rule (≥ 95.00%, the recomputed share, enough cycles, no default)')).toMatchObject({ ok: false, detail: '10000 posted, 9000 recomputed; minimum 3 cycles' });
+    expect(byName.get('the value follows the rule (≥ 90.00%, the recomputed share, enough cycles, no default)')).toMatchObject({ ok: false, detail: '10000 posted, 9000 recomputed; minimum 3 cycles' });
     // No EVM key is bound on testnet yet (5 Dec 2026), and no consent is set: both links fail.
     expect(byName.get('the poster is the seller agent’s external reference, bound in CIS-8 to its owner (at the window’s end)')?.ok).toBe(false);
     expect(byName.get('the buyer owner’s consent at the window’s end hashes to the file’s and was valid')?.ok).toBe(false);

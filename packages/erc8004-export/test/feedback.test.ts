@@ -1,6 +1,6 @@
 /**
  * The feedback file (src/feedback.ts): deterministic JCS bytes, the data: URI, keccak256, the
- * giveFeedback calldata, and that nothing below 95.00 % is ever built.
+ * giveFeedback calldata, and that nothing below 90.00 % is ever built.
  */
 import { fromHex, keccak256, secp256k1KeyId, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
@@ -41,7 +41,7 @@ describe('buildFeedback', () => {
     expect(toHex(a.bytes)).toBe(toHex(b.bytes));
     expect(toHex(a.hash)).toBe(toHex(keccak256(a.bytes)));
     // Pinned: any change to the file layout changes this hash, and must be deliberate.
-    expect(toHex(a.hash)).toMatchInlineSnapshot(`"0d12c811971ba3b5f14d21ee615944fa36cfc19cf2e2fa9bd7b2c0738585456f"`);
+    expect(toHex(a.hash)).toMatchInlineSnapshot(`"af47d4f90e0dea01103064691ac8cb8313abe665e4578bff2d28acdb994871f1"`);
     expect(a.bytes.length).toBeLessThan(3_000);
   });
 
@@ -69,7 +69,7 @@ describe('buildFeedback', () => {
       buyer: { cis8004: '12802.0', tokenId: '1492', badge: 'JyP9XtTXRhLajMtEAWF3L' },
       seller: { tokenId: '1494', cis8: '12801.0' },
       window: { from: '2026-11-05T00:00:00Z', to: '2026-12-05T00:00:00Z', fromHeight: '50389201', toHeight: '51684830' },
-      rules: { minCycles: 3, minValue: 9500, windowDays: 30 },
+      rules: { minCycles: 3, minValue: 9000, windowDays: 30 },
       settledCycles: 12,
       onTimeAckedCycles: 12,
       consent: { key: 'opentab.erc8004/v1', valueSha256: '11'.repeat(32), block: 'b8d90e66ccd3cb3c092bbc12a0421bdeae05218b0ca0bcb09bb663d68f0d1488' },
@@ -87,7 +87,7 @@ describe('buildFeedback', () => {
     expect(toHex(call.args[7] as Uint8Array)).toBe(toHex(f.hash));
   });
 
-  it('never builds a value below 95.00%', () => {
+  it('never builds a value below 90.00%', () => {
     for (let settled = 1; settled <= 45; settled++) {
       for (let late = 0; late <= settled; late++) {
         const s = standingOf(settled - late, late);
@@ -98,7 +98,7 @@ describe('buildFeedback', () => {
       }
     }
     // A forged standing claiming eligibility below the threshold is refused too.
-    const forged = { ...standingOf(18, 2), eligible: true, value: 9000 };
+    const forged = { ...standingOf(17, 3), eligible: true, value: 8500 };
     expect(buildFeedback(input(forged))).toBeNull();
   });
 

@@ -17,7 +17,7 @@
  *  6. The consent: the metadata at the recorded block hashes to the file's valueSha256 and was valid.
  *  7. The standing: recomputed from tab_bureau events (node-confirmed) at the window's end equals
  *     the file's counts, listed settlements and root.
- *  8. The rule: value ≥ 95.00 %, = floor(10000·ok/settled), at least rules.minCycles cycles, no default.
+ *  8. The rule: value ≥ 90.00 %, = floor(10000·ok/settled), at least rules.minCycles cycles, no default.
  */
 import { accountAddressToBase58, decodeExternalKeyId, evmAddressEqual, evmAddressOfKeyId, type ExternalKeyId, externalKeyIdEqual, fromHex, keccak256, toHex } from '@opentab/codec';
 import {
@@ -264,7 +264,7 @@ export async function verifyErc8004(d: Erc8004VerifyDeps, txHash: string): Promi
   // 8. The rule
   const expected = standing.settledCycles === 0 ? -1 : Math.floor((10_000 * standing.onTimeAckedCycles) / standing.settledCycles);
   rb.check(
-    'the value follows the rule (≥ 95.00%, the recomputed share, enough cycles, no default)',
+    'the value follows the rule (≥ 90.00%, the recomputed share, enough cycles, no default)',
     Number(post.value) >= MIN_VALUE &&
       Number(post.value) === expected &&
       standing.settledCycles >= claims.minCycles &&

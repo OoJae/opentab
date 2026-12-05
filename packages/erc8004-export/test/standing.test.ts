@@ -32,13 +32,14 @@ describe('computeStanding', () => {
     expect(s).toMatchObject({ settledCycles: 5, onTimeAckedCycles: 5, eligible: true, value: 10000, share: 10000, reasons: [] });
   });
 
-  it('posts at exactly 95.00% and never below', () => {
+  it('posts at exactly 90.00% and never below', () => {
     expect(run(cycles(20, [7])).value).toBe(9500);
-    const below = run(cycles(19, [7]));
-    expect(below.share).toBe(9473);
+    expect(run(cycles(10, [7])).value).toBe(9000);
+    const below = run(cycles(11, [3, 7]));
+    expect(below.share).toBe(8181);
     expect(below.eligible).toBe(false);
     expect(below.value).toBeNull();
-    expect(below.reasons).toEqual(['18 of 19 cycles on time and acknowledged (94.73%), below 95.00%']);
+    expect(below.reasons).toEqual(['9 of 11 cycles on time and acknowledged (81.81%), below 90.00%']);
   });
 
   it('counts an unacknowledged cycle as not on time', () => {
@@ -129,10 +130,10 @@ describe('collectStandingEvents over the recorded testnet answers (golden)', () 
     expect(c.events.filter((e) => e.event.type === 'TabSettled')).toHaveLength(12);
   });
 
-  it('gives Meter 9 of 10 cycles (90.00%): no post; Notary 2 cycles: no post', async () => {
+  it('gives Meter 9 of 10 cycles (90.00%): a post of 9000; Notary 2 cycles: no post', async () => {
     const c = await collectStandingEvents(recordedCcd(), recordedLocator(), 1492n, recordedBlock(2));
     const meter = computeStanding({ events: c.events, buyerLines: c.buyerLines, sellerToken: 1494n, window });
-    expect(meter).toMatchObject({ settledCycles: 10, onTimeAckedCycles: 9, share: 9000, openDefaults: 0, defaultsInWindow: 0, eligible: false, value: null });
+    expect(meter).toMatchObject({ settledCycles: 10, onTimeAckedCycles: 9, share: 9000, openDefaults: 0, defaultsInWindow: 0, eligible: true, value: 9000 });
     expect(meter.settlements.map((s) => `${s.tab}/${s.cycle}${s.onTime ? '' : ' late'}`)).toEqual([
       '32/0',
       '33/0 late',

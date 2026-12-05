@@ -130,7 +130,8 @@ describe('runOnce: no post, with every reason', () => {
     const late = standardWorld();
     late.settle('2026-11-28T00:00:00Z', 0n, 20, false);
     late.settle('2026-11-28T01:00:00Z', 0n, 21, false);
-    expect(reasons(await runOnce(CFG, setup({ world: late }).deps))).toEqual(['standing: 20 of 22 cycles on time and acknowledged (90.90%), below 95.00%']);
+    late.settle('2026-11-28T02:00:00Z', 0n, 22, false);
+    expect(reasons(await runOnce(CFG, setup({ world: late }).deps))).toEqual(['standing: 20 of 23 cycles on time and acknowledged (86.95%), below 90.00%']);
     expect(reasons(await runOnce({ ...CFG, sellerToken: 1495n }, setup({ world: standardWorld(), poster: NOTARY_KEY.address }).deps))).toEqual([
       'standing: 2 settled cycles in the window, fewer than 3',
     ]);

@@ -132,7 +132,7 @@ export const caip10 = (address: string): string => `${BASE_SEPOLIA_CAIP2}:0x${to
 
 /**
  * The feedback for an eligible standing, or null. Null whenever the standing is not eligible or its
- * value is below 95.00 %: no path builds a lower value.
+ * value is below 90.00 %: no path builds a lower value.
  */
 export function buildFeedback(input: FeedbackInput): BuiltFeedback | null {
   const s = input.standing;

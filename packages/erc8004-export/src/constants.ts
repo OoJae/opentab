@@ -46,8 +46,8 @@ export const TAG2 = 'month';
 export const VALUE_DECIMALS = 2;
 /** 100.00 %. */
 export const FULL_VALUE = 10_000;
-/** 95.00 %: nothing lower is ever posted. */
-export const MIN_VALUE = 9_500;
+/** 90.00 %: nothing lower is ever posted. */
+export const MIN_VALUE = 9_000;
 export const DEFAULT_MIN_CYCLES = 3;
 export const WINDOW_DAYS = 30;
 export const DAY_MS = 86_400_000n;
@@ -73,4 +73,4 @@ export const POSTER_LIMITS = Object.freeze({
 
 /** The rule a feedback file states, word for word. */
 export const RULE_TEXT =
-  "Posted only with the buyer owner's on-chain consent, with at least rules.minCycles settled cycles in the window, no open default and no default in the window, and an on-time acknowledged share of at least 95.00%. Silence is not a negative signal.";
+  "Posted only with the buyer owner's on-chain consent, with at least rules.minCycles settled cycles in the window, no open default and no default in the window, and an on-time acknowledged share of at least 90.00%. Silence is not a negative signal.";

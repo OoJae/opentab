@@ -12,9 +12,9 @@
  * - open defaults: tabs in T(B,*) with a `DefaultReported` not followed by a `DefaultCured`
  *   (as of `to`); defaults in the window: `DefaultReported` events for T(B,*) with a block time in W.
  *
- * A post is allowed only when |C| ≥ minCycles, floor(10000·|C_ok|/|C|) ≥ 9500, there is no open
+ * A post is allowed only when |C| ≥ minCycles, floor(10000·|C_ok|/|C|) ≥ 9000, there is no open
  * default, no default in the window and no standing flag. Nothing here ever yields a value below
- * 95.00 % for posting: {@link StandingResult.value} is null unless the post is allowed.
+ * 90.00 % for posting: {@link StandingResult.value} is null unless the post is allowed.
  */
 import type { BureauEvent } from '@opentab/codec';
 import { DEFAULT_MIN_CYCLES, FULL_VALUE, MIN_VALUE } from './constants.js';
@@ -67,7 +67,7 @@ export interface StandingResult {
   readonly share: number | null;
   readonly minCycles: number;
   readonly eligible: boolean;
-  /** The value to post (≥ 9500), or null when no post is allowed. */
+  /** The value to post (≥ 9000), or null when no post is allowed. */
   readonly value: number | null;
   /** Why no post is allowed (empty when eligible). */
   readonly reasons: readonly string[];

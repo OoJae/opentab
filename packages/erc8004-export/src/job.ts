@@ -6,7 +6,7 @@
  * Fail closed: a wrong chain id or registry version, a Concordium read that fails, or located events
  * that the node's views contradict stop the run with `refused`. Anything that only rules the post
  * out (no consent, a broken link, a standing below the rules) ends it with `no-post` and every
- * reason. Nothing is ever posted below 95.00 %, and no path revokes, responds or posts a lower value.
+ * reason. Nothing is ever posted below 90.00 %, and no path revokes, responds or posts a lower value.
  */
 import { accountAddressToBase58, evmAddressEqual, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
 import { decodeNewFeedback, type NewFeedbackLog } from './abi.js';
