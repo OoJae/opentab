@@ -16,7 +16,8 @@
     "record-fixtures": "tsx scripts/record-fixtures.ts",
     "record-cis8-upgrades": "tsx scripts/record-cis8-upgrades.ts",
     "measure-catchup": "node --expose-gc --import tsx scripts/measure-catchup.ts",
-    "dev:memory": "tsx scripts/dev-memory.ts"
+    "dev:memory": "tsx scripts/dev-memory.ts",
+    "check-edge-keying": "tsx scripts/check-edge-keying.ts"
   },
   "dependencies": {
     "@concordium/web-sdk": "12.0.2",

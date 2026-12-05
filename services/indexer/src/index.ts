@@ -6,7 +6,8 @@
 export { type IndexerNodeClient, type RunningIndexer, startIndexer, type StartOptions } from './server.js';
 export { createApp, type AppDeps } from './http/app.js';
 export { EventHub, type EventHubOptions, formatSse } from './http/sse.js';
-export { liveTxLookup, type LiveTxLookup } from './http/liveTx.js';
+export { LiveTxBusyError, type LiveTxChain, liveTxChain, LiveTxLimitError, liveTxLookup, type LiveTxLookup, type LiveTxOptions } from './http/liveTx.js';
+export { reviewWebhook, reviewWebhookBody } from './http/reviewWebhook.js';
 export { loadConfig, type Config } from './config.js';
 export { parseProvenance, type Provenance } from './provenance.js';
 export { assertSearchPath, migrate, pgSql, pgliteSql, SCHEMA as INDEX_SCHEMA, SEARCH_PATH_OPTION, type Queryable, type Sql } from './db/sql.js';

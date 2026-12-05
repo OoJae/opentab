@@ -101,6 +101,49 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...env, BUREAU_MODULE_CHECK_SECONDS: '1' }, read)).toThrow(/BUREAU_MODULE_CHECK_SECONDS/);
   });
 
+  it('reads TRUST_PROXY as a proxy mode: true is railway on Railway and last-hop elsewhere', () => {
+    expect(loadConfig(env, read)).toMatchObject({ proxyMode: 'off', trustProxy: false });
+    expect(loadConfig({ ...env, TRUST_PROXY: 'true' }, read).proxyMode).toBe('last-hop');
+    expect(loadConfig({ ...env, TRUST_PROXY: 'true', RAILWAY_ENVIRONMENT_ID: 'e1' }, read)).toMatchObject({ proxyMode: 'railway', trustProxy: true });
+    expect(loadConfig({ ...env, TRUST_PROXY: 'railway' }, read).proxyMode).toBe('railway');
+    expect(loadConfig({ ...env, TRUST_PROXY: 'last-hop', RAILWAY_ENVIRONMENT_ID: 'e1' }, read).proxyMode).toBe('last-hop');
+    expect(loadConfig({ ...env, TRUST_PROXY: '0', RAILWAY_ENVIRONMENT_ID: 'e1' }, read).proxyMode).toBe('off');
+    expect(() => loadConfig({ ...env, TRUST_PROXY: 'yes' }, read)).toThrow(/TRUST_PROXY/);
+  });
+
+  it('reads the per-client limits, the live lookup budget, the review webhook and the follower staleness', () => {
+    expect(loadConfig(env, read)).toMatchObject({
+      privateRateLimitPerMinute: 3_000,
+      reviewWebhookUrl: null,
+      liveTx: { perClientPerMinute: 20, readsPerSecond: 1, maxPending: 4 },
+      followerStaleMs: 90_000,
+      sse: { maxPerClient: 5 },
+    });
+    const c = loadConfig(
+      {
+        ...env,
+        PRIVATE_RATE_LIMIT_PER_MINUTE: '6000',
+        REVIEW_WEBHOOK_URL: 'https://hooks.opentab.example/x',
+        LIVE_TX_PER_CLIENT_PER_MINUTE: '10',
+        LIVE_TX_READS_PER_SECOND: '0.5',
+        LIVE_TX_MAX_PENDING: '2',
+        FOLLOWER_STALE_SECONDS: '120',
+        SSE_MAX_PER_CLIENT: '3',
+      },
+      read,
+    );
+    expect(c).toMatchObject({
+      privateRateLimitPerMinute: 6_000,
+      reviewWebhookUrl: 'https://hooks.opentab.example/x',
+      liveTx: { perClientPerMinute: 10, readsPerSecond: 0.5, maxPending: 2 },
+      followerStaleMs: 120_000,
+      sse: { maxPerClient: 3 },
+    });
+    expect(() => loadConfig({ ...env, REVIEW_WEBHOOK_URL: 'ftp://x' }, read)).toThrow(/REVIEW_WEBHOOK_URL/);
+    expect(() => loadConfig({ ...env, LIVE_TX_READS_PER_SECOND: '0' }, read)).toThrow(/LIVE_TX_READS_PER_SECOND/);
+    expect(() => loadConfig({ ...env, FOLLOWER_STALE_SECONDS: '5' }, read)).toThrow(/FOLLOWER_STALE_SECONDS/);
+  });
+
   it('reads CHAIN_READS_PER_SECOND: the node read budget shared by every job, 0 for none', () => {
     expect(loadConfig(env, read).chainReadsPerSecond).toBe(6.5);
     expect(loadConfig({ ...env, CHAIN_READS_PER_SECOND: '0' }, read).chainReadsPerSecond).toBe(0);

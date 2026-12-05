@@ -39,7 +39,7 @@ describe('Follower', () => {
     const f = await worldFollower(sql, w, published);
     await followAll(f);
     expect(await getKvBigint(sql, KV.followHeight)).toBe(w.chain.tip);
-    expect(f.status()).toEqual({ height: w.chain.tip, tip: w.chain.tip, halted: null });
+    expect(f.status()).toEqual({ height: w.chain.tip, tip: w.chain.tip, halted: null, tipReadAtMs: expect.any(Number) });
     const kinds = (await sql.query<{ kind: string }>("SELECT kind FROM events WHERE source = 'bureau' ORDER BY id")).map((r) => r.kind);
     expect(kinds).toEqual([
       'SellerRegistered',

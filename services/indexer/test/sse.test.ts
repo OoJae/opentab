@@ -82,6 +82,38 @@ describe('EventHub', () => {
     expect((await readUntil(r2 as Response, (t) => t.includes('resync'))).text).toContain('replay unavailable');
   });
 
+  it('replays more events than the buffer holds as the client reads, up to replayLimit (API.md: 1 000)', async () => {
+    const all = Array.from({ length: 1_000 }, (_, i) => item(i + 1));
+    const hub = newHub({ bufferSize: 256, replay: async (after, limit) => all.filter((e) => BigInt(e.id) > after).slice(0, limit) });
+    const res = hub.connect(0n);
+    if (res === null) throw new Error('hub full');
+    // Published while the replay is written: delivered after it, once.
+    hub.publish([item(1_000), item(1_001)]);
+    const { text, reader } = await readUntil(res, (t) => t.includes('id: 1001\n'), 5_000);
+    const ids = new SseParser().push(text).map((e) => e.id);
+    expect(ids).toHaveLength(1_001);
+    expect(ids.at(0)).toBe('1');
+    expect(ids.at(-1)).toBe('1001');
+    expect(text).not.toContain('resync');
+    // Live from here: a new event arrives at once.
+    hub.publish([item(1_002)]);
+    const r = await reader.read();
+    expect(new TextDecoder().decode(r.value)).toContain('id: 1002\n');
+    expect(hub.clients).toBe(1);
+  });
+
+  it('limits the streams one client may hold', async () => {
+    const hub = newHub({ maxPerClient: 2 });
+    const a = hub.connect(null, '203.0.113.7');
+    hub.connect(null, '203.0.113.7');
+    expect(hub.atClientLimit('203.0.113.7')).toBe(true);
+    expect(hub.connect(null, '203.0.113.7')).toBeNull();
+    expect(hub.connect(null, '198.51.100.1')).not.toBeNull();
+    await a?.body?.cancel();
+    expect(hub.atClientLimit('203.0.113.7')).toBe(false);
+    expect(hub.connect(null, '203.0.113.7')).not.toBeNull();
+  });
+
   it('disconnects a client that falls behind its bounded buffer', async () => {
     const hub = newHub({ bufferSize: 4 });
     const res = hub.connect(null);

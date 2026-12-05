@@ -230,15 +230,21 @@ describe('standing', () => {
     const app = createApp(deps());
     const s = await get(app, `/v1/standing/${O2}`, standingSchema);
     expect(s).toMatchObject({ key: O2, tier: 0, k: 1, openLimits: '500000000', flagUntil: null });
-    expect(s.counters).toMatchObject({ onTimeCycles: '2', settledCycles: '2', lines: '1', tabs: '1', defaultsTotal: '0' });
+    // Both settlements of tab 1 fall in its first cycle by block time, so they are one settled cycle
+    // (onTimeCycles is the world's scripted contract counter).
+    expect(s.counters).toMatchObject({ onTimeCycles: '2', settledCycles: '1', settlements: '2', lines: '1', tabs: '1', defaultsTotal: '0' });
+    expect(s.counters).toHaveProperty('linkedLines', '0');
     expect(s.history.map((e) => e.kind)).toEqual(['LineOpened', 'TabOpened', 'TabSettled', 'CapStepped', 'TabSettled']);
     const subject = await get(app, `/v1/standing/${SUBJECT_TEXT}`, standingSchema);
     expect(subject).toMatchObject({ tier: 1, flagUntil: null });
-    expect(subject.counters).toMatchObject({ defaultsTotal: '1', cures: '1', lateCycles: '1' });
+    expect(subject.counters).toMatchObject({ defaultsTotal: '1', cures: '1', resolutions: '0', lateCycles: '1' });
+    // The external owner's only line is T1: it counts under the subject key, and is named on the owner's.
+    const owner = await get(app, `/v1/standing/${EXT_OWNER}`, standingSchema);
+    expect(owner.counters).toMatchObject({ lines: '0', linkedLines: '1', tabs: '0', settledCycles: '0', lateCycles: '0' });
     expect(subject.history.map((e) => e.kind)).toContain('FlagCleared');
     const ex = await get(app, `/v1/standing/${SUBJECT_TEXT}/explain`, explainSchema);
     expect(ex.generatedBy).toBe('template');
-    expect(ex.facts.join(' ')).toContain('Defaults reported: 1 in total, 0 still open; 1 cure recorded.');
+    expect(ex.facts.join(' ')).toContain('Defaults reported: 1 in total, 0 still open; 1 cured by payment.');
     await error(app, '/v1/standing/notakey', 400, 'invalid_request');
     await error(app, `/v1/standing/${'ab'.repeat(32)}`, 404, 'not_found');
     await error(app, `/v1/standing/${'ab'.repeat(32)}/explain`, 404, 'not_found');
@@ -317,10 +323,12 @@ describe('transactions, metrics, anchors and health', () => {
     );
     expect(await get(app, '/v1/anchors', anchorsSchema)).toEqual({
       items: [
-        { date: '2026-11-19', root: '33'.repeat(32), txHash: null },
-        { date: '2026-11-18', root: '11'.repeat(32), txHash: '22'.repeat(32) },
+        { date: '2026-11-19', root: '33'.repeat(32), txHash: null, asOfHeight: '11', leaves: 3 },
+        { date: '2026-11-18', root: '11'.repeat(32), txHash: '22'.repeat(32), asOfHeight: '10', leaves: 3 },
       ],
+      anchoring: 'off',
     });
+    expect((await get(createApp(deps({ anchoring: true })), '/v1/anchors', anchorsSchema)).anchoring).toBe('on');
   });
 
   it('reports health from the database and the jobs', async () => {

@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { isAccountAddress, U64_MAX } from '@opentab/codec';
-import { BUREAU_EVENT_KINDS, type BureauModule, type Health, reviewRequestSchema } from '@opentab/indexer-client';
+import { BUREAU_EVENT_KINDS, type BureauModule, type ClientAddress, clientAddress, type Health, type ProxyMode, reviewRequestSchema } from '@opentab/indexer-client';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
@@ -20,8 +20,9 @@ import { type Logger, messageOf } from '../log.js';
 import type { PaidCallReading } from '../metrics/prometheus.js';
 import { ledgerSnapshot, type MetricsConfig, metricsSummary } from '../metrics/summary.js';
 import { explain } from '../standing/explain.js';
-import type { LiveTxLookup } from './liveTx.js';
+import { LiveTxBusyError, LiveTxLimitError, type LiveTxLookup } from './liveTx.js';
 import {
+  admitReview,
   agentDetail,
   cis8Key,
   decodeCursor,
@@ -31,11 +32,11 @@ import {
   listBureauEvents,
   listCis8Keys,
   listOwners,
+  reviewStatus,
   sellerRecord,
   standingFacts,
   standingRecord,
   storedTx,
-  storeReview,
   tabRecord,
   walletHistory,
 } from './queries.js';
@@ -55,20 +56,38 @@ export interface AppDeps {
   readonly undecodableCount?: () => Promise<number>;
   /** The module tab_bureau runs, against `EXPECTED_BUREAU_MODULE` (src/bureau/module.ts). */
   readonly bureauModule: () => BureauModuleStatus;
-  /** Reads unrecorded transactions from the node; null disables it. */
+  /**
+   * Reads unrecorded transactions from the node, charging the client key it is given (its per-client
+   * limits live in `liveTxLookup`); null disables it.
+   */
   readonly liveTx: LiveTxLookup | null;
   /** `<index,subindex>` of tab_bureau, quoted in explanations. */
   readonly bureau: string;
   /** Exact origins allowed by CORS (the web app). Empty: no CORS headers. */
   readonly corsOrigins: readonly string[];
-  /** Use the last X-Forwarded-For hop as the client address (behind Railway's proxy). */
+  /**
+   * How the client of a request is found (`clientAddress` in @opentab/indexer-client): `railway`,
+   * `last-hop` or `off`. Unset: `last-hop` when `trustProxy`, else `off`.
+   */
+  readonly proxyMode?: ProxyMode;
+  /** Older form of `proxyMode`: true is `last-hop` (the last X-Forwarded-For entry). */
   readonly trustProxy: boolean;
   /** Requests per client per minute. Default 300. */
   readonly rateLimitPerMinute?: number;
+  /** Requests per minute for each caller on Railway's private network (`railway` mode). Default 3 000. */
+  readonly privateRateLimitPerMinute?: number;
   /** Review requests per client per hour. Default 5. */
   readonly reviewsPerHour?: number;
+  /** Review requests stored per standing key per 24 hours; beyond it the key's open request is answered. Default 20. */
+  readonly reviewsPerKeyPerDay?: number;
+  /** Called with the id of each newly stored review request (the id-only webhook). Must not throw. */
+  readonly onReviewStored?: (reviewId: string) => void;
+  /** Whether this indexer has an anchor key (`GET /v1/anchors` says `anchoring: on`). Default false. */
+  readonly anchoring?: boolean;
   /** Lag (blocks) above which /healthz reports degraded. Default 120. */
   readonly maxLagBlocks?: number;
+  /** /healthz reports degraded when the node has not answered the follower's tip read for this long. Default 90 s. */
+  readonly followerStaleMs?: number;
   readonly now?: () => number;
 }
 
@@ -91,6 +110,18 @@ function u64Param(v: string, what: string): string {
   if (!U64.test(v) || BigInt(v) > U64_MAX) throw invalid(`${what} must be a decimal u64`);
   return v;
 }
+
+/** The largest values of the SQL types chain positions are cast to (BIGINT heights and event ids, INTEGER indexes). */
+const I64_MAX = 9_223_372_036_854_775_807n;
+const I32_MAX = 2_147_483_647n;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Security headers on every answer (HSTS: the public hostnames are HTTPS only). */
+const SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+  'x-content-type-options': 'nosniff',
+};
 
 function hashParam(v: string): string {
   if (!/^[0-9a-f]{64}$/.test(v)) throw invalid('hash must be 64 lowercase hex characters');
@@ -115,26 +146,37 @@ const ownerSchema = z
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   const now = deps.now ?? Date.now;
+  const mode: ProxyMode = deps.proxyMode ?? (deps.trustProxy ? 'last-hop' : 'off');
   const limiter = new RateLimiter({ limit: deps.rateLimitPerMinute ?? 300, windowMs: 60_000, now });
+  const privateLimiter = new RateLimiter({ limit: deps.privateRateLimitPerMinute ?? 3_000, windowMs: 60_000, now });
   const reviewLimiter = new RateLimiter({ limit: deps.reviewsPerHour ?? 5, windowMs: 3_600_000, now });
-  const reviewKeyLimiter = new RateLimiter({ limit: 20, windowMs: 86_400_000, now });
+  const reviewsPerKey = deps.reviewsPerKeyPerDay ?? 20;
 
-  const clientIp = (c: Context): string => {
-    if (deps.trustProxy) {
-      const hops = (c.req.header('x-forwarded-for') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-      const last = hops.at(-1);
-      if (last !== undefined) return last.slice(0, 64);
-    }
+  const clients = new WeakMap<Request, ClientAddress>();
+  const clientOf = (c: Context): ClientAddress => {
+    const known = clients.get(c.req.raw);
+    if (known !== undefined) return known;
+    let socket: string | undefined;
     try {
-      return getConnInfo(c).remote.address ?? 'unknown';
+      socket = getConnInfo(c).remote.address;
     } catch {
-      return 'unknown';
+      socket = undefined;
     }
+    const client = clientAddress((name) => c.req.header(name), socket, mode);
+    clients.set(c.req.raw, client);
+    return client;
+  };
+
+  /** An error answer with `Retry-After` (seconds, at least 1). */
+  const busy = (c: Context, status: 429 | 503, code: string, message: string, retryAfterMs: number): Response => {
+    c.header('retry-after', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+    return c.json({ error: code, message }, status);
   };
 
   app.use('*', async (c, next) => {
     const started = now();
     await next();
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) c.header(name, value);
     deps.log('info', 'request', { method: c.req.method, route: c.req.routePath, status: c.res.status, ms: now() - started });
   });
 
@@ -151,13 +193,14 @@ export function createApp(deps: AppDeps): Hono {
     );
   }
 
+  // Callers on Railway's private network (other services; never a public client, whose requests
+  // all carry the edge's X-Real-IP) have a window of their own, so a service's burst does not
+  // count against the public one.
   app.use('*', async (c, next) => {
     if (c.req.path === '/healthz') return next();
-    const r = limiter.take(clientIp(c));
-    if (!r.ok) {
-      c.header('retry-after', String(Math.ceil(r.retryAfterMs / 1000)));
-      return c.json({ error: 'rate_limited', message: 'too many requests' }, 429);
-    }
+    const client = clientOf(c);
+    const r = (client.network === 'private' ? privateLimiter : limiter).take(client.key);
+    if (!r.ok) return busy(c, 429, 'rate_limited', 'too many requests', r.retryAfterMs);
     return next();
   });
 
@@ -251,10 +294,14 @@ export function createApp(deps: AppDeps): Hono {
     const q = query(c, z.object({ since: z.string().max(512).optional(), kind: z.enum(BUREAU_EVENT_KINDS).optional(), limit: limitSchema }));
     let after: [string, string, string] = ['-1', '0', '0'];
     if (q.since !== undefined) {
-      if (U64.test(q.since)) after = [q.since, '2147483647', '2147483647'];
-      else {
+      const bad = invalid('since must be a block height or a next cursor');
+      if (U64.test(q.since)) {
+        if (BigInt(q.since) > I64_MAX) throw bad;
+        after = [q.since, I32_MAX.toString(), I32_MAX.toString()];
+      } else {
         const parts = decodeCursor(q.since, 3, /^(0|[1-9][0-9]{0,19})$/);
-        if (parts === null) throw invalid('since must be a block height or a next cursor');
+        // Height, transaction index and event index, within the SQL types they are compared as.
+        if (parts === null || BigInt(parts[0] as string) > I64_MAX || BigInt(parts[1] as string) > I32_MAX || BigInt(parts[2] as string) > I32_MAX) throw bad;
         after = [parts[0] as string, parts[1] as string, parts[2] as string];
       }
     }
@@ -292,16 +339,38 @@ export function createApp(deps: AppDeps): Hono {
     }
     const parsed = reviewRequestSchema.safeParse(body);
     if (!parsed.success) throw invalid(parsed.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '));
-    const ip = reviewLimiter.take(clientIp(c));
-    const perKey = reviewKeyLimiter.take(parsed.data.key);
-    if (!ip.ok || !perKey.ok) {
-      c.header('retry-after', String(Math.ceil(Math.max(ip.retryAfterMs, perKey.retryAfterMs) / 1000)));
-      return c.json({ error: 'rate_limited', message: 'too many review requests' }, 429);
-    }
+    // The client's limit first: a refused request counts toward no key. Then the key's: only
+    // stored requests count, and a key that has used up its day is answered with its open request
+    // rather than refused, so requests from other clients cannot lock a key out of review. That
+    // answer stores nothing of this request (API.md): its reason and contact are not kept.
+    const ip = reviewLimiter.take(clientOf(c).key);
+    if (!ip.ok) return busy(c, 429, 'rate_limited', 'too many review requests', ip.retryAfterMs);
     const id = randomUUID();
-    await storeReview(deps.sql, id, parsed.data.key, parsed.data.reason, parsed.data.contact ?? null, now());
+    const t = now();
+    const admitted = await admitReview(deps.sql, {
+      id,
+      key: parsed.data.key,
+      reason: parsed.data.reason,
+      contact: parsed.data.contact ?? null,
+      nowMs: t,
+      sinceMs: t - 86_400_000,
+      perKey: reviewsPerKey,
+    });
+    if (!admitted.stored) {
+      deps.log('info', 'review request answered with the open one', { reviewId: admitted.openId });
+      return c.json({ reviewId: admitted.openId, existing: true }, 200);
+    }
     deps.log('info', 'review requested', { reviewId: id });
+    deps.onReviewStored?.(id);
     return c.json({ reviewId: id }, 202);
+  });
+
+  app.get('/v1/review/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!UUID.test(id)) throw invalid('id must be a review id (a lowercase UUID)');
+    const r = await reviewStatus(deps.sql, id);
+    if (r === null) throw notFound('review');
+    return c.json(r);
   });
 
   // --- transactions, metrics, anchors -------------------------------------------------------------
@@ -310,10 +379,13 @@ export function createApp(deps: AppDeps): Hono {
     const stored = await storedTx(deps.sql, hash);
     if (stored !== null) return c.json(stored);
     if (deps.liveTx === null) throw notFound('transaction');
+    // Live lookups read the node, so each client has a small share of them (README, "Clients and limits").
     let live;
     try {
-      live = await deps.liveTx(hash);
+      live = await deps.liveTx(hash, clientOf(c).key);
     } catch (e) {
+      if (e instanceof LiveTxLimitError) return busy(c, 429, 'rate_limited', e.message, e.retryAfterMs);
+      if (e instanceof LiveTxBusyError) return busy(c, 503, 'chain_busy', 'too many lookups of unrecorded transactions are waiting for the node; retry later', 5_000);
       deps.log('warn', 'live transaction lookup failed', { error: messageOf(e) });
       throw new HttpError(503, 'chain_unavailable', 'the node could not be read; try again');
     }
@@ -323,17 +395,19 @@ export function createApp(deps: AppDeps): Hono {
 
   app.get('/v1/metrics/summary', async (c) => c.json(await metricsSummary(deps.sql, deps.metrics, deps.paidCalls(), now())));
   app.get('/v1/metrics/ledger', async (c) => c.json(await ledgerSnapshot(deps.sql, deps.metrics)));
-  app.get('/v1/anchors', async (c) => c.json(await listAnchors(deps.sql)));
+  app.get('/v1/anchors', async (c) => c.json(await listAnchors(deps.sql, deps.anchoring ?? false)));
 
   // --- events -------------------------------------------------------------------------------------
   app.get('/v1/events', (c) => {
     const raw = c.req.header('last-event-id') ?? c.req.query('lastEventId');
     let last: bigint | null = null;
     if (raw !== undefined && raw !== '') {
-      if (!/^[0-9]{1,19}$/.test(raw)) throw invalid('Last-Event-ID must be a decimal event id');
+      if (!/^[0-9]{1,19}$/.test(raw) || BigInt(raw) > I64_MAX) throw invalid('Last-Event-ID must be a decimal event id');
       last = BigInt(raw);
     }
-    const res = deps.hub.connect(last);
+    const client = clientOf(c);
+    if (deps.hub.atClientLimit(client.key)) return busy(c, 429, 'too_many_streams', 'this client already has the most event streams open; close one first', 30_000);
+    const res = deps.hub.connect(last, client.key);
     if (res === null) throw new HttpError(503, 'too_many_clients', 'the event stream is full; retry later');
     return res;
   });
@@ -351,8 +425,13 @@ export function createApp(deps: AppDeps): Hono {
     const s = deps.status();
     const m = deps.bureauModule();
     const lag = s.follower.height !== null && s.follower.tip !== null ? s.follower.tip - s.follower.height : null;
+    // The follower keeps its last tip and lag while the node cannot be reached, so a lag of 0 alone
+    // does not show it is following: the time the node last answered it does.
+    const readAt = s.follower.tipReadAtMs;
+    const stale = readAt !== undefined && (readAt === null || now() - readAt > (deps.followerStaleMs ?? 90_000));
     const degraded =
       s.follower.halted !== null ||
+      stale ||
       lag === null ||
       lag > BigInt(deps.maxLagBlocks ?? 120) ||
       s.cis8004.startsWith('failed') ||
@@ -367,6 +446,7 @@ export function createApp(deps: AppDeps): Hono {
         tip: s.follower.tip?.toString() ?? null,
         lag: lag === null || lag < 0n ? null : lag.toString(),
         halted: s.follower.halted,
+        ...(readAt === undefined ? {} : { tipReadAt: readAt === null ? null : new Date(readAt).toISOString() }),
       },
       bootstrap: { cis8004: s.cis8004.slice(0, 64), cis8: s.cis8.slice(0, 64) },
       undecodable: { recorded },

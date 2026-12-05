@@ -7,12 +7,13 @@
  * The facilitator's migration runner is loaded from its source by path, so this package does not
  * depend on @opentab/facilitator (whose `pg` declarations differ from @types/pg here).
  */
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getKv, setKv } from '../src/db/kv.js';
-import { migrate, pgliteSql, type Sql } from '../src/db/sql.js';
+import { MIGRATIONS_DIR, migrate, pgliteSql, type Sql } from '../src/db/sql.js';
 import { INDEXER_TABLES, tablesBySchema } from './helpers/db.js';
 
 /** The facilitator's `SqlClient` and migration runner (services/facilitator/src/ledger/sql.ts). */
@@ -26,6 +27,15 @@ interface FacilitatorSql {
 }
 
 const FACILITATOR_SQL = path.resolve(import.meta.dirname, '..', '..', 'facilitator', 'src', 'ledger', 'sql.ts');
+const FACILITATOR_MIGRATIONS = path.resolve(import.meta.dirname, '..', '..', 'facilitator', 'migrations');
+
+/** The versions of the `NNN_name.sql` migrations in `dir`, in order: what a fresh database applies. */
+function versionsIn(dir: string): number[] {
+  return readdirSync(dir)
+    .filter((f) => /^\d{3}_[a-z0-9_]+\.sql$/.test(f))
+    .sort()
+    .map((f) => Number(f.slice(0, 3)));
+}
 
 async function facilitatorSql(): Promise<FacilitatorSql> {
   return (await import(pathToFileURL(FACILITATOR_SQL).href)) as FacilitatorSql;
@@ -71,11 +81,16 @@ describe('one database for the facilitator and the indexer', () => {
       return [await fac.migrate(db.facilitator), i];
     };
 
-    expect(await both()).toEqual([[1], [1, 2, 3]]);
+    // Each service applies exactly its own migrations, whichever runs first.
+    const facilitatorVersions = versionsIn(FACILITATOR_MIGRATIONS);
+    const indexerVersions = versionsIn(MIGRATIONS_DIR);
+    expect(indexerVersions).toEqual([1, 2, 3, 4]);
+    expect(facilitatorVersions[0]).toBe(1);
+    expect(await both()).toEqual([facilitatorVersions, indexerVersions]);
     expect(await tablesBySchema(db.indexer)).toEqual({ facilitator: FACILITATOR_TABLES, indexer: [...INDEXER_TABLES] });
-    // Each service's migrations table records only its own migration.
-    expect(await db.indexer.query('SELECT version FROM facilitator.schema_migrations')).toEqual([{ version: 1 }]);
-    expect(await db.indexer.query('SELECT version FROM indexer.schema_migrations ORDER BY version')).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
+    // Each service's migrations table records only its own migrations.
+    expect(await db.indexer.query('SELECT version FROM facilitator.schema_migrations ORDER BY version')).toEqual(facilitatorVersions.map((version) => ({ version })));
+    expect(await db.indexer.query('SELECT version FROM indexer.schema_migrations ORDER BY version')).toEqual(indexerVersions.map((version) => ({ version })));
 
     // A restart (or a redeploy of either service) applies nothing and changes nothing.
     expect(await both()).toEqual([[], []]);

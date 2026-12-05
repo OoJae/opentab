@@ -23,9 +23,14 @@ const BASE: StandingFacts = {
   cap: 2_000_000_000n,
   lines: 1n,
   openLines: 1n,
+  linkedLines: 0n,
   tabs: 2n,
+  settlements: 5n,
+  settledCycles: 5n,
   lateCycles: 0n,
+  onTimeUnackedCycles: 0n,
   cures: 0n,
+  resolutions: 0n,
   lastSettlement: { tabId: '4', cycle: '5', onTime: true, at: Date.parse('2026-11-19T10:00:00Z') },
   lastDefault: null,
   asOfHeight: 51_000_000n,
@@ -41,8 +46,8 @@ describe('explanations', () => {
       `This standing key is the owner account ${O2}: it records the owner's T0 lines and is the linked key of the owner's T1 and T2 lines.`,
       'Ladder step k = 2; at tier T0 the bureau caps the line limits open under this key at 2000 CCD.',
       'Line limits open under this key: 500 CCD of 2000 CCD.',
-      'Lines: 1 opened, 1 still open; 2 tabs opened with sellers.',
-      'Cycles settled on time: 5.',
+      "The owner's T0 lines under this key: 1 opened, 1 still open; 2 tabs opened with sellers.",
+      'Cycles counted as on time (the first settlement in the cycle was on time and acknowledged by the seller): 5.',
       'Last settlement: tab 4, cycle 5, on time, at 2026-11-19T10:00:00.000Z.',
       'No default has been reported against this key.',
       'Not flagged.',
@@ -66,14 +71,18 @@ describe('explanations', () => {
       defaultsTotal: 2n,
       cures: 1n,
       lateCycles: 3n,
+      linkedLines: null,
       flagUntil: BigInt(NOW + 86_400_000),
       lastDefault: { tabId: '9', at: NOW - 1000 },
       lastSettlement: null,
     };
     const facts = explainFacts(flagged, NOW);
     expect(facts[0]).toBe('This standing key is a verified-subject key for tier T1: a keyed hash of the attested document details, not the details themselves.');
-    expect(facts).toContain('Cycles settled on time: 5. Cycles settled late: 3.');
-    expect(facts).toContain('Defaults reported: 2 in total, 1 still open; 1 cure recorded.');
+    expect(facts[3]).toBe('Lines: 1 opened, 1 still open; 2 tabs opened with sellers.');
+    expect(facts).toContain(
+      'Cycles counted as on time (the first settlement in the cycle was on time and acknowledged by the seller): 5. Cycles whose first settlement was late: 3.',
+    );
+    expect(facts).toContain('Defaults reported: 2 in total, 1 still open; 1 cured by payment.');
     expect(facts).toContain('Last default report: tab 9, at 2026-11-19T23:59:59.000Z.');
     expect(facts).toContain(
       'Flagged until 2026-11-21T00:00:00.000Z: until then, or until the default is cured, every seller that reads the bureau refuses new tabs and calls under this key.',
@@ -83,6 +92,23 @@ describe('explanations', () => {
     const unknownTier = explainFacts({ ...flagged, tier: null, cap: null }, NOW);
     expect(unknownTier[0]).toContain('verified-subject key:');
     expect(unknownTier[1]).toBe('Ladder step k = 2.');
+  });
+
+  it('says what the cycle counts count, and labels resolutions apart from cures', () => {
+    const facts = explainFacts(
+      { ...BASE, onTimeCycles: 1n, onTimeUnackedCycles: 2n, lateCycles: 1n, linkedLines: 2n, openDefaults: 0, defaultsTotal: 3n, cures: 1n, resolutions: 2n },
+      NOW,
+    );
+    expect(facts).toContain(
+      'Cycles counted as on time (the first settlement in the cycle was on time and acknowledged by the seller): 1.' +
+        ' Cycles whose first settlement was on time but not acknowledged by the seller, which the bureau does not count as on time: 2.' +
+        ' Cycles whose first settlement was late: 1.',
+    );
+    expect(facts).toContain(
+      'The owner also has 2 T1 or T2 lines: their tabs, settlements and on-time cycles count under their verified-subject keys, not here; a default on one of them also counts against this key.',
+    );
+    expect(facts).toContain("Defaults reported: 3 in total, 0 still open; 1 cured by payment; 2 resolved by the bureau's admin after a human review, without payment.");
+    expect(facts.join(' ')).not.toMatch(/\bcures?\b recorded/);
   });
 
   it('avoids claims the project must not make', () => {

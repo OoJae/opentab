@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isAccountAddress } from '@opentab/codec';
+import { type ProxyMode, proxyModeOf } from '@opentab/indexer-client';
 import { z } from 'zod';
 import type { ContractRef } from './chain/types.js';
 import { labelled, parseProvenance, type Provenance } from './provenance.js';
@@ -56,10 +57,17 @@ const envSchema = z.object({
   TAB_GATE_URLS: csv,
   METRICS_SCRAPE_SECONDS: int(10, 3_600).default(60),
   CORS_ORIGINS: csv,
-  TRUST_PROXY: bool.default(false),
+  // railway | last-hop | true | false | 1 | 0 (src/http/app.ts; @opentab/indexer-client clientAddress).
+  TRUST_PROXY: z.enum(['railway', 'last-hop', 'true', 'false', '1', '0']).default('false'),
   RATE_LIMIT_PER_MINUTE: int(1, 100_000).default(300),
+  PRIVATE_RATE_LIMIT_PER_MINUTE: int(1, 1_000_000).default(3_000),
   REVIEWS_PER_HOUR: int(1, 1_000).default(5),
+  REVIEW_WEBHOOK_URL: httpUrl.optional(),
   LIVE_TX_LOOKUP: bool.default(true),
+  LIVE_TX_PER_CLIENT_PER_MINUTE: int(1, 10_000).default(20),
+  LIVE_TX_READS_PER_SECOND: z.coerce.number().positive().max(50).default(1),
+  LIVE_TX_MAX_PENDING: int(1, 64).default(4),
+  FOLLOWER_STALE_SECONDS: int(10, 3_600).default(90),
   CHAIN_READS_PER_SECOND: z.coerce.number().min(0).max(100).default(6.5),
   FOLLOW_CONCURRENCY: int(1, 32).default(4),
   FOLLOW_WINDOW: int(1, 10_000).default(64),
@@ -67,6 +75,7 @@ const envSchema = z.object({
   BOOTSTRAP_CONCURRENCY: int(1, 16).default(4),
   BACKFILL_CONCURRENCY: int(1, 16).default(2),
   SSE_MAX_CLIENTS: int(1, 10_000).default(200),
+  SSE_MAX_PER_CLIENT: int(1, 10_000).default(5),
   SSE_BUFFER: int(8, 10_000).default(256),
   SSE_HEARTBEAT_MS: int(1_000, 120_000).default(15_000),
 });
@@ -110,10 +119,21 @@ export interface Config {
   readonly tabGateUrls: readonly string[];
   readonly metricsScrapeMs: number;
   readonly corsOrigins: readonly string[];
+  /** How the client of a request is found (`TRUST_PROXY`; README "Clients and limits"). */
+  readonly proxyMode: ProxyMode;
+  /** Whether request headers name the client at all (`proxyMode` is not `off`). */
   readonly trustProxy: boolean;
   readonly rateLimitPerMinute: number;
+  /** Requests per minute for each caller on Railway's private network (`railway` mode). */
+  readonly privateRateLimitPerMinute: number;
   readonly reviewsPerHour: number;
+  /** Receives an id-only POST for each new review request; null: none. */
+  readonly reviewWebhookUrl: string | null;
   readonly liveTxLookup: boolean;
+  /** Live transaction lookups: per client per minute, node reads started per second, lookups in flight or queued. */
+  readonly liveTx: { readonly perClientPerMinute: number; readonly readsPerSecond: number; readonly maxPending: number };
+  /** `/healthz` is degraded when the node has not answered the follower's tip read for this long. */
+  readonly followerStaleMs: number;
   /**
    * Node reads started per second by every job together (follower, backfill, checks, badge reads),
    * evenly spaced; 0: no limit (src/chain/retry.ts, README "Catch-up speed").
@@ -122,7 +142,7 @@ export interface Config {
   readonly follow: { readonly concurrency: number; readonly window: number; readonly pollMs: number };
   readonly bootstrapConcurrency: number;
   readonly backfillConcurrency: number;
-  readonly sse: { readonly maxClients: number; readonly buffer: number; readonly heartbeatMs: number };
+  readonly sse: { readonly maxClients: number; readonly maxPerClient: number; readonly buffer: number; readonly heartbeatMs: number };
 }
 
 function account(v: string, what: string): string {
@@ -150,6 +170,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (path: string) => s
   const sponsors = e.SPONSOR_ACCOUNTS.length > 0 ? e.SPONSOR_ACCOUNTS.map((a) => account(a, 'SPONSOR_ACCOUNTS')) : labelled(provenance, 'SPONSOR');
   const notary = e.NOTARY_WALLET ?? provenance.accounts.get('W_notary') ?? null;
   const anchorAccount = e.ANCHOR_ACCOUNT ?? provenance.accounts.get('ANCHOR') ?? null;
+  const proxyMode = proxyModeOf(e.TRUST_PROXY, env, 'off');
   return {
     port: e.PORT,
     host: e.HOST,
@@ -184,14 +205,19 @@ export function loadConfig(env: NodeJS.ProcessEnv, readFile: (path: string) => s
     tabGateUrls: e.TAB_GATE_URLS.map((u) => httpUrl.parse(u)),
     metricsScrapeMs: e.METRICS_SCRAPE_SECONDS * 1_000,
     corsOrigins: e.CORS_ORIGINS.map(origin),
-    trustProxy: e.TRUST_PROXY,
+    proxyMode,
+    trustProxy: proxyMode !== 'off',
     rateLimitPerMinute: e.RATE_LIMIT_PER_MINUTE,
+    privateRateLimitPerMinute: e.PRIVATE_RATE_LIMIT_PER_MINUTE,
     reviewsPerHour: e.REVIEWS_PER_HOUR,
+    reviewWebhookUrl: e.REVIEW_WEBHOOK_URL ?? null,
     liveTxLookup: e.LIVE_TX_LOOKUP,
+    liveTx: { perClientPerMinute: e.LIVE_TX_PER_CLIENT_PER_MINUTE, readsPerSecond: e.LIVE_TX_READS_PER_SECOND, maxPending: e.LIVE_TX_MAX_PENDING },
+    followerStaleMs: e.FOLLOWER_STALE_SECONDS * 1_000,
     chainReadsPerSecond: e.CHAIN_READS_PER_SECOND,
     follow: { concurrency: e.FOLLOW_CONCURRENCY, window: e.FOLLOW_WINDOW, pollMs: e.FOLLOW_POLL_MS },
     bootstrapConcurrency: e.BOOTSTRAP_CONCURRENCY,
     backfillConcurrency: e.BACKFILL_CONCURRENCY,
-    sse: { maxClients: e.SSE_MAX_CLIENTS, buffer: e.SSE_BUFFER, heartbeatMs: e.SSE_HEARTBEAT_MS },
+    sse: { maxClients: e.SSE_MAX_CLIENTS, maxPerClient: e.SSE_MAX_PER_CLIENT, buffer: e.SSE_BUFFER, heartbeatMs: e.SSE_HEARTBEAT_MS },
   };
 }
