@@ -3,6 +3,8 @@
  * the services it talks to. Everything is read from the environment; no domain is hardcoded (every
  * public URL derives from `PUBLIC_BASE_URL`, every service from its own `*_URL`).
  */
+import os from 'node:os';
+import path from 'node:path';
 import { envFields, loadEnv } from '@opentab/agent-kit';
 import { contractAddress } from '@opentab/codec';
 import { z } from 'zod';
@@ -82,6 +84,30 @@ export interface RunConfig {
   readonly scope: ScopeConfig;
   /** Most planner turns (API requests) per run. */
   readonly plannerMaxTurns: number;
+  /**
+   * Most Claude calls per run: planner turns, card extractions and the synthesis (default
+   * {@link DEFAULT_CLAUDE_MAX_CALLS}). One call is kept for the synthesis; extraction stops cleanly
+   * when the rest is spent, and the report counts the cards it skipped.
+   */
+  readonly claudeMaxCalls?: number;
+  /** How long one seller's settlement may take before the check moves on (ms, default {@link DEFAULT_SETTLE_DEADLINE_MS}). */
+  readonly settleDeadlineMs?: number;
+}
+
+/**
+ * Default Claude call budget per run. A run makes one extraction call per fetched card in scope, plus
+ * its planner turns and one synthesis call: 2,000 covers `MAX_AGENTS` up to about 1,950.
+ */
+export const DEFAULT_CLAUDE_MAX_CALLS = 2_000;
+/** Default per-seller settlement deadline. */
+export const DEFAULT_SETTLE_DEADLINE_MS = 180_000;
+
+/**
+ * Where reports and `tabs.json` go by default: `~/.opentab/scout`, outside the repository, so the
+ * private per-owner files are never one `git add` away from publication.
+ */
+export function defaultOutputDir(home: string = os.homedir()): string {
+  return path.join(home, '.opentab', 'scout');
 }
 
 const ACCOUNT_RE = /^[1-9A-HJ-NP-Za-km-z]{50}$/;
@@ -199,7 +225,11 @@ export const runEnvShape = {
   TAB_CYCLE_MS: envFields.int(60_000, 30 * 86_400_000, 86_400_000),
   TAB_LANES: envFields.int(1, 16, 16),
   PLANNER_MAX_TURNS: envFields.int(1, 200, 40),
-  OUTPUT_DIR: z.string().max(1024).default('./var/scout'),
+  /** Most Claude calls per run (planner turns, extractions, synthesis); at least 2. */
+  CLAUDE_MAX_CALLS: envFields.int(2, 100_000, DEFAULT_CLAUDE_MAX_CALLS),
+  /** How long one seller's settlement may take before the settlement check moves on (ms). */
+  SETTLE_DEADLINE_MS: envFields.int(10_000, 1_800_000, DEFAULT_SETTLE_DEADLINE_MS),
+  OUTPUT_DIR: z.string().max(1024).default(() => defaultOutputDir()),
   BUREAU: bureauSchema.default(contractAddress(13064n, 0n)),
   GRPC_HOST: z.string().max(253).default('grpc.testnet.concordium.com'),
   GRPC_PORT: envFields.int(1, 65_535, 20_000),
@@ -248,6 +278,8 @@ export function runConfigFrom(env: RunEnv, network: string): RunConfig {
     },
     scope: { owners: env.SCOPE_OWNERS ?? null, maxAgents: env.MAX_AGENTS, recentDays: env.RECENT_DAYS },
     plannerMaxTurns: env.PLANNER_MAX_TURNS,
+    claudeMaxCalls: env.CLAUDE_MAX_CALLS,
+    settleDeadlineMs: env.SETTLE_DEADLINE_MS,
   };
 }
 
@@ -256,17 +288,28 @@ export const serviceEnvShape = {
   PORT: envFields.port(8080),
   PUBLIC_BASE_URL: envFields.publicBaseUrl(),
   LOG_LEVEL: envFields.logLevel(),
-  OUTPUT_DIR: z.string().max(1024).default('./var/scout'),
+  OUTPUT_DIR: z.string().max(1024).default(() => defaultOutputDir()),
   BUREAU: bureauSchema.default(contractAddress(13064n, 0n)),
   SCOUT_TOKEN: u64,
   SCOUT_OWNER: z.string().regex(ACCOUNT_RE, 'base58 account address'),
   SCOUT_WALLET: z.string().regex(ACCOUNT_RE, 'base58 account address'),
-  /** Run a report this often (ms); unset: the service only serves the latest report. */
+  /** Run a report this often (ms); unset: no scheduled runs. */
   RUN_EVERY_MS: envFields.int(60_000, 7 * 86_400_000).optional(),
-  /** `run`: one paid report run as soon as the service starts (every restart runs one). */
+  /**
+   * `run`: one paid report run when the service starts, at most once per deployment: the run is
+   * marked on the volume with `RAILWAY_DEPLOYMENT_ID`, so a restart of the same deployment (which
+   * keeps its old variables) does not run again. Without a deployment id every start runs one.
+   */
   RUN_ON_START: z.enum(['off', 'run']).default('off'),
-  /** How often held tabs are checked for a finished, unsettled cycle (ms). */
+  /** Set by Railway for each deployment; a restart of the deployment keeps it. Only compared, never parsed. */
+  RAILWAY_DEPLOYMENT_ID: z.string().min(1).max(256).optional(),
+  /**
+   * How often held tabs are checked for a finished, unsettled cycle (ms). The check runs whenever
+   * `LINE_ID` is set (or runs are scheduled), whether or not a report run is due.
+   */
   SETTLE_EVERY_MS: envFields.int(5_000, 3_600_000, 60_000),
+  /** Scout's line: when set, the service checks settlements even with no run scheduled. */
+  LINE_ID: u64.optional(),
   /** Onboarding's card directory and the pinned card's hash; unset: the development card. */
   CARDS_DIR: envFields.cardsDir(),
   CARD_SHA256: envFields.cardSha256(),

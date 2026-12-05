@@ -49,6 +49,10 @@ export interface PublicReport {
   readonly extraction: {
     readonly records: number;
     readonly failed: number;
+    /** Fetched cards not extracted because the run's Claude call budget (`CLAUDE_MAX_CALLS`) was spent. */
+    readonly skipped: number;
+    /** Of `records`, those reused from an earlier run because the card had not changed (no model call). */
+    readonly reused: number;
     readonly fieldsCompared: number;
     readonly fieldsAgreeing: number;
     readonly cardsAddressingAgents: number;

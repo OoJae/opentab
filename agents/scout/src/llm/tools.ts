@@ -68,7 +68,7 @@ export function plannerTools(session: RunSession): BetaRunnableTool[] {
     ),
     strictTool(
       'meter_query',
-      'Buys registry data from a seller that sells it, with the payment method accepted for it. Kinds: agent_detail (registry history and CIS-8 keys of an agent), wallet_history (agentWallet changes), owner_keys (CIS-8 keys of the agent owner). Each query is one paid call; results are counts.',
+      'Buys registry data from a seller that sells it, with the payment method accepted for it. Kinds: agent_detail (registry history and CIS-8 keys of an agent), wallet_history (agentWallet changes), owner_keys (CIS-8 keys of the agent owner, bought once per owner: a second agent of the same owner answers already_bought). Each query is one paid call; results are counts.',
       MeterQueryInput,
       (input) => session.meterQuery(input),
     ),

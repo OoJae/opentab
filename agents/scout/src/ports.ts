@@ -30,7 +30,22 @@ export interface NotaryPort {
   lint(token: bigint): Promise<NotaryLint>;
 }
 
+/** An anchor transaction the node took: its hash and when it expires (ms since the epoch). */
+export interface SentAnchor {
+  readonly txHash: string;
+  readonly expiresAt: number;
+}
+
+/** What became of an anchor transaction sent earlier. */
+export type AnchorOutcome = 'finalized' | 'failed' | 'pending' | 'absent';
+
 /** Sends a RegisterData transaction carrying `data` and returns its hash once finalized. */
 export interface AnchorSigner {
-  anchor(data: Uint8Array): Promise<{ readonly txHash: string }>;
+  /** `onSent` runs once the node took the transaction, before the wait for its finalization. */
+  anchor(data: Uint8Array, opts?: { readonly onSent?: (sent: SentAnchor) => Promise<void> | void }): Promise<{ readonly txHash: string }>;
+  /**
+   * The outcome of an anchor sent earlier: finalized (and successful), failed, still pending in the
+   * node, or absent (the node does not know it). Absent: the anchor is not checked before a new one.
+   */
+  outcome?(txHash: string): Promise<AnchorOutcome>;
 }

@@ -1,0 +1,3 @@
+# Report output: public reports, private per-owner files and tabs.json. OUTPUT_DIR defaults to
+# ~/.opentab/scout, outside the repository; this keeps an OUTPUT_DIR set inside the package out of git.
+var/

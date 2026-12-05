@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { TransactionHash, TransactionKindString, TransactionSummaryType } from '@concordium/web-sdk';
+import { TransactionHash, TransactionKindString, TransactionStatusEnum, TransactionSummaryType } from '@concordium/web-sdk';
 import { jcs, sha256, toHex } from '@opentab/codec';
 import { testAccount } from '@opentab/e2e-local';
 import { describe, expect, it } from 'vitest';
@@ -10,7 +10,8 @@ import { FALLBACK_PROSE } from '../src/llm/synthesize.js';
 import { aggregateOwners, pct } from '../src/report/aggregate.js';
 import { REPORT_ANCHOR_TAG, RegisterDataAnchor, reportAnchorData } from '../src/report/anchor.js';
 import { canonicalBytes, OWNER_DETAIL_SCHEMA, PUBLIC_REPORT_SCHEMA, type PublicReport, reportHash } from '../src/report/model.js';
-import { escapeMd, renderOwnerMarkdown, renderPublicMarkdown } from '../src/report/render.js';
+import { qualityProblems } from '../src/report/quality.js';
+import { escapeMd, injectionNote, renderOwnerMarkdown, renderPublicMarkdown } from '../src/report/render.js';
 import { FileReportStore } from '../src/report/store.js';
 import { meterPath, parseMeterBody, summarizeMeterData } from '../src/sellers/meter.js';
 import { HttpNotary, lintRequestBody, parseLintReport } from '../src/sellers/notary.js';
@@ -38,7 +39,7 @@ function sampleReport(over: Partial<PublicReport> = {}): PublicReport {
       paidCalls: 3,
       openTabTxs: ['ab'.repeat(32)],
     },
-    extraction: { records: 2, failed: 0, fieldsCompared: 6, fieldsAgreeing: 5, cardsAddressingAgents: 1 },
+    extraction: { records: 2, failed: 0, skipped: 0, reused: 0, fieldsCompared: 6, fieldsAgreeing: 5, cardsAddressingAgents: 1 },
     planner: { status: 'completed', turns: 4 },
     prose: { ...FALLBACK_PROSE, summary: '# Heading\n\nSecond paragraph with a [link](https://x.example) and `code`.' },
     proseSource: 'model',
@@ -104,6 +105,26 @@ describe('rendering', () => {
     expect(renderPublicMarkdown(sampleReport({ dryRun: true, payments: { ...sampleReport().payments, openTabTxs: [] } }), '00'.repeat(32))).toMatch(/DRY RUN[\s\S]*No tab was opened in this run\./);
   });
 
+  it('states the count of cards addressing AI agents itself, and claims no absence', () => {
+    const md = renderPublicMarkdown(sampleReport(), '00'.repeat(32));
+    expect(md).toContain(`## Findings\n\n${escapeMd(FALLBACK_PROSE.findings)}\n\n${injectionNote(sampleReport().extraction)}\n\n## Method`);
+    expect(injectionNote(sampleReport().extraction)).toBe(
+      "Text addressed to AI agents: the extraction found it in 1 of the 2 cards it read. Card text, seller answers and lint output reach Scout's models only as quoted data; Scout does not count injection attempts beyond this figure.",
+    );
+    expect(md).not.toMatch(/no injected instructions were found/i);
+  });
+
+  it('says how many cards were not extracted when the Claude call budget ran out', () => {
+    const base = sampleReport();
+    expect(renderPublicMarkdown(base, '00'.repeat(32))).toContain('Card extraction: 2 records (0 failed);');
+    expect(renderPublicMarkdown({ ...base, extraction: { ...base.extraction, skipped: 7 } }, '00'.repeat(32))).toContain(
+      "Card extraction: 2 records (0 failed, 7 cards not extracted: the run's Claude call budget was spent);",
+    );
+    expect(renderPublicMarkdown({ ...base, extraction: { ...base.extraction, reused: 2 } }, '00'.repeat(32))).toContain(
+      'Card extraction: 2 records (0 failed, 2 reused from an earlier run because the card had not changed);',
+    );
+  });
+
   it('lists failed calls by query kind and cause under the seller table', () => {
     const base = sampleReport();
     const seller = { ...(base.payments.sellers[0] as (typeof base.payments.sellers)[number]), failedCalls: 3, failedBy: { 'agent_detail:registry_fallback': 1, 'owner_keys:schema_mismatch': 2 } };
@@ -142,6 +163,40 @@ describe('rendering', () => {
     expect(md).toContain('Sells \\| data');
     expect(md).toContain('text addressed to AI agents');
     expect(md).toContain('Notary lint: fail (no\\_badge: missing)');
+  });
+});
+
+describe('qualityProblems', () => {
+  /** Counts for 12 agents in scope, all checks known. */
+  const known = (): PublicReport['checks'] => {
+    const c = countChecks([]);
+    for (const id of Object.keys(c) as (keyof typeof c)[]) c[id].pass = 12;
+    return c;
+  };
+
+  it('passes a complete paid run', () => {
+    expect(qualityProblems(sampleReport({ checks: known() }))).toEqual([]);
+  });
+
+  it('holds back a degraded run: failed planner, fallback prose, unread chain, no history, no paid call', () => {
+    const checks = known();
+    checks.badge_valid = { ...checks.badge_valid, pass: 2, unknown: 10 };
+    checks.recent_changes = { ...checks.recent_changes, pass: 0, unknown: 12 };
+    const r = sampleReport({ checks, planner: { status: 'api_error', turns: 1 }, proseSource: 'fallback', payments: { ...sampleReport().payments, paidCalls: 0 } });
+    expect(qualityProblems(r)).toEqual([
+      'the synthesis fell back to fixed prose',
+      'the planner ended api_error',
+      'the chain record was read for 2 of 12 agents in scope',
+      'no paid call was made',
+      'registry history was bought for 0 of 12 agents in scope',
+    ]);
+  });
+
+  it('does not ask a dry run for paid calls or bought history, and passes a planner that ran out of turns', () => {
+    const checks = known();
+    checks.recent_changes = { ...checks.recent_changes, pass: 0, unknown: 12 };
+    expect(qualityProblems(sampleReport({ checks, dryRun: true, planner: { status: 'turn_limit', turns: 40 }, payments: { ...sampleReport().payments, paidCalls: 0 } }))).toEqual([]);
+    expect(qualityProblems(sampleReport({ checks: known(), scope: { owners: 0, agents: 0 } }))).toEqual(['no agents in scope']);
   });
 });
 
@@ -199,6 +254,43 @@ describe('RegisterDataAnchor', () => {
     const anchor = new RegisterDataAnchor({ grpc: grpc('failed') as never, wallet: wallet.signer, now: () => T0 });
     await expect(anchor.anchor(reportAnchorData('ab'.repeat(32)))).rejects.toThrow(/rejected/);
   });
+
+  it('reads the nonce and sends inside the exclusive section, and waits for finalization after it', async () => {
+    const g = grpc('ok');
+    const steps: string[] = [];
+    const traced = {
+      getNextAccountNonce: async (...a: Parameters<typeof g.getNextAccountNonce>) => (steps.push('nonce'), g.getNextAccountNonce(...a)),
+      sendTransaction: async (tx: unknown) => (steps.push('send'), g.sendTransaction(tx)),
+      waitForTransactionFinalization: async () => (steps.push('wait'), g.waitForTransactionFinalization()),
+    };
+    const exclusive = async <R>(task: () => Promise<R>): Promise<R> => {
+      steps.push('enter');
+      try {
+        return await task();
+      } finally {
+        steps.push('leave');
+      }
+    };
+    const anchor = new RegisterDataAnchor({ grpc: traced as never, wallet: wallet.signer, now: () => T0, exclusive });
+    const sent: unknown[] = [];
+    expect(await anchor.anchor(reportAnchorData('ab'.repeat(32)), { onSent: (s) => void (steps.push('sent'), sent.push(s)) })).toEqual({ txHash: 'cd'.repeat(32) });
+    expect(steps).toEqual(['enter', 'nonce', 'send', 'leave', 'sent', 'wait']);
+    // The sent transaction is reported before the wait, with its expiry (300 s by default).
+    expect(sent).toEqual([{ txHash: 'cd'.repeat(32), expiresAt: Math.floor(T0 / 1000) * 1000 + 300_000 }]);
+  });
+
+  it('tells what became of an anchor sent earlier', async () => {
+    const status = (s: unknown) => ({ ...grpc('ok'), getBlockItemStatus: async () => (s instanceof Error ? Promise.reject(s) : s) });
+    const ok = { blockHash: {}, summary: { type: TransactionSummaryType.AccountTransaction, transactionType: TransactionKindString.RegisterData } };
+    const failed = { blockHash: {}, summary: { type: TransactionSummaryType.AccountTransaction, transactionType: TransactionKindString.Failed } };
+    const outcome = (s: unknown) => new RegisterDataAnchor({ grpc: status(s) as never, wallet: wallet.signer }).outcome('cd'.repeat(32));
+    expect(await outcome({ status: TransactionStatusEnum.Finalized, outcome: ok })).toBe('finalized');
+    expect(await outcome({ status: TransactionStatusEnum.Finalized, outcome: failed })).toBe('failed');
+    expect(await outcome({ status: TransactionStatusEnum.Committed, outcomes: [ok] })).toBe('pending');
+    expect(await outcome({ status: TransactionStatusEnum.Received })).toBe('pending');
+    expect(await outcome(Object.assign(new Error('not found'), { code: 'NOT_FOUND' }))).toBe('absent');
+    await expect(outcome(Object.assign(new Error('unavailable'), { code: 'UNAVAILABLE' }))).rejects.toThrow('unavailable');
+  });
 });
 
 describe('FileReportStore', () => {
@@ -220,6 +312,42 @@ describe('FileReportStore', () => {
     expect(JSON.parse(await readFile(path.join(saved.dir, 'anchor.json'), 'utf8'))).toEqual({ txHash: 'cd'.repeat(32), dataHex: '00' });
     await writeFile(saved.publicJson, '{"tampered":true}');
     await expect(store.latest()).rejects.toThrow(/does not match its hash/);
+  });
+
+  it('keeps the published report when a run is saved without promotion', async () => {
+    const store = new FileReportStore(await mkdtemp(path.join(tmpdir(), 'scout-store-')));
+    const good = canonicalBytes(sampleReport());
+    await store.save(RUN_ID, good, '# good', []);
+    const later = '20261120T120000Z-def456';
+    const saved = await store.save(later, canonicalBytes(sampleReport({ runId: later, proseSource: 'fallback' })), '# degraded', [], { promote: false });
+    expect(await readFile(saved.publicMarkdown, 'utf8')).toBe('# degraded');
+    expect(await store.latest()).toMatchObject({ runId: RUN_ID, markdown: '# good' });
+  });
+
+  it('serves the latest report and every anchored one by run id, checked against the anchor', async () => {
+    const store = new FileReportStore(await mkdtemp(path.join(tmpdir(), 'scout-store-')));
+    const first = canonicalBytes(sampleReport());
+    await store.save(RUN_ID, first, '# first', []);
+    await store.saveAnchor(RUN_ID, { txHash: 'cd'.repeat(32), dataHex: toHex(reportAnchorData(toHex(sha256(first)))) });
+    const unanchored = '20261120T120000Z-def456';
+    await store.save(unanchored, canonicalBytes(sampleReport({ runId: unanchored })), '# second', []);
+    const newest = '20261121T120000Z-aaa111';
+    const newestBytes = canonicalBytes(sampleReport({ runId: newest }));
+    await store.save(newest, newestBytes, '# newest', []);
+
+    expect(await store.published(RUN_ID)).toMatchObject({ runId: RUN_ID, hash: toHex(sha256(first)), markdown: '# first', anchor: { txHash: 'cd'.repeat(32) } });
+    expect(await store.published(newest)).toMatchObject({ runId: newest, hash: toHex(sha256(newestBytes)), anchor: null });
+    expect(await store.published(unanchored)).toBeNull();
+    expect(await store.published('../../etc')).toBeNull();
+    expect(await store.publishedRuns()).toEqual([
+      { runId: newest, hash: toHex(sha256(newestBytes)), anchorTx: null },
+      { runId: RUN_ID, hash: toHex(sha256(first)), anchorTx: 'cd'.repeat(32) },
+    ]);
+    // Bytes that no longer match their anchor are refused; an unreadable anchor record counts as none.
+    await writeFile(path.join(path.dirname((await store.save(RUN_ID, first, '# first', [], { promote: false })).publicJson), 'report.json'), '{"tampered":true}');
+    await expect(store.published(RUN_ID)).rejects.toThrow(/does not match its anchor/);
+    await writeFile(path.join(path.dirname((await store.save(RUN_ID, first, '# first', [], { promote: false })).publicJson), 'anchor.json'), 'not json');
+    expect(await store.anchorOf(RUN_ID)).toBeNull();
   });
 
   it('refuses unsafe run ids and owner file names', async () => {
@@ -269,6 +397,20 @@ describe('Meter data', () => {
     expect(summarizeMeterData(w.data, since)).toEqual({ walletChanges: 1, recentWalletChanges: 0 });
     expect(summarizeMeterData({ kind: 'owner_keys', value: { items: [] } }, since)).toEqual({ keys: 0, activeKeys: 0 });
   });
+
+  it('leaves the wallet set at registration out of the planner\'s counts', () => {
+    const since = T0 - 30 * 86_400_000;
+    const regTx = 'ab'.repeat(32);
+    const at = new Date(T0 - 5 * 86_400_000).toISOString();
+    const detail = { ...detailFor(a), registeredAt: at, history: [
+      { kind: 'registered' as const, txHash: regTx, blockHeight: '900', at, data: {} },
+      { kind: 'walletChanged' as const, txHash: regTx, blockHeight: '900', at, data: { wallet: a.wallet } },
+    ] };
+    expect(summarizeMeterData({ kind: 'agent_detail', value: detail }, since)).toMatchObject({ events: 2, recentWalletChanges: 0 });
+    const history = { kind: 'wallet_history' as const, value: { items: [{ wallet: a.wallet, txHash: regTx, at }] } };
+    expect(summarizeMeterData(history, since, { txHashes: new Set([regTx]), atMs: Date.parse(at) })).toEqual({ walletChanges: 0, recentWalletChanges: 0 });
+    expect(summarizeMeterData(history, since)).toEqual({ walletChanges: 1, recentWalletChanges: 1 });
+  });
 });
 
 describe('HttpNotary', () => {
@@ -284,6 +426,22 @@ describe('HttpNotary', () => {
   it("reads Notary's free lint answer (POST /v1/lint)", async () => {
     const answer = { pass: false, mode: 'token', failed: ['badge.embedding', 'card.fetched'], warnings: ['registry.wallet'] };
     expect(await notary(200, JSON.stringify(answer)).lint(7n)).toEqual({ pass: false, issues: ['failed: badge.embedding', 'failed: card.fetched', 'warning: registry.wallet'] });
+  });
+
+  it('waits and asks again when Notary answers 429 or 503, honouring a short Retry-After', async () => {
+    const answers = [
+      new Response('{"error":"too_many_requests"}', { status: 429, headers: { 'retry-after': '2' } }),
+      new Response('{"error":"unavailable"}', { status: 503 }),
+      new Response(JSON.stringify({ pass: true, mode: 'token', failed: [], warnings: [] }), { status: 200 }),
+    ];
+    const waits: number[] = [];
+    const n = new HttpNotary({ baseUrl: 'https://notary.opentab.example', fetch: async () => answers.shift() as Response, sleep: async (ms) => void waits.push(ms) });
+    expect(await n.lint(7n)).toEqual({ pass: true, issues: [] });
+    expect(waits).toEqual([2_000, 2_000]);
+    // A long Retry-After is capped; after the last attempt the 429 is the answer.
+    const busy = new HttpNotary({ baseUrl: 'https://notary.opentab.example', attempts: 3, fetch: async () => new Response('', { status: 429, headers: { 'retry-after': '3600' } }), sleep: async (ms) => void waits.push(ms) });
+    await expect(busy.lint(7n)).rejects.toThrow(/429/);
+    expect(waits.slice(2)).toEqual([10_000, 10_000]);
   });
 
   it('fails on errors, bad shapes and oversized bodies (free lint)', async () => {

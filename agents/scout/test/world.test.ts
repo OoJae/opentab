@@ -20,6 +20,11 @@ import type { FakeRequest } from '@opentab/agent-kit/testing';
 
 const KINDS = ['agent_detail', 'wallet_history', 'owner_keys'] as const;
 
+/** The paid calls of a full run: detail and wallet history per agent, and the keys of each owner once (owner_keys is bought per owner). */
+function fullRunCalls(agents: readonly FixtureAgent[]): number {
+  return agents.length * 2 + new Set(agents.map((a) => a.owner)).size;
+}
+
 function scriptRun(w: ScoutWorld, opts: { readonly expectHeldTab?: boolean } = {}): void {
   const tokens = w.agents.map((a) => a.token.toString());
   w.fake.script(
@@ -67,8 +72,9 @@ describe('Scout over the local world', () => {
     expect(r.report.payments.decisions).toHaveLength(1);
     expect(r.report.payments.decisions[0]).toMatchObject({ requested: 'tab', outcome: 'accepted', action: 'open_tab', offer: { tabMaxPerCall: '1000000', exactAmount: '19000000' } });
 
-    // One chain transaction (the agent-sent openTab), then 42 paid calls with none.
-    const calls = w.agents.length * KINDS.length;
+    // One chain transaction (the agent-sent openTab), then 33 paid calls with none (14 agents of 5 owners).
+    const calls = fullRunCalls(w.agents);
+    expect(calls).toBe(33);
     expect(r.report.payments.paidCalls).toBe(calls);
     expect(r.report.payments.sellers).toEqual([
       { seller: 'meter', calls, failedCalls: 0, failedBy: {}, reservedMicroCcd: String(calls * 1_000_000), chargedMicroCcd: String(calls * 1_000_000), byMethod: { tab: calls, exact: 0 } },
@@ -226,7 +232,7 @@ describe('Scout over the local world', () => {
     scriptRun(w, { expectHeldTab: true });
     const r = await runReport(restarted, { dryRun: false });
     expect(r.report.payments.decisions[0]).toMatchObject({ action: 'use_tab', txHash: null });
-    expect(r.report.payments.paidCalls).toBe(w.agents.length * KINDS.length);
+    expect(r.report.payments.paidCalls).toBe(fullRunCalls(w.agents));
     expect(w.node.sent).toHaveLength(1);
   }, 60_000);
 
@@ -244,8 +250,8 @@ describe('Scout over the local world', () => {
     });
     expect(code).toBe(0);
     const line = JSON.parse(out.join('')) as Record<string, unknown> & { settlements: Record<string, unknown>[] };
-    expect(line).toMatchObject({ dryRun: false, paidCalls: world.agents.length * KINDS.length, planner: 'completed', anchorTx: 'ee'.repeat(32) });
-    expect(line.settlements).toEqual([{ seller: 'meter', tabId: expect.any(String), cycle: 0, amountMicroCcd: String(world.agents.length * KINDS.length * 1_000_000), acked: true, txHash: world.node.sent[1]?.hash }]);
+    expect(line).toMatchObject({ dryRun: false, paidCalls: fullRunCalls(world.agents), planner: 'completed', anchorTx: 'ee'.repeat(32) });
+    expect(line.settlements).toEqual([{ seller: 'meter', tabId: expect.any(String), cycle: 0, amountMicroCcd: String(fullRunCalls(world.agents) * 1_000_000), acked: true, txHash: world.node.sent[1]?.hash }]);
     expect(world.node.sent.map((t) => t.receiveName)).toEqual(['tab_bureau.openTab', 'tab_bureau.settleTab']);
   }, 60_000);
 });

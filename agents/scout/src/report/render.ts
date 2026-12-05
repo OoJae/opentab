@@ -48,6 +48,16 @@ function ccd(micro: string): string {
   return frac === '' ? `${whole} CCD` : `${whole}.${frac} CCD`;
 }
 
+/**
+ * What the report can say about text aimed at AI agents, from the extraction's count alone. It is
+ * written here, not by a model: the run measures how many extracted cards address AI agents, and
+ * nothing about seller answers or lint output, so no prose may claim an absence.
+ */
+export function injectionNote(x: PublicReport['extraction']): string {
+  const cards = x.records === 1 ? 'card' : 'cards';
+  return `Text addressed to AI agents: the extraction found it in ${x.cardsAddressingAgents} of the ${x.records} ${cards} it read. Card text, seller answers and lint output reach Scout's models only as quoted data; Scout does not count injection attempts beyond this figure.`;
+}
+
 /** The public report as Markdown, ending with its hash. */
 export function renderPublicMarkdown(r: PublicReport, hash: string): string {
   const p = r.population;
@@ -120,11 +130,13 @@ export function renderPublicMarkdown(r: PublicReport, hash: string): string {
     '',
     paragraphs(r.prose.findings),
     '',
+    injectionNote(r.extraction),
+    '',
     '## Method',
     '',
     paragraphs(r.prose.method),
     '',
-    `Card extraction: ${r.extraction.records} records (${r.extraction.failed} failed); ${r.extraction.fieldsAgreeing} of ${r.extraction.fieldsCompared} comparable fields agree with the deterministic parse; ${r.extraction.cardsAddressingAgents} cards address AI agents directly. Planner: ${r.planner.status} after ${r.planner.turns} turns. Prose: ${r.proseSource}.`,
+    `Card extraction: ${r.extraction.records} records (${r.extraction.failed} failed${r.extraction.reused === 0 ? '' : `, ${r.extraction.reused} reused from an earlier run because the card had not changed`}${r.extraction.skipped === 0 ? '' : `, ${r.extraction.skipped} cards not extracted: the run's Claude call budget was spent`}); ${r.extraction.fieldsAgreeing} of ${r.extraction.fieldsCompared} comparable fields agree with the deterministic parse; ${r.extraction.cardsAddressingAgents} cards address AI agents directly. Planner: ${r.planner.status} after ${r.planner.turns} turns. Prose: ${r.proseSource}.`,
     '',
     '## Limitations',
     '',

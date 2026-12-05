@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { type Logger, parseAgentCard, quoteUntrusted, sanitizeUntrusted } from '@opentab/agent-kit';
 import type { AgentDetail, Cis8Key, WalletHistory } from '@opentab/indexer-client';
 import type { AgentView, CardFetch } from '@opentab/registry';
+import { registrationOf } from './checks/agent.js';
 import { NOTARY_BULK_LINT_PATH, type RunConfig, type SellerConfig, sellerApi, tabPriceCap } from './config.js';
 import { describeOffer, type SellerOffer } from './money/offers.js';
 import { MAX_PAID_RESPONSE_BYTES, type PaymentsPort } from './money/payments.js';
@@ -114,6 +115,11 @@ const ERROR_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const BUREAU_ERROR_RE = /^[A-Z][A-Za-z]{0,39}$/;
 const MAX_FAILURE_CHARS = 600;
 
+/** What a query claims so it is bought once: per agent, except `owner_keys`, which is per owner. */
+function claimKey(kind: QueryKind, token: string, owner: string | undefined): string {
+  return kind === 'owner_keys' && owner !== undefined ? `owner_keys:owner:${owner}` : `${kind}:${token}`;
+}
+
 function cleanText(s: string, max: number): string {
   const one = sanitizeUntrusted(s).replace(/\s+/g, ' ').trim();
   return one.length <= max ? one : `${one.slice(0, max - 1)}…`;
@@ -176,7 +182,7 @@ export class RunSession {
   readonly #offers = new Map<string, SellerOffer>();
   readonly #vets = new Map<string, VetResult>();
   readonly #choices = new Map<string, Decision>();
-  /** Queries bought or being bought (`kind:token`), so concurrent tool calls never buy twice. */
+  /** Queries bought or being bought ({@link claimKey}), so concurrent tool calls never buy twice. */
   readonly #claimed = new Set<string>();
   /** choose_payment calls run one at a time (the tool runner runs a turn's calls concurrently). */
   #serial: Promise<unknown> = Promise.resolve();
@@ -215,11 +221,12 @@ export class RunSession {
     return offer;
   }
 
+  /** Vets the seller; a passed vetting is kept for the run, a failed one is tried again next time (its cause may be a read that failed). */
   async #vet(seller: SellerConfig, offer: SellerOffer): Promise<VetResult> {
     const cached = this.#vets.get(seller.id);
     if (cached !== undefined) return cached;
     const vet = await vetSeller(seller, offer, this.#d);
-    this.#vets.set(seller.id, vet);
+    if (vet.ok) this.#vets.set(seller.id, vet);
     return vet;
   }
 
@@ -403,8 +410,8 @@ export class RunSession {
     const results: Record<string, unknown>[] = [];
     const jobs: { kind: QueryKind; token: string; owner: string }[] = [];
     for (const q of queries) {
-      const key = `${q.kind}:${q.token}`;
       const agent = this.agents.get(q.token);
+      const key = claimKey(q.kind, q.token, agent?.owner);
       if (agent === undefined) results.push({ kind: q.kind, token: q.token, ok: false, error: 'not_in_scope' });
       else if (this.#claimed.has(key)) results.push({ kind: q.kind, token: q.token, ok: false, error: 'already_bought' });
       else if (this.dryRun) results.push({ kind: q.kind, token: q.token, ok: false, error: 'dry_run_not_purchased' });
@@ -418,7 +425,7 @@ export class RunSession {
     const done = await runPool(jobs, concurrency, (job) => this.#buy(seller, method, job));
     for (const { record, summary } of done) {
       this.purchases.push(record);
-      if (!record.ok) this.#claimed.delete(`${record.kind}:${record.token}`);
+      if (!record.ok) this.#claimed.delete(claimKey(record.kind, record.token, this.agents.get(record.token)?.owner));
       results.push({ kind: record.kind, token: record.token, ok: record.ok, status: record.status, chargedMicroCcd: record.charged.toString(), ...(record.ok ? { summary } : { error: record.error }) });
     }
     const body = {
@@ -466,9 +473,14 @@ export class RunSession {
     const ev = this.#ev(job.token);
     if (parsed.data.kind === 'agent_detail') ev.detail = parsed.data.value;
     else if (parsed.data.kind === 'wallet_history') ev.walletHistory = parsed.data.value;
-    else ev.ownerKeys = parsed.data.value.items;
+    else {
+      // An owner's keys are the same for each of its agents: bought once, recorded for all of them.
+      const items = parsed.data.value.items;
+      for (const a of this.agents.values()) if (a.owner === job.owner) this.#ev(a.token.toString()).ownerKeys = items;
+    }
     const since = this.#d.now() - this.#d.config.scope.recentDays * DAY_MS;
-    return { record: { ...base, status: paid.status, charged: paid.charged, ok: true, error: null }, summary: summarizeMeterData(parsed.data, since) };
+    const view = ev.agent === undefined || ev.agent === 'unavailable' ? null : ev.agent;
+    return { record: { ...base, status: paid.status, charged: paid.charged, ok: true, error: null }, summary: summarizeMeterData(parsed.data, since, registrationOf(ev.detail ?? null, view)) };
   }
 
   /** `fetch_card_safe`: the agent's card through the SSRF-safe fetch, with deterministic facts. */

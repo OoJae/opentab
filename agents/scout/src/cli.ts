@@ -7,12 +7,13 @@
  *   settles finished cycles (on time inside the grace period, nothing in cycle 0); `current` settles
  *   everything receipted, after which the tab refuses vouchers until its next cycle.
  *
- * Prints one JSON line with the run id, report hash, file paths and settlements.
+ * Prints one JSON line with the run id, report hash, file paths, whether the report met the quality
+ * bar and became the published one (`published`, with `qualityProblems` when not) and settlements.
  */
 import { createLogger } from '@opentab/agent-kit';
 import { loadRunEnv } from './config.js';
 import { runReport, settleTabs } from './run.js';
-import { buildLiveScout } from './wiring.js';
+import { buildLiveScout, ScoutConfigError } from './wiring.js';
 
 export interface CliArgs {
   readonly dryRun: boolean;
@@ -61,7 +62,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     return 2;
   }
   const log = createLogger({ name: 'scout', level: env.LOG_LEVEL, write: io.stderr });
-  const live = await (io.build ?? buildLiveScout)(env, { dryRun: args.dryRun, log });
+  let live;
+  try {
+    live = await (io.build ?? buildLiveScout)(env, { dryRun: args.dryRun, log });
+  } catch (e) {
+    if (!(e instanceof ScoutConfigError)) throw e;
+    io.stderr(`${e.message}\n`);
+    return 2;
+  }
   try {
     const result = await runReport(live.deps, { dryRun: args.dryRun });
     const settlements = args.dryRun || args.settle === 'none' ? [] : await settleTabs(live.deps, args.settle);
@@ -75,6 +83,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         privateDir: result.saved.privateDir,
         paidCalls: result.report.payments.paidCalls,
         planner: result.planner.status,
+        published: result.promoted,
+        ...(result.promoted ? {} : { qualityProblems: result.qualityProblems }),
         anchorTx: result.anchorTx,
         settlements: settlements.map((s) => ({ seller: s.sellerId, tabId: s.tabId.toString(), cycle: s.cycle, amountMicroCcd: s.amount.toString(), acked: s.acked, txHash: s.txHash })),
       })}\n`,

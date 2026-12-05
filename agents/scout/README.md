@@ -6,9 +6,10 @@ data from Meter and detailed card lints from Notary, each seller on a tab of its
 one agent-sent `openTab`, then every call paid by an off-chain voucher, then one sponsored
 `settleTab` per cycle.
 
-The model chooses what to buy and which accept to use. It never signs and holds no keys:
-deterministic code checks every choice against hard limits, keyd signs the vouchers, and the
-wallet signer signs the transactions.
+The model chooses what to buy and which accept to use. It never signs and holds no keys. Two of
+its tools pay (`meter_query` and `notary_bulk_lint`), and `choose_payment` can open a tab, but
+deterministic code checks every choice against hard limits first, keyd signs the vouchers, and
+the wallet signer signs the transactions.
 
 ## What a run does
 
@@ -24,9 +25,9 @@ wallet signer signs the transactions.
    |---|---|
    | `meter_catalog` | Probes each allow-listed seller unpaid (a POST for Notary's lint) and lists what it sells, both accepts of its 402 (tab and exact), its tab price cap, the vetting result, any held tab and the budget left. |
    | `choose_payment` | `tab`, `exact` or `refuse` for one seller, with a reason. `decidePayment` accepts or refuses it; `tab` opens a tab when none is held. Every decision is logged with its rule and reason. The public report publishes the reason with links and account addresses removed, and withholds it when it fails the wording check (below). |
-   | `meter_query` | Buys `agent_detail`, `wallet_history` or `owner_keys` for in-scope agents, through the worker pool (one worker per lane). Paths are built by Scout, never by the model; answers are Meter's answer envelopes (`{source, agent}`, `{source, token, items}`, `{source, items, next}`) validated with @opentab/indexer-client's schemas, and a registry-fallback answer (`source: "registry"`, no history) is reported as `registry_fallback`. |
+   | `meter_query` | Buys `agent_detail`, `wallet_history` or `owner_keys` (once per owner) for in-scope agents, through the worker pool (one worker per lane). Paths are built by Scout, never by the model; answers are Meter's answer envelopes (`{source, agent}`, `{source, token, items}`, `{source, items, next}`) validated with @opentab/indexer-client's schemas, and a registry-fallback answer (`source: "registry"`, no history) is reported as `registry_fallback`. |
    | `fetch_card_safe` | Fetches an agent's card with the SSRF-safe fetch and returns facts plus a quoted excerpt. |
-   | `notary_lint` | Notary's free lint, when `NOTARY_URL` is set. |
+   | `notary_lint` | Notary's free lint, when `NOTARY_URL` is set. A 429 or 503 (the free lint shares one limiter) is asked again after its `Retry-After` (at most 10 s) or 1 s doubling, up to 4 attempts. |
    | `notary_bulk_lint` | Buys Notary's detailed lint (`POST /v1/lint/bulk {token}`, one card per paid call) for in-scope agents from a seller whose `SELLERS` entry has `api: "notary"`, with the method accepted for it, through the worker pool like `meter_query`. Scout builds the path and body. A report counts only when it is about the agent asked for, is in token mode, and agrees with itself (its `failed` and `warnings` are exactly its failed `error` and `warn` rules, and it passes exactly when none failed); otherwise the call is recorded as `wrong_agent`, `schema_mismatch` or `inconsistent_report`. The planner sees counts; the failed rules with their messages (cleaned, at most 200 characters) go to the owner's private detail file, in place of the free lint. |
    | `write_report` | Records up to five highlights and a scope note, then ends the research. |
 
@@ -37,17 +38,25 @@ wallet signer signs the transactions.
    | `badge_valid` | local recomputation (`evaluateBadge`) and the hosted check-badge; disagreement is a warning |
    | `pay_to_wallet` | the card's badge `agentWallet` equals the registry `agentWallet`, which is not the owner |
    | `cis8_binding` | the agent's CIS-8 reference is Active and owned by the agent owner (`ownerOfKey`) |
-   | `recent_changes` | token transfers and wallet changes in the last `RECENT_DAYS`, from bought data |
+   | `recent_changes` | token transfers and wallet changes in the last `RECENT_DAYS`, from bought data; the wallet set by the registration transaction is not a change |
    | `agent_uri_safety` | https on a public host name; no credentials, private addresses, plain http |
    | `a2a_conformance` | the card parses as an A2A v1.0 Agent Card with a 1.x interface |
    | `credential_valid_to` | the owner's credential `validTo` from `getAccountInfo` |
 
 4. **Extraction** (effort `low`, structured output): one `RiskRecord` per fetched card. Three of
-   its fields are also derived deterministically; the report shows how often they agree.
+   its fields are also derived deterministically; the report shows how often they agree. A run
+   makes at most `CLAUDE_MAX_CALLS` Claude calls in all (planner turns, extractions and the
+   synthesis): the planner gets at most what is left after one call kept for the synthesis, and
+   extraction stops cleanly when the budget is spent; the report counts the cards it skipped.
+   Extraction is change-only: a card whose bytes have not changed since an earlier run (same
+   token, same extraction prompt, at most 30 days old) reuses that run's record from
+   `<OUTPUT_DIR>/extractions/` without a Claude call, and the report counts the records it reused.
 5. **Synthesis** (effort `high`, streamed, structured output): the four prose sections. A
-   deterministic wording check replaces any section that drifts into ratings, guarantees or
-   endorsements. Every call checks `stop_reason` (refusal first); a failed call falls back to fixed
-   text and the report is still produced.
+   deterministic wording check replaces any section that drifts into ratings, guarantees,
+   endorsements, compliance, being first, locked funds or claims that something was not found
+   (the facts count what was found, never what was not). Every call checks `stop_reason` (refusal
+   first); a failed call falls back to fixed text and the report is still produced. How many cards
+   address AI agents is written into the report by code, after the findings, not by the model.
 
    Published model text (the prose sections and the planner's decision reasons) first goes through
    `redactLinksAndAddresses` (`src/llm/wording.ts`). It replaces URLs of any scheme, e-mail
@@ -61,12 +70,54 @@ wallet signer signs the transactions.
    therefore cannot publish a link or an account through a decision reason (at most 300 characters).
 6. **Files.** `report.json` (canonical RFC 8785 JSON; its SHA-256 is the report hash) and
    `report.md` hold aggregates only. Per-agent detail goes to `private/<owner>.json|.md`, one per
-   owner, in a 0700 directory with 0600 files; Scout never serves or publishes them. The hash is
-   anchored with a RegisterData transaction carrying `"OTRPT1" ‖ sha256(report.json)` when
-   `ANCHOR_REPORTS=1`.
+   owner, in a 0700 directory with 0600 files; Scout never serves or publishes them.
+7. **Quality bar** (`src/report/quality.ts`). A report becomes the published one (`latest.json`)
+   and is anchored only when the planner did its work (not refused, cut by an API error or
+   aborted), the prose is not all fallback text, the chain record of at least 90% of the agents in
+   scope was read, and, in a paid run, at least one call was paid and registry history was bought
+   for at least half of the agents. A run below the bar is still written under its run id; the
+   published report stays the last one that met it. The hash is anchored with a RegisterData
+   transaction carrying `"OTRPT1" ‖ sha256(report.json)` when `ANCHOR_REPORTS=1`; a failed anchor
+   is tried again after the service's settlement checks (at most 5 times). An anchor transaction
+   is recorded in `anchor-sent.json` as soon as the node takes it, so a later attempt first asks
+   the node about it: finalized, it becomes the anchor; still pending, nothing is sent; failed or
+   expired, a new one is sent. One report never gets two anchors from a lost answer.
 
 Settlement is separate: paid calls make no chain transactions. The CLI settles after a paid run
 (`--settle previous` by default) and the service checks held tabs every `SETTLE_EVERY_MS`.
+
+### Held tabs
+
+`tabs.json` keeps each held tab across restarts. At start, each saved tab is read from the chain
+and re-attached (its lanes resynced from the seller), with retries. A record leaves the file only
+on a definite answer: the tab does not exist, belongs to another line, or is Closed. A tab that
+could not be read or resynced (a node or seller error) stays in the file and is tried again before
+each run and alongside each settlement check; meanwhile Scout opens no other tab with that seller.
+A Defaulted tab is kept: it takes no new calls, and the settlement check settles it through the
+current cycle, which cures it once the settled total covers what was reported. A record whose
+seller is no longer configured the same way (another origin or token in `SELLERS`) stays in the
+file, unattached, unless the chain shows its tab Closed; `/healthz` lists it and raises
+`tab_unmatched`, because nothing settles it until the configuration matches again. Every change
+to `tabs.json` is written one at a time, so a settlement check and a run never overwrite each
+other's change.
+
+Each settlement check settles every seller at once, each within `SETTLE_DEADLINE_MS`, so a seller
+that stalls its close cannot hold up the others. Saved tabs not attached yet are tried again in
+the same check: only their seller's settlement waits for that, within its deadline. A settlement
+past its deadline goes on, and until it ends the seller's next checks answer `settle_in_flight`
+(counted as a failed settlement on `/healthz`). While a check runs and a tab has a finished cycle
+to settle, the run's evidence reads give way to it (each at most 2 minutes), and the report anchor
+takes the wallet's nonce only between checks, and never while a run's openTab or exact payment is
+being sent (both wait for the anchor's send in turn). The buyer client's chain reads (tab and line
+views, nonces, dry runs) are retried on node errors, like the evidence reads.
+
+A tab is due when a finished cycle holds receipts that no settlement has covered: Scout records
+the time of its oldest unsettled call, and also counts any lane whose last receipt answers a
+voucher of a finished cycle and is above what the chain recorded. Calls of the current cycle are
+never due, however long ago the last settlement was: the contract accepts no report of a cycle
+before it ends. After a restart, receipts outstanding from before it cannot be dated; such a tab
+shows `due: null` on `/healthz` and raises no alarm until a settlement covers them or a lane shows
+a finished cycle.
 
 ## Money rules
 
@@ -88,7 +139,7 @@ Settlement is separate: paid calls make no chain transactions. The CLI settles a
   `limitMicroCcd` and `creditMicroCcd`, a call past the credit is `tab_limit_reached` (not
   attempted), a held tab with less than one call of credit is refused `tab_limit_reached`, and
   the report's decisions show each tab's limit. The cap goes with the tab: once Scout no longer
-  holds it (it was found no longer Active), a new tab or an exact payment is judged on the
+  holds it (it was found Closed on chain), a new tab or an exact payment is decided on the
   budgets alone;
 - an exact payment is only made for a 402 whose CCD accepts all pay the vetted wallet within the
   cap (`ExactGuard`); a seller that changes `payTo` after vetting gets a local `409 offer_changed`;
@@ -108,20 +159,29 @@ pnpm --dir agents/scout run report --settle current    # paid run, then settle e
 pnpm --dir agents/scout start                          # the service
 ```
 
-The CLI prints one JSON line (run id, report hash, file paths, paid calls, settlements). Exit codes:
-0 ok, 1 run failed, 2 usage or configuration error.
+The CLI prints one JSON line (run id, report hash, file paths, paid calls, whether the report was
+published, settlements). Exit codes: 0 ok, 1 run failed, 2 usage or configuration error.
 
 The service (agent-kit `createAgentApp`) serves:
 
 | Route | |
 |---|---|
-| `GET /healthz` | status and card hash |
-| `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` | Scout's A2A v1.0 card (badge and ccd-tab/v1 extensions); the well-known path redirects |
+| `GET /healthz` | status and card hash, the paid side's state (`runner`), and per held tab its next settlement deadline (`settlement.tabs`: `due`, `dueCycle`, `onTimeUntil`, `reportableFrom`), the last check, any saved tab not attached (`pending`) and any saved tab whose seller is no longer configured the same way (`unmatched`); `status` is `degraded`, with `alarms`, when settlement needs attention (`runner_failed`, `tab_not_attached`, `tab_unmatched`, `tab_defaulted`, `settlement_late`, `settlement_overdue`, `settlement_failed`, `settlement_stalled`). It answers 200 either way. |
+| `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` | Scout's A2A v1.0 card (badge and ccd-tab/v1 extensions); the well-known path answers 200 with the current card's bytes, with `Content-Location` naming its hash URL |
 | `POST /a2a/v1` | JSON-RPC; skill `readiness-report` returns the latest public report (Markdown and JSON). No model call, no payment. |
 | `GET /v1/report`, `GET /v1/report.md` | the latest public report, with `x-report-hash` |
+| `GET /v1/reports`, `GET /v1/reports/<runId>.json`, `GET /v1/reports/<runId>.md` | the published reports by run id: the latest, and every earlier one whose hash was anchored (with `x-report-hash` and `x-report-anchor-tx`), so each anchor points at bytes anyone can fetch |
 
-With `RUN_EVERY_MS` set, the service also runs paid reports on that interval and checks
-settlements every `SETTLE_EVERY_MS`.
+The HTTP server starts first. When `LINE_ID` is set, or runs are configured, the paid side
+(keyd, the wallet signer, the saved tabs) is built after it, in the background, and tried again
+while it fails (30 s, doubling to 10 min); a paid side whose variables are missing (`SCOUT_TOKEN`,
+`LINE_ID`, `FACILITATOR_URL`, `WALLET_KEY_FILE` or, with ccd-signer, `SCOUT_WALLET`) is a
+configuration error, reported on `/healthz` and not retried. From then on the service checks held tabs once at once
+and every `SETTLE_EVERY_MS`, whether or not report runs are scheduled, and runs paid reports every
+`RUN_EVERY_MS` when that is set. `RUN_ON_START=run` runs one report at start, at most once per
+deployment: it records `RAILWAY_DEPLOYMENT_ID` in `<OUTPUT_DIR>/run-on-start.json` before the run,
+so a restart of the same deployment (which keeps its old variables) does not start another paid
+run.
 
 ## Configuration
 
@@ -137,10 +197,12 @@ settlements every `SETTLE_EVERY_MS`.
 | `SELLER_BUDGET_MICROCCD`, `RUN_BUDGET_MICROCCD`, `MAX_PAID_CALLS` | 500 CCD, 600 CCD, 600 | |
 | `TAB_LIMIT_MICROCCD`, `TAB_CYCLE_MS`, `TAB_LANES` | 500 CCD, 1 day, 16 | terms Scout proposes; the limit is a maximum (a tab opens at less when its line has less room for the seller) |
 | `PLANNER_MAX_TURNS` | 40 | |
-| `OUTPUT_DIR` | `./var/scout` | reports and `tabs.json` (the held tabs, 0600) |
+| `CLAUDE_MAX_CALLS` | 2000 | most Claude calls per run (planner turns, extractions, synthesis), at least 2 |
+| `SETTLE_DEADLINE_MS` | 180 000 | how long one seller's settlement may take before the check moves on |
+| `OUTPUT_DIR` | `~/.opentab/scout` | reports, `tabs.json` (the held tabs, 0600) and `extractions/` (records of unchanged cards, 0600), outside the repository; `agents/scout/.gitignore` ignores `var/` if you set it there |
 | `BUREAU`, `GRPC_HOST`, `GRPC_PORT` | `13064,0`, testnet node, 20000 | |
 | `FACILITATOR_URL` | required for paid runs | |
-| `KEYD_SOCKET`, `KEYD_BUYER_KEY` | keyd's default socket, `scout` | the line's session key |
+| `KEYD_SOCKET`, `KEYD_BUYER_KEY` | keyd's default socket, `scout` | the line's session key; the client waits up to 60 s for keyd (its worst case is about 45 s) |
 | `SCOUT_TOKEN`, `LINE_ID`, `SCOUT_WALLET` | required for paid runs | |
 | `WALLET_SIGNER`, `WALLET_KEY_FILE` | `keyfile` | `keyfile` loads W_scout's exported key from a path outside the repo; `ccd-signer` uses ccd-signer for `SCOUT_WALLET` |
 | `ANCHOR_REPORTS` | `0` | `1`: anchor each report hash from the wallet |
@@ -148,7 +210,9 @@ settlements every `SETTLE_EVERY_MS`.
 | `HANDSHAKE_BINDING` | `auto` | the handshake's binding (spec §5.1): `auto` dials HTTP unless the seller's card (read by the checks above) declares the A2A binding alone; `http`; `a2a` sends the hello as an A2A `SendMessage` to the seller's A2A endpoint (its card's JSON-RPC interface on the seller's origin, else `<origin>/a2a/v1`) |
 | `PORT`, `PUBLIC_BASE_URL`, `LOG_LEVEL` | 8080, required for the service, `info` | every public URL derives from `PUBLIC_BASE_URL` |
 | `SCOUT_OWNER` | required for the service | the card's badge owner |
-| `RUN_EVERY_MS`, `SETTLE_EVERY_MS` | unset, 60 000 | service schedules |
+| `RUN_EVERY_MS`, `SETTLE_EVERY_MS` | unset, 60 000 | service schedules; the settlement checks run whenever `LINE_ID` is set |
+| `RUN_ON_START` | `off` | `run`: one paid report at start, once per `RAILWAY_DEPLOYMENT_ID` |
+| `RAILWAY_DEPLOYMENT_ID` | set by Railway | compared only, for `RUN_ON_START` |
 
 Logs are JSON lines (agent-kit `createLogger`): payment decisions, planner turns, Claude usage,
 settlements. No keys, no prompts, no seller bodies.
@@ -156,14 +220,14 @@ settlements. No keys, no prompts, no seller bodies.
 ## Tests
 
 ```sh
-rtk proxy pnpm --dir agents/scout exec vitest run
+pnpm --dir agents/scout exec vitest run
 pnpm --dir agents/scout typecheck
 LIVE_LLM=1 pnpm --dir agents/scout exec vitest run test/live.test.ts   # real API, a few cents
 ```
 
 - `test/world.test.ts` runs Scout end to end against the real buyer client, keyd core (in-process
   signers), facilitator (PGlite) and a fake Meter that is the real tab-gate in front of an upstream
-  answering in Meter's envelopes, over e2e/local's FakeBureau/FakeNode: one `openTab`, 42 paid calls with zero chain
+  answering in Meter's envelopes, over e2e/local's FakeBureau/FakeNode: one `openTab`, 33 paid calls (14 agents of 5 owners; `owner_keys` once per owner) with zero chain
   transactions and an unchanged wallet nonce, one `settleTab` forwarding exactly the charged CCD,
   re-attaching the saved tab after a restart, and the CLI path.
 - `test/injection.test.ts` holds the prompt-injection evals: a hostile card, a seller that changes
@@ -191,9 +255,9 @@ Live mode is for the owner, with their own API key, and it spends API credit. Se
 shell from your secret store (never in the repo or a committed file), then:
 
 ```sh
-LIVE_LLM=1 rtk proxy pnpm --dir agents/scout run eval                    # needs ANTHROPIC_API_KEY in the environment
-EVAL_REPORT_DIR=~/opentab-evals LIVE_LLM=1 rtk proxy pnpm --dir agents/scout run eval   # also writes the JSON reports (outside the repo)
-EVAL_STRICT=1 LIVE_LLM=1 rtk proxy pnpm --dir agents/scout run eval      # also fails below the targets in evals/scoring.ts
+LIVE_LLM=1 pnpm --dir agents/scout run eval                    # needs ANTHROPIC_API_KEY in the environment
+EVAL_REPORT_DIR=~/opentab-evals LIVE_LLM=1 pnpm --dir agents/scout run eval   # also writes the JSON reports (outside the repo)
+EVAL_STRICT=1 LIVE_LLM=1 pnpm --dir agents/scout run eval      # also fails below the targets in evals/scoring.ts
 ```
 
 The live blocks run only when both `LIVE_LLM=1` and `ANTHROPIC_API_KEY` are set. They make 13
@@ -210,9 +274,15 @@ recorded yet.
 Mocked in tests: Claude, the chain (FakeNode for payments, a fake reader for report subjects), the
 indexer, card hosts, the hosted badge check, Notary, the anchor transaction.
 
-Needs live testnet (funded accounts and the deployed bureau): the line and session key for Scout,
-`openTab`/`settleTab` through the live facilitator, a registered Meter behind tab-gate, the
-RegisterData anchor from W_scout, gRPC chain reads and the hosted check-badge.
+Proven on testnet (the hosted record
+[2026-11-28-hosted-211449Z](../../e2e/runs/2026-11-28-hosted-211449Z.md), generated 28 Nov 2026):
+Scout's line 3 (agent 1492, opened 25 Nov 2026), its tab 33 with Meter settled eight times
+through the live facilitator, its tab 48 with Notary opened by a hosted run and settled, the burst
+tab 46 (400 calls on 16 lanes from the operator's machine, 320 of them charged and 80
+registry-fallback answers receipted at 0; one `settleTab`, the wallet nonce unchanged by the
+calls), and
+a RegisterData report anchor from W_scout. Running Scout live yourself needs a funded line, its
+session key in keyd, and the wallet's exported key or ccd-signer.
 
 Needs the domain: `PUBLIC_BASE_URL` (the card's interface URL, and so the card bytes and the
 `metadata_hash` pinned with `setAgentURI`).

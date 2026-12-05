@@ -94,6 +94,17 @@ describe('RunSession.choosePayment', () => {
     expect(JSON.parse(await w.session.meterQuery({ seller: 'meter', queries: [{ kind: 'agent_detail', token: '1000' }] }))).toMatchObject({ error: 'no_payment_method' });
   });
 
+  it('vets a seller again after a failed vetting, whose cause may be a read that failed', async () => {
+    const w = sessionWorld();
+    w.chain.fail = true;
+    expect(JSON.parse(await w.session.choosePayment({ seller: 'meter', method: 'tab', reason: 'tab' }))).toMatchObject({
+      outcome: 'refused',
+      policy: 'seller_failed_vetting: chain_unavailable: agentOf could not be read',
+    });
+    w.chain.fail = false;
+    expect(JSON.parse(await w.session.choosePayment({ seller: 'meter', method: 'tab', reason: 'tab' }))).toMatchObject({ outcome: 'accepted', action: 'open_tab' });
+  });
+
   it('opens nothing in a dry run', async () => {
     const w = sessionWorld({ dryRun: true });
     expect(JSON.parse(await w.session.choosePayment({ seller: 'meter', method: 'tab', reason: 'tab' }))).toMatchObject({ outcome: 'accepted', action: 'open_tab', openTabTx: null, dryRun: true });
@@ -142,6 +153,25 @@ describe('RunSession.meterQuery', () => {
     expect(session.evidence.get('1002')?.walletHistory?.items).toHaveLength(1);
     const again = unquote(await session.meterQuery({ seller: 'meter', queries: [{ kind: 'agent_detail', token: '1002' }] })) as { results: unknown[] };
     expect(again.results).toEqual([{ kind: 'agent_detail', token: '1002', ok: false, error: 'already_bought' }]);
+    expect(payments.paid).toHaveLength(2);
+  });
+
+  it('buys an owner\'s keys once for all of that owner\'s agents', async () => {
+    const { session, payments, agents } = sessionWorld();
+    await session.choosePayment({ seller: 'meter', method: 'tab', reason: 'tab' });
+    const ownerA = agents[0]?.owner as string;
+    const ofA = agents.filter((a) => a.owner === ownerA).map((a) => a.token.toString());
+    const out = unquote(await session.meterQuery({ seller: 'meter', queries: ofA.slice(0, 3).map((token) => ({ kind: 'owner_keys' as const, token })) })) as { results: Record<string, unknown>[] };
+    expect(payments.paid.map((p) => p.path)).toEqual([`/v1/cis8/keys?owner=${ownerA}&limit=100`]);
+    expect(out.results.map((r) => [r.token, r.ok, r.error ?? null])).toEqual([
+      [ofA[1], false, 'already_bought'],
+      [ofA[2], false, 'already_bought'],
+      [ofA[0], true, null],
+    ]);
+    for (const token of ofA) expect(session.evidence.get(token)?.ownerKeys, token).toEqual([]);
+    // Another owner's keys are still for sale.
+    const other = agents.find((a) => a.owner !== ownerA);
+    await session.meterQuery({ seller: 'meter', queries: [{ kind: 'owner_keys', token: other?.token.toString() as string }] });
     expect(payments.paid).toHaveLength(2);
   });
 
@@ -292,7 +322,7 @@ describe('RunSession.notaryBulkLint (a second seller on its own tab)', () => {
     expect(JSON.parse(await full.session.choosePayment({ seller: 'notary', method: 'tab', reason: 'Use it.' }))).toMatchObject({ outcome: 'refused', policy: expect.stringMatching(/^tab_limit_reached: tab 33 has 1000000 of its 5000000/) });
   });
 
-  it('drops a dropped tab’s cap: a new tab or exact is judged on the budgets alone', async () => {
+  it('drops a dropped tab’s cap: a new tab or exact is decided on the budgets alone', async () => {
     const { session, payments } = sessionWorld({ notarySeller: {} });
     payments.openLimit = 5n * CCD;
     await session.choosePayment({ seller: 'notary', method: 'tab', reason: 'tab' });

@@ -16,6 +16,7 @@ import {
   walletHistorySchema,
 } from '@opentab/indexer-client';
 import { z } from 'zod';
+import { type Registration, registrationOf, registrationWalletSet } from '../checks/agent.js';
 
 const source = z.enum(['indexer', 'registry']);
 /** `GET /v1/agents/:token`: the indexer's detail record; a registry fallback has another shape. */
@@ -83,23 +84,30 @@ export function parseMeterBody(kind: MeterQueryKind, token: bigint, owner: strin
   }
 }
 
-/** Counts derived from bought data, for the planner (no free text from the seller). */
-export function summarizeMeterData(data: MeterData, sinceMs: number): Record<string, number> {
+/**
+ * Counts derived from bought data, for the planner (no free text from the seller). The wallet named
+ * at registration is not counted as a change, as in the checks; for wallet history, `registration`
+ * (from the agent's detail or chain record) says which item that is.
+ */
+export function summarizeMeterData(data: MeterData, sinceMs: number, registration?: Registration): Record<string, number> {
   const recent = (at: string): boolean => Date.parse(at) >= sinceMs;
   switch (data.kind) {
     case 'agent_detail': {
       const h = data.value.history;
+      const reg = registrationOf(data.value, null);
       return {
         events: h.length,
         recentTransfers: h.filter((e) => e.kind === 'transferred' && recent(e.at)).length,
-        recentWalletChanges: h.filter((e) => e.kind === 'walletChanged' && recent(e.at)).length,
+        recentWalletChanges: h.filter((e) => e.kind === 'walletChanged' && recent(e.at) && !registrationWalletSet(reg, e)).length,
         recentUriChanges: h.filter((e) => e.kind === 'uriChanged' && recent(e.at)).length,
         keys: data.value.keys.length,
         activeKeys: data.value.keys.filter((k) => k.status === 'Active').length,
       };
     }
-    case 'wallet_history':
-      return { walletChanges: data.value.items.length, recentWalletChanges: data.value.items.filter((i) => recent(i.at)).length };
+    case 'wallet_history': {
+      const changes = data.value.items.filter((i) => registration === undefined || !registrationWalletSet(registration, i));
+      return { walletChanges: changes.length, recentWalletChanges: changes.filter((i) => recent(i.at)).length };
+    }
     case 'owner_keys':
       return { keys: data.value.items.length, activeKeys: data.value.items.filter((k) => k.status === 'Active').length };
   }

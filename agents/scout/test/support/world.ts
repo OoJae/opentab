@@ -353,6 +353,8 @@ export async function startScoutWorld(opts: ScoutWorldOptions = {}): Promise<Sco
         facilitator: new HttpFacilitator({ baseUrl: FACILITATOR_URL, fetch: facilitatorFetch }),
         handshakeChain: node.handshakeChain(),
         handshakeTransport: fetchTransport({ allowPrivateHosts: true }),
+        // The local sellers listen on http://127.0.0.1 (TEST ONLY).
+        allowPrivateHosts: true,
         fetch: guard.fetch,
         now: clock.now,
         maxExactAmount: 25n * CCD,

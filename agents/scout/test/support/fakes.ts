@@ -204,9 +204,20 @@ export class FakePayments implements PaymentsPort {
     return { method, status: body === undefined ? 404 : 200, body: new TextEncoder().encode(body ?? '{"error":"not_found","message":"x"}'), charged: s?.charge ?? CCD };
   }
 
+  /** Settlements by seller id that answer instead of the default: a promise to await (one that never settles stalls). */
+  readonly settleWith = new Map<string, () => Promise<SettlementSummary | null>>();
+
   async settle(seller: SellerConfig): Promise<SettlementSummary | null> {
+    const scripted = this.settleWith.get(seller.id);
+    if (scripted !== undefined) return scripted();
     const held = this.#held.get(seller.id);
     return held === undefined ? null : { sellerId: seller.id, tabId: held.tabId, cycle: 0, amount: 0n, acked: true, txHash: 'cd'.repeat(32) };
+  }
+
+  reattached = 0;
+
+  async reattach(): Promise<void> {
+    this.reattached += 1;
   }
 
   readonly repriced: { sellerId: string; maxPricePerCall: bigint }[] = [];

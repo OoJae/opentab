@@ -162,6 +162,46 @@ describe('checkRecentChanges', () => {
     expect(checkRecentChanges(factsFor(a, { detail: null, walletHistory: wh }), opts).status).toBe('warn');
     expect(checkRecentChanges(factsFor(a, { detail: null, walletHistory: null }), opts).status).toBe('unknown');
   });
+
+  /**
+   * An agent registered 5 days ago, as the indexer records it (token 976 on testnet): its
+   * registration transaction emits `registered` and `walletChanged` with the first wallet, at the
+   * same block time, and its wallet history starts with that transaction.
+   */
+  function newlyRegistered(token: bigint) {
+    const at = T0 - 5 * 86_400_000;
+    const regTx = 'ab'.repeat(32);
+    const fresh = makeAgent(token, OWNER);
+    const view = { ...fresh.view, registeredAt: BigInt(at) };
+    const detail = {
+      ...fresh.summary,
+      registeredAt: new Date(at).toISOString(),
+      history: [
+        { kind: 'registered' as const, txHash: regTx, blockHeight: '900', at: new Date(at).toISOString(), data: { owner: OWNER } },
+        { kind: 'walletChanged' as const, txHash: regTx, blockHeight: '900', at: new Date(at).toISOString(), data: { wallet: fresh.wallet } },
+      ],
+      keys: [],
+    };
+    const walletHistory = { items: [{ wallet: fresh.wallet, txHash: regTx, at: new Date(at).toISOString() }] };
+    return { fresh, view, detail, walletHistory, at };
+  }
+
+  it('does not count the wallet set by the registration transaction as a change', () => {
+    const { fresh, view, detail, walletHistory } = newlyRegistered(976n);
+    expect(checkRecentChanges(factsFor(fresh, { agent: view, detail, walletHistory }), opts)).toMatchObject({ status: 'pass', facts: ['no transfers or wallet changes in the last 30 days'] });
+    // With the wallet history alone, the registration's block time (from the chain record) identifies it.
+    expect(checkRecentChanges(factsFor(fresh, { agent: view, detail: null, walletHistory }), opts).status).toBe('pass');
+  });
+
+  it('still counts a wallet change after the registration', () => {
+    const { fresh, view, detail, walletHistory, at } = newlyRegistered(977n);
+    const later = { wallet: addr('new wallet'), txHash: 'cd'.repeat(32), at: new Date(at + 86_400_000).toISOString() };
+    const changed = { ...detail, history: [...detail.history, { kind: 'walletChanged' as const, txHash: later.txHash, blockHeight: '950', at: later.at, data: { wallet: later.wallet } }] };
+    expect(checkRecentChanges(factsFor(fresh, { agent: view, detail: changed, walletHistory: { items: [...walletHistory.items, later] } }), opts)).toMatchObject({
+      status: 'warn',
+      facts: ['0 transfer(s) of the agent token in the last 30 days', '1 agentWallet change(s) in the last 30 days'],
+    });
+  });
 });
 
 describe('checkA2a and checkUri', () => {
