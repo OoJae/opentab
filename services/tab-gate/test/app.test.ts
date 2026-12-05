@@ -104,7 +104,7 @@ describe('paid routes in full mode', () => {
     expect(call.headers.get('payment-signature')).toBeNull();
     expect(call.headers.get(INTERNAL_PAID_HEADER)).toBeNull();
     expect(call.headers.get('accept-encoding')).toBe('identity');
-    expect(fx().gate.metrics.get('tabgate_paid_calls_total')).toBe(1n);
+    expect(fx().gate.metrics.get('tabgate_paid_calls_total', { payment: 'tab', via: 'http' })).toBe(1n);
   });
 
   it('refuses with 403 when check_spend says NoGo, without reaching the upstream', async () => {
@@ -309,6 +309,9 @@ describe('x402 exact in full mode', () => {
     await withIdempotentFacilitator();
     const first = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
     expect(first.status).toBe(200);
+    // The buyer reads its answer: the call is delivered once the answer is written.
+    await first.arrayBuffer();
+    expect(fx().gate.metrics.get('tabgate_paid_calls_total', { payment: 'exact', via: 'http' })).toBe(1n);
     const replay = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
     expect(replay.status).toBe(402);
     expect(await replay.json()).toMatchObject({ error: 'exact_payment_refused', message: 'payment_already_used', transaction: 'ab'.repeat(32) });
@@ -333,7 +336,9 @@ describe('x402 exact in full mode', () => {
     const fac = new IdempotentFacilitator();
     f = await fixture({}, { exact: fac.offer, exactPayments: new ExactPaymentLog({ store }) });
     const header = syntheticExact({ marker: 'wired-store' });
-    expect((await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': header } })).status).toBe(200);
+    const served = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': header } });
+    expect(served.status).toBe(200);
+    await served.arrayBuffer();
     expect(store.get(exactPaymentId(exactPayload(header) ?? {}) ?? '')).toMatchObject({ state: 'delivered', transaction: '01'.repeat(32) });
     await fx().close();
     // A new gate process over the same store: the replay is refused from the record alone.

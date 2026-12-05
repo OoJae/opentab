@@ -104,6 +104,9 @@ describe('tab-gate MCP endpoint', () => {
     expect(toHex(receipt.responseHash)).toBe(toHex(responseHash(text)));
     expect(ed25519Verify(fromHex(settled.extra.sig), receiptBytes, ed25519PublicKey(SELLER_SEED))).toBe(true);
     expect(f.gate.metrics.render()).toContain('tabgate_mcp_calls_total{outcome="paid"} 1');
+    // Counted with the gate's other charged calls, as an MCP one.
+    expect(f.gate.metrics.get('tabgate_paid_calls_total', { payment: 'tab', via: 'mcp' })).toBe(1n);
+    expect(f.gate.metrics.get('tabgate_paid_calls_total', { payment: 'tab', via: 'http' })).toBe(0n);
   });
 
   it('answers the same voucher again with the same receipt and content, charging once', async () => {
@@ -141,6 +144,24 @@ describe('tab-gate MCP endpoint', () => {
     });
     expect(res.status).toBe(404);
     expect(f.upstream.calls).toHaveLength(0);
+  });
+
+  it("counts a refused paid tool call in the client's refusal bucket, though the MCP answer is a 200", async () => {
+    f = await fixture({ mcp: { tools: [QUOTE, ECHO] }, paidRefusalLimit: { capacity: 1, refillPerSecond: 0.001 } });
+    client = new Client({ name: 'buyer', version: '0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${PUBLIC}/mcp`), { fetch: async (input, init) => f.gate.app.fetch(new Request(input, init)) }));
+    started = { client, f };
+    // Served and unpaid calls never count.
+    expect((await call('quote', { i: '1' }, toolVoucher('quote', { i: '1' }).payment)).isError).toBeUndefined();
+    expect((await call('quote', { i: '2' })).isError).toBe(true);
+    expect(paymentRequiredOf(await call('quote', { i: '3' }, toolVoucher('quote', { i: '3' }, { lane: 1, maxPrice: 999n }).payment))?.error).toBe('max_price_too_low');
+    const limited = await f.gate.app.request(`${PUBLIC}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }),
+    });
+    expect(limited.status).toBe(429);
+    expect(f.gate.metrics.get('tabgate_rate_limited_total', { route: 'mcp' })).toBe(1n);
   });
 
   it('refuses a refusal of standing with its own status, offer included, counted once', async () => {

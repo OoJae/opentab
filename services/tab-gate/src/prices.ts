@@ -56,3 +56,8 @@ export function priceOf(rules: readonly PriceRule[], method: string, path: strin
 export function maxPrice(rules: readonly PriceRule[]): bigint {
   return rules.reduce((m, r) => (r.price > m ? r.price : m), 0n);
 }
+
+/** The lowest price in the table (0 for an empty one). */
+export function minPrice(rules: readonly PriceRule[]): bigint {
+  return rules.reduce<bigint | null>((m, r) => (m === null || r.price < m ? r.price : m), null) ?? 0n;
+}

@@ -15,14 +15,14 @@
  *   card_signature_invalid`. A signature is not required.
  * - `perBadgeLimit`: handshakes per buyer badge, counted as soon as the line authenticates it, so a
  *   hello over budget starts no badge or credential read; `perSourceLimit`: requests per client
- *   before the body is read. Both answer `429 rate_limited` with `Retry-After`.
+ *   (`clientAddress.ts`) before the body is read. Both answer `429 rate_limited` with `Retry-After`.
  *
  * The three ports are cached per token or account for `cacheTtlMs`; a failure is never cached. Their
  * timings, and those of the responder's chain reads, go to /metrics.
  */
 import type { BadgeVerifier, CardSource, CredentialSource, HandshakeChain, RateLimitOptions } from '@opentab/handshake';
-import { nodeSocketSource } from '@opentab/handshake';
 import type { Context } from 'hono';
+import { clientSource, type ProxyMode } from './clientAddress.js';
 
 /** The P1 checks the responder runs; one left out is off. */
 export interface HandshakeChecks {
@@ -38,9 +38,12 @@ export interface HandshakeLimits {
   /** Requests per client source, counted before the body is read. Absent: off. */
   readonly perSourceLimit?: RateLimitOptions;
   /**
-   * The client source is the last `X-Forwarded-For` entry: only behind a proxy that appends the
-   * address it saw (the agent's edge forwards Railway's). Otherwise the socket's remote address.
+   * Which proxy names the client (`clientAddress.ts`): `railway` (`X-Real-IP`, then the leftmost
+   * `X-Forwarded-For` entry), `caddy` (the last `X-Forwarded-For` entry) or `none` (the socket's
+   * peer). Every per-client limit of the gate counts clients this way. Default: `trustProxy`.
    */
+  readonly proxy?: ProxyMode;
+  /** The older setting: true is `proxy: 'caddy'`, false (the default) `proxy: 'none'`. */
   readonly trustProxy?: boolean;
 }
 
@@ -51,7 +54,8 @@ export interface HandshakeSettings {
   readonly cardCheck: boolean;
   readonly perBadgeLimit: RateLimitOptions | null;
   readonly perSourceLimit: RateLimitOptions | null;
-  readonly trustProxy: boolean;
+  /** How the client is found (`TRUST_PROXY`, see {@link HandshakeLimits.proxy}). */
+  readonly proxy: ProxyMode;
   /** TTL of the badge, card and credential caches, ms. */
   readonly cacheTtlMs: number;
 }
@@ -66,7 +70,7 @@ export const DEFAULT_HANDSHAKE: HandshakeSettings = Object.freeze({
   cardCheck: true,
   perBadgeLimit: Object.freeze({ capacity: 5, refillPerSecond: 0.1 }),
   perSourceLimit: Object.freeze({ capacity: 30, refillPerSecond: 1 }),
-  trustProxy: false,
+  proxy: 'none',
   cacheTtlMs: 300_000,
 });
 
@@ -84,8 +88,13 @@ export function handshakeLimits(settings: HandshakeSettings): HandshakeLimits {
   return {
     ...(settings.perBadgeLimit === null ? {} : { perBadgeLimit: settings.perBadgeLimit }),
     ...(settings.perSourceLimit === null ? {} : { perSourceLimit: settings.perSourceLimit }),
-    trustProxy: settings.trustProxy,
+    proxy: settings.proxy,
   };
+}
+
+/** The proxy mode of `limits`: `proxy`, else `caddy` for `trustProxy: true`, else `none`. */
+export function proxyModeOfLimits(limits: HandshakeLimits): ProxyMode {
+  return limits.proxy ?? (limits.trustProxy === true ? 'caddy' : 'none');
 }
 
 /** One timed call: what was called, whether it answered or threw, and how long it took (seconds). */
@@ -131,16 +140,10 @@ export function timedChain(chain: HandshakeChain, observe: TimingObserver, now: 
   };
 }
 
-/** Longest client source kept (an IPv6 address with a zone fits). */
-const MAX_SOURCE_LENGTH = 64;
-
-/** The client source the per-source limit counts (see {@link HandshakeLimits.trustProxy}). */
-export function handshakeSource(trustProxy: boolean): (c: Context) => string {
-  return (c) => {
-    if (trustProxy) {
-      const last = (c.req.header('x-forwarded-for') ?? '').split(',').map((s) => s.trim()).filter((s) => s !== '').at(-1);
-      if (last !== undefined) return last.slice(0, MAX_SOURCE_LENGTH);
-    }
-    return nodeSocketSource(c);
-  };
+/**
+ * The client source the per-source limit counts (see {@link HandshakeLimits.proxy}): a proxy mode,
+ * or the older boolean (true: `caddy`, false: `none`).
+ */
+export function handshakeSource(mode: ProxyMode | boolean): (c: Context) => string {
+  return clientSource(typeof mode === 'boolean' ? (mode ? 'caddy' : 'none') : mode);
 }

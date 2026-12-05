@@ -405,5 +405,13 @@ export function buyer(signer: HandshakeBuyerSigner, chain: HandshakeChain, trans
   return new HandshakeInitiator({ chain, signer, genesis: GENESIS, bureau: BUREAU, buyerToken: BUYER_TOKEN, lineId: LINE_ID, transport, now, ...over });
 }
 
-/** The handshake request the buyer makes. */
-export const REQUEST = Object.freeze({ url: HANDSHAKE_URL, sellerBadge: SELLER_BADGE, limit: 10n * CCD, cycleMs: 3_600_000n, maxLanes: 4 });
+/** The handshake request the buyer makes, with its own price caps. */
+export const REQUEST = Object.freeze({
+  url: HANDSHAKE_URL,
+  sellerBadge: SELLER_BADGE,
+  limit: 10n * CCD,
+  cycleMs: 3_600_000n,
+  maxLanes: 4,
+  maxPricePerCall: CCD / 100n,
+  cycleBudget: 2n * CCD,
+});

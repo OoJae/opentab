@@ -7,8 +7,8 @@
  *   which replays or resumes the facilitator's record.
  * - `settled`: the facilitator settled it, and its call has not been delivered. The next request
  *   with that payment is served once, without settling again.
- * - `delivered`: its one call was answered. Every later request with it gets the settlement and no
- *   upstream call.
+ * - `delivered`: its one call was answered (the whole answer was handed to the HTTP server). Every
+ *   later request with it gets the settlement and no upstream call.
  *
  * A record only moves forward (pending, settled, delivered), and a settlement transaction pays for
  * at most one delivered call. Delivered records are kept for good: forgetting one would let its
@@ -45,6 +45,11 @@ export interface ExactDeliveryStore {
   pending(paymentId: string, transaction: string | null, at: number, binding?: string | null): void;
   /** The facilitator settled the payment; a delivered record is left as it is. A binding already recorded is kept. */
   settled(paymentId: string, transaction: string | null, settlement: string, at: number, binding?: string | null): void;
+  /**
+   * Whether {@link ExactDeliveryStore.deliver} would succeed now: the payment is settled and not
+   * delivered, and its settlement transaction paid for no other delivered call. Changes nothing.
+   */
+  deliverable(paymentId: string): boolean;
   /**
    * Marks a settled payment's call delivered. False when the payment is not settled-and-undelivered,
    * or its settlement transaction already paid for another delivered call.
@@ -100,6 +105,11 @@ export class MemoryExactDeliveryStore implements ExactDeliveryStore {
     const r = this.#records.get(paymentId);
     if (r?.state === 'delivered') return;
     this.#records.set(paymentId, { paymentId, state: 'settled', transaction: txKey(transaction), settlement, updatedAt: at, binding: r?.binding ?? binding });
+  }
+
+  deliverable(paymentId: string): boolean {
+    const r = this.#records.get(paymentId);
+    return r?.state === 'settled' && (r.transaction === null || !this.#deliveredTx.has(r.transaction));
   }
 
   deliver(paymentId: string, at: number): boolean {
@@ -179,6 +189,17 @@ export class SqliteExactDeliveryStore implements ExactDeliveryStore {
          WHERE state != 'delivered'`,
       )
       .run(paymentId, txKey(transaction), settlement, at, checkBinding(binding));
+  }
+
+  deliverable(paymentId: string): boolean {
+    const row = this.#db
+      .prepare(
+        `SELECT 1 AS ok FROM tabgate_exact_payments p WHERE p.payment_id = ? AND p.state = 'settled'
+           AND (p.tx_hash IS NULL OR NOT EXISTS (
+             SELECT 1 FROM tabgate_exact_payments d WHERE d.tx_hash = p.tx_hash AND d.state = 'delivered'))`,
+      )
+      .get(paymentId);
+    return row !== undefined;
   }
 
   deliver(paymentId: string, at: number): boolean {

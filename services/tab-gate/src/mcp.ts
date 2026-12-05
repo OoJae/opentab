@@ -27,6 +27,7 @@ import { DEFAULT_EXACT_MAX_RESPONSE_BYTES, type ExactOffer, exactPayload, exactP
 import type { Metrics } from './metrics.js';
 import { type PriceRule, priceOf } from './prices.js';
 import { forwardRequest, type ProxyOptions } from './proxy.js';
+import { REFUSED_STATUSES } from './refusals.js';
 
 /** The MCP endpoint's tools (`MCP_TOOLS`). */
 export interface McpConfig {
@@ -54,6 +55,12 @@ export interface McpDeps {
   readonly maxRequestBytes?: number;
   /** Removes a header from the pipeline's answer (`app.ts`). */
   readonly dropHeader: (c: Context, name: string) => void;
+  /** A tool call was charged: a receipt with `charged > 0`, or an exact payment delivered. */
+  readonly onPaid?: (payment: 'tab' | 'exact') => void;
+  /** A tool call was admitted (its voucher or payment checked out) and goes to the upstream. */
+  readonly onAdmitted?: () => void;
+  /** A tool call that carried a payment was refused (the per-client refusal bucket, `refusals.ts`). */
+  readonly onRefused?: () => void;
 }
 
 /** The route price of a tool as listed: its route path read as the price table reads paths. */
@@ -85,12 +92,17 @@ export function mcpHandler(deps: McpDeps): (req: Request) => Promise<Response> {
   // the pipeline has already receipted or settled.
   const maxAnswerBytes = Math.max(DEFAULT_MAX_RESPONSE_BYTES, deps.exact?.maxResponseBytes ?? DEFAULT_EXACT_MAX_RESPONSE_BYTES);
   const pipeline = new Hono<ToolEnv>();
+  /** Tool calls whose answer came from the upstream: an upstream's 4xx is not the gate refusing. */
+  const forwarded = new WeakSet<Request>();
   pipeline.use('*', async (c, next) => {
     await next();
     deps.dropHeader(c, CHARGE_HEADER);
     // The unpaid run that only reads a refusal's offer is part of that refusal, already counted.
     if ((c.env as ToolEnv['Bindings']).call.forOffer) return;
-    deps.metrics.inc('tabgate_mcp_calls_total', { outcome: c.res.headers.has('PAYMENT-RESPONSE') ? 'paid' : 'refused' });
+    const paid = c.res.headers.has('PAYMENT-RESPONSE');
+    deps.metrics.inc('tabgate_mcp_calls_total', { outcome: paid ? 'paid' : 'refused' });
+    const carriedPayment = c.req.header(PAYMENT_SIGNATURE_HEADER) !== undefined;
+    if (!paid && carriedPayment && REFUSED_STATUSES.has(c.res.status) && !forwarded.has(c.req.raw)) deps.onRefused?.();
   });
   const tab = tabPayment({
     engine: deps.engine,
@@ -104,12 +116,18 @@ export function mcpHandler(deps: McpDeps): (req: Request) => Promise<Response> {
     unpaid: 'reject',
     maxResponseBytes: DEFAULT_MAX_RESPONSE_BYTES,
     ...(deps.maxRequestBytes === undefined ? {} : { maxRequestBytes: deps.maxRequestBytes }),
+    onReceipt: (receipt) => {
+      if (receipt.charged > 0n) deps.onPaid?.('tab');
+    },
   });
-  const exactMw = deps.exact === undefined ? undefined : exactPayment(deps.exact, () => deps.exactAccept() ?? null, deps.exactLog);
+  const exactMw =
+    deps.exact === undefined ? undefined : exactPayment(deps.exact, () => deps.exactAccept() ?? null, deps.exactLog, { onDelivered: () => deps.onPaid?.('exact') });
   pipeline.use('*', (c, next) =>
     exactMw !== undefined && exactPayload(c.req.header(PAYMENT_SIGNATURE_HEADER)) !== null ? exactMw(c, next) : tab(c as unknown as Context<TabPaymentEnv>, next),
   );
   pipeline.post(`${TOOL_REQUEST_PREFIX}:name`, (c) => {
+    forwarded.add(c.req.raw);
+    deps.onAdmitted?.();
     const { upstream } = c.env.call;
     const headers = new Headers({ accept: 'application/json' });
     if (upstream.body !== null) headers.set('content-type', 'application/json');

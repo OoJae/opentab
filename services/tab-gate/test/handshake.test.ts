@@ -7,6 +7,7 @@
 import { accountAddressToBase58 } from '@opentab/codec';
 import type { HandshakeOutcome } from '@opentab/handshake';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_LOCAL_POLICY } from '../src/config.js';
 import { DEFAULT_HANDSHAKE, handshakeChecks, handshakeLimits, type HandshakeLimits, type HandshakeChecks } from '../src/index.js';
 import { type Fixture, fixture, PUBLIC, SELLER_TOKEN } from './helpers.js';
 import {
@@ -19,6 +20,7 @@ import {
   BUYER_OWNER,
   BUYER_TOKEN,
   BUYER_WALLET,
+  CCD,
   HANDSHAKE_URL,
   type HandshakeWorld,
   handshakeWorld,
@@ -226,6 +228,28 @@ describe('rate limits', () => {
     expect(await metricsText(g)).toContain('tabgate_handshakes_total{code="rate_limited"} 1');
   });
 
+  it('per client behind Railway: X-Real-IP, else the leftmost X-Forwarded-For entry, and an IPv6 client by its /64', async () => {
+    const g = await gate({ limits: { perSourceLimit: { capacity: 1, refillPerSecond: 0.01 }, proxy: 'railway' } });
+    const post = (headers: Record<string, string>) =>
+      g.gate.app.request(
+        '/.well-known/ccd-tab/handshake',
+        { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{' },
+        // Behind the agent's edge every request comes from the edge's private address.
+        { incoming: { socket: { remoteAddress: '10.0.0.2' } } },
+      );
+    // Railway's edge sets X-Real-IP to the client and replaces a client's copy; X-Forwarded-For may
+    // carry anything in front of the client entry, or be appended to.
+    expect((await post({ 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '203.0.113.7, 100.64.0.9' })).status).toBe(400);
+    expect((await post({ 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '198.51.100.1' })).status).toBe(429);
+    // Without X-Real-IP, the leftmost X-Forwarded-For entry.
+    expect((await post({ 'x-forwarded-for': '198.51.100.2, 10.0.0.2' })).status).toBe(400);
+    expect((await post({ 'x-forwarded-for': '198.51.100.2' })).status).toBe(429);
+    // One /64 is one client, whichever of its addresses it sends from.
+    expect((await post({ 'x-real-ip': '2001:db8:1:2::10' })).status).toBe(400);
+    expect((await post({ 'x-real-ip': '2001:db8:1:2:ffff::1' })).status).toBe(429);
+    expect((await post({ 'x-real-ip': '2001:db8:1:3::10' })).status).toBe(400);
+  });
+
   it('per client: the socket address when the gate does not sit behind a trusted proxy', async () => {
     const g = await gate({ limits: { perSourceLimit: { capacity: 1, refillPerSecond: 0.01 } } });
     const post = (xff: string) =>
@@ -236,6 +260,34 @@ describe('rate limits', () => {
       );
     expect((await post('203.0.113.7')).status).toBe(400);
     expect((await post('203.0.113.8')).status).toBe(429);
+  });
+});
+
+describe('the local policy on new tabs (main.ts passes loadEnv\'s, by default DEFAULT_LOCAL_POLICY)', () => {
+  /** A gate over the world with the default local policy and no P1 checks. */
+  async function policed(): Promise<Fixture> {
+    await f?.close();
+    f = await fixture({}, { handshakeChain: w.chain, localPolicy: DEFAULT_LOCAL_POLICY });
+    return f;
+  }
+  const openWith = (g: Fixture, limit: bigint) => buyer(g.signers.buyer, w.chain, appTransport(g.gate.app), () => g.clock.ms).open({ ...REQUEST, limit });
+
+  it('refuses a tab under 1 CCD, and opens one of exactly 1 CCD', async () => {
+    const g = await policed();
+    expect(await refusal(openWith(g, 1n))).toEqual({ code: 'seller_rejected', status: 422, remote: 'limit_out_of_range' });
+    expect(await refusal(openWith(g, 999_999n))).toEqual({ code: 'seller_rejected', status: 422, remote: 'limit_out_of_range' });
+    await expect(openWith(g, CCD)).resolves.toMatchObject({ agreement: { limit: CCD } });
+  });
+
+  it('lets a line owner open 3 new tabs a UTC day with this seller, then answers 429 until 00:00 UTC', async () => {
+    const g = await policed();
+    for (let i = 0; i < 3; i++) await expect(open(g)).resolves.toBeDefined();
+    const err = (await open(g).catch((e: unknown) => e)) as { code: string; remote?: { status: number; code: string | null } };
+    expect({ code: err.code, status: err.remote?.status, remote: err.remote?.code }).toEqual({ code: 'seller_rejected', status: 429, remote: 'daily_budget_exhausted' });
+    expect(await metricsText(g)).toContain('tabgate_handshakes_total{code="daily_budget_exhausted"} 1');
+    // T0 is 12:00 UTC; the next day starts afresh.
+    g.clock.ms += 12 * 3_600_000;
+    await expect(open(g)).resolves.toBeDefined();
   });
 });
 
@@ -308,6 +360,6 @@ describe('handshake settings', () => {
     const adapters = w.adapters();
     expect(Object.keys(handshakeChecks(DEFAULT_HANDSHAKE, adapters)).sort()).toEqual(['badges', 'cards', 'credentials']);
     expect(handshakeChecks({ ...DEFAULT_HANDSHAKE, badgeCheck: false, cardCheck: false }, adapters)).toEqual({ credentials: adapters.credentials });
-    expect(handshakeLimits({ ...DEFAULT_HANDSHAKE, perBadgeLimit: null, perSourceLimit: null, trustProxy: true })).toEqual({ trustProxy: true });
+    expect(handshakeLimits({ ...DEFAULT_HANDSHAKE, perBadgeLimit: null, perSourceLimit: null, proxy: 'caddy' })).toEqual({ proxy: 'caddy' });
   });
 });

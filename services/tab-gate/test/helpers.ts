@@ -26,7 +26,7 @@ import {
   VoucherV1Codec,
   zeroHash,
 } from '@opentab/codec';
-import type { HandshakeChain } from '@opentab/handshake';
+import type { HandshakeChain, LocalPolicy } from '@opentab/handshake';
 import { createLocalSigners, type LocalSigners } from '@opentab/keyd';
 import { type BureauPort, type ChainEventHandler, type ChainEventSource, type RelayPort, SqliteSellerStore } from '@opentab/seller';
 import { createTabGate, type ExactOffer, type ExactPaymentLog, type HandshakeChecks, parsePrices, type TabGate, type TabGateConfig } from '../src/index.js';
@@ -160,6 +160,8 @@ export interface FixtureExtras {
   /** The handshake's chain (default: none, the handshake fails closed) and its P1 checks. */
   handshakeChain?: HandshakeChain;
   handshakeChecks?: HandshakeChecks;
+  /** The handshake's local policy on new tabs (default: none). */
+  localPolicy?: LocalPolicy;
 }
 
 export async function fixture(over: Partial<TabGateConfig> = {}, extra: FixtureExtras = {}): Promise<Fixture> {
@@ -196,6 +198,7 @@ export async function fixture(over: Partial<TabGateConfig> = {}, extra: FixtureE
     relay,
     handshakeChain: extra.handshakeChain ?? ({} as HandshakeChain),
     ...(extra.handshakeChecks === undefined ? {} : { handshakeChecks: extra.handshakeChecks }),
+    ...(extra.localPolicy === undefined ? {} : { localPolicy: extra.localPolicy }),
     events,
     fetch: upstream.fetch,
     clock: () => BigInt(clock.ms),
@@ -223,15 +226,22 @@ export async function fixture(over: Partial<TabGateConfig> = {}, extra: FixtureE
   };
 }
 
-/** A buyer voucher for `method path` on `lane` (seq 1 unless given), as a PAYMENT-SIGNATURE header. */
-export function voucherHeader(method: string, pathAndQuery: string, opts: { lane?: number; body?: string; maxPrice?: bigint; issuedAt?: number } = {}): {
+/**
+ * A buyer voucher for `method path` on `lane` (seq 1 unless given), as a PAYMENT-SIGNATURE header.
+ * `tabId` and `seed` (the signing key) default to the fixture's tab and buyer.
+ */
+export function voucherHeader(
+  method: string,
+  pathAndQuery: string,
+  opts: { lane?: number; body?: string; maxPrice?: bigint; issuedAt?: number; tabId?: bigint; seed?: Uint8Array } = {},
+): {
   header: string;
   voucher: VoucherV1;
 } {
   const voucher: VoucherV1 = {
     genesis: GENESIS,
     bureau: BUREAU,
-    tabId: TAB_ID,
+    tabId: opts.tabId ?? TAB_ID,
     lane: opts.lane ?? 0,
     seq: 1n,
     ackedCumulative: 0n,
@@ -240,12 +250,12 @@ export function voucherHeader(method: string, pathAndQuery: string, opts: { lane
     prevReceiptHash: zeroHash(),
     issuedAt: BigInt(opts.issuedAt ?? T0),
   };
-  const sig = VoucherV1Codec.sign(voucher, BUYER_SEED);
+  const sig = VoucherV1Codec.sign(voucher, opts.seed ?? BUYER_SEED);
   const json = {
     x402Version: 2,
     scheme: 'batch-settlement',
     network: NETWORK,
-    payload: { tabId: TAB_ID.toString(), lane: voucher.lane, voucher: toHex(encodeVoucherV1(voucher)), sig: toHex(sig) },
+    payload: { tabId: voucher.tabId.toString(), lane: voucher.lane, voucher: toHex(encodeVoucherV1(voucher)), sig: toHex(sig) },
   };
   return { header: Buffer.from(JSON.stringify(json)).toString('base64'), voucher };
 }

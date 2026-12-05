@@ -2,8 +2,8 @@
  * Handshake latency through tab-gate, with every check on and with none, over each binding, against
  * fakes with configurable delays (no network, nothing signed but test keys):
  *
- *   rtk proxy pnpm --dir services/tab-gate exec tsx scripts/bench-handshake.ts
- *   CHAIN_MS=150 CARD_MS=650 ITERATIONS=40 BINDINGS=http,a2a rtk proxy pnpm --dir services/tab-gate exec tsx scripts/bench-handshake.ts
+ *   pnpm --dir services/tab-gate exec tsx scripts/bench-handshake.ts
+ *   CHAIN_MS=150 CARD_MS=650 ITERATIONS=40 BINDINGS=http,a2a pnpm --dir services/tab-gate exec tsx scripts/bench-handshake.ts
  *
  * The world is test/handshakeWorld.ts: an in-memory chain whose every read (the bureau, CIS-8004,
  * CIS-8 views, getAccountInfo) waits CHAIN_MS, and agent cards served over HTTP on 127.0.0.1 that

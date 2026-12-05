@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { PaymentRequirements } from '@x402/core/types';
 import { Hono } from 'hono';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { exactPayment, exactPaymentBinding, exactPaymentId, exactPayload, ExactPaymentLog, MemoryExactDeliveryStore, SqliteExactDeliveryStore, type ExactDeliveryStore } from '../src/index.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DELIVERY_CLAIM_MAX_MS, exactPayment, exactPaymentBinding, exactPaymentId, exactPayload, ExactPaymentLog, MemoryExactDeliveryStore, SqliteExactDeliveryStore, type ExactDeliveryStore } from '../src/index.js';
 import { IdempotentFacilitator } from './exactFacilitator.js';
 import { decodeB64, EXACT_PRICE, exactHeader, NETWORK, PAY_TO, SELLER_TOKEN } from './helpers.js';
 
@@ -106,9 +106,59 @@ describe('a tab-gate restart between settlement and delivery', () => {
     const res = await next.pay(header);
     expect(res.status).toBe(200);
     expect(res.headers.get('PAYMENT-RESPONSE')).toBe(settlement);
+    expect(await res.text()).toBe('paid body 1');
     expect(fac.posted).toEqual([]);
     expect((await next.pay(header)).status).toBe(402);
     expect(served.calls).toBe(1);
+  });
+
+  it('records a call delivered only once its answer was written: a dropped write leaves the payment settled', async () => {
+    const fac = new IdempotentFacilitator();
+    const served = { calls: 0 };
+    const header = exactHeader({ marker: 'dropped-write' });
+    const gate = proc(fac, served);
+    const first = await gate.pay(header);
+    expect(first.status).toBe(200);
+    // Until the answer is written, its request holds the payment: a replay waits.
+    expect(gate.store.get(idOf(header))).toMatchObject({ state: 'settled' });
+    expect((await gate.pay(header)).status).toBe(409);
+    // The client goes away (an edge in front timed out): nothing was delivered.
+    await first.body?.cancel();
+    expect(gate.store.get(idOf(header))).toMatchObject({ state: 'settled' });
+    // The same payment is served again, from the settlement, after a restart too.
+    const again = await proc(fac, served).pay(header);
+    expect(again.status).toBe(200);
+    expect(await again.text()).toBe('paid body 2');
+    expect(gate.store.get(idOf(header))).toMatchObject({ state: 'delivered' });
+    expect(fac.transfers).toBe(1);
+    expect((await gate.pay(header)).status).toBe(402);
+  });
+
+  it('cuts off an answer nothing reads within the claim time, so it is never recorded after a replay was served', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fac = new IdempotentFacilitator();
+      const served = { calls: 0 };
+      const header = exactHeader({ marker: 'never-read' });
+      const gate = proc(fac, served);
+      const first = await gate.pay(header);
+      expect(first.status).toBe(200);
+      expect((await gate.pay(header)).status).toBe(409);
+      // Nothing reads the first answer for the whole claim time: the write is cut off as the claim goes.
+      vi.advanceTimersByTime(DELIVERY_CLAIM_MAX_MS);
+      expect(gate.store.get(idOf(header))).toMatchObject({ state: 'settled' });
+      const again = await gate.pay(header);
+      expect(again.status).toBe(200);
+      // The first answer can no longer be read in full, so it is never recorded delivered.
+      await expect(first.text()).rejects.toThrow();
+      expect(gate.store.get(idOf(header))).toMatchObject({ state: 'settled' });
+      expect(await again.text()).toBe('paid body 2');
+      expect(gate.store.get(idOf(header))).toMatchObject({ state: 'delivered' });
+      expect(served.calls).toBe(2);
+      expect(fac.transfers).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -132,7 +182,9 @@ describe.each([
     s.pending(A, TX, 2);
     expect(s.get(A)).toMatchObject({ state: 'pending', transaction: TX.toLowerCase() });
     expect(s.deliver(A, 3)).toBe(false);
+    expect(s.deliverable(A)).toBe(false);
     s.settled(A, TX, 'settlement', 4);
+    expect(s.deliverable(A)).toBe(true);
     expect(s.get(A)).toMatchObject({ state: 'settled', transaction: TX.toLowerCase(), settlement: 'settlement' });
     s.pending(A, null, 5);
     expect(s.get(A)).toMatchObject({ state: 'settled' });
@@ -160,7 +212,10 @@ describe.each([
     const s = open();
     s.settled(A, TX, 'a', 1);
     s.settled(B, TX.toLowerCase(), 'b', 1);
+    expect([s.deliverable(A), s.deliverable(B)]).toEqual([true, true]);
     expect(s.deliver(A, 2)).toBe(true);
+    // Neither may deliver again: A is delivered, and B's transaction paid for A's call.
+    expect([s.deliverable(A), s.deliverable(B)]).toEqual([false, false]);
     expect(s.deliver(B, 3)).toBe(false);
     expect(s.get(B)).toMatchObject({ state: 'settled' });
     s.pending('c'.repeat(64), null, 1);

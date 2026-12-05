@@ -3,7 +3,7 @@
  * the adapters the hosted tab-gates and buyers use (`registryAdapters` of @opentab/handshake: the
  * live gRPC reads, the SSRF-safe card fetch, local badge recomputation and getAccountInfo).
  *
- *   rtk proxy pnpm --dir services/tab-gate exec tsx scripts/preflight.ts [--domain useopentab.com] [--buyer <token>]...
+ *   pnpm --dir services/tab-gate exec tsx scripts/preflight.ts [--domain useopentab.com] [--buyer <token>]...
  *
  * It sends nothing but node reads and HTTPS GETs. For each agent of docs/deployments/testnet.json
  * (and each buyer token named with `--buyer`, for an agent not listed there yet):

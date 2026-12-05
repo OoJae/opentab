@@ -53,7 +53,15 @@ function gate(fac: IdempotentFacilitator, u: ReturnType<typeof upstream>, log = 
   return app;
 }
 
-const pay = (app: Hono, header: string) => app.request('/x', { headers: { 'PAYMENT-SIGNATURE': header } });
+/**
+ * One paid request, its answer read in full as a client reads it: an exact call is recorded
+ * delivered only once its body has been written.
+ */
+const pay = async (app: Hono, header: string): Promise<Response> => {
+  const res = await app.request('/x', { headers: { 'PAYMENT-SIGNATURE': header } });
+  const body = await res.arrayBuffer();
+  return new Response(res.status === 204 || res.status === 304 ? null : body, { status: res.status, headers: res.headers });
+};
 
 async function settlement(res: Response): Promise<Record<string, unknown>> {
   return decodeB64<Record<string, unknown>>(res.headers.get('PAYMENT-RESPONSE'));
