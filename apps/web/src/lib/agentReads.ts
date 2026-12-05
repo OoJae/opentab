@@ -1,12 +1,14 @@
 /**
  * `GET /agents.json` (server/agents.ts): what the web server reads about OpenTab's agents for the
- * /agents and /verify pages, where a browser cannot read it itself.
+ * /agents and /verify pages, with the CLI's own reads.
  *
- * - the card at each agent's on-chain agent_uri: another origin, which answers no CORS, so the
- *   server fetches it with @opentab/registry's SSRF-safe fetch and passes the exact bytes on;
+ * - the card at each agent's on-chain agent_uri: agent_uri may name any origin, and the page's
+ *   Content Security Policy (connect-src) allows only its own services and the node, so the server
+ *   fetches it with @opentab/registry's SSRF-safe fetch and passes the exact bytes on;
  * - the CIS-8 registrations of the card's signing keys (`ownerOfKey` on `<12801,0>`), the reads
- *   `verify agents` makes for the signature check;
- * - the hosted check-badge's verdict (another origin as well);
+ *   `verify agents` makes for the signature check (a browser could read them over gRPC-web, but
+ *   the CLI's code for them needs Node.js);
+ * - the hosted check-badge's verdict (it answers any origin; the CLI's read needs Node.js too);
  * - and its own `agentOf` read, which the page uses only when it cannot read the node itself.
  *
  * The page does not take the server's word for any check: it reads the registry from the node
@@ -31,6 +33,12 @@ export const MAX_AGENT_READS_CHARS = 64 * (MAX_CARD_BASE64 + 16_384);
 
 const reason = z.string().max(MAX_REASON_CHARS);
 const failed = z.strictObject({ ok: z.literal(false), error: reason });
+/**
+ * A card fetch that failed; `outOfTime` when the server's refresh deadline (45 s) ended it
+ * unanswered (the CLI's `CardResult.outOfTime`): the page then leaves the card "not checked", as
+ * `verify agents` does, instead of failing it. Absent from servers that predate it.
+ */
+const cardFailed = z.strictObject({ ok: z.literal(false), error: reason, outOfTime: z.literal(true).optional() });
 
 /** The server's CIS-8004 `agentOf` answer, as @opentab/registry's AgentView has it. */
 export const serverAgentViewSchema = z.strictObject({
@@ -58,7 +66,7 @@ export const agentReadSchema = z.strictObject({
   /** `agentOf` at the node's last finalized block; `view` is null when no agent has the id. */
   chain: z.union([z.strictObject({ ok: z.literal(true), view: serverAgentViewSchema.nullable() }), failed]),
   /** The card at the agent_uri, as base64url of its exact bytes; null when there was no https agent_uri to fetch. */
-  card: z.union([z.strictObject({ ok: z.literal(true), url: z.string().max(MAX_AGENT_URI_CHARS), body: z.string().max(MAX_CARD_BASE64).regex(/^[A-Za-z0-9_-]*$/) }), failed]).nullable(),
+  card: z.union([z.strictObject({ ok: z.literal(true), url: z.string().max(MAX_AGENT_URI_CHARS), body: z.string().max(MAX_CARD_BASE64).regex(/^[A-Za-z0-9_-]*$/) }), cardFailed]).nullable(),
   /**
    * `ownerOfKey` for the card's signing keys, by serialized ExternalKeyId (hex), in the order
    * `readCardSigners` read them; null when no read was needed (no pinned card, no OpenTab signature).

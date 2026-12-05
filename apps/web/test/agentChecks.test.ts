@@ -8,6 +8,7 @@
 import { toHex, utf8 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { type AgentsReport, checkOpenTabAgents, mcpEndpoints, type ServerReads } from '../src/lib/agentChecks.js';
+import { RegistryChangedError } from '../src/lib/moduleRefs.js';
 import { AGENTS, agentWorld, BUREAU, bytesOf, cardFor, hostOf, keyIdOf, METER, SCOUT, seedOf, signCard } from './agentWorld.js';
 import { OTHER, OWNER, runtimeConfig } from './fakes.js';
 
@@ -101,6 +102,16 @@ describe('failure states', () => {
     expect(check(r, METER, 'signature')).toMatchObject({ status: 'unchecked', detail: 'not checked: no pinned card (see the card check)' });
     expect(resultOf(r, METER).verdict).toBe('bad');
     expect(resultOf(r, METER).a2aEndpoint).toBeNull();
+    expect(resultOf(r, SCOUT).verdict).toBe('ok');
+  });
+
+  it('a card fetch the server’s deadline cut is not checked, never failed', async () => {
+    const w = agentWorld();
+    w.server.set(METER, { ...w.server.get(METER)!, card: { ok: false, error: 'no answer within the 45 s deadline', outOfTime: true }, signers: null });
+    const r = await run(w);
+    expect(check(r, METER, 'card')).toMatchObject({ status: 'unchecked', detail: 'not checked: the server’s fetch ran out of time: no answer within the 45 s deadline' });
+    expect(check(r, METER, 'signature')?.status).toBe('unchecked');
+    expect(resultOf(r, METER).verdict).toBe('unchecked');
     expect(resultOf(r, SCOUT).verdict).toBe('ok');
   });
 
@@ -199,6 +210,27 @@ describe('failure states', () => {
     expect(meter.chainSource).toBe('server');
     expect(meter.verdict).toBe('ok');
     expect(meter.checks[0]?.where).toBe('read by the server (this browser could not read the node)');
+  });
+
+  it('a registry running another module than its pin fails the registry check, and the server’s read is not used instead', async () => {
+    const changed = new RegistryChangedError([
+      { label: 'cis8004', address: '<12802,0>', expectedModule: 'aa'.repeat(32), actualModule: 'bb'.repeat(32), expectedName: 'init_CIS-8004', actualName: 'init_CIS-8004', ok: false },
+    ]);
+    const r = await run(agentWorld(), {
+      mutate: (s) => {
+        s.registry.registryAgent = async () => {
+          throw changed;
+        };
+      },
+    });
+    const meter = resultOf(r, METER);
+    expect(meter.registryChanged).toBe(true);
+    expect(meter.chainSource).toBeNull();
+    expect(meter.verdict).toBe('bad');
+    // The whole finding, both module refs, not cut short.
+    expect(check(r, METER, 'registered')).toMatchObject({ status: 'bad', detail: changed.message, where: 'module refs read from the node in this browser' });
+    expect(meter.checks.slice(1).every((c) => c.status === 'unchecked' && c.detail.includes('another module than its pin'))).toBe(true);
+    expect(r.agents.every((a) => a.verdict === 'bad')).toBe(true);
   });
 
   it('a node on another network is not used', async () => {

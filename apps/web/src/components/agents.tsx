@@ -39,16 +39,45 @@ export function agentsSummary(report: AgentsReport): { readonly status: CheckSta
   return { status: 'ok', text: `✓ All ${n} agents pass the six checks of opentab verify agents.` };
 }
 
-/** Where the reads came from: this browser's node read and the server's reads. */
+/**
+ * Where the reads came from: this browser's node read (and how many agents fell back to the
+ * server's registry read, one by one, when this browser's read of them failed) and the server's
+ * reads.
+ */
 export function AgentSources({ report }: { report: AgentsReport }) {
   const { config } = useServices();
+  const n = report.agents.length;
+  const fallback = report.agents.filter((a) => a.chainSource === 'server').length;
+  const changed = report.agents.filter((a) => a.registryChanged).length;
+  const unread = report.agents.filter((a) => a.chainSource === null && !a.registryChanged).length;
   return (
     <ul className="small" data-testid="agents-sources">
-      <li>
+      <li data-testid="agents-sources-node">
         {report.node.ok ? (
           <>
             Registry records read from the node in this browser (<span className="mono wrap">{config.nodeUrl}</span>), every agent at
-            its last finalized block <span className="mono" title={report.node.block}>{shortHex(report.node.block)}</span>.
+            its last finalized block <span className="mono" title={report.node.block}>{shortHex(report.node.block)}</span>, after both
+            registries’ module refs were checked against their pins.
+            {fallback === 0 ? null : (
+              <span className="status-warn">
+                {' '}
+                ! For {fallback} of {n} agents this browser’s node read failed, so the server’s registry read is used for {fallback === 1 ? 'it' : 'them'}, and
+                {fallback === 1 ? ' its' : ' their'} checks say so.
+              </span>
+            )}
+            {changed === 0 ? null : (
+              <span className="status-bad">
+                {' '}
+                ✗ A registry runs another module than its pin, so this browser trusts none of its records: the registry check fails for{' '}
+                {changed} of {n} agents.
+              </span>
+            )}
+            {unread === 0 ? null : (
+              <span className="status-warn">
+                {' '}
+                ! {unread} of {n} agents could not be read from the node, here or by the server.
+              </span>
+            )}
           </>
         ) : (
           <span className="status-warn">! This browser could not read the node ({report.node.reason}); the server’s registry reads are shown instead, and labelled so.</span>
@@ -57,10 +86,12 @@ export function AgentSources({ report }: { report: AgentsReport }) {
       <li>
         {report.server.ok ? (
           <>
-            Cards, CIS-8 registrations and the hosted check-badge read by this site’s server at {formatUtc(report.server.readAt)}: a browser
-            cannot read them across origins. This browser hashes the card bytes against its own registry read and verifies the
-            signature itself; it applies the binding rules to the server’s CIS-8 registrations and shows the server’s hosted verdict,
-            taking both on the server’s word.
+            Cards, the CIS-8 registrations of their signing keys and the hosted check-badge’s verdicts read by this site’s server at{' '}
+            {formatUtc(report.server.readAt)}, with the CLI’s own reads. A card can be on any origin an agent_uri names, so the server
+            fetches it with the CLI’s SSRF-safe fetch; this page’s Content Security Policy lets it connect only to this site’s services
+            and the node. The CLI’s CIS-8 and check-badge reads run on Node.js only, so the page uses the server’s for now. This browser hashes
+            the card bytes against its own registry read and verifies the signature itself; it applies the binding rules to the
+            server’s CIS-8 registrations and shows the server’s hosted verdict, taking both on the server’s word.
           </>
         ) : (
           <span className="status-warn">! This site’s server did not answer ({report.server.reason}): the card, its signature and the hosted check-badge are not checked.</span>

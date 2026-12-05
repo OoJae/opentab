@@ -106,7 +106,10 @@ export async function requestJson<T>(
   return parsed.data;
 }
 
-/** Fetches a text document (the evidence bundle) with the same timeout and size rules. */
+/**
+ * Fetches a text document with the same timeout and size rules: at most `maxChars` characters (4 MiB
+ * by default; the evidence bundle passes the CLI's bundle limit, services.tsx).
+ */
 export async function requestText(fetchFn: FetchFn, url: string, maxChars = 4 * 1024 * 1024): Promise<string> {
   let res: Response;
   try {

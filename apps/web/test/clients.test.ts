@@ -88,13 +88,13 @@ describe('httpIndexerClient', () => {
     expect(standingSchema.safeParse({ ...s, tier: '1' }).success).toBe(false);
   });
 
-  it('keeps registryChecksPerCall optional', () => {
-    expect(metricsSchema.parse(metrics).registryChecksPerCall).toBeUndefined();
+  it('reads an indexer deployed before settledCalls and notaryPaidRepairs, and no unpublished figure', () => {
     // An indexer deployed before settledCalls and notaryPaidRepairs still parses; a malformed one does not.
     const { settledCalls: _calls, notaryPaidRepairs: _paid, ...older } = metrics;
     expect(metricsSchema.parse(older).settledCalls).toBeUndefined();
     expect(metricsSchema.safeParse({ ...metrics, settledCalls: '-1' }).success).toBe(false);
-    expect(metricsSchema.parse({ ...metrics, registryChecksPerCall: '2.50' }).registryChecksPerCall).toBe('2.50');
+    // Registry checks per paid call is not published by the indexer, so the dashboard no longer reads it.
+    expect('registryChecksPerCall' in metricsSchema.parse({ ...metrics, registryChecksPerCall: '2.50' })).toBe(false);
   });
 });
 

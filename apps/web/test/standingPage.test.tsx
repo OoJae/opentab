@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { Standing } from '../src/api/indexer.js';
 import { ApiError } from '../src/lib/http.js';
+import { FLAG_TTL_HOURS } from '../src/pages/StandingPage.js';
 import { fakeServices, NOW, OWNER } from './fakes.js';
 import { renderAt } from './render.js';
 
@@ -102,6 +103,40 @@ describe('/standing', () => {
     await screen.findByText('Review request received.');
     expect(screen.getByText('rev-1')).toBeTruthy();
     expect(s.indexer.reviews[0]).toEqual({ key: OWNER, reason: 'The default was cured on 18 Nov.', contact: 'owner@opentab.example' });
+  });
+
+  it('says when a request was not stored because the key has an open one (SEC-11)', async () => {
+    const s = services();
+    s.indexer.openReview = 'rev-open';
+    renderAt(`/standing/${OWNER}`, s);
+    await screen.findByText('This account settles on time.');
+    fireEvent.change(screen.getByLabelText('What is wrong'), { target: { value: 'The default was cured on 18 Nov.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Request review' }));
+    await screen.findByText('This key already has an open review request.');
+    expect(screen.getByText('rev-open')).toBeTruthy();
+    expect(screen.queryByText('Review request received.')).toBeNull();
+  });
+
+  it('says how a review proceeds, what goes on chain, when a flag lapses, and what the contact is for', async () => {
+    renderAt(`/standing/${OWNER}`, services());
+    await screen.findByText('This account settles on time.');
+    const how = screen.getByTestId('review-how').textContent ?? '';
+    expect(how).toContain('A person reads every request and decides');
+    expect(how).toContain('Most requests end with no change');
+    expect(how).toContain('That transaction carries only the SHA-256 of the written decision; the decision itself stays off chain, and a decision of no change leaves nothing on chain.');
+    // The bureau's flag lifetime, from docs/deployments/testnet.json (flagTtlMs 86400000).
+    expect(FLAG_TTL_HOURS).toBe(24);
+    // Each default report extends the flag (flag_until is the max of the reports' expiries), so it lapses after the last one.
+    expect(how).toContain('A flag ends by itself 24 hours after the last default report against it, or sooner once the defaulted tabs are settled');
+    expect(how).not.toContain('the default report that set it');
+    expect(how).toContain('There is no promised response time.');
+    // The old claim overstated what goes on chain.
+    expect(how).not.toMatch(/evidence recorded on-chain/i);
+    const contact = screen.getByLabelText(/How to reach you/);
+    expect(contact.getAttribute('autocomplete')).toBe('off');
+    expect(document.getElementById(contact.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
+      'Used only to answer this request. It is stored with the request in OpenTab’s database; no web or API route returns it, and only the person answering your request reads it there. It is not deleted automatically yet.',
+    );
   });
 
   it('omits an empty contact and reports a refused review', async () => {

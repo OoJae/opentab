@@ -2,9 +2,12 @@
  * How many Active testnet agents pay to an agentWallet that is not their owner, counted once
  * (read-only) for the agentWallet guide by `scripts/testnet/count-agent-wallets.ts`: CIS-8004
  * `agentOf` for every token id on the public testnet node, all at one finalized block, after the
- * genesis and both registries' module references were checked. An alias of the owner (the same
- * first 29 address bytes) would not count as separate; there was none. "Ours" are the agents whose
- * owner is a team account in docs/provenance.md. Run the script again to refresh these figures.
+ * genesis and both registries' module references were checked. Only the Active agents were
+ * classified (the script skips Revoked ones before it looks at their wallets): an alias of the owner
+ * (the same first 29 address bytes) would not count as separate, and none of the Active agents named
+ * one. "Ours" are the agents whose owner is a team account in docs/provenance.md. The script counts
+ * at the node's current last finalized block, so running it again gives that day's figures, not
+ * these.
  */
 export const WALLET_COUNT = {
   /** The census block's time (UTC). */

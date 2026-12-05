@@ -1,6 +1,7 @@
 /**
- * Who may send a DRP-1 anchor, as the verify page decides it: the pinned accounts (the CLI's
- * TESTNET_DRP_ANCHOR_ACCOUNTS by default) and, when the verifier answers, its published account.
+ * Who may send a DRP-1 anchor, as the verify page decides it: the pinned accounts only (the CLI's
+ * TESTNET_DRP_ANCHOR_ACCOUNTS by default), as `opentab verify demo` decides it. The account the
+ * verifier publishes is not taken, so a misconfigured or compromised verifier cannot widen the list.
  */
 import { describe, expect, it } from 'vitest';
 import { TESTNET_DRP_ANCHOR_ACCOUNTS } from '@useopentab/cli/browser';
@@ -17,9 +18,7 @@ const ITEM: BundleTransaction = {
   expect: { drpRoot: DRP_ROOT },
 };
 
-const UNREACHABLE = { ok: false as const, reason: 'the verifier could not be reached' };
-
-async function check(sender: string, ctx: Omit<NodeContext, 'chain' | 'bureau'>): Promise<NodeCheck> {
+async function check(sender: string, ctx: Omit<NodeContext, 'chain' | 'bureau'> = {}): Promise<NodeCheck> {
   const s = fakeServices();
   extendedNode(s.node);
   s.node.setTx(drpAnchor(DRP_ROOT, sender));
@@ -38,20 +37,18 @@ describe('DRP-1 anchor senders on the verify page', () => {
     ]);
   });
 
-  it('accepts a pinned account without the verifier', async () => {
-    const r = await check(TESTNET_DRP_ANCHOR_ACCOUNTS[0] as string, { anchorAccount: UNREACHABLE });
-    expect(verdictText(r)).toMatch(/^✓ /);
+  it('accepts each pinned account', async () => {
+    for (const account of TESTNET_DRP_ANCHOR_ACCOUNTS) expect(verdictText(await check(account))).toMatch(/^✓ /);
   });
 
-  it('accepts the verifier’s published account as well as the pinned ones', async () => {
-    const r = await check(ANCHOR, { anchorAccount: { ok: true, value: ANCHOR }, drpAnchorAccounts: [addressFrom(9)] });
-    expect(verdictText(r)).toMatch(/^✓ /);
+  it('refuses an account outside the pinned list, even the one a verifier would publish', async () => {
+    // The fake verifier publishes ANCHOR (addressFrom(5)) as its anchor account; the page no longer asks it.
+    const r = await check(ANCHOR);
+    expect(verdictText(r)).toMatch(/^✗ sent by a DRP-1 anchor account/);
   });
 
-  it('refuses any other sender, with or without the verifier', async () => {
-    const without = await check(addressFrom(11), { anchorAccount: UNREACHABLE, drpAnchorAccounts: [addressFrom(9)] });
-    expect(verdictText(without)).toMatch(/^✗ sent by a DRP-1 anchor account/);
-    const withIt = await check(addressFrom(11), { anchorAccount: { ok: true, value: ANCHOR }, drpAnchorAccounts: [addressFrom(9)] });
-    expect(verdictText(withIt)).toMatch(/^✗ sent by a DRP-1 anchor account/);
+  it('refuses any other sender against a given pinned list', async () => {
+    expect(verdictText(await check(addressFrom(11), { drpAnchorAccounts: [addressFrom(9)] }))).toMatch(/^✗ sent by a DRP-1 anchor account/);
+    expect(verdictText(await check(addressFrom(9), { drpAnchorAccounts: [addressFrom(9)] }))).toMatch(/^✓ /);
   });
 });

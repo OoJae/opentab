@@ -2,7 +2,6 @@
  * The ports every page uses, provided once at the root. Production wiring is createServices();
  * tests pass fakes.
  */
-import { contractAddress } from '@opentab/codec';
 import type { VerifyChain } from '@useopentab/cli/browser';
 import { createContext, type ReactNode, useContext } from 'react';
 import { httpAgentReads } from './api/agentReads.js';
@@ -11,7 +10,9 @@ import { httpIndexerClient, type IndexerClient } from './api/indexer.js';
 import { createNode, type RegistryNode } from './api/node.js';
 import { httpVerifierClient, type VerifierClient } from './api/verifier.js';
 import type { AgentReads } from './lib/agentReads.js';
+import { MAX_BUNDLE_CHARS } from './lib/bundle.js';
 import { requestText } from './lib/http.js';
+import { DEPLOYED_BUREAU } from './lib/moduleRefs.js';
 import type { RuntimeConfig } from './runtimeConfig.js';
 import { createBrowserWallet } from './wallet/browserWallet.js';
 import type { WalletPort } from './wallet/port.js';
@@ -25,16 +26,23 @@ export interface Services {
   /**
    * The Concordium node (`config.nodeUrl`, gRPC-web) as the verify kit's chain port: the verify page
    * reads what the indexer does not report (reject codes, views at a block, RegisterData payloads).
+   * Its bureau views read the bureau docs/deployments/testnet.json records, the one the page checks.
    */
   readonly node: VerifyChain;
-  /** The same node, for OpenTab's agents: CIS-8004 `agentOf` at its last finalized block. */
+  /**
+   * The same node, for OpenTab's agents (CIS-8004 `agentOf` at its last finalized block, after the
+   * registries' module refs were checked) and for a contract instance's module (the bureau's).
+   */
   readonly registry: RegistryNode;
   /**
-   * What this site's server read about OpenTab's agents where a browser cannot (`GET /agents.json`:
+   * What this site's server read about OpenTab's agents with the CLI's reads (`GET /agents.json`:
    * the cards on other origins, CIS-8 registrations, the hosted check-badge).
    */
   readonly agentReads: () => Promise<AgentReads>;
-  /** Fetches the published evidence bundle as text. */
+  /**
+   * Fetches the published evidence bundle as text, up to the CLI's bundle limit (MAX_BUNDLE_CHARS,
+   * 16 MiB): the limit the server lists and serves records under and `verify demo` accepts.
+   */
   readonly fetchEvidence: (url: string) => Promise<string>;
   readonly now: () => number;
   /** Cryptographically random bytes (nonces, connection ids). */
@@ -58,7 +66,7 @@ export function useServices(): Services {
 /** Production services for a runtime configuration. */
 export function createServices(config: RuntimeConfig): Services {
   const fetchFn = (input: string, init?: RequestInit): Promise<Response> => fetch(input, init);
-  const node = createNode(config.nodeUrl, contractAddress(BigInt(config.bureauIndex), 0n));
+  const node = createNode(config.nodeUrl, DEPLOYED_BUREAU);
   return {
     config,
     indexer: httpIndexerClient(config.indexerUrl, fetchFn),
@@ -68,7 +76,7 @@ export function createServices(config: RuntimeConfig): Services {
     node: node.chain,
     registry: node.registry,
     agentReads: httpAgentReads(fetchFn),
-    fetchEvidence: (url) => requestText(fetchFn, url),
+    fetchEvidence: (url) => requestText(fetchFn, url, MAX_BUNDLE_CHARS),
     now: () => Date.now(),
     randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

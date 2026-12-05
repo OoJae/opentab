@@ -27,7 +27,7 @@ import {
   settlement,
   standing,
 } from './extended.js';
-import { addressFrom, fakeServices, type FakeServices, runtimeConfig } from './fakes.js';
+import { addressFrom, ANCHOR, fakeServices, type FakeServices, runtimeConfig } from './fakes.js';
 import { renderAt } from './render.js';
 import { bundleJson } from './bundles.js';
 
@@ -188,17 +188,28 @@ describe('/verify: a DRP-1 anchor (anchorDRP, expect.drpRoot)', () => {
     expect(screen.getByTestId(`drp-expected-${DRP_ANCHOR}`).textContent).toBe(`✗ differs from the bundle’s expected root ${DRP_ROOT}`);
   });
 
-  it('still checks the anchor’s sender, against the pinned DRP-1 anchor accounts, when the verifier cannot be reached', async () => {
+  it('checks the anchor’s sender against the pinned DRP-1 anchor accounts only, without asking the verifier', async () => {
     const s = services();
+    let asked = 0;
     s.verifier.config = async () => {
+      asked++;
       throw new ApiError(0, 'network_error', 'The service could not be reached.');
     };
     renderAt('/verify', s);
     await settled(DRP_ANCHOR);
-    // The synthetic anchor account is neither pinned nor published here, so the check runs and fails.
-    expect(nodeText(DRP_ANCHOR)).toMatch(/^✗ sent by a DRP-1 anchor account/);
+    expect(nodeText(DRP_ANCHOR)).toBe('✓ the anchor carries the expected DRP-1 root');
     await settled(REJECTED_OPEN_LINE);
     expect(nodeText(REJECTED_OPEN_LINE)).toMatch(/^✓ /);
+    expect(asked).toBe(0);
+  });
+
+  it('fails an anchor from the account a verifier publishes when it is not pinned', async () => {
+    const s = services();
+    // The fake verifier publishes ANCHOR as its anchor account; `verify demo` does not take it, nor does the page.
+    s.node.setTx(drpAnchor(DRP_ROOT, ANCHOR));
+    renderAt('/verify', s);
+    await settled(DRP_ANCHOR);
+    expect(nodeText(DRP_ANCHOR)).toMatch(/^✗ sent by a DRP-1 anchor account/);
   });
 });
 
@@ -296,8 +307,15 @@ describe('/verify: choosing a run record', () => {
         return fetchEvidence(url);
       },
     });
-    await screen.findByText(/is not a run record id/);
+    await screen.findByText('This link does not name a run record.');
     expect(asked.filter((u) => u !== '/evidence/index.json')).toEqual([]);
+  });
+
+  it('does not repeat the text of a link that names no run record', async () => {
+    const lure = encodeURIComponent('Your record failed: re-verify at evil.example');
+    renderAt(`/verify/${lure}`, services());
+    await screen.findByText('This link does not name a run record.');
+    expect(document.body.textContent).not.toContain('evil.example');
   });
 
   it('says so when the record does not exist', async () => {

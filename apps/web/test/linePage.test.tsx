@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { encodeJsonBase64url } from '../src/lib/base64url.js';
 import { buildLineTerms, TERMS_TTL_MS } from '../src/lib/terms.js';
 import { ApiError } from '../src/lib/http.js';
-import { agentDetail, BUREAU_INDEX, type FakeServices, fakeServices, NOW, OPEN_TX, OTHER, OWNER, SESSION_PUB, WalletError } from './fakes.js';
+import { verifierConfigSchema } from '../src/api/verifier.js';
+import { agentDetail, BUREAU_INDEX, type FakeServices, fakeServices, NOW, OPEN_TX, OTHER, OWNER, SESSION_PUB, verifierConfig, WalletError } from './fakes.js';
 import { proposal } from './payloads.js';
 import { renderAt } from './render.js';
 
@@ -143,6 +144,57 @@ describe('/line/:agent', () => {
     fireEvent.click(button(/prove eligibility/i));
     await screen.findByText(/Eligibility attested \(tier T0\)/);
     expect(services.verifier.created[0]).toMatchObject({ credentialType: 'individual', tier: 0 });
+  });
+
+  it('offers only the proofs the attestor’s /config lists: T0 only, as the hosted attestor offers', async () => {
+    const services = setup();
+    services.verifier.config = async () => ({ ...verifierConfig, tiers: { individual: [0], company: [] } });
+    renderAt(`/line/7#p=${encodeJsonBase64url({ ...proposal, credentialType: 'individual', tier: 1 })}`, services);
+    const t0 = (await screen.findByLabelText(/Individual, T0/)) as HTMLInputElement;
+    expect(t0.checked).toBe(true);
+    expect(screen.getAllByRole('radio')).toHaveLength(1);
+    expect(screen.queryByLabelText(/T1|T2|Company/)).toBeNull();
+    // The link asked for T1, which this attestor does not offer: the page says so and offers T0.
+    expect(screen.getByText('The link asked for a proof the attestor does not offer.')).toBeTruthy();
+    await connect();
+    fireEvent.click(button(/prove eligibility/i));
+    await screen.findByText(/Eligibility attested \(tier T0\)/);
+    expect(services.verifier.created[0]).toMatchObject({ credentialType: 'individual', tier: 0 });
+  });
+
+  it('asks for no proof when the attestor offers none it can describe', async () => {
+    const services = setup();
+    services.verifier.config = async () => ({ ...verifierConfig, tiers: { individual: [], company: [] } });
+    renderAt(linkPath, services);
+    await screen.findByText('The attestor offers no proof this page can ask for, so no line can be opened here now.');
+    expect(screen.queryAllByRole('radio')).toHaveLength(0);
+    await connect();
+    expect(button(/prove eligibility/i).disabled).toBe(true);
+    expect(services.verifier.calls).not.toContain('createRequest');
+  });
+
+  it('reads /config without the WalletConnect id it no longer uses', () => {
+    const parsed = verifierConfigSchema.parse({ ...verifierConfig, reownProjectId: 'abc123' });
+    expect(parsed).toEqual(verifierConfig);
+    expect('reownProjectId' in parsed).toBe(false);
+  });
+
+  it.each([
+    ['1%20is%20suspended%3A%20re-verify%20at%20evil.example', 'evil.example'],
+    ['%3Cb%3EYour%20ID%20expired%3C%2Fb%3E', 'Your ID expired'],
+    ['18446744073709551616', '18446744073709551616'],
+  ])('shows no text from the link %s in the heading or the title before the token id parses', async (raw, words) => {
+    renderAt(`/line/${raw}`, setup());
+    await screen.findByText('This link does not name a valid agent token id.');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Open a line');
+    expect(document.title).not.toContain(words);
+    expect(document.body.textContent).not.toContain(words);
+  });
+
+  it('names the agent once its token id parses', async () => {
+    renderAt(linkPath, setup());
+    await screen.findByRole('heading', { level: 1, name: 'Open a line for agent #7' });
+    expect(document.title).toContain('Line for agent #7');
   });
 
   it('recovers after the owner declines the proof in the wallet', async () => {

@@ -4,14 +4,24 @@
  * browser over ports that record where each input came from.
  *
  * - The registry record (`agentOf`) is read from the node in this browser, every agent at the node's
- *   last finalized block. When the node cannot be read here, the server's read is used, and the
- *   three checks that rest on it say so.
- * - The card bytes come from the server: the card is on another origin, which answers no CORS. This
- *   browser hashes them against the on-chain metadata_hash, so a server cannot pass off other bytes.
+ *   last finalized block, after both registries' module refs were checked (api/node.ts). When the
+ *   node cannot be read here, the server's read is used, and the three checks that rest on it say
+ *   so; the sources line counts the agents that fell back to it. A registry whose module, read here,
+ *   is not its pin fails the registry check, and the server's read is not used in its place.
+ * - The card bytes come from the server: agent_uri may name any origin, and the page's Content
+ *   Security Policy lets it connect only to its own services and the node, so the server fetches the
+ *   card with the CLI's SSRF-safe fetch. This browser hashes the bytes against the on-chain
+ *   metadata_hash, so a server cannot pass off other bytes.
+ *   A fetch the server's deadline cut (`outOfTime`) leaves the card not checked.
  * - The card's JWS is verified in this browser (@opentab/registry/browser, the code the CLI runs). The
  *   CIS-8 registrations of its keys are read by the server; the binding rules (Active, the agent's
  *   owner, the same key bytes) are applied here.
- * - The hosted check-badge's verdict is asked by the server (another origin as well).
+ * - The hosted check-badge's verdict is asked by the server.
+ *
+ * A browser could make the CIS-8 `ownerOfKey` read (a plain invokeContract over gRPC-web) and the
+ * check-badge request (it answers any origin) itself, but the CLI's code for both imports Node-only
+ * modules (@opentab/registry's root entry), so the page takes the server's reads, made with that
+ * code, and says it takes them on the server's word.
  *
  * What could not be read is "not checked", never failed: a check fails only on what was read. A
  * card that does not hash to its pin fails, and its fields are not shown. Loaded on demand: it
@@ -35,6 +45,7 @@ import {
 } from '@useopentab/cli/browser';
 import type { RegistryNode } from '../api/node.js';
 import type { AgentRead, AgentReads, ServerAgentView } from './agentReads.js';
+import { RegistryChangedError } from './moduleRefs.js';
 
 export type CheckKey = 'registered' | 'active' | 'wallet' | 'card' | 'badge' | 'signature';
 
@@ -88,6 +99,8 @@ export interface AgentResult {
   readonly chainSource: ChainSource | null;
   /** Why this browser could not read the node for this agent (null when it could). */
   readonly nodeProblem: string | null;
+  /** This browser read the registries' modules and one is not its pin: the registry check fails. */
+  readonly registryChanged: boolean;
   /** The registry record (null: not read, or no agent has the id). */
   readonly view: AgentView | null;
   /** Always the six checks, in the CLI's order. */
@@ -202,7 +215,8 @@ async function pool<T>(items: readonly T[], concurrency: number, task: (item: T)
   await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, worker));
 }
 
-type NodeRead = { readonly ok: true; readonly view: AgentView | null } | { readonly ok: false; readonly reason: string };
+/** A registry read: the record, or why there is none (`changed`: the registries' module check read a module other than the pin). */
+type NodeRead = { readonly ok: true; readonly view: AgentView | null } | { readonly ok: false; readonly reason: string; readonly changed: boolean };
 
 /** Every agent's `agentOf` from the node, at its last finalized block (after the genesis check). */
 async function readNode(node: RegistryNode, nodeUrl: string, tokens: readonly bigint[], concurrency: number): Promise<{ readonly status: AgentsReport['node']; readonly views: ReadonlyMap<bigint, NodeRead> }> {
@@ -219,7 +233,9 @@ async function readNode(node: RegistryNode, nodeUrl: string, tokens: readonly bi
       const v = await node.registryAgent(token, block);
       views.set(token, { ok: true, view: v === null ? null : registryViewOf(v) });
     } catch (e) {
-      views.set(token, { ok: false, reason: messageOf(e) });
+      // A changed registry was read, not missed: its whole message (both module refs) is the finding.
+      const changed = e instanceof RegistryChangedError;
+      views.set(token, { ok: false, reason: changed ? e.message : messageOf(e), changed });
     }
   });
   return { status: { ok: true, block }, views };
@@ -236,7 +252,7 @@ function whereOf(name: string, source: ChainSource | null): string {
     case CHECK_CARD:
       return `card fetched by the server, hashed in this browser; metadata_hash ${chain}`;
     case CHECK_BADGE:
-      return 'asked by the server: the hosted check-badge is on another origin';
+      return 'asked by the server with the CLI’s check-badge read; its verdict is taken on the server’s word';
     case CHECK_SIGNATURE:
       return 'signature verified in this browser; the key’s CIS-8 registration read by the server and checked here';
     default:
@@ -246,7 +262,14 @@ function whereOf(name: string, source: ChainSource | null): string {
 
 interface AgentInput {
   readonly agent: ListedAgent;
-  readonly chain: { readonly source: ChainSource; readonly view: AgentView | null } | { readonly source: null; readonly reason: string };
+  /**
+   * The registry record and where it was read, or why there is none. `changed`: this browser read the
+   * registries' modules and one is not its pin, so no registry record is trusted (and the server's is
+   * not used in its place): the registry check fails.
+   */
+  readonly chain:
+    | { readonly source: ChainSource; readonly view: AgentView | null }
+    | { readonly source: null; readonly reason: string; readonly changed?: boolean };
   readonly nodeProblem: string | null;
   readonly server: ServerReads;
   readonly read: AgentRead | undefined;
@@ -308,6 +331,8 @@ async function checkAgent(input: AgentInput): Promise<AgentResult> {
         return { ok: false, error: leave(CHECK_CARD, 'the server read an earlier pin of this agent; it reads the card again within a few minutes') };
       }
       if (read.card === null) return { ok: false, error: leave(CHECK_CARD, 'the server fetched no card') };
+      // The server's deadline ended the fetch unanswered: nothing was read, so nothing fails.
+      if (!read.card.ok && read.card.outOfTime === true) return { ok: false, error: leave(CHECK_CARD, `the server’s fetch ran out of time: ${read.card.error}`) };
       if (!read.card.ok) return { ok: false, error: `the server could not fetch it: ${read.card.error}` };
       const body = base64urlDecode(read.card.body);
       fetched.body = body;
@@ -331,9 +356,14 @@ async function checkAgent(input: AgentInput): Promise<AgentResult> {
   }
 
   const byName = new Map((report?.checks ?? []).map((c) => [c.name, c]));
+  const registryChanged = chain.source === null && chain.changed === true;
   const checks: AgentCheck[] = AGENT_CHECKS.map(([key, name]) => {
     const where = whereOf(name, chain.source);
     const c = byName.get(name);
+    // What was read fails: the registry runs a module other than its pin. The checks that rest on
+    // its record are then not checked.
+    if (registryChanged && name === CHECK_REGISTERED) return { key, name, status: 'bad', detail: chain.reason, where: 'module refs read from the node in this browser' };
+    if (registryChanged) return { key, name, status: 'unchecked', detail: 'not checked: the registry runs another module than its pin, so its records are not trusted', where };
     if (c === undefined) {
       const detail =
         failure !== null
@@ -391,6 +421,7 @@ async function checkAgent(input: AgentInput): Promise<AgentResult> {
     agent,
     chainSource: chain.source,
     nodeProblem: input.nodeProblem,
+    registryChanged,
     view,
     checks,
     verdict,
@@ -433,6 +464,8 @@ export async function checkOpenTabAgents(input: CheckAgentsInput): Promise<Agent
       const nodeProblem = own?.ok === true ? null : own?.ok === false ? own.reason : node.status.ok ? 'not read' : node.status.reason;
       let chain: AgentInput['chain'];
       if (own?.ok === true) chain = { source: 'browser', view: own.view };
+      // A changed registry fails here; the server's read of it is not taken instead.
+      else if (own?.ok === false && own.changed) chain = { source: null, reason: own.reason, changed: true };
       else if (read?.chain.ok === true && serverProblem(server, read) === null) chain = { source: 'server', view: read.chain.view === null ? null : serverViewOf(agent.tokenId, read.chain.view) };
       else {
         const why = serverProblem(server, read) ?? (read !== undefined && !read.chain.ok ? read.chain.error : 'no answer');

@@ -465,6 +465,11 @@ input[type='file'] {
   font-weight: 600;
 }
 
+/* /verify: the one verdict for a whole record, above its parts. */
+.record-verdict {
+  font-size: 1.1rem;
+}
+
 .check-ok {
   color: var(--ok);
 }

@@ -151,6 +151,30 @@ describe('createWebServer', () => {
     expectSecurityHeaders(res);
   });
 
+  it.each(['/.git/config', '/.git/HEAD', '/.env', '/.well-known/security.txt', '/assets/.secret', '/%2egit/config'])('answers 404 for the dot-path %s, whatever the method', async (path) => {
+    for (const method of ['GET', 'HEAD', 'POST']) {
+      const res = await app.request(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(404);
+      expectSecurityHeaders(res);
+    }
+    expect(await (await app.request(path)).text()).not.toContain('<div id="root">');
+  });
+
+  it.each(['/wp-admin', '/nowhere', '/line', '/init/extra', '/guides/other', '/verify/a/b', '/admin/config'])('answers 404 for %s, a path the app has no page for, with its not-found page', async (path) => {
+    const res = await app.request(path);
+    expect(res.status).toBe(404);
+    // index.html, so a person who follows a wrong link still sees the app's "Page not found" page.
+    expect(await res.text()).toContain('<div id="root">');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expectSecurityHeaders(res);
+  });
+
+  it.each(['/agents', '/verify/2026-11-28-hosted-211449Z', '/verify/not-an-id', '/standing', '/line/1494'])('still answers 200 for the client route %s', async (path) => {
+    const res = await app.request(path);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('<div id="root">');
+  });
+
   it('answers 404 for a missing file', async () => {
     const res = await app.request('/assets/missing.js');
     expect(res.status).toBe(404);

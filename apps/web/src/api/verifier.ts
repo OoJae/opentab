@@ -16,13 +16,17 @@ export type Tier = 0 | 1 | 2;
 
 const tier = z.union([z.literal(0), z.literal(1), z.literal(2)]);
 
+/**
+ * `GET /config`. Only the fields the page uses are read; any other field is dropped (verifiers
+ * deployed before 29 Nov 2026 also sent `reownProjectId`, a WalletConnect id the page never used).
+ * `tiers` is what the attestor offers: the consent page offers no other proof.
+ */
 export const verifierConfigSchema = z.object({
   network: z.literal('testnet'),
   bureau: z.object({ index: u64String, subindex: u64String }),
   anchorAccount: accountAddress,
   attestorKey: hexBytes(32),
   ciAttestorKey: hexBytes(32).nullable(),
-  reownProjectId: z.string().max(128).nullable(),
   tiers: z.object({ individual: z.array(tier).max(3), company: z.array(tier).max(3) }),
 });
 export type VerifierConfig = z.infer<typeof verifierConfigSchema>;

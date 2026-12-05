@@ -130,13 +130,23 @@ export function BuildPage() {
           on {WEB_APP}/init, which shows what the call signs and sends it from the wallet. Then run the same command with the step and the
           transaction hash. Only the agent wallet’s key export is read, for its proof.
         </p>
+        <Notice tone="warning" title="Untested: the Browser Wallet path for unsponsored calls.">
+          <p data-testid="browser-wallet-untested">
+            We have not yet sent an unsponsored owner call (register, setAgentWallet, the CIS-8 key binding, setAgentURI) from{' '}
+            {WEB_APP}/init in a real Browser Wallet. The page sends them with the <code>ByteArray</code> parameter schema its tests check
+            against the SDK. Use the key-file path above if you can; if you use this one, check each transaction with the same{' '}
+            <code>init</code> command, which reads it on chain before the next step.
+          </p>
+        </Notice>
         <CommandBlock name="initBuyerBrowserWallet" />
         <CommandBlock name="initResume" />
 
         <h3>2. Open the line: the one human step</h3>
-        <p>
-          The owner opens the consent link in a browser with Browser Wallet. The proposed terms travel in the link’s fragment and never reach
-          a server. On the page:
+        <p data-testid="consent-terms-path">
+          The owner opens the consent link in a browser with Browser Wallet. The proposed terms travel in the link’s fragment, so loading the
+          page does not send them to this site’s server. The page sends them to the Bureau attestor when the owner asks for the
+          eligibility proof and to the facilitator, which builds the sponsored openLine transaction; that transaction then carries them
+          on chain. On the page:
         </p>
         <ol>
           <li>the owner reads the line’s terms and the SHA-256 of their exact bytes;</li>

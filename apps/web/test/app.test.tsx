@@ -43,6 +43,10 @@ describe('app shell', () => {
   it('renders the landing page with its trust notes and labels', async () => {
     renderAt('/', fakeServices());
     await screen.findByRole('heading', { level: 1, name: 'A bar tab for AI agents' });
+    // A cycle can also go unpaid and be proven in default: the lead does not say every cycle settles.
+    const lead = document.querySelector('.hero .lead')?.textContent ?? '';
+    expect(lead).toContain('Each billing cycle is settled in CCD with one on-chain transaction, or, left unpaid, can be proven in default');
+    expect(lead).not.toContain('every billing cycle settles');
     expect(screen.getByText('STAGED')).toBeTruthy();
     expect(screen.getByText('LOCAL SIMULATION')).toBeTruthy();
     expect(screen.getByText(/Accountable, not endorsed\./)).toBeTruthy();
@@ -53,11 +57,12 @@ describe('app shell', () => {
   it('says what /verify checks of each record, and where verify demo checks more', async () => {
     renderAt('/', fakeServices());
     const verify = await screen.findByTestId('check-verify');
-    // Attestations are checked on the node from the browser; vouchers and receipts only where a record publishes receipt logs,
-    // and only up to the page's limit (lib/bundle.ts MAX_BROWSER_SIGNATURES).
+    // Attestations are checked on the node from the browser; vouchers and receipts only where a record publishes receipt logs
+    // (the golden-path runs and the hosted records from 28 Nov 2026 on), and only up to the page's limit (MAX_BROWSER_SIGNATURES).
     expect(verify.textContent).toBe(
-      'Verify this demo: every transaction of a recorded run with its CCDExplorer link, matched against the indexer and, where only a node can tell, a Concordium node; each line’s eligibility attestation, its signature and its attestor, checked against a Concordium node from your browser; and, in the CI runs that publish their receipt logs, their voucher and receipt signatures, up to 2,000 per record, re-verified in your browser (the hosted record publishes none). opentab verify demo also checks the tab agreements, the settlements, the default proofs and any signatures past that limit.',
+      'Verify this demo: every transaction of a recorded run with its CCDExplorer link, matched against the indexer and, where only a node can tell, a Concordium node; each line’s eligibility attestation, its signature and its attestor, checked against a Concordium node from your browser; and, in the records that publish their receipt logs (the CI golden-path runs and the hosted records from 28 Nov 2026 on), their voucher and receipt signatures, up to 2,000 per record, re-verified in your browser. opentab verify demo also checks the tab agreements, the settlements, the default proofs and any signatures past that limit.',
     );
+    expect(verify.textContent).not.toContain('the hosted record publishes none');
     // "Of which CI" counts what CI's own accounts own, send or pay, not every transaction of a CI run.
     expect(screen.getByTestId('check-dashboard').textContent).toMatch(/; where a figure counts the nightly CI run’s own accounts, their part is shown\.$/);
   });
@@ -135,5 +140,46 @@ describe('copy guard', () => {
     /excluded from metrics/i,
   ])('never says %s', (pattern) => {
     expect(text).not.toMatch(pattern);
+  });
+});
+
+/**
+ * The repository's own documents (the root README and SECURITY.md, docs/ and every README) make none
+ * of the claims the project avoids either (DOC-33). Committed run records (e2e/runs) are left as
+ * they were written.
+ */
+describe('copy guard: the documents', () => {
+  const repo = join(import.meta.dirname, '..', '..', '..');
+  const skip = new Set(['node_modules', '.git', 'dist', 'target', 'e2e/runs']);
+  const docs = (dir: string, rel = ''): string[] =>
+    readdirSync(dir).flatMap((f) => {
+      const r = rel === '' ? f : `${rel}/${f}`;
+      if (skip.has(f) || skip.has(r)) return [];
+      const p = join(dir, f);
+      if (statSync(p).isDirectory()) return docs(p, r);
+      return f === 'README.md' || (r.startsWith('docs/') && f.endsWith('.md')) || r === 'SECURITY.md' ? [p] : [];
+    });
+  const files = docs(repo);
+
+  it('reads the root README, SECURITY.md, docs/ and the package READMEs', () => {
+    expect(files.some((f) => f.endsWith(join('docs', 'threat-model.md')))).toBe(true);
+    expect(files.some((f) => f.endsWith(join('packages', 'client', 'README.md')))).toBe(true);
+    expect(files).toContain(join(repo, 'SECURITY.md'));
+  });
+
+  it.each([
+    /excluded from metrics/i,
+    /\bcompliant\b/i,
+    /credit score/i,
+    /sybil[- ]proof/i,
+    /trustless/i,
+    /guaranteed payment/i,
+    /endorsed by concordium/i,
+    /ID is the deposit/i,
+    /first credit-backed/i,
+    /Locks on testnet/i,
+  ])('no document says %s', (pattern) => {
+    const hits = files.filter((f) => pattern.test(readFileSync(f, 'utf8')));
+    expect(hits).toEqual([]);
   });
 });

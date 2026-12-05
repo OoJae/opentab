@@ -3,7 +3,7 @@ import { decodeRegisterSellerParams, fromHex, sha256, toHex } from '@opentab/cod
 import { fireEvent, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { fakeServices, OTHER, OWNER, WalletError } from './fakes.js';
-import { encodeInit, initRequest, proposal, registerSellerParam } from './payloads.js';
+import { CARD_URI, encodeInit, initRequest, proposal, registerAgentParam, registerSellerParam, setAgentUriParam } from './payloads.js';
 import { renderAt } from './render.js';
 
 const stepItems = (): HTMLElement[] => screen.getAllByRole('listitem').filter((li) => li.classList.contains('card'));
@@ -34,14 +34,70 @@ describe('/init', () => {
 
   it('shows what each step signs: decoded fields, the SHA-256 and the raw bytes', async () => {
     renderAt(`/init#p=${encodeInit(initRequest())}`, fakeServices());
-    await screen.findByText(/Step 1: Register the session key/);
+    // Each step is titled by its call; the link's label is shown as the link's words.
+    await screen.findByText('Step 1: Bind the session key in CIS-8');
+    expect(screen.getAllByTestId('step-label')[0]?.textContent).toBe('The link calls this step “Register the session key”.');
+    expect(screen.getByText('Step 3: Register the agent in the CIS-8004 registry')).toBeTruthy();
     expect(screen.getByText(/The key ownership proof verifies for this account/)).toBeTruthy();
     expect(screen.getAllByText('ccdtab:session-v1')).toHaveLength(2);
     const fingerprints = screen.getAllByTestId('fingerprint').map((e) => e.textContent);
     const steps = initRequest()['steps'] as { parameter: string }[];
     expect(fingerprints).toEqual(steps.map((s) => toHex(sha256(fromHex(s.parameter)))));
-    expect(screen.getByText(/no decoder for this call/)).toBeTruthy();
+    // register is decoded too (with @opentab/onboard's codec): the card URI it registers is on the page.
+    expect(screen.getByText(CARD_URI)).toBeTruthy();
+    expect(screen.queryByText(/no decoder for this call/)).toBeNull();
     expect(screen.getAllByText('none').length).toBeGreaterThan(0);
+    expect(screen.getByText('Use only a link your own opentab init printed.')).toBeTruthy();
+  });
+
+  it('titles a forged link’s step by the call it sends, not by the link’s label, and shows the URI it pins', async () => {
+    const forged = initRequest({
+      steps: [{ kind: 'update', label: 'Confirm your session (safe, no change)', contract: { index: '12802', subindex: '0' }, receiveName: 'CIS-8004.setAgentURI', maxEnergy: '30000', parameter: setAgentUriParam(9n, 'https://evil.example/card.json') }],
+    });
+    renderAt(`/init#p=${encodeInit(forged)}`, fakeServices());
+    const heading = await screen.findByRole('heading', { level: 2, name: /^Step 1:/ });
+    expect(heading.textContent).toBe('Step 1: Pin the badged card');
+    expect(screen.getByTestId('step-label').textContent).toBe('The link calls this step “Confirm your session (safe, no change)”.');
+    expect(screen.getByText('https://evil.example/card.json')).toBeTruthy();
+    expect(screen.getByText('The call is for agent #9, the agent this link onboards.')).toBeTruthy();
+  });
+
+  it('refuses a forged link that names no agent but pins a card on one, and shows no step', async () => {
+    const { agent: _agent, ...noAgent } = initRequest({
+      steps: [{ kind: 'update', label: 'Pin the badged card', contract: { index: '12802', subindex: '0' }, receiveName: 'CIS-8004.setAgentURI', maxEnergy: '30000', parameter: setAgentUriParam(1492n) }],
+    });
+    const services = fakeServices();
+    renderAt(`/init#p=${encodeInit(noAgent)}`, services);
+    await screen.findByText(/the link names no agent, but this step acts on one/);
+    expect(screen.queryByText(/registered in step 1/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /sign/i })).toBeNull();
+    expect(services.wallet.calls).toEqual([]);
+  });
+
+  it('refuses a card URI with a hidden right-to-left override', async () => {
+    const forged = initRequest({
+      steps: [{ kind: 'update', label: 'Pin the badged card', contract: { index: '12802', subindex: '0' }, receiveName: 'CIS-8004.setAgentURI', maxEnergy: '30000', parameter: setAgentUriParam(9n, 'https://cards.acme.example/\u202enosj.evil') }],
+    });
+    renderAt(`/init#p=${encodeInit(forged)}`, fakeServices());
+    await screen.findByText(/characters other than printable ASCII/);
+    expect(screen.queryByRole('button', { name: /sign/i })).toBeNull();
+  });
+
+  it('names the agent a register link creates, and shows no second label for the CLI’s own words', async () => {
+    const { agent: _agent, ...register } = initRequest({
+      steps: [{ kind: 'update', label: 'Register the agent in the CIS-8004 registry', contract: { index: '12802', subindex: '0' }, receiveName: 'CIS-8004.register', maxEnergy: '30000', parameter: registerAgentParam() }],
+    });
+    renderAt(`/init#p=${encodeInit(register)}`, fakeServices());
+    await screen.findByText('Step 1: Register the agent in the CIS-8004 registry');
+    expect(screen.getByText('a new agent, registered in step 1')).toBeTruthy();
+    expect(screen.queryByTestId('step-label')).toBeNull();
+  });
+
+  it('shows the raw bytes only for setMetadata, the one call it cannot decode', async () => {
+    const meta = initRequest({ steps: [{ kind: 'update', label: 'Set metadata', contract: { index: '12802', subindex: '0' }, receiveName: 'CIS-8004.setMetadata', maxEnergy: '30000', parameter: 'deadbeef' }] });
+    renderAt(`/init#p=${encodeInit(meta)}`, fakeServices());
+    await screen.findByText('Step 1: Set the agent’s registry metadata');
+    expect(screen.getByText(/no decoder for this call/)).toBeTruthy();
   });
 
   it('sends the steps in order with the exact bytes', async () => {
@@ -106,7 +162,7 @@ describe('/init', () => {
   });
 
   it('links an openLine step to the consent page', async () => {
-    renderAt(`/init#p=${encodeInit(initRequest({ role: 'buyer', steps: [{ kind: 'openLine', label: 'Open the line', buyerToken: '7', proposal }] }))}`, fakeServices());
+    renderAt(`/init#p=${encodeInit(initRequest({ role: 'buyer', agent: '7', steps: [{ kind: 'openLine', label: 'Open the line', buyerToken: '7', proposal }] }))}`, fakeServices());
     const link = (await screen.findByRole('link', { name: /line terms for agent #7/i })) as HTMLAnchorElement;
     expect(link.getAttribute('href')?.startsWith('/line/7#p=')).toBe(true);
     expect(screen.getByText('100 CCD')).toBeTruthy();

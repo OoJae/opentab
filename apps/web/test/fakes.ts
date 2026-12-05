@@ -7,6 +7,7 @@
 import {
   accountAddressToBase58,
   type AgentView,
+  type ContractAddress,
   type ConsentAttestationV1,
   decodeLineTermsV1,
   decodeOpenLineParams,
@@ -19,7 +20,10 @@ import {
   toHex,
 } from '@opentab/codec';
 import type { TxLookup, TxRecord, VerifyChain } from '@useopentab/cli/browser';
+import { CIS8, CIS8004 } from '@opentab/registry/browser';
 import type { RegistryNode } from '../src/api/node.js';
+import type { InstanceModule } from '../src/lib/moduleRefs.js';
+import { VERIFIABLE_BUILD } from '../src/lib/verifiableBuild.js';
 import type { AgentReads } from '../src/lib/agentReads.js';
 import type { FacilitatorClient, SponsorBuildRequest, SponsorBuildResult } from '../src/api/facilitator.js';
 import type { AgentDetail, BureauModule, IndexerClient, LineRecord, MetricsLedger, MetricsSummary, ReviewRequest, Standing, Explanation, TabRecord, TxDetail } from '../src/api/indexer.js';
@@ -99,7 +103,6 @@ export const verifierConfig: VerifierConfig = {
   anchorAccount: ANCHOR,
   attestorKey: toHex(ATTESTOR_PUB),
   ciAttestorKey: toHex(CI_ATTESTOR_PUB),
-  reownProjectId: null,
   tiers: { individual: [0, 1], company: [0, 2] },
 };
 
@@ -371,8 +374,12 @@ export class FakeIndexer implements IndexerClient {
     return this.module;
   }
 
-  async requestReview(request: ReviewRequest): Promise<{ reviewId: string }> {
+  /** The next request finds an open one for its key (the indexer answers 200 `{ reviewId, existing: true }`). */
+  openReview: string | null = null;
+
+  async requestReview(request: ReviewRequest): Promise<{ reviewId: string; existing?: true }> {
     this.guard();
+    if (this.openReview !== null) return { reviewId: this.openReview, existing: true };
     this.reviews.push(request);
     return { reviewId: `rev-${this.reviews.length}` };
   }
@@ -387,6 +394,8 @@ export class FakeNode implements VerifyChain {
   readonly views = new Map<string, Uint8Array>();
   /** CIS-8004 agents by `token@block`. */
   readonly agents = new Map<string, AgentView | null>();
+  /** The module an instance ran in a block: unset (the bureau's module is then not checked) unless a test sets it. */
+  instanceModule?: NonNullable<VerifyChain['instanceModule']>;
   genesisHex = TESTNET_GENESIS;
   fail: Error | null = null;
   reads: string[] = [];
@@ -469,6 +478,21 @@ export class FakeRegistryNode implements RegistryNode {
     const v = this.agents.get(tokenId);
     if (v === undefined) throw new Error('CIS-8004.agentOf view failed');
     return v;
+  }
+
+  /** Instance modules by `index,subindex`: the pinned registries and the bureau's verifiable build unless a test changes them. */
+  readonly modules = new Map<string, InstanceModule>([
+    ['12802,0', { moduleRef: CIS8004.moduleRef, name: 'init_CIS-8004' }],
+    ['12801,0', { moduleRef: CIS8.moduleRef, name: 'init_CIS-8' }],
+    [`${BUREAU_INDEX},0`, { moduleRef: VERIFIABLE_BUILD.moduleRef, name: 'init_tab_bureau' }],
+  ]);
+
+  async instanceModule(contract: ContractAddress, block?: string): Promise<InstanceModule> {
+    const key = `${contract.index},${contract.subindex}`;
+    this.guard(`instanceModule ${key}@${block ?? 'last'}`);
+    const m = this.modules.get(key);
+    if (m === undefined) throw new Error(`no instance ${key}`);
+    return m;
   }
 }
 

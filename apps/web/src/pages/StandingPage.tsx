@@ -1,8 +1,17 @@
 /**
  * `/standing` and `/standing/:key`: payment standing of an owner account (T0) or a verified subject
  * key (T1/T2), the facts behind it, a plain explanation, and a request for human review.
+ *
+ * The review form says what happens to a request as docs/runbooks/review.md runs it: a person
+ * decides; most requests end with no change; a change is an admin `clearFlag` or `resolveDefault`
+ * whose only trace on chain is the SHA-256 of the written decision (a no-change decision leaves
+ * none); and a flag ends by itself after the bureau's flag lifetime (docs/deployments/testnet.json
+ * `flagTtlMs`) from the last default report against the key (each report extends it: `flag_until`
+ * is the latest report's time plus the lifetime). It also says what the optional contact is for and
+ * how it is kept.
  */
 import { type FormEvent, useState } from 'react';
+import deployment from '../../../../docs/deployments/testnet.json' with { type: 'json' };
 import { isStandingKey, type Standing } from '../api/indexer.js';
 import { ErrorNotice, Facts, Loading, Notice, Progress, TxLink } from '../components/ui.js';
 import { useAsync, useTitle } from '../hooks.js';
@@ -12,6 +21,8 @@ import { useServices } from '../services.js';
 
 const MAX_REASON_CHARS = 2000;
 const MAX_CONTACT_CHARS = 200;
+/** How long a default report keeps its owner flagged (the bureau's `flag_ttl_ms`), in whole hours. */
+export const FLAG_TTL_HOURS = Number(BigInt(deployment.config.flagTtlMs) / 3_600_000n);
 
 function normalizeKey(raw: string): string {
   const trimmed = raw.trim();
@@ -193,7 +204,7 @@ function StandingDetail({ standingKey }: { standingKey: string }) {
 type ReviewState =
   | { readonly status: 'idle' }
   | { readonly status: 'running' }
-  | { readonly status: 'done'; readonly reviewId: string }
+  | { readonly status: 'done'; readonly reviewId: string; readonly existing: boolean }
   | { readonly status: 'error'; readonly error: unknown };
 
 function ReviewForm({ standingKey }: { standingKey: string }) {
@@ -213,8 +224,8 @@ function ReviewForm({ standingKey }: { standingKey: string }) {
     setProblem(null);
     setState({ status: 'running' });
     try {
-      const { reviewId } = await indexer.requestReview(c === '' ? { key: standingKey, reason: r } : { key: standingKey, reason: r, contact: c });
-      setState({ status: 'done', reviewId });
+      const { reviewId, existing } = await indexer.requestReview(c === '' ? { key: standingKey, reason: r } : { key: standingKey, reason: r, contact: c });
+      setState({ status: 'done', reviewId, existing: existing === true });
     } catch (error) {
       setState({ status: 'error', error });
     }
@@ -223,14 +234,31 @@ function ReviewForm({ standingKey }: { standingKey: string }) {
   return (
     <section className="card" aria-labelledby="review-title">
       <h2 id="review-title">Ask for a human review</h2>
-      <p className="muted">
-        A person reviews every request. Flags change only after review, with the evidence recorded on-chain. Do not include identity
-        documents.
-      </p>
-      {state.status === 'done' ? (
+      <div className="muted" data-testid="review-how">
+        <p>
+          A person reads every request and decides; a model may draft notes for them, but decides nothing. Most requests end with no
+          change: a recorded default was proven on chain from the buyer’s own signed vouchers, and settling the tab cures it at once.
+          When a flag or a default should not stand, the bureau’s admin ends the flag (<code>clearFlag</code>) or returns the tab to
+          Active (<code>resolveDefault</code>). That transaction carries only the SHA-256 of the written decision; the decision itself
+          stays off chain, and a decision of no change leaves nothing on chain.
+        </p>
+        <p>
+          A flag ends by itself {FLAG_TTL_HOURS} hours after the last default report against it, or sooner once the defaulted tabs are settled, so a
+          review that takes longer changes the record rather than whether sellers extend credit after that. There is no promised
+          response time. Do not include identity documents.
+        </p>
+      </div>
+      {state.status === 'done' && state.existing ? (
+        <Notice tone="info" title="This key already has an open review request.">
+          <p>
+            Your request was not stored: its reason and contact were not kept. The open request is{' '}
+            <span className="mono">{state.reviewId}</span>, and the person reviewing it reads the key’s whole record.
+          </p>
+        </Notice>
+      ) : state.status === 'done' ? (
         <Notice tone="success" title="Review request received.">
           <p>
-            Reference: <span className="mono">{state.reviewId}</span>
+            Reference: <span className="mono">{state.reviewId}</span>. Keep it to ask about this request.
           </p>
         </Notice>
       ) : (
@@ -241,7 +269,18 @@ function ReviewForm({ standingKey }: { standingKey: string }) {
           </div>
           <div className="field">
             <label htmlFor="review-contact">How to reach you (optional)</label>
-            <input id="review-contact" maxLength={MAX_CONTACT_CHARS} value={contact} onChange={(e) => setContact(e.currentTarget.value)} autoComplete="email" />
+            <input
+              id="review-contact"
+              maxLength={MAX_CONTACT_CHARS}
+              value={contact}
+              onChange={(e) => setContact(e.currentTarget.value)}
+              autoComplete="off"
+              aria-describedby="review-contact-help"
+            />
+            <p id="review-contact-help" className="muted small">
+              Used only to answer this request. It is stored with the request in OpenTab’s database; no web or API route returns it, and
+              only the person answering your request reads it there. It is not deleted automatically yet.
+            </p>
           </div>
           {problem === null ? null : (
             <p className="field-error" role="alert">

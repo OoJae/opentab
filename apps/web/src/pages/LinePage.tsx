@@ -5,6 +5,9 @@
  * either prompt. Prompt 1 is the V1 eligibility proof in Browser Wallet, bound to the terms hash and
  * the buyer token, attested by the Bureau. Prompt 2 is `openLine`, sponsored, signed in the wallet.
  * Terms come from a `#p=` LineProposalV1 handed over by the CLI or the agent, or from the form.
+ *
+ * The page offers only the tiers the attestor's `GET /config` lists (T0 only on the hosted
+ * deployment), and shows text from the URL only once it is a valid token id.
  */
 import { SESSION_KEY_NAMESPACE, fromHex, toHex } from '@opentab/codec';
 import { type FormEvent, useMemo, useState } from 'react';
@@ -69,9 +72,10 @@ function randomU64(bytes: Uint8Array): bigint {
 }
 
 export function LinePage({ agent, hash }: { agent: string; hash: string }) {
-  useTitle(`Line for agent #${agent}`);
   const services = useServices();
   const token = parseToken(agent);
+  // Text from the URL reaches the heading and the tab title only as a parsed token id.
+  useTitle(token === null ? 'Open a line' : `Line for agent #${token}`);
   const proposal = useMemo(() => readProposal(hash), [hash]);
   const loaded = useAsync(async () => {
     if (token === null) throw new UserFacingError('This is not an agent token id.');
@@ -81,7 +85,7 @@ export function LinePage({ agent, hash }: { agent: string; hash: string }) {
 
   return (
     <>
-      <h1>Open a line for agent #{agent}</h1>
+      <h1>{token === null ? 'Open a line' : `Open a line for agent #${token}`}</h1>
       <p className="lead">
         <Label kind="preview" /> A preview of a Human Consent Request. Read the terms, then approve two prompts in Concordium Browser
         Wallet: an eligibility proof bound to these terms, then the transaction that opens the line.
@@ -165,10 +169,14 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
     validDays: String(DEFAULT_TERMS.validForMs / 86_400_000n),
     sessionKey: candidates[0]?.keyId ?? '',
   }));
+  // Only what the attestor offers (`GET /config`), and only what the page can describe.
   const tierOptions: [CredentialType, Tier][] = [
     ...verifierConfig.tiers.individual.map((t): [CredentialType, Tier] => ['individual', t]),
     ...verifierConfig.tiers.company.map((t): [CredentialType, Tier] => ['company', t]),
   ].filter(([type, t]) => TIER_TEXT[type][t] !== undefined);
+  const noTier = tierOptions.length === 0;
+  const proposalTierRefused =
+    proposal !== null && (proposal.credentialType !== undefined || proposal.tier !== undefined) && !tierOptions.some(([type, t]) => type === (proposal.credentialType ?? 'individual') && t === (proposal.tier ?? 0));
   const [credential, setCredential] = useState<{ type: CredentialType; tier: Tier }>(() => {
     // The proposal's choice when the attestor offers it, else the first offered option.
     const wanted = tierOptions.find(([type, t]) => type === (proposal?.credentialType ?? 'individual') && t === (proposal?.tier ?? 0));
@@ -292,7 +300,7 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
   };
 
   const agentBlocked = agent.status !== 'Active';
-  const canProve = terms !== null && keyProblem === null && !agentBlocked && owner.state.status === 'done' && proof.status !== 'running' && opening.status !== 'done';
+  const canProve = terms !== null && keyProblem === null && !agentBlocked && !noTier && owner.state.status === 'done' && proof.status !== 'running' && opening.status !== 'done';
 
   return (
     <>
@@ -364,6 +372,12 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
       <section aria-labelledby="step1-title" className="card">
         <h2 id="step1-title">Prompt 1 of 2: prove eligibility</h2>
         <ConnectWallet state={owner.state} onConnect={() => void owner.connect()} disabled={locked} />
+        {noTier ? <ErrorNotice error={new UserFacingError('The attestor offers no proof this page can ask for, so no line can be opened here now.')} /> : null}
+        {proposalTierRefused && !noTier ? (
+          <Notice tone="info" title="The link asked for a proof the attestor does not offer.">
+            <p>Choose one of the proofs below; the terms stay the same.</p>
+          </Notice>
+        ) : null}
         <fieldset className="tiers" disabled={locked}>
           <legend>What to prove</legend>
           {tierOptions.map(([type, t]) => (

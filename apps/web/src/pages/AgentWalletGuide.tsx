@@ -24,7 +24,7 @@ import { agentBadge, checkBadgeUrl } from '../guides/links.js';
 import { S1 } from '../guides/s1Example.js';
 import { WALLET_COUNT } from '../guides/walletCount.js';
 import { useFragmentTarget, useTitle } from '../hooks.js';
-import { formatCount, formatUtc } from '../lib/format.js';
+import { formatCount, formatUtc, shortHex } from '../lib/format.js';
 import { Link } from '../router.js';
 
 /** The 162 bytes, field by field, in the order the codec writes them (spec §1.3). */
@@ -113,8 +113,11 @@ export function AgentWalletGuide() {
           OpenTab’s own agents <Label kind="ours" />, and {c.separateOthers} belong to {c.separateOtherOwners} other owners. Of the other Active agents,{' '}
           {formatCount(String(c.walletIsOwner))} name the owner itself as their agentWallet and {formatCount(String(c.noWallet))} have none. Every
           one of the {formatCount(String(c.registered))} registered agents was read with <code>agentOf</code> on the public testnet node at that
-          one block; none names an alias of its owner. <RepoLink path="scripts/testnet/count-agent-wallets.ts">The script</RepoLink> counts
-          again.
+          one block (hash <span className="mono" data-testid="wallet-count-block">{shortHex(c.blockHash)}</span>), and the{' '}
+          {formatCount(String(c.active))} Active ones were classified: none of them names an alias of its owner; the{' '}
+          {formatCount(String(c.registered - c.active))} Revoked agents were not classified.{' '}
+          <RepoLink path="scripts/testnet/count-agent-wallets.ts">The script</RepoLink> counts again at the node’s current last finalized block,
+          not at this one, so a new count gives that day’s figures.
         </p>
       </Notice>
 
@@ -330,9 +333,10 @@ export function AgentWalletGuide() {
         </p>
         <CommandBlock name="initBuyerKeyFiles" />
         <p>
-          With the next release, leave out <code>--owner-key</code> and Browser Wallet signs each owner call on {WEB_APP}/init; see{' '}
-          <Link to="/build">Build with OpenTab</Link>. Without <code>--wallet-key</code>, <code>init</code> prints the 162 bytes and waits
-          for their signature, made any way this guide describes; run it again with the signature:
+          Leave out <code>--owner-key</code> and Browser Wallet signs each owner call on {WEB_APP}/init, a path not yet tried in a real
+          Browser Wallet for an unsponsored call; see <Link to="/build">Build with OpenTab</Link>. Without <code>--wallet-key</code>,{' '}
+          <code>init</code> prints the 162 bytes and waits for their signature, made any way this guide describes; run it again with the
+          signature:
         </p>
         <CommandBlock name="initWalletSignature" />
         <p>From a checkout, keyd’s offline helper makes the proof and the whole parameter from the wallet’s key export:</p>

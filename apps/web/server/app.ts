@@ -10,13 +10,18 @@
  *                       a source (server/agents.ts)
  *   GET /assets/*       hashed build assets (immutable)
  *   GET /<file>         other files from the build (1 hour)
- *   GET /<route>        index.html (no-store) for any extension-less path
+ *   GET /<route>        index.html (no-store) for every path the app has a page for (src/routes.ts)
+ *
+ * Anything else is 404: a missing file; a path with a segment that starts with a dot (`/.git/config`,
+ * `/.env`), whatever the method; and an extension-less path the app has no page for, which gets
+ * index.html with status 404 so a person still sees the app's "Page not found" page.
  */
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
 import type { AgentReads } from '../src/lib/agentReads.js';
+import { matchRoute } from '../src/routes.js';
 import type { RuntimeConfig } from '../src/runtimeConfig.js';
 import { agentReadRoutes } from './agents.js';
 import { connectOrigins } from './config.js';
@@ -98,6 +103,19 @@ function looksLikeFile(path: string): boolean {
   return /\.[A-Za-z0-9]{1,8}$/.test(path.split('/').at(-1) ?? '');
 }
 
+/** True when a path segment starts with a dot (`/.git/config`, `/.env`, `/%2e%2e/x`): never a page of the app. */
+export function hasDotSegment(path: string): boolean {
+  return path.split('/').some((raw) => {
+    let segment = raw;
+    try {
+      segment = decodeURIComponent(raw);
+    } catch {
+      // A malformed escape is checked as it is.
+    }
+    return segment.startsWith('.');
+  });
+}
+
 function isDirectory(path: string): boolean {
   try {
     return statSync(path).isDirectory();
@@ -131,6 +149,14 @@ export function createWebServer(opts: WebServerOptions): Hono {
     return c.text('Internal Server Error', 500, { 'Cache-Control': 'no-store' });
   });
 
+  const notFound = (c: Context): Response => c.text('Not Found', 404, { 'Cache-Control': 'no-store' });
+
+  // Dot-paths (`/.git/config`, `/.env`) are 404 for every method, before any route or file.
+  app.use('*', async (c, next) => {
+    if (hasDotSegment(c.req.path)) return notFound(c);
+    await next();
+  });
+
   app.get('/healthz', (c) => c.json({ status: 'ok' }, 200, { 'Cache-Control': 'no-store' }));
 
   app.get('/config.json', (c) =>
@@ -148,7 +174,9 @@ export function createWebServer(opts: WebServerOptions): Hono {
   app.use('*', serveStatic({ root: opts.distDir }));
 
   app.get('*', (c) => {
-    if (looksLikeFile(c.req.path)) return c.text('Not Found', 404, { 'Cache-Control': 'no-store' });
+    if (looksLikeFile(c.req.path)) return notFound(c);
+    // A path the app has no page for: the app's own not-found page, with a 404 status.
+    if (matchRoute(c.req.path).name === 'notFound') return c.html(indexHtml, 404, { 'Cache-Control': 'no-store' }) as Response;
     return spa(c);
   });
 

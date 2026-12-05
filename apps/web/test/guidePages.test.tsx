@@ -65,6 +65,15 @@ describe('/build', () => {
     expect(shown('PRICES={"GET /v1/*":"1000000"}')).toBe(true);
     // The socket mount needs a host where keyd runs as the container's uid.
     expect(shown('a Linux host where keyd runs as uid 1000')).toBe(true);
+    // The Browser Wallet path for unsponsored owner calls has not been tried in a real wallet: the page says so.
+    expect(screen.getByText('Untested: the Browser Wallet path for unsponsored calls.')).toBeTruthy();
+    expect(screen.getByTestId('browser-wallet-untested').textContent).toMatch(/^We have not yet sent an unsponsored owner call/);
+    // The consent link's terms reach the attestor and the chain, not this site's server.
+    const terms = screen.getByTestId('consent-terms-path').textContent ?? '';
+    expect(terms).toContain('so loading the page does not send them to this site’s server. The page sends them to the Bureau attestor');
+    // The openLine parameter (the terms) is POSTed to the facilitator's /sponsor/build too.
+    expect(terms).toContain('and to the facilitator, which builds the sponsored openLine transaction');
+    expect(terms).not.toContain('never reach a server');
     // The verify page runs part of verify demo's checks, not all of them.
     expect(screen.getByTestId('build-verify-demo').textContent).toBe(
       'OpenTab’s recorded runs, re-checked from public chain data (the verify page runs part of these checks in your browser and says which part):',
@@ -87,6 +96,11 @@ describe('/guides/agent-wallet', () => {
     expect(screen.getByRole('table', { name: 'The setAgentWallet message (162 bytes)' })).toBeTruthy();
     expect(screen.getByText(`${WALLET_COUNT.separate} of ${WALLET_COUNT.active.toLocaleString('en-US')} Active testnet agents have an agentWallet that is not their owner.`)).toBeTruthy();
     expect(shown(`Counted ${formatUtc(WALLET_COUNT.countedAt)}, at block ${formatCount(WALLET_COUNT.blockHeight)}`)).toBe(true);
+    // Only the Active agents were classified, and a new count is at another block.
+    expect(shown('and the 1,232 Active ones were classified: none of them names an alias of its owner; the 282 Revoked agents were not classified.')).toBe(true);
+    expect(shown('counts again at the node’s current last finalized block, not at this one')).toBe(true);
+    expect(screen.getByTestId('wallet-count-block').textContent).toMatch(new RegExp(`^${WALLET_COUNT.blockHash.slice(0, 8)}`));
+    expect(shown('none names an alias of its owner')).toBe(false);
     // The worked example: decoded from S1's parameter, rebuilt with the codec, verified here.
     expect(screen.getByText(/The signature verifies over these 162 bytes/)).toBeTruthy();
     expect(shown('4349532d383030342f76312f7365744167656e7457616c6c6574')).toBe(true);

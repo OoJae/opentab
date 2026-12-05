@@ -1,9 +1,24 @@
 /**
  * `InitRequestV1`: the unsigned work `opentab init` hands to the onboarding companion page in the
- * URL fragment (`/init#p=<base64url JSON>`). The page decodes every parameter it can with
- * @opentab/codec, shows exactly the bytes the wallet will sign, and refuses anything outside the
- * allow-list: only the testnet registries and the configured bureau, only onboarding entrypoints,
- * never attached CCD.
+ * URL fragment (`/init#p=<base64url JSON>`). The page decodes every parameter it can, shows exactly
+ * the bytes the wallet will sign, and refuses anything outside the allow-list: only the testnet
+ * registries and the configured bureau, only onboarding entrypoints, never attached CCD.
+ *
+ * Every call but `CIS-8004.setMetadata` is decoded: CIS-8's registerExternalKey, CIS-8004's
+ * setAgentWallet and tab_bureau's registerSeller with @opentab/codec, CIS-8004's `register` and
+ * `setAgentURI` with @opentab/onboard's own codecs (packages/onboard/src/cis8004.ts, the bytes
+ * `opentab init` builds; imported by path, as it needs nothing but @opentab/codec). A parameter
+ * that does not decode as its call is refused.
+ *
+ * Everything in the link, the labels included, is the link's claim. The page names each step by
+ * its call ({@link callTitle}, from `receiveName`), not by the link's label, and shows the label
+ * only as the link's words: a forged link cannot put a reassuring title over another call.
+ *
+ * Every call that acts on an existing agent (setAgentWallet, setAgentURI, setMetadata,
+ * registerSeller, openLine) must name the agent the link names, and a link that names no agent may
+ * not carry one: `opentab init` names the agent in every link after `register`. A card URI is
+ * shown only if it is a plain https URL in printable ASCII, as @opentab/onboard builds them (no
+ * credentials, no control, bidi or other hidden characters that would make it read as another URI).
  */
 import {
   accountAddressFromBase58,
@@ -24,6 +39,7 @@ import {
   verifyCis8Canonical,
 } from '@opentab/codec';
 import { z } from 'zod';
+import { decodeRegisterAgentParams, decodeSetAgentUriParams } from '../../../../packages/onboard/src/cis8004.js';
 import { decodeJsonBase64url, encodeJsonBase64url, PayloadError } from './base64url.js';
 import { describeFields } from './fields.js';
 import { accountAddress, hexUpTo, text, u64String } from './schemas.js';
@@ -43,6 +59,27 @@ export const ALLOWED_UPDATES: ReadonlySet<string> = new Set([
 ]);
 
 const label = text(120).min(1);
+
+/**
+ * What the page calls each step, by its call: the same words `opentab init` labels its links with
+ * (packages/cli/src/commands/initLink.ts `companionLabel`; a test checks they match, so a link the
+ * CLI printed shows no second label), but taken from the call, never from the link.
+ */
+const CALL_TITLES: Readonly<Record<string, string>> = {
+  'CIS-8004.register': 'Register the agent in the CIS-8004 registry',
+  'CIS-8004.setAgentWallet': 'Set the agent wallet (with the wallet’s proof)',
+  'CIS-8004.setAgentURI': 'Pin the badged card',
+  'CIS-8004.setMetadata': 'Set the agent’s registry metadata',
+  'CIS-8.registerExternalKey': 'Bind the session key in CIS-8',
+  'tab_bureau.registerSeller': 'Register as a seller in tab_bureau',
+};
+
+/** The page's title for a step, from its call (an allow-listed receive name) or its kind. */
+export function callTitle(step: Pick<UpdateStep, 'kind' | 'receiveName'> | Pick<SponsoredStep, 'kind' | 'entrypoint'> | Pick<OpenLineStep, 'kind'>): string {
+  if (step.kind === 'openLine') return 'Open the credit line';
+  const receiveName = step.kind === 'update' ? step.receiveName : `tab_bureau.${step.entrypoint}`;
+  return CALL_TITLES[receiveName] ?? receiveName;
+}
 
 const updateStep = z.strictObject({
   kind: z.literal('update'),
@@ -88,6 +125,7 @@ export interface DecodedParameter {
 }
 
 interface StepBase {
+  /** The link's own words for the step: shown as such, never as the step's title ({@link callTitle}). */
   readonly label: string;
 }
 
@@ -99,7 +137,7 @@ export interface UpdateStep extends StepBase {
   readonly parameter: Uint8Array;
   /** SHA-256 of the parameter bytes (hex), to compare with what the CLI printed. */
   readonly fingerprint: string;
-  /** Null when the codec has no decoder for this entrypoint; the raw bytes are shown instead. */
+  /** Null when the page has no decoder for this entrypoint (only `CIS-8004.setMetadata`); the raw bytes are shown instead. */
   readonly decoded: DecodedParameter | null;
 }
 
@@ -128,7 +166,41 @@ export interface PreparedInit {
   readonly steps: readonly PreparedStep[];
 }
 
-function decodeKnown(receiveName: string, parameter: Uint8Array, sender: string): DecodedParameter | null {
+/** Calls that act on an agent that is already registered: a link carrying one must name the agent. */
+const AGENT_CALLS: ReadonlySet<string> = new Set(['CIS-8004.setAgentWallet', 'CIS-8004.setAgentURI', 'CIS-8004.setMetadata', 'tab_bureau.registerSeller']);
+
+/** The check that a call names the agent the link names (prepareInit refuses an agent call in a link that names none). */
+function sameAgent(tokenId: bigint, agent: string | undefined): string[] {
+  if (agent === undefined) throw new PayloadError('the link names no agent, but this call is for one');
+  if (tokenId.toString() !== agent) throw new PayloadError(`the call is for agent #${tokenId}, not agent #${agent}, the one this link onboards`);
+  return [`The call is for agent #${agent}, the agent this link onboards.`];
+}
+
+/** Longest card URI accepted: the bound /agents.json puts on an agent_uri (OpenTab's are short https URLs). */
+const MAX_CARD_URI_CHARS = 4096;
+
+/**
+ * The checks on a card URI a register or setAgentURI call pins: present, printable ASCII (so no
+ * control, bidi or look-alike characters can make it read as another URI), https and without
+ * credentials, as @opentab/onboard's `cardUrl` builds every one `opentab init` pins.
+ */
+function cardUriChecks(agentUri: string | null): string[] {
+  if (agentUri === null) throw new PayloadError('the call pins no card URI; opentab init always pins one');
+  if (agentUri.length > MAX_CARD_URI_CHARS || !/^[\x21-\x7e]+$/.test(agentUri)) {
+    throw new PayloadError('the card URI has characters other than printable ASCII (spaces, control, bidi or non-ASCII characters), so it may not read as the URI it pins');
+  }
+  let url: URL;
+  try {
+    url = new URL(agentUri);
+  } catch {
+    throw new PayloadError('the card URI is not a URL');
+  }
+  if (url.protocol !== 'https:') throw new PayloadError('the card URI is not an https URL');
+  if (url.username !== '' || url.password !== '') throw new PayloadError('the card URI carries credentials');
+  return ['The card URI is a plain https URL in printable ASCII, shown exactly as it will be pinned.'];
+}
+
+function decodeKnown(receiveName: string, parameter: Uint8Array, sender: string, agent: string | undefined): DecodedParameter | null {
   switch (receiveName) {
     case 'CIS-8.registerExternalKey': {
       const p = decodeRegisterExternalKeyParams(parameter);
@@ -151,10 +223,26 @@ function decodeKnown(receiveName: string, parameter: Uint8Array, sender: string)
       if (bytesEqual(p.newWallet, accountAddressFromBase58(sender))) {
         throw new PayloadError('the agent wallet must be a different account from the owner');
       }
-      return { fields: describeFields(p), checks: ['The agent wallet is a different account from the owner.'] };
+      return { fields: describeFields(p), checks: [...sameAgent(p.tokenId, agent), 'The agent wallet is a different account from the owner.'] };
     }
-    case 'tab_bureau.registerSeller':
-      return { fields: describeFields(decodeRegisterSellerParams(parameter)), checks: [] };
+    case 'CIS-8004.register': {
+      // The agent_uri and card hash the new agent is registered with, as the wallet will send them.
+      const p = decodeRegisterAgentParams(parameter);
+      // opentab init registers with the card alone: anything else is a call it never prints.
+      if (p.externalReference !== null || p.initialMetadata.length > 0) {
+        throw new PayloadError('the registration carries an external reference or initial metadata, which opentab init never sets');
+      }
+      return { fields: describeFields(p), checks: cardUriChecks(p.agentUri) };
+    }
+    case 'CIS-8004.setAgentURI': {
+      // The card this pins: the URI and the hash its bytes must have. Check them before signing.
+      const p = decodeSetAgentUriParams(parameter);
+      return { fields: describeFields(p), checks: [...sameAgent(p.tokenId, agent), ...cardUriChecks(p.agentUri)] };
+    }
+    case 'tab_bureau.registerSeller': {
+      const p = decodeRegisterSellerParams(parameter);
+      return { fields: describeFields(p), checks: sameAgent(p.sellerToken, agent) };
+    }
     default:
       return null;
   }
@@ -174,9 +262,20 @@ export function prepareInit(fragmentValue: string, bureauIndex: bigint): Prepare
   const req = parsed.data;
   const bureau = contractAddress(bureauIndex, 0n);
 
+  // A link that names no agent may not act on one: opentab init names the agent in every link
+  // after `register`, so such a link was not printed by it, and nothing would tie the call's token
+  // to the agent the owner is onboarding.
+  if (req.agent === undefined) {
+    const i = req.steps.findIndex((step) =>
+      step.kind === 'openLine' ? true : AGENT_CALLS.has(step.kind === 'sponsored' ? `tab_bureau.${step.entrypoint}` : step.receiveName),
+    );
+    if (i >= 0) throw new PayloadError(`step ${i + 1}: the link names no agent, but this step acts on one (opentab init names the agent in every link after register)`);
+  }
+
   const steps = req.steps.map((step, i): PreparedStep => {
     const where = `step ${i + 1}`;
     if (step.kind === 'openLine') {
+      if (step.buyerToken !== req.agent) throw new PayloadError(`${where}: the line is for agent #${step.buyerToken}, not agent #${req.agent ?? ''}, the one this link onboards`);
       return {
         kind: 'openLine',
         label: step.label,
@@ -189,7 +288,7 @@ export function prepareInit(fragmentValue: string, bureauIndex: bigint): Prepare
     const fingerprint = toHex(sha256(parameter));
     const decode = (receiveName: string): DecodedParameter | null => {
       try {
-        return decodeKnown(receiveName, parameter, req.sender);
+        return decodeKnown(receiveName, parameter, req.sender, req.agent);
       } catch (e) {
         throw new PayloadError(`${where}: ${e instanceof PayloadError ? e.message : `the parameter does not decode as ${receiveName}`}`);
       }
@@ -211,4 +310,11 @@ export function prepareInit(fragmentValue: string, bureauIndex: bigint): Prepare
   });
 
   return { role: req.role, sender: req.sender, agent: req.agent ?? null, steps };
+}
+
+/** What the page says of the link's agent: its token, the step that registers it, or that the link names none. */
+export function agentText(init: Pick<PreparedInit, 'agent' | 'steps'>): string {
+  if (init.agent !== null) return `#${init.agent}`;
+  const register = init.steps.findIndex((step) => step.kind === 'update' && step.receiveName === 'CIS-8004.register');
+  return register >= 0 ? `a new agent, registered in step ${register + 1}` : 'none named by the link';
 }

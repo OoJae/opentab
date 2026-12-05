@@ -7,6 +7,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { checkBadgeUrl } from '../src/guides/links.js';
+import { RegistryChangedError } from '../src/lib/moduleRefs.js';
 import { AGENTS, agentWorld, bytesOf, cardFor, hostOf, keyIdOf, METER, SCOUT, seedOf, signCard, walletOf } from './agentWorld.js';
 import { OWNER, runtimeConfig } from './fakes.js';
 import { renderAt } from './render.js';
@@ -51,6 +52,11 @@ describe('/agents', () => {
     expect(sources).toContain('read by this site’s server at');
     // The page says what it takes on the server's word, not only what it checks itself.
     expect(sources).toContain('taking both on the server’s word');
+    // Why the server fetches the cards: its own CSP and arbitrary agent_uri origins, not CORS (a
+    // card host may well answer `access-control-allow-origin: *`).
+    expect(sources).not.toMatch(/CORS/);
+    expect(sources).toContain('SSRF-safe fetch');
+    expect(sources).toContain('Content Security Policy');
   });
 
   it('labels the staged agents', async () => {
@@ -86,6 +92,41 @@ describe('/agents', () => {
     expect(screen.getByTestId('agent-verdict-1494').textContent).toBe('! not checked in full');
     expect(screen.getByTestId('agents-summary').textContent).toBe('! 1 of 7 agents could not be checked in full; none fails a check.');
     expect(within(await section(METER)).getAllByText(/CIS-8 registration not read/).length).toBeGreaterThan(0);
+  });
+
+  it('counts the agents whose registry record came from the server because this browser’s read of them failed', async () => {
+    const w = agentWorld();
+    const s = w.services();
+    // The node answers, but not for Meter: its record falls back to the server's read.
+    s.registry.agents.delete(METER);
+    renderAt('/agents', s);
+    await waitFor(() => expect(screen.getByTestId('agents-summary').textContent).toBe('✓ All 7 agents pass the six checks of opentab verify agents.'));
+    const node = screen.getByTestId('agents-sources-node').textContent ?? '';
+    expect(node).toContain(`Registry records read from the node in this browser (${runtimeConfig.nodeUrl})`);
+    expect(node).toContain('! For 1 of 7 agents this browser’s node read failed, so the server’s registry read is used for it, and its checks say so.');
+    expect(within(await section(METER)).getAllByText(/read by the server \(this browser could not read the node\)/).length).toBeGreaterThan(0);
+  });
+
+  it('fails every agent when a registry runs another module than its pin, and says so', async () => {
+    const w = agentWorld();
+    const s = w.services();
+    s.registry.registryAgent = async () => {
+      throw new RegistryChangedError([
+        { label: 'cis8004', address: '<12802,0>', expectedModule: 'aa'.repeat(32), actualModule: 'bb'.repeat(32), expectedName: 'init_CIS-8004', actualName: 'init_CIS-8004', ok: false },
+      ]);
+    };
+    renderAt('/agents', s);
+    await waitFor(() => expect(screen.getByTestId('agents-summary').textContent).toBe('✗ 7 of 7 agents fail a check.'));
+    const node = screen.getByTestId('agents-sources-node').textContent ?? '';
+    expect(node).toContain('✗ A registry runs another module than its pin, so this browser trusts none of its records: the registry check fails for 7 of 7 agents.');
+    expect(node).not.toMatch(/could not be read from the node/);
+    expect(node).not.toMatch(/server’s registry read is used/);
+  });
+
+  it('says nothing of a fallback when this browser read every agent', async () => {
+    renderAt('/agents', agentWorld().services());
+    await waitFor(() => expect(screen.getByTestId('agents-summary').textContent).toMatch(/^✓ /));
+    expect(screen.getByTestId('agents-sources-node').textContent).not.toMatch(/node read failed/);
   });
 
   it('without the server, says so and still checks the chain here', async () => {

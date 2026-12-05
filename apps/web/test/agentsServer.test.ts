@@ -136,6 +136,20 @@ describe('readAgents', () => {
     expect(agentReadsSchema.safeParse(reads).success).toBe(true);
   });
 
+  it('says when its deadline cut a card fetch, so the page leaves the card unchecked', async () => {
+    const { ports } = fakePorts();
+    const cut: AgentReadPorts = {
+      ...ports,
+      fetchCard: async (url, deadlineAt) =>
+        url.includes('meter') || deadlineAt < 0 ? { ok: false, error: 'no answer within the 45 s deadline', outOfTime: true } : ports.fetchCard(url, deadlineAt),
+    };
+    const reads = await readAgents(cut, AGENTS, { now: () => NOW });
+    expect(read(reads, METER).card).toEqual({ ok: false, error: 'no answer within the 45 s deadline', outOfTime: true });
+    expect(read(reads, SCOUT).card).toMatchObject({ ok: true });
+    expect(agentReadsSchema.parse(JSON.parse(JSON.stringify(reads)))).toEqual(reads);
+    expect(isComplete(reads)).toBe(false);
+  });
+
   it('reports CIS-8 that could not be read', async () => {
     const { ports, state } = fakePorts();
     state.failCis8 = new Error('node_unavailable: CIS-8.ownerOfKey 0b24ef96…: gave up');

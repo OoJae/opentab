@@ -7,7 +7,13 @@
  * - `YYYY-MM-DD-hosted-HHMMSSZ`: the hosted agents' own activity, not CI, built from transaction
  *   hashes by scripts/evidence/hosted-bundle.ts (the time is its newest transaction's);
  * - `YYYY-MM-DD-notary-repair-HHMMSSZ`: a CI agent's badge repair bought from the hosted Notary and
- *   pinned with setAgentURI (e2e/testnet/notary-repair.ts).
+ *   pinned with setAgentURI (e2e/testnet/notary-repair.ts);
+ * - `YYYY-MM-DD-contract-ops-HHMMSSZ`: a CI run of the bureau entrypoints the golden path does not
+ *   call (closeLine, pruneExpired, raiseLimit, closeTab; e2e/testnet/contract-ops.ts), on CI
+ *   accounts and lines only.
+ *
+ * A partial record (`<id>-partial.json`, a run that stopped part way) is not a run id, so it is
+ * never listed or served.
  *
  * The server serves them from one directory (server/evidence.ts):
  *
@@ -22,25 +28,27 @@ import { z } from 'zod';
 
 /**
  * Run ids: the golden-path runner's (e2e/testnet/src/evidence.ts `runIdFor`), the hosted records'
- * (e2e/testnet/src/hosted.ts `hostedRunId`) and the repair runner's (e2e/testnet/src/notaryRepair).
- * Groups: 1 date, 2 `extended-`, 3 `hosted`, 4 `notary-repair`, 5 time.
+ * (e2e/testnet/src/hosted.ts `hostedRunId`), the repair runner's (e2e/testnet/src/notaryRepair)
+ * and the contract-ops runner's (e2e/testnet/src/contractOps/plan.ts `opsRunIdFor`).
+ * Groups: 1 date, 2 `extended-`, 3 `hosted`, 4 `notary-repair`, 5 `contract-ops`, 6 time.
  */
-export const EVIDENCE_ID = /^(\d{4}-\d{2}-\d{2})-(?:golden-path-(extended-)?|(hosted)-|(notary-repair)-)(\d{6})Z$/;
+export const EVIDENCE_ID = /^(\d{4}-\d{2}-\d{2})-(?:golden-path-(extended-)?|(hosted)-|(notary-repair)-|(contract-ops)-)(\d{6})Z$/;
 
 export const EVIDENCE_INDEX_FORMAT = 'opentab-evidence-index/v1';
 
-export const EVIDENCE_KINDS = ['default', 'extended', 'hosted', 'repair'] as const;
+export const EVIDENCE_KINDS = ['default', 'extended', 'hosted', 'repair', 'ops'] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
 export function isEvidenceId(id: string): boolean {
   return EVIDENCE_ID.test(id);
 }
 
-/** Whether a run id names a default-path run, one with optional legs, hosted activity or a badge repair. Call with a valid id. */
+/** Whether a run id names a default-path run, one with optional legs, hosted activity, a badge repair or contract operations. Call with a valid id. */
 export function evidenceKind(id: string): EvidenceKind {
   const m = EVIDENCE_ID.exec(id);
   if (m?.[3] !== undefined) return 'hosted';
   if (m?.[4] !== undefined) return 'repair';
+  if (m?.[5] !== undefined) return 'ops';
   return m?.[2] === undefined ? 'default' : 'extended';
 }
 
@@ -57,7 +65,7 @@ export function latestOf(ids: readonly string[]): string | null {
 export function newestFirst(a: string, b: string): number {
   const at = (id: string): string => {
     const m = EVIDENCE_ID.exec(id);
-    return m === null ? '' : `${m[1]}T${m[5]}`;
+    return m === null ? '' : `${m[1]}T${m[6]}`;
   };
   const ka = at(a);
   const kb = at(b);

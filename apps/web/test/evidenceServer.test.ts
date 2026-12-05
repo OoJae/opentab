@@ -31,11 +31,17 @@ const DEFAULT_NEW = '2026-11-20-golden-path-083936Z';
 const EXTENDED_NEWER = '2026-11-21-golden-path-extended-010101Z';
 /** A hosted record (scripts/evidence/hosted-bundle.ts), older than EXTENDED_NEWER. */
 const HOSTED = '2026-11-20-hosted-203920Z';
+/** A contract-ops record (e2e/testnet/contract-ops.ts): CI's closeLine, pruneExpired, raiseLimit and closeTab. */
+const OPS = '2026-11-25-contract-ops-223956Z';
 
 describe('run record ids', () => {
-  it('accepts the golden-path runner’s and the hosted records’ ids only', () => {
-    for (const id of [DEFAULT_OLD, DEFAULT_NEW, EXTENDED_SAME_DAY, EXTENDED_NEWER, HOSTED]) expect(isEvidenceId(id), id).toBe(true);
+  it('accepts the golden-path, hosted, repair and contract-ops runners’ ids only', () => {
+    for (const id of [DEFAULT_OLD, DEFAULT_NEW, EXTENDED_SAME_DAY, EXTENDED_NEWER, HOSTED, OPS, '2026-11-26-notary-repair-071734Z']) expect(isEvidenceId(id), id).toBe(true);
     for (const id of [
+      // A partial record and another runner's file are never served.
+      `${OPS}-partial`,
+      '2026-11-25-contract-ops-extended-223956Z',
+      '2026-11-28-euro-reconcile-190458Z',
       '2026-11-20-hosted-extended-203920Z',
       '2026-11-20-golden-path-hosted-203920Z',
       '2026-11-20-hosted-20392Z',
@@ -62,6 +68,15 @@ describe('run record ids', () => {
     expect(evidenceKind(DEFAULT_NEW)).toBe('default');
     expect(evidenceKind(EXTENDED_SAME_DAY)).toBe('extended');
     expect(evidenceKind(HOSTED)).toBe('hosted');
+    expect(evidenceKind(OPS)).toBe('ops');
+    expect(evidenceKind('2026-11-26-notary-repair-071734Z')).toBe('repair');
+  });
+
+  it('orders a contract-ops record by its date and time, and never serves it as latest', () => {
+    const ids = [DEFAULT_NEW, OPS, HOSTED].sort(newestFirst);
+    expect(ids).toEqual([OPS, HOSTED, DEFAULT_NEW]);
+    expect(latestOf(ids)).toBe(HOSTED);
+    expect(latestOf([OPS])).toBeNull();
   });
 
   it('orders by date and time whatever the kind, and picks the newest hosted record as latest, else the newest default-path one', () => {
@@ -259,6 +274,10 @@ describe('the repository’s own run records (e2e/runs)', () => {
     expect(listed.latest).toBe(newest?.replace(/\.json$/, ''));
     expect(listed.records.find((r) => `${r.id}.json` === nightly)?.kind).toBe('default');
     expect(listed.records.some((r) => r.kind === 'extended')).toBe(true);
+    // The contract-ops records (closeLine, pruneExpired, raiseLimit, closeTab) are listed and opened by id.
+    const ops = files.filter((f) => /^\d{4}-\d{2}-\d{2}-contract-ops-\d{6}Z\.json$/.test(f)).map((f) => f.replace(/\.json$/, ''));
+    expect(ops.length).toBeGreaterThan(0);
+    for (const id of ops) expect(listed.records.find((r) => r.id === id)?.kind, id).toBe('ops');
     const dist = mkdtempSync(join(tmpdir(), 'opentab-web-'));
     try {
       writeFileSync(join(dist, 'index.html'), '<!doctype html><div id="root"></div>');
@@ -266,6 +285,9 @@ describe('the repository’s own run records (e2e/runs)', () => {
       const res = await app.request('/evidence/latest.json');
       expect(res.status).toBe(200);
       expect(await res.text()).toBe(readFileSync(join(DEFAULT_EVIDENCE_DIR, newest ?? ''), 'utf8'));
+      const opsRes = await app.request(`/evidence/${ops[0] ?? ''}.json`);
+      expect(opsRes.status).toBe(200);
+      expect(await opsRes.text()).toBe(readFileSync(join(DEFAULT_EVIDENCE_DIR, `${ops[0] ?? ''}.json`), 'utf8'));
     } finally {
       rmSync(dist, { recursive: true, force: true });
     }
