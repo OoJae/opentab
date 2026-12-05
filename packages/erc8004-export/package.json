@@ -12,6 +12,7 @@
   },
   "scripts": {
     "export": "tsx src/cli.ts",
+    "record-fixtures": "tsx scripts/record-fixtures.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },
