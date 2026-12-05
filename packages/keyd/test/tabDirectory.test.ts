@@ -160,8 +160,17 @@ describe('BureauTabDirectory', () => {
       cycleMs: 3_600_000n,
       sellerKeys: [SELLER_PUB, ROTATED],
       onChainLimit: 10_000_000n,
+      closed: false,
     });
     expect(node.calls).toEqual(['getConsensusStatus', 'tab_bureau.tabOf|0700000000000000', 'tab_bureau.sellerOf|3700000000000000']);
+  });
+
+  it('says whether the tab is Closed (keyd may then drop its lane state); Defaulted is not', async () => {
+    const node = new FakeNode();
+    node.tab = tabView({ status: 'Closed' });
+    expect((await new BureauTabDirectory(node, { bureau: BUREAU }).tabTerms(7n))?.closed).toBe(true);
+    node.tab = tabView({ status: 'Defaulted' });
+    expect((await new BureauTabDirectory(node, { bureau: BUREAU }).tabTerms(7n))?.closed).toBe(false);
   });
 
   it('reads the on-chain bound keyd clamps every voucher policy to: settled_total + limit', async () => {

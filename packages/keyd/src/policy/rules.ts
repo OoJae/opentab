@@ -11,11 +11,17 @@
  * `reportDefault` judges evidence by). keyd keeps, per lane, the cycle of its last voucher and the
  * last receipt of the lane's previous cycle segment, so a close may name the previous cycle and
  * state each lane exactly at its last receipt of that cycle while vouchers go on in the current one.
+ *
+ * Restores: a lane keyd lost track of (unsynced) moves on only with a seller receipt sent with the
+ * buyer-signed voucher it answers. That voucher is keyd's own earlier decision: its
+ * acked_cumulative and max_price bound what the receipt may claim, and its issued_at dates it. A
+ * close never states more than the tab's on-chain bound (`settled_total + limit`).
  */
 import {
   bytesEqual,
   type CloseVoucherV1,
   commitmentId,
+  contractAddressEqual,
   MAX_LANES,
   type ReceiptV1,
   receiptHash,
@@ -41,6 +47,13 @@ import type { TabTerms } from './tabs.js';
 
 const ZERO_HASH = zeroHash();
 
+/**
+ * Furthest a voucher's issued_at may be ahead of keyd's clock, ms (the past side keeps the full
+ * clock skew). The contract stops credit 60 s after a close is requested; a voucher dated further
+ * ahead would fall in a cycle the buyer can leave unreported, so keyd signs none.
+ */
+export const MAX_VOUCHER_AHEAD_MS = 15_000;
+
 export interface PolicyClock {
   /** keyd's clock, ms. */
   now: number;
@@ -64,7 +77,7 @@ export interface ResyncContext {
   restoredAt: number | null;
 }
 
-/** The 0-based cycle containing `t` (spec §3.6), or -1 before the tab opened. */
+/** The 0-based cycle containing `t` (spec §2.4: a call belongs to the cycle of its voucher's issued_at), or -1 before the tab opened. */
 export function cycleOf(t: bigint, terms: TabTerms): number {
   if (t < terms.openedAt) return -1;
   return Number((t - terms.openedAt) / terms.cycleMs);
@@ -89,6 +102,13 @@ function checkSkew(t: bigint, clock: PolicyClock, what: string): void {
   const d = t - BigInt(clock.now);
   const skew = BigInt(clock.maxSkewMs);
   ensure(d <= skew && d >= -skew, 'clock_skew', `${what} ${t} is more than ${clock.maxSkewMs} ms from keyd's clock`);
+}
+
+/** A voucher's issued_at: at most the clock skew behind keyd's clock, and at most {@link MAX_VOUCHER_AHEAD_MS} ahead (or the skew, when smaller). */
+function checkVoucherTime(t: bigint, clock: PolicyClock): void {
+  checkSkew(t, clock, 'voucher issued_at');
+  const ahead = Math.min(clock.maxSkewMs, MAX_VOUCHER_AHEAD_MS);
+  ensure(t - BigInt(clock.now) <= BigInt(ahead), 'clock_skew', `voucher issued_at ${t} is more than ${ahead} ms ahead of keyd's clock`);
 }
 
 function max(a: bigint, b: bigint): bigint {
@@ -116,30 +136,51 @@ export function clampPolicy(policy: VoucherPolicy, onChainLimit: bigint | undefi
   return { tabLimit, cycleBudget: policy.cycleBudget < onChainLimit ? policy.cycleBudget : onChainLimit };
 }
 
-/** Remembers a replaced voucher at its position; entries of other positions are dropped, the oldest are kept. */
+/**
+ * Remembers a replaced voucher at its position; entries of other positions are dropped. A position
+ * keeps at most {@link MAX_SUPERSEDED} replaced vouchers: past that, the one with the smallest
+ * max_price is forgotten (the oldest of equals), never the newest. Exposure counts only the largest
+ * max_price at a position (`supersededMax`, `laneWorstCase`), so it stays exact, and signing never
+ * stops at a position however often a call is refused and re-signed. A receipt for a forgotten
+ * voucher is refused by `resyncLane` unless it charges nothing, but it charges at most the max_price
+ * the lane still counts, so the next voucher can acknowledge it once that position is pending.
+ */
 function withSuperseded(list: readonly SupersededVoucher[], entry: SupersededVoucher): SupersededVoucher[] {
   const kept = list.filter((s) => s.seq === entry.seq);
   if (kept.some((s) => bytesEqual(s.commitment, entry.commitment))) return kept;
-  return kept.length >= MAX_SUPERSEDED ? kept : [...kept, entry];
+  const next = [...kept, entry];
+  while (next.length > MAX_SUPERSEDED) {
+    let drop = 0;
+    for (let i = 1; i < next.length; i++) if (next[i]!.maxPrice < next[drop]!.maxPrice) drop = i;
+    next.splice(drop, 1);
+  }
+  return next;
 }
 
 /**
- * Voucher rules: lane in range; issued_at within the skew and not before the tab opened; its
- * cycle not closed and not before the lane's last voucher; max_price within the operator cap; the
- * lane synced; seq = last + 1 (or seq 1 again while the lane's seq-1 voucher has no receipt); the
- * acked total consistent with the lane head (exactly the known receipt, or within the pending
- * voucher's bound); Σ lane exposure <= tabLimit; Σ max_price this cycle <= cycleBudget.
+ * Voucher rules: lane in range; issued_at at most the skew behind keyd's clock and at most
+ * {@link MAX_VOUCHER_AHEAD_MS} ahead, not before the tab opened, and later than the lane's last
+ * voucher; its cycle not closed; max_price within the operator cap; the lane synced; seq = last + 1
+ * (or seq 1 again while the lane's seq-1 voucher has no receipt); the acked total consistent with
+ * the lane head (exactly the known receipt, or within the pending voucher's bound); Σ lane
+ * exposure <= tabLimit; Σ max_price this cycle <= cycleBudget.
  *
  * A seq-1 voucher can be signed again at seq 1 because it proves no debt (acked_cumulative 0) and
  * the seller serves at most one voucher per lane position (and charges each commitment once), so
- * at most one of them is ever receipted; the replaced one is remembered so its receipt still fits.
+ * at most one of them is ever receipted; the replaced one is remembered so its receipt still fits
+ * (see `withSuperseded` for a position replaced more than {@link MAX_SUPERSEDED} times).
+ *
+ * issued_at strictly increases on a lane. The contract takes a voucher dated exactly end(c) as
+ * evidence for cycle c, while keyd (and every cycle clock) puts it in c + 1. With a strict increase,
+ * a voucher dated end(c) is the lane's first of c + 1, so its acked_cumulative is the lane's last
+ * receipt of c, which a close of c states: it can never prove more debt in c than was settled.
  */
 export function planVoucher(tab: TabState | undefined, v: VoucherV1, caller: VoucherPolicy, ctx: VoucherContext): TabState {
   const { terms } = ctx;
   checkPolicy(caller);
   const policy = clampPolicy(caller, terms.onChainLimit);
   checkLane(v.lane, terms);
-  checkSkew(v.issuedAt, ctx, 'voucher issued_at');
+  checkVoucherTime(v.issuedAt, ctx);
   ensure(v.issuedAt >= terms.openedAt, 'clock_skew', 'voucher issued_at is before the tab opened');
   const cycle = cycleOf(v.issuedAt, terms);
   const closedCycle = tab?.closedCycle ?? null;
@@ -188,6 +229,12 @@ export function planVoucher(tab: TabState | undefined, v: VoucherV1, caller: Vou
       ensure(bytesEqual(v.prevReceiptHash, head.receiptHash), 'prev_receipt_mismatch', `lane ${v.lane}: prev_receipt_hash does not match the last receipt`);
     }
   }
+  const lastIssued = rec?.issuedAt ?? null;
+  ensure(
+    lastIssued === null || v.issuedAt > lastIssued,
+    'clock_skew',
+    `lane ${v.lane}: voucher issued_at ${v.issuedAt} is not later than the lane's last voucher (${lastIssued})`,
+  );
 
   const superseded =
     resign && head.kind === 'pending'
@@ -213,6 +260,7 @@ export function planVoucher(tab: TabState | undefined, v: VoucherV1, caller: Vou
     cycle,
     boundary: nextBoundary(rec, v, cycle, resign),
     superseded,
+    issuedAt: v.issuedAt,
   };
 
   let exposure = laneWorstCase(lane);
@@ -258,8 +306,13 @@ function boundaryAt(b: CycleTail | null, seq: bigint, cycle: number | null): Cyc
 type Tail =
   /** The lane's head: every voucher it holds is from cycle `c` or before (or keyd cannot date it). */
   | { readonly kind: 'head' }
-  /** Exactly this receipt: the lane's last one of cycle `c`; later vouchers are from later cycles. */
-  | { readonly kind: 'exact'; readonly seq: bigint; readonly cumulative: bigint; readonly receiptHash: Uint8Array }
+  /**
+   * Exactly this receipt: the lane's last one of cycle `c`; later vouchers are from later cycles.
+   * `undated` when keyd cannot date it (a lane resynced after a restore): it is the lane's last
+   * receipt before the segment's cycle, but keyd cannot tell whether the lane had any receipt in
+   * cycle `c` itself, so a close may also leave the lane out (stating no more than the chain holds).
+   */
+  | { readonly kind: 'exact'; readonly seq: bigint; readonly cumulative: bigint; readonly receiptHash: Uint8Array; readonly undated: boolean }
   /** Nothing: every voucher of the lane is from a later cycle. */
   | { readonly kind: 'none' };
 
@@ -268,7 +321,7 @@ function tailAt(ls: LaneState, lane: number, c: number): Tail {
   const b = ls.boundary;
   if (b === null) return { kind: 'none' };
   if (b.before > c && (b.cycle === null || b.cycle <= c)) {
-    return { kind: 'exact', seq: b.seq, cumulative: b.cumulative, receiptHash: b.receiptHash };
+    return { kind: 'exact', seq: b.seq, cumulative: b.cumulative, receiptHash: b.receiptHash, undated: b.cycle === null };
   }
   throw new KeydError('close_mismatch', `lane ${lane}: keyd does not know the lane's last receipt of cycle ${c}`);
 }
@@ -337,8 +390,10 @@ function rewound(rec: LaneState, head: Extract<LaneHead, { kind: 'pending' }>): 
  * lane's last receipt of the named cycle: the head (as known or bounded) when the lane's vouchers
  * are all from that cycle or before, else exactly the receipt that ended that cycle on the lane;
  * a lane whose vouchers are all from later cycles is not stated. Every lane whose last receipt of
- * the cycle differs from what the last close stated must be stated, and `total` is the sum over
- * all lanes of the stated (or last closed) cumulative.
+ * the cycle differs from what the last close stated must be stated (except one whose earlier
+ * receipts keyd cannot date, see {@link Tail}), and `total` is the sum over all lanes of the stated
+ * (or last closed) cumulative, at most the tab's on-chain bound (`settled_total + limit`) when the
+ * tab directory knows it.
  */
 export function planClose(tab: TabState | undefined, close: CloseVoucherV1, ctx: CloseContext): TabState {
   const { terms } = ctx;
@@ -400,7 +455,7 @@ export function planClose(tab: TabState | undefined, close: CloseVoucherV1, ctx:
         `lane ${lane} changed since the last close and must be stated`,
       );
       total += laneExposure(h);
-    } else if (tail.kind === 'exact') {
+    } else if (tail.kind === 'exact' && !tail.undated) {
       ensure(
         ls.closed !== null && ls.closed.seq === tail.seq && ls.closed.cumulative === tail.cumulative,
         'close_incomplete',
@@ -412,6 +467,13 @@ export function planClose(tab: TabState | undefined, close: CloseVoucherV1, ctx:
     }
   }
   ensure(close.total === total, 'close_total_mismatch', `close total must be ${total}, got ${close.total}`);
+  // settleTab pays total - settled_total and has no cap of its own; a buyer never owes more than the
+  // limit above what is settled (every call passed check_spend against it).
+  ensure(
+    terms.onChainLimit === undefined || close.total <= terms.onChainLimit,
+    'over_tab_limit',
+    `close total ${close.total} exceeds the tab's on-chain bound ${terms.onChainLimit} (settled_total + limit)`,
+  );
   return {
     closedCycle: tab.closedCycle === null ? c : Math.max(tab.closedCycle, c),
     spend: tab.spend,
@@ -420,8 +482,120 @@ export function planClose(tab: TabState | undefined, close: CloseVoucherV1, ctx:
 }
 
 /**
+ * Checks the buyer-signed voucher sent with a resync receipt (the engine has checked the buyer's
+ * signature over it): it is the voucher the receipt answers (it hashes to the receipt's
+ * voucher_hash and sits at the receipt's domain, tab, lane and seq), it is dated after the tab
+ * opened, and the receipt charges at most its max_price on top of its acked_cumulative.
+ */
+function checkAnswered(r: ReceiptV1, v: VoucherV1, terms: TabTerms): void {
+  ensure(bytesEqual(commitmentId(v), r.voucherHash), 'receipt_mismatch', `lane ${r.lane}: the voucher sent with receipt ${r.seq} is not the one it answers`);
+  ensure(
+    bytesEqual(v.genesis, r.genesis) && contractAddressEqual(v.bureau, r.bureau) && v.tabId === r.tabId && v.lane === r.lane && v.seq === r.seq,
+    'receipt_mismatch',
+    `lane ${r.lane}: the voucher sent with receipt ${r.seq} is for another position`,
+  );
+  ensure(v.issuedAt >= terms.openedAt, 'receipt_mismatch', `lane ${r.lane}: voucher ${v.seq} is dated before the tab opened`);
+  ensure(
+    r.charged <= v.maxPrice && r.chargedCumulative === v.ackedCumulative + r.charged,
+    'receipt_mismatch',
+    `lane ${r.lane}: receipt ${r.seq} does not fit its voucher (charged at most max_price ${v.maxPrice}, cumulative exactly acked ${v.ackedCumulative} plus the charge)`,
+  );
+}
+
+function requireAnswered(answered: VoucherV1 | undefined, lane: number): VoucherV1 {
+  ensure(
+    answered !== undefined,
+    'receipt_mismatch',
+    `lane ${lane} is unsynced: keyd resyncs it only from a seller receipt sent with the buyer-signed voucher it answers`,
+  );
+  return answered;
+}
+
+/**
+ * The lane after an unsynced resync from receipt `r` of voucher `v`, at or
+ * after the open position of `base` (keyd's record of the lane, receipted or pending; undefined
+ * when keyd has none). `v` must fit there: right after `base`'s head it continues it exactly as a
+ * voucher keyd signs would (after a pending voucher, within that voucher's bound); further on it
+ * acknowledges at least the total keyd knew, and it is dated after every voucher keyd signed on the
+ * lane. The voucher dates the new head; the receipt before it ends the lane's previous cycle
+ * segment, exactly when `v` comes right after `base`, otherwise undated (see {@link Tail}).
+ */
+function resyncedAhead(base: LaneState | undefined, r: ReceiptV1, head: ReceiptedHead, v: VoucherV1, terms: TabTerms): LaneState {
+  const vc = cycleOf(v.issuedAt, terms);
+  const known = base?.head ?? FRESH_HEAD;
+  const adjacent = v.seq === known.seq + 1n;
+  if (known.kind === 'receipted') {
+    ensure(
+      adjacent ? v.ackedCumulative === known.cumulative && bytesEqual(v.prevReceiptHash, known.receiptHash) : v.ackedCumulative >= known.cumulative,
+      'receipt_mismatch',
+      `lane ${r.lane}: voucher ${v.seq} does not continue keyd's last known receipt ${known.seq}`,
+    );
+  } else {
+    const bound = known.acked + max(known.maxPrice, supersededMax(base, known.seq));
+    ensure(
+      adjacent
+        ? v.ackedCumulative >= known.acked &&
+            v.ackedCumulative <= bound &&
+            !bytesEqual(v.prevReceiptHash, ZERO_HASH) &&
+            !bytesEqual(v.prevReceiptHash, known.prevReceiptHash)
+        : v.ackedCumulative >= known.acked,
+      'receipt_mismatch',
+      `lane ${r.lane}: voucher ${v.seq} does not continue keyd's pending voucher ${known.seq}`,
+    );
+  }
+  const lastIssued = base?.issuedAt ?? null;
+  ensure(
+    lastIssued === null || v.issuedAt > lastIssued,
+    'receipt_mismatch',
+    `lane ${r.lane}: voucher ${v.seq} is not dated after keyd's last voucher on the lane`,
+  );
+  let boundary: CycleTail | null;
+  if (v.seq === 1n) boundary = null;
+  else if (adjacent && base !== undefined) boundary = nextBoundary(base, v, vc, false);
+  else boundary = { cycle: null, before: vc, seq: v.seq - 1n, cumulative: v.ackedCumulative, receiptHash: Uint8Array.from(v.prevReceiptHash) };
+  return { head, synced: true, closed: base?.closed ?? null, cycle: vc, boundary, superseded: [], issuedAt: v.issuedAt };
+}
+
+/**
+ * The lane once an earlier receipt (before the last receipt keyd knows exactly), sent with its
+ * voucher dated in cycle `vc`, dates the lane's previous cycle segment: allowed when keyd cannot
+ * date that segment itself (an undated boundary, after a resync from a restore) and the receipt
+ * comes at or before the boundary, before the boundary's cycle, and not before the last close. The
+ * receipt keyd already holds as a dated boundary changes nothing. Null when neither applies.
+ *
+ * A tail dated that way (it keeps the undated tail as its `bound`) may later move forward to a later
+ * such receipt, dated no earlier and still before the boundary's cycle, never past the bound: the
+ * receipt that dated it may have been an earlier one than the segment's last (a seller snapshot that
+ * left receipts out). Moving forward only makes a close state more in that cycle, paying earlier,
+ * never more in all. A tail keyd dated from its own vouchers never moves.
+ */
+function datedTail(rec: LaneState, r: ReceiptV1, rh: Uint8Array, vc: number): LaneState | null {
+  const b = rec.boundary;
+  if (b === null) return null;
+  if (b.cycle !== null && b.seq === r.seq && bytesEqual(b.receiptHash, rh)) return rec;
+  const upTo = b.cycle === null ? b : b.bound;
+  if (upTo === undefined) return null;
+  const fits =
+    r.seq <= upTo.seq &&
+    r.chargedCumulative <= upTo.cumulative &&
+    (r.seq < upTo.seq || bytesEqual(upTo.receiptHash, rh)) &&
+    vc < b.before &&
+    (b.cycle === null || (r.seq > b.seq && r.chargedCumulative >= b.cumulative && vc >= b.cycle)) &&
+    (rec.closed === null || (r.seq >= rec.closed.seq && r.chargedCumulative >= rec.closed.cumulative));
+  if (!fits) return null;
+  const bound = { seq: upTo.seq, cumulative: upTo.cumulative, receiptHash: Uint8Array.from(upTo.receiptHash) };
+  return { ...rec, boundary: { cycle: vc, before: b.before, seq: r.seq, cumulative: r.chargedCumulative, receiptHash: rh, bound } };
+}
+
+/** The last receipt keyd knows exactly on a lane: its receipted head, or the one its pending voucher acknowledged. */
+function exactHead(head: LaneHead): ReceiptedHead {
+  return head.kind === 'receipted' ? head : { kind: 'receipted', seq: head.seq - 1n, cumulative: head.acked, receiptHash: head.prevReceiptHash };
+}
+
+/**
  * Resync rules for a seller receipt whose signature the caller has already verified against the
- * tab's seller keys.
+ * tab's seller keys, with the buyer-signed voucher it answers when the caller has it (`answered`,
+ * whose buyer signature the caller has verified too; when given it must fit the receipt).
  *
  * - A synced lane accepts the receipt for its pending voucher (it must answer that voucher's
  *   commitment within its max_price) or for the voucher before (a rewind: the pending voucher is
@@ -429,23 +603,41 @@ export function planClose(tab: TabState | undefined, close: CloseVoucherV1, ctx:
  * - At the lane's open position it also accepts the receipt of a replaced voucher (within that
  *   voucher's max_price), and a zero-charge receipt for any voucher (a seller closing a stale call:
  *   it adds no debt, its cumulative is exactly the known total).
- * - An unsynced lane also accepts a later receipt, whose cumulative may not be below what keyd
- *   already knew. Older receipts are refused.
+ * - An unsynced lane (after a restore) also accepts a later receipt, only with its voucher: the
+ *   voucher must fit where keyd's record of the lane ends ({@link resyncedAhead}), and the receipt
+ *   charges at most its max_price on top of its acked_cumulative. A seller cannot set any other
+ *   debt: without the voucher the lane stays unsynced.
+ * - An earlier receipt with its voucher may date the lane's previous cycle segment when keyd
+ *   cannot ({@link datedTail}); the lane stays where it is. Other older receipts are refused.
+ *
+ * Returns the tab and the lane's head after the resync: the receipt, except when it only dated an
+ * earlier cycle tail; then the last receipt keyd knows exactly on the lane, which did not move (a
+ * caller never moves its own lane back to an earlier receipt keyd took only as a tail).
  */
-export function planResync(tab: TabState | undefined, r: ReceiptV1, ctx: ResyncContext): { tab: TabState; head: ReceiptedHead } {
+export function planResync(
+  tab: TabState | undefined,
+  r: ReceiptV1,
+  ctx: ResyncContext,
+  answered?: VoucherV1,
+): { tab: TabState; head: ReceiptedHead } {
   checkLane(r.lane, ctx.terms);
   ensure(r.seq >= 1n, 'receipt_mismatch', 'a receipt seq starts at 1');
   ensure(r.charged <= r.chargedCumulative, 'receipt_mismatch', 'receipt charged exceeds its cumulative');
+  if (answered !== undefined) checkAnswered(r, answered, ctx.terms);
   const fromReceipt: ReceiptedHead = { kind: 'receipted', seq: r.seq, cumulative: r.chargedCumulative, receiptHash: receiptHash(r) };
   const rec = tab?.lanes.get(r.lane);
   let next: LaneState;
+  // The lane's head after the resync: this receipt, unless it only dated an earlier cycle tail.
+  let recorded = fromReceipt;
   if (rec === undefined) {
     ensure(!isLaneSynced(tab, r.lane, ctx.terms, ctx.restoredAt), 'receipt_mismatch', `lane ${r.lane}: keyd signed no voucher on it`);
-    next = { head: fromReceipt, synced: true, closed: null, cycle: null, boundary: null, superseded: [] };
+    next = resyncedAhead(undefined, r, fromReceipt, requireAnswered(answered, r.lane), ctx.terms);
   } else {
     const head = rec.head;
     const open = head.kind === 'pending' ? head.seq : head.seq + 1n;
     const known = head.kind === 'pending' ? head.acked : head.cumulative;
+    // The last receipt keyd knows exactly: the head, or the one a pending voucher acknowledged.
+    const exact = head.kind === 'pending' ? head.seq - 1n : head.seq;
     const pendingOwn = head.kind === 'pending' && r.seq === head.seq && bytesEqual(r.voucherHash, head.commitment);
     const replaced = rec.superseded.find((s) => s.seq === r.seq && bytesEqual(s.commitment, r.voucherHash));
     if (r.seq === open && !pendingOwn && replaced !== undefined) {
@@ -458,8 +650,18 @@ export function planResync(tab: TabState | undefined, r: ReceiptV1, ctx: ResyncC
     } else if (r.seq === open && !pendingOwn && r.charged === 0n && r.chargedCumulative === known && rec.synced) {
       // A zero-charge receipt at the open position: the seller closed a call of this lane; it adds no debt.
       next = { ...rec, head: fromReceipt, cycle: null, superseded: [] };
+    } else if (r.seq < exact && answered !== undefined && rec.synced) {
+      const dated = datedTail(rec, r, fromReceipt.receiptHash, cycleOf(answered.issuedAt, ctx.terms));
+      if (dated === null) throw new KeydError('stale_receipt', `lane ${r.lane}: receipt ${r.seq} is older than the known receipt ${exact}`);
+      next = dated;
+      // The lane does not move back to it: the answer stays the last receipt keyd knows exactly.
+      recorded = exactHead(head);
     } else if (head.kind === 'pending') {
-      if (r.seq === head.seq) {
+      if (r.seq === head.seq && !pendingOwn && !rec.synced) {
+        // Another voucher at the pending one's position, signed after the state keyd was restored
+        // from (the pending one was refused and rewound): it continues the receipt before it.
+        next = resyncedAhead(rewound(rec, head), r, fromReceipt, requireAnswered(answered, r.lane), ctx.terms);
+      } else if (r.seq === head.seq) {
         ensure(pendingOwn, 'receipt_mismatch', `lane ${r.lane}: the receipt answers a different voucher`);
         ensure(
           r.charged <= head.maxPrice && r.chargedCumulative === head.acked + r.charged,
@@ -475,8 +677,7 @@ export function planResync(tab: TabState | undefined, r: ReceiptV1, ctx: ResyncC
         );
         next = { ...rewound(rec, head), synced: true };
       } else if (r.seq > head.seq && !rec.synced) {
-        ensure(r.chargedCumulative >= head.acked, 'receipt_mismatch', `lane ${r.lane}: the receipt's cumulative is below the known total`);
-        next = { ...rec, head: fromReceipt, synced: true, cycle: null, boundary: null, superseded: [] };
+        next = resyncedAhead(rec, r, fromReceipt, requireAnswered(answered, r.lane), ctx.terms);
       } else if (r.seq > head.seq) {
         throw new KeydError('receipt_mismatch', `lane ${r.lane}: receipt ${r.seq} is for a voucher keyd never signed`);
       } else {
@@ -486,8 +687,7 @@ export function planResync(tab: TabState | undefined, r: ReceiptV1, ctx: ResyncC
       ensure(bytesEqual(fromReceipt.receiptHash, head.receiptHash), 'receipt_mismatch', `lane ${r.lane}: a different receipt ${r.seq} is already known`);
       next = { ...rec, synced: true };
     } else if (r.seq > head.seq && !rec.synced) {
-      ensure(r.chargedCumulative >= head.cumulative, 'receipt_mismatch', `lane ${r.lane}: the receipt's cumulative is below the known total`);
-      next = { ...rec, head: fromReceipt, synced: true, cycle: null, boundary: null, superseded: [] };
+      next = resyncedAhead(rec, r, fromReceipt, requireAnswered(answered, r.lane), ctx.terms);
     } else if (r.seq > head.seq) {
       throw new KeydError('receipt_mismatch', `lane ${r.lane}: receipt ${r.seq} is for a voucher keyd never signed`);
     } else {
@@ -496,7 +696,5 @@ export function planResync(tab: TabState | undefined, r: ReceiptV1, ctx: ResyncC
   }
   const lanes = new Map<number, LaneState>(tab?.lanes ?? []);
   lanes.set(r.lane, next);
-  const h = next.head;
-  if (h.kind !== 'receipted') throw new KeydError('internal', 'a resync must leave a receipted head');
-  return { tab: { closedCycle: tab?.closedCycle ?? null, spend: tab?.spend ?? null, lanes }, head: h };
+  return { tab: { closedCycle: tab?.closedCycle ?? null, spend: tab?.spend ?? null, lanes }, head: recorded };
 }

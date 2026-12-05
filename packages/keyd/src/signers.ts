@@ -28,6 +28,7 @@ import type {
   DrpRequestSigner,
   LimitSigner,
   SellerSigner,
+  SignedVoucher,
   StatusRequestSigner,
   VoucherPolicy,
 } from './signer.js';
@@ -50,15 +51,17 @@ export interface KeydBackend {
   signDrpRequest(name: string, request: DrpRequestV1): Promise<Uint8Array>;
   signLimit(name: string, limit: LimitV1): Promise<Uint8Array>;
   signCard(name: string, card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson>;
-  resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
+  resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array, answered?: SignedVoucher): Promise<LaneSyncResult>;
 }
 
 export interface LaneResyncer {
   /**
-   * Resyncs a lane from the seller-signed ReceiptV1 of a corrective 402. keyd checks the signature
-   * against the tab's pinned seller key and sets the lane high-water mark from the receipt.
+   * Resyncs a lane from a seller-signed ReceiptV1 (a corrective 402, or the seller's lane
+   * snapshot). keyd checks the signature against the tab's pinned seller key and sets the lane
+   * high-water mark from the receipt. `answered` is the buyer-signed voucher the receipt answers
+   * (the seller sends it with each snapshot lane): after a restore keyd resyncs a lane only with it.
    */
-  resyncLane(receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult>;
+  resyncLane(receipt: ReceiptV1, signature: Uint8Array, answered?: SignedVoucher): Promise<LaneSyncResult>;
 }
 
 /** A buyer signer that can also resync lanes, prove the line key to a seller's status route and sign the agent's card. */
@@ -98,7 +101,7 @@ export function bindBuyer(backend: KeydBackend, name: string): KeydBuyerSigner {
     signClose: (close) => backend.signClose(name, close),
     signStatusRequest: (request) => backend.signStatusRequest(name, request),
     signCard: (card) => backend.signCard(name, card),
-    resyncLane: (receipt, signature) => backend.resyncLane(name, receipt, signature),
+    resyncLane: (receipt, signature, answered) => backend.resyncLane(name, receipt, signature, answered),
   };
 }
 

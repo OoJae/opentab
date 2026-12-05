@@ -41,6 +41,11 @@ export interface LocalKeyringOptions {
   markerPath?: string;
   /** Treat the persisted state as restored from a backup. */
   restored?: boolean;
+  /**
+   * With `stateDir`: whether a directory with no state is a first start (default true: a keyring
+   * makes its own directory). false treats it as a lost state, like the daemon without KEYD_INIT=1.
+   */
+  firstStart?: boolean;
   /** Policy store to use instead of `stateDir` (tests use this to inject faults). */
   store?: StateStore;
   /** Append the audit log here (default: in memory). */
@@ -54,6 +59,8 @@ export interface LocalKeyringOptions {
   requireOnChainLimit?: boolean;
   /** Serve `signCard` (default true; `KeydCoreOptions.cardSigning`). */
   cardSigning?: boolean;
+  /** Longest attestation validity, ms (`KeydCoreOptions.maxAttestationTtlMs`; default and most 7 days). */
+  maxAttestationTtlMs?: number;
 }
 
 /** A {@link KeydCore} exposed as signer objects. */
@@ -79,6 +86,7 @@ export class LocalKeyring {
         : new FileStateStore({
             dir: opts.stateDir,
             restored: opts.restored ?? false,
+            firstStart: opts.firstStart ?? true,
             ...(opts.markerPath === undefined ? {} : { markerPath: opts.markerPath }),
           }));
     const audit = opts.auditLog === undefined ? new MemoryAuditLog() : await FileAuditLog.open(path.resolve(opts.auditLog));
@@ -96,6 +104,7 @@ export class LocalKeyring {
       ...(opts.maxPricePerCall === undefined ? {} : { maxPricePerCall: opts.maxPricePerCall }),
       ...(opts.requireOnChainLimit === undefined ? {} : { requireOnChainLimit: opts.requireOnChainLimit }),
       ...(opts.cardSigning === undefined ? {} : { cardSigning: opts.cardSigning }),
+      ...(opts.maxAttestationTtlMs === undefined ? {} : { maxAttestationTtlMs: opts.maxAttestationTtlMs }),
     };
     return new LocalKeyring(await KeydCore.open(coreOpts), tabs, audit);
   }

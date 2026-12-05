@@ -5,7 +5,8 @@
  *
  * Order for every signature: find the key, check its role, check the message, (for vouchers and
  * closes) apply the policy and durably commit, sign, append the audit entry (fsynced), return.
- * Refusals are audited too. If persisting or auditing fails, keyd stops signing until restarted.
+ * Refusals are audited too. If persisting or auditing fails, keyd stops signing until restarted;
+ * `onFailure` is told once, and the daemon then exits non-zero so its supervisor restarts it.
  */
 import {
   acceptSigningBytes,
@@ -39,15 +40,15 @@ import {
   type VoucherV1,
   VoucherV1Codec,
 } from '@opentab/codec';
-import type { AuditHead, AuditRecord, AuditSink } from './audit/log.js';
+import { AUDIT_ROTATE_BYTES, type AuditHead, type AuditRecord, type AuditSink, MAX_AUDIT_BYTES } from './audit/log.js';
 import { cardSigningParts, checkCard } from './card.js';
 import { KeydError } from './errors.js';
 import { KEY_NAME_RE, type KeyInfo, keyInfo, type LoadedKey } from './keys/key.js';
-import { type LaneSyncResult, PolicyEngine } from './policy/engine.js';
-import type { StateStore } from './policy/store.js';
+import { type LaneSyncResult, PolicyEngine, type PruneResult } from './policy/engine.js';
+import { MAX_STATE_BYTES, type StateStore } from './policy/store.js';
 import type { TabDirectory } from './policy/tabs.js';
 import { assertRoleAllowed, type SigningMethod } from './roles.js';
-import type { VoucherPolicy } from './signer.js';
+import type { SignedVoucher, VoucherPolicy } from './signer.js';
 import type { KeydBackend } from './signers.js';
 import { type DrpRequestV1, encodeDrpRequestV1 } from './drpRequest.js';
 import { encodeTabStatusRequestV1, type TabStatusRequestV1 } from './statusRequest.js';
@@ -61,12 +62,18 @@ import {
   checkLimit,
   checkReceipt,
   checkStatusRequest,
+  MAX_ATTESTATION_TTL_MS,
   type MessageContext,
 } from './validate.js';
 
 export const KEYD_VERSION = 'opentab-keyd/1';
-/** Default allowed distance between a message time and keyd's clock (tab-gate uses ±120 s). */
+/**
+ * Default allowed distance between a message time and keyd's clock (tab-gate uses ±120 s). A
+ * voucher may be at most this far behind keyd's clock but only 15 s ahead (`MAX_VOUCHER_AHEAD_MS`).
+ */
 export const DEFAULT_MAX_SKEW_MS = 120_000;
+/** keyd warns once the state or the audit log is past this share of the size it reads at startup. */
+export const STORAGE_WARN_FRACTION = 0.5;
 
 export interface KeydCoreOptions {
   keys: readonly LoadedKey[];
@@ -95,6 +102,27 @@ export interface KeydCoreOptions {
    * could otherwise have it sign cards, which verify wherever a card is read without its pin.
    */
   cardSigning?: boolean;
+  /**
+   * Longest an attestation keyd signs may stay valid, ms (`KEYD_MAX_ATTESTATION_TTL_MS`; default
+   * and largest value 7 days, the verifier's own cap).
+   */
+  maxAttestationTtlMs?: number;
+  /** Called once when keyd stops signing because persisting the state or appending to the audit log failed. */
+  onFailure?: (reason: string) => void;
+  /** Operator notes reported in `status().warnings` (the daemon's notes on its configuration). */
+  notices?: readonly string[];
+}
+
+/** The state and audit log sizes against what keyd reads at startup. */
+export interface KeydStorage {
+  /** Bytes of the last state written or read (null when the store keeps no size). */
+  stateBytes: number | null;
+  stateMaxBytes: number;
+  /** Bytes of the audit log (null when the sink keeps no size). */
+  auditBytes: number | null;
+  auditMaxBytes: number;
+  /** Tabs in the policy state. */
+  tabs: number;
 }
 
 export interface KeydStatus {
@@ -108,6 +136,13 @@ export interface KeydStatus {
   audit: AuditHead;
   /** Why keyd stopped signing, or null while healthy. */
   failure: string | null;
+  /** Sizes against the startup caps (absent from daemons older than this field). */
+  storage?: KeydStorage | undefined;
+  /**
+   * What an operator should act on: the state or audit log past half its cap, a restore flag that
+   * did not apply (absent from daemons older than this field).
+   */
+  warnings?: string[] | undefined;
 }
 
 type Gate = (key: LoadedKey, release: () => Promise<Uint8Array>) => Promise<Uint8Array>;
@@ -125,7 +160,12 @@ export class KeydCore {
   readonly #tabs: TabDirectory;
   readonly #cis8: ContractAddress;
   readonly #cardSigning: boolean;
+  readonly #maxAttestationTtlMs: number;
+  readonly #store: StateStore;
+  readonly #onFailure: ((reason: string) => void) | undefined;
+  readonly #notices: readonly string[];
   #failure: string | null = null;
+  #failureReported = false;
   #closed = false;
 
   private constructor(opts: KeydCoreOptions, engine: PolicyEngine) {
@@ -141,6 +181,10 @@ export class KeydCore {
     this.#tabs = opts.tabs;
     this.#cis8 = opts.cis8 ?? TESTNET_CIS8;
     this.#cardSigning = opts.cardSigning ?? true;
+    this.#maxAttestationTtlMs = opts.maxAttestationTtlMs ?? MAX_ATTESTATION_TTL_MS;
+    this.#store = opts.store;
+    this.#onFailure = opts.onFailure;
+    this.#notices = [...(opts.notices ?? [])];
   }
 
   /** Loads the policy state (detecting a restore) and records a `started` audit entry. */
@@ -148,7 +192,12 @@ export class KeydCore {
     if (new Set(opts.keys.map((k) => k.name)).size !== opts.keys.length) {
       throw new KeydError('key_file_invalid', 'key names must be unique');
     }
+    const ttl = opts.maxAttestationTtlMs;
+    if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 1 || ttl > MAX_ATTESTATION_TTL_MS)) {
+      throw new KeydError('invalid_params', `maxAttestationTtlMs must be 1..${MAX_ATTESTATION_TTL_MS} ms (at most 7 days)`);
+    }
     const now = opts.now ?? Date.now;
+    let core: KeydCore | undefined;
     const engine = await PolicyEngine.open({
       store: opts.store,
       tabs: opts.tabs,
@@ -157,8 +206,11 @@ export class KeydCore {
       maxSkewMs: opts.maxSkewMs ?? DEFAULT_MAX_SKEW_MS,
       maxPricePerCall: opts.maxPricePerCall,
       requireOnChainLimit: opts.requireOnChainLimit,
+      onFailure: (reason) => {
+        if (core !== undefined) core.#reportFailure(reason);
+      },
     });
-    const core = new KeydCore(opts, engine);
+    core = new KeydCore(opts, engine);
     const reason = engine.restoreReason;
     await core.#record({
       method: 'start',
@@ -189,7 +241,7 @@ export class KeydCore {
       signDrpRequest: (name, m) => this.signDrpRequest(name, m),
       signLimit: (name, m) => this.signLimit(name, m),
       signCard: (name, card) => this.signCard(name, card),
-      resyncLane: (name, r, sig) => this.resyncLane(name, r, sig),
+      resyncLane: (name, r, sig, answered) => this.resyncLane(name, r, sig, answered),
     };
   }
 
@@ -199,6 +251,13 @@ export class KeydCore {
   }
 
   status(): KeydStatus {
+    const storage: KeydStorage = {
+      stateBytes: this.#store.bytes?.() ?? null,
+      stateMaxBytes: MAX_STATE_BYTES,
+      auditBytes: this.#audit.bytes?.() ?? null,
+      auditMaxBytes: MAX_AUDIT_BYTES,
+      tabs: this.#engine.tabCount,
+    };
     return {
       version: KEYD_VERSION,
       keys: [...this.#keys.values()].map(keyInfo),
@@ -208,7 +267,21 @@ export class KeydCore {
       unsyncedLanes: this.#engine.unsyncedLanes(),
       audit: this.#audit.head(),
       failure: this.#failure ?? this.#engine.failure,
+      storage,
+      warnings: [...this.#notices, ...this.#engine.notices, ...storageWarnings(storage)].slice(0, 16),
     };
+  }
+
+  /**
+   * Drops the lane state of tabs that are Closed on chain (see `PolicyEngine.pruneClosed`), which
+   * keeps the state file, rewritten whole on every commit, from growing without bound. It stops,
+   * dropping nothing more, once keyd is closed.
+   */
+  async pruneClosed(): Promise<PruneResult> {
+    if (this.#closed) throw new KeydError('unavailable', 'keyd is closed');
+    const failure = this.#failure ?? this.#engine.failure;
+    if (failure !== null) throw new KeydError('persist_failed', `keyd stopped signing: ${failure}; restart it`);
+    return this.#engine.pruneClosed(() => this.#closed);
   }
 
   signHello(name: string, hello: HandshakeHello): Promise<Uint8Array> {
@@ -277,7 +350,7 @@ export class KeydCore {
 
   signAttestation(name: string, attestation: ConsentAttestationV1): Promise<Uint8Array> {
     return this.#sign('signAttestation', name, (key, ctx) => {
-      checkAttestation(attestation, ctx, key.role === 'ci-attestor', this.#ciOwners);
+      checkAttestation(attestation, ctx, key.role === 'ci-attestor', this.#ciOwners, this.#maxAttestationTtlMs);
       return ConsentAttestationV1Codec.encode(attestation);
     });
   }
@@ -344,23 +417,34 @@ export class KeydCore {
   }
 
   /**
-   * Resyncs a lane from a seller-signed ReceiptV1 (from a corrective 402): verifies the signature
-   * against the tab's pinned seller key and sets the lane high-water mark from it.
+   * Resyncs a lane from a seller-signed ReceiptV1 (from a corrective 402 or the seller's lane
+   * snapshot): verifies the signature against the tab's pinned seller key and sets the lane
+   * high-water mark from it. `answered` is the buyer-signed voucher the receipt answers, as the
+   * seller keeps it: a lane keyd lost track of in a restore resyncs only with it (its signature must
+   * verify under this key, and the receipt must fit it), and with it an earlier receipt can date the
+   * lane's previous cycle segment.
    */
-  async resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult> {
+  async resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array, answered?: SignedVoucher): Promise<LaneSyncResult> {
     let result: LaneSyncResult | undefined;
     await this.#run(
       'resyncLane',
       name,
       (_key, ctx) => {
         checkDomain(receipt, ctx, 'receipt');
+        if (answered !== undefined) checkDomain(answered.voucher, ctx, 'voucher');
         return encodeReceiptV1(receipt);
       },
       async (key, messageHash) => {
-        result = await this.#engine.resync(key.secret.publicKey, receipt, signature, async (r) => {
-          await this.#record({ method: 'resyncLane', ...this.#keyFields(key), messageHash, outcome: 'resynced' });
-          return r;
-        });
+        result = await this.#engine.resync(
+          key.secret.publicKey,
+          receipt,
+          signature,
+          async (r) => {
+            await this.#record({ method: 'resyncLane', ...this.#keyFields(key), messageHash, outcome: 'resynced' });
+            return r;
+          },
+          answered,
+        );
       },
     );
     if (result === undefined) throw new KeydError('internal', 'resync produced no result');
@@ -403,8 +487,21 @@ export class KeydCore {
     try {
       await this.#audit.append(record);
     } catch (err) {
-      this.#failure = `appending to the audit log failed (${(err as Error).message})`;
-      throw new KeydError('audit_failed', this.#failure);
+      const reason = `appending to the audit log failed (${(err as Error).message})`;
+      this.#failure ??= reason;
+      this.#reportFailure(this.#failure);
+      throw new KeydError('audit_failed', reason);
+    }
+  }
+
+  /** Tells `onFailure`, once, why keyd stopped signing. */
+  #reportFailure(reason: string): void {
+    if (this.#failureReported) return;
+    this.#failureReported = true;
+    try {
+      this.#onFailure?.(reason);
+    } catch {
+      // the listener's own error changes nothing: keyd has stopped signing either way
     }
   }
 
@@ -466,4 +563,26 @@ export class KeydCore {
       throw error;
     }
   }
+}
+
+function mib(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+/** Warnings for a state or audit log past {@link STORAGE_WARN_FRACTION} of the size keyd reads at startup. */
+function storageWarnings(s: KeydStorage): string[] {
+  const out: string[] = [];
+  if (s.stateBytes !== null && s.stateBytes >= s.stateMaxBytes * STORAGE_WARN_FRACTION) {
+    out.push(
+      `the policy state is ${mib(s.stateBytes)} (${s.tabs} tabs), over half of the ${mib(s.stateMaxBytes)} keyd reads at startup; ` +
+        'the daemon drops tabs that are Closed on chain from it daily, and tabs still open stay until they close',
+    );
+  }
+  if (s.auditBytes !== null && s.auditBytes >= s.auditMaxBytes * STORAGE_WARN_FRACTION) {
+    out.push(
+      `the audit log is ${mib(s.auditBytes)}, over half of the ${mib(s.auditMaxBytes)} keyd reads at startup; ` +
+        `restart keyd before it reaches the cap: at startup keyd seals a log of ${mib(AUDIT_ROTATE_BYTES)} or more into a segment beside it and begins a new one`,
+    );
+  }
+  return out;
 }

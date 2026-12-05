@@ -23,9 +23,11 @@ import {
   toHex,
   utf8,
   type VoucherV1,
+  VoucherV1Codec,
   zeroHash,
 } from '@opentab/codec';
 import { createLocalSigners, type LocalSigners, type LocalSignersOptions } from '../src/local.js';
+import type { SignedVoucher } from '../src/signer.js';
 import type { TabTerms } from '../src/policy/tabs.js';
 
 export function testSeed(label: string): Uint8Array {
@@ -126,9 +128,16 @@ export function sellerSign(r: ReceiptV1, seed: Uint8Array = SELLER_SEED): Uint8A
   return ReceiptV1Codec.sign(r, seed);
 }
 
+/** `v` with the buyer's signature (ed25519 is deterministic: the same signature keyd returned), as the seller keeps it. */
+export function signedVoucher(v: VoucherV1, seed: Uint8Array = BUYER_SEED): SignedVoucher {
+  return { voucher: v, signature: VoucherV1Codec.sign(v, seed) };
+}
+
 /**
  * Drives one lane like a buyer client: each `call` builds the next voucher from the last receipt,
- * and `receipt` produces the seller's receipt for it.
+ * and `receipt` produces the seller's receipt for it. Like the client (packages/client tab.ts), it
+ * dates a voucher 1 ms after the lane's last one when the clock has not moved on, since keyd wants
+ * issued_at to strictly increase on a lane.
  */
 export class Lane {
   readonly tabId: bigint;
@@ -136,6 +145,9 @@ export class Lane {
   seq = 0n;
   cumulative = 0n;
   lastReceipt: ReceiptV1 | null = null;
+  /** The voucher the last receipt answers. */
+  lastVoucher: VoucherV1 | null = null;
+  lastIssued: bigint | null = null;
 
   constructor(tabId: bigint, lane: number) {
     this.tabId = tabId;
@@ -143,6 +155,8 @@ export class Lane {
   }
 
   next(maxPrice: bigint, issuedAt: bigint, over: Partial<VoucherV1> = {}): VoucherV1 {
+    const at = over.issuedAt ?? (this.lastIssued !== null && issuedAt <= this.lastIssued ? this.lastIssued + 1n : issuedAt);
+    if (this.lastIssued === null || at > this.lastIssued) this.lastIssued = at;
     return voucher({
       tabId: this.tabId,
       lane: this.lane,
@@ -150,8 +164,8 @@ export class Lane {
       ackedCumulative: this.cumulative,
       maxPrice,
       prevReceiptHash: this.lastReceipt === null ? zeroHash() : receiptHash(this.lastReceipt),
-      issuedAt,
       ...over,
+      issuedAt: at,
     });
   }
 
@@ -161,6 +175,7 @@ export class Lane {
     this.seq = v.seq;
     this.cumulative = r.chargedCumulative;
     this.lastReceipt = r;
+    this.lastVoucher = v;
     return r;
   }
 

@@ -11,11 +11,11 @@ import {
   VoucherV1Codec,
   verifyHello,
 } from '@opentab/codec';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KeydError } from '../src/errors.js';
 import type { LocalSigners } from '../src/local.js';
 import { RPC_METHODS } from '../src/rpc/protocol.js';
-import { KeydClient } from '../src/rpc/client.js';
+import { DEFAULT_KEYD_TIMEOUT_MS, KeydClient } from '../src/rpc/client.js';
 import { KeydServer } from '../src/rpc/server.js';
 import { voucherWire } from '../src/rpc/wire.js';
 import type { KeydBackend } from '../src/signers.js';
@@ -31,6 +31,7 @@ import {
   receiptFor,
   SELLER_PUB,
   sellerSign,
+  signedVoucher,
   signersAt,
   T0,
   tabTerms,
@@ -167,6 +168,11 @@ describe('client over the socket', () => {
     const r = lane.receive(v, 30n);
     expect(ReceiptV1Codec.verify(r, await seller.signReceipt(r), SELLER_PUB)).toBe(true);
     expect(await buyer.resyncLane(r, sellerSign(r))).toEqual({ tabId: 7n, lane: 2, seq: 1n, chargedCumulative: 30n });
+    // The voucher a receipt answers travels with it, and is checked on the daemon's side.
+    expect(await buyer.resyncLane(r, sellerSign(r), signedVoucher(v))).toEqual({ tabId: 7n, lane: 2, seq: 1n, chargedCumulative: 30n });
+    await expect(buyer.resyncLane(r, sellerSign(r), signedVoucher({ ...v, maxPrice: 99n }))).rejects.toSatisfy(
+      (e: unknown) => e instanceof KeydError && e.code === 'receipt_mismatch',
+    );
     const close = closeFor(7n, 0, [lane], NOW);
     await buyer.signClose(close);
     const ack = closeAckFor(close);
@@ -210,6 +216,38 @@ describe('client over the socket', () => {
     await expectCode(c.buyer('buyer').signHello(hello()), 'unavailable');
     const nowhere = new KeydClient({ socketPath: path.join(path.dirname(socketPath), 'none.sock') });
     await expectCode(nowhere.status(), 'unavailable');
+  });
+
+  it("by default waits out keyd's worst case (a 45 s terms read), so a voucher is not committed after the client gave up", async () => {
+    expect(DEFAULT_KEYD_TIMEOUT_MS).toBeGreaterThanOrEqual(60_000);
+    const real = s.keyring.backend();
+    let reached!: () => void;
+    const called = new Promise<void>((r) => {
+      reached = r;
+    });
+    const slow: KeydBackend = {
+      ...real,
+      signHello: async (name, m) => {
+        reached();
+        await new Promise((r) => setTimeout(r, 45_000)); // the first voucher on a tab waits for its terms
+        return real.signHello(name, m);
+      },
+    };
+    await client.close();
+    await server.close();
+    await listen(slow);
+    const c = new KeydClient({ socketPath });
+    cleanups.push(() => c.close());
+    await c.identity('buyer');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const signed = c.buyer('buyer').signHello(hello());
+      await called;
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(verifyHello(hello(), await signed, BUYER_PUB)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('fails pending requests when the daemon goes away, then reconnects', async () => {

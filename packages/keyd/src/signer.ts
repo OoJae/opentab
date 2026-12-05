@@ -37,6 +37,16 @@ export interface VoucherPolicy {
   cycleBudget?: bigint;
 }
 
+/**
+ * A buyer-signed VoucherV1 as the seller keeps it: the voucher a seller receipt answers, with the
+ * buyer's signature over it. After a restore keyd resyncs a lane only from a receipt sent with it.
+ */
+export interface SignedVoucher {
+  voucher: VoucherV1;
+  /** The buyer's 64-byte ed25519 signature over the voucher's signing preimage. */
+  signature: Uint8Array;
+}
+
 export interface BuyerSigner extends KeyIdentity {
   signHello(hello: HandshakeHello): Promise<Uint8Array>;
   signAgreement(agreement: TabAgreementV1): Promise<Uint8Array>;

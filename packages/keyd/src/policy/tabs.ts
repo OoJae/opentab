@@ -27,6 +27,11 @@ export interface TabTerms {
    * where the caller's values apply.
    */
   onChainLimit?: bigint;
+  /**
+   * The tab is Closed on chain (tabOf status): it takes no settle and no report any more, so keyd
+   * may drop its lane state (`PolicyEngine.pruneClosed`). Absent when the directory does not know.
+   */
+  closed?: boolean;
 }
 
 export interface TabLookupOptions {
@@ -50,7 +55,8 @@ export function assertTabTerms(terms: TabTerms, tabId: bigint): void {
     terms.openedAt >= 0n &&
     terms.sellerKeys.length > 0 &&
     terms.sellerKeys.every((k) => k instanceof Uint8Array && k.length === 32) &&
-    (terms.onChainLimit === undefined || (typeof terms.onChainLimit === 'bigint' && terms.onChainLimit >= 0n));
+    (terms.onChainLimit === undefined || (typeof terms.onChainLimit === 'bigint' && terms.onChainLimit >= 0n)) &&
+    (terms.closed === undefined || typeof terms.closed === 'boolean');
   if (!ok) throw new KeydError('tab_unknown', `tab ${tabId}: the tab directory returned malformed terms`);
 }
 

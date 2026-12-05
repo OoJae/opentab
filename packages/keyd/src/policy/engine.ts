@@ -6,18 +6,20 @@
  * Commits are grouped: requests planned while a commit is being written wait for the next one, which
  * persists all of them at once (one marker and one state write). No signature is released before
  * the commit that covers its plan is durable. A failed commit puts the engine in a failed state: it
- * refuses everything until keyd restarts and reloads from disk.
+ * refuses everything until keyd restarts and reloads from disk (`onFailure` is told once, so the
+ * daemon can exit and be restarted).
  */
 import {
   type CloseVoucherV1,
   type ContractAddress,
   ed25519Verify,
   encodeReceiptV1,
+  encodeVoucherV1,
   type ReceiptV1,
   type VoucherV1,
 } from '@opentab/codec';
 import { ensure, KeydError } from '../errors.js';
-import type { VoucherPolicy } from '../signer.js';
+import type { SignedVoucher, VoucherPolicy } from '../signer.js';
 import { planClose, planResync, planVoucher } from './rules.js';
 import { type PolicyState, type ReceiptedHead, type TabState, tabKey } from './state.js';
 import type { StateStore } from './store.js';
@@ -36,9 +38,33 @@ export interface PolicyEngineOptions {
    * (`settled_total + limit`), and a voucher is refused (fail closed) when they do not.
    */
   requireOnChainLimit?: boolean | undefined;
+  /** Called once when a commit fails and the engine stops signing. */
+  onFailure?: ((reason: string) => void) | undefined;
 }
 
-/** The lane head after a resync. */
+/**
+ * A voucher refused over a tab's on-chain bound is decided again on a fresh read only when the
+ * first read answered within this long (a cache hit or a quick node read). A slower first read was
+ * itself a node read, so its bound is current. One voucher thus waits for at most this plus one
+ * lookup (about 45 s on a slow node), within the client's 60 s default (`DEFAULT_KEYD_TIMEOUT_MS`).
+ */
+export const FRESH_REREAD_WITHIN_MS = 10_000;
+
+/** What {@link PolicyEngine.pruneClosed} did. */
+export interface PruneResult {
+  /** Tabs of this bureau whose terms were read. */
+  checked: number;
+  /** Tabs dropped from the state because they are Closed on chain. */
+  pruned: number;
+  /** Tabs whose terms could not be read (kept). */
+  failed: number;
+}
+
+/**
+ * The lane head after a resync: the receipt resynced from, except when keyd took an older receipt
+ * only to date an earlier cycle tail (then the last receipt it knows exactly on the lane, which
+ * did not move). A caller moves its lane only when this is the receipt it sent.
+ */
 export interface LaneSyncResult {
   tabId: bigint;
   lane: number;
@@ -58,19 +84,31 @@ export class PolicyEngine {
   /** The commit being written, if any. */
   #flushing: Promise<void> | null = null;
   readonly #restoreReason: string | null;
+  readonly #notices: readonly string[];
   #failure: string | null = null;
 
-  private constructor(opts: PolicyEngineOptions, state: PolicyState, restoreReason: string | null) {
+  private constructor(opts: PolicyEngineOptions, state: PolicyState, restoreReason: string | null, notices: readonly string[]) {
     this.#opts = opts;
     this.#state = state;
     this.#pending = state;
     this.#restoreReason = restoreReason;
+    this.#notices = notices;
   }
 
   /** Loads the state (detecting a restore) and returns a ready engine. */
   static async open(opts: PolicyEngineOptions): Promise<PolicyEngine> {
-    const { state, restoreReason } = await opts.store.load(opts.now());
-    return new PolicyEngine(opts, state, restoreReason);
+    const { state, restoreReason, notices } = await opts.store.load(opts.now());
+    return new PolicyEngine(opts, state, restoreReason, notices ?? []);
+  }
+
+  /** Operator-facing notes from loading the state (for example a restore flag that did not apply). */
+  get notices(): readonly string[] {
+    return this.#notices;
+  }
+
+  /** Number of tabs in the durable state. */
+  get tabCount(): number {
+    return this.#state.tabs.size;
   }
 
   /** When a restore was detected (ms), or null. */
@@ -98,10 +136,13 @@ export class PolicyEngine {
   /**
    * Applies the voucher rules, commits, then returns `release()`. The caller's policy is clamped to
    * the tab's on-chain bound when the directory knows it; a refusal over a bound read from a cache
-   * is decided again on a fresh read (settlements raise `settled_total`).
+   * is decided again on a fresh read (settlements raise `settled_total`), unless the first read was
+   * slow ({@link FRESH_REREAD_WITHIN_MS}).
    */
   async voucher<T>(buyerKey: Uint8Array, v: VoucherV1, policy: VoucherPolicy, release: () => Promise<T>): Promise<T> {
+    const started = this.#opts.now();
     let terms = await this.#terms(v.tabId);
+    const quick = this.#opts.now() - started <= FRESH_REREAD_WITHIN_MS;
     const plan = (t: TabTerms): TabState =>
       planVoucher(this.#pending.tabs.get(tabKey(buyerKey, this.#opts.bureau, v.tabId)), v, policy, {
         terms: t,
@@ -117,7 +158,7 @@ export class PolicyEngine {
     } catch (err) {
       const bound = terms.onChainLimit;
       const clamped = bound !== undefined && (policy.tabLimit > bound || (policy.cycleBudget ?? 0n) > bound);
-      if (!(err instanceof KeydError) || !clamped || (err.code !== 'over_tab_limit' && err.code !== 'over_cycle_budget')) throw err;
+      if (!(err instanceof KeydError) || !clamped || !quick || (err.code !== 'over_tab_limit' && err.code !== 'over_cycle_budget')) throw err;
       terms = await this.#terms(v.tabId, true);
       this.#healthy();
       next = plan(terms);
@@ -126,25 +167,44 @@ export class PolicyEngine {
     return release();
   }
 
-  /** Applies the close rules, commits, then returns `release()`. */
+  /**
+   * Applies the close rules, commits, then returns `release()`. A close refused over the tab's
+   * on-chain bound read from a cache is decided again on a fresh read (a settlement or a limit
+   * raise moves the bound up), unless the first read was slow ({@link FRESH_REREAD_WITHIN_MS}).
+   */
   async close<T>(buyerKey: Uint8Array, c: CloseVoucherV1, release: () => Promise<T>): Promise<T> {
-    const terms = await this.#terms(c.tabId);
-    this.#healthy();
+    const started = this.#opts.now();
+    let terms = await this.#terms(c.tabId);
+    const quick = this.#opts.now() - started <= FRESH_REREAD_WITHIN_MS;
     const key = tabKey(buyerKey, this.#opts.bureau, c.tabId);
-    const next = planClose(this.#pending.tabs.get(key), c, { terms, now: this.#opts.now(), maxSkewMs: this.#opts.maxSkewMs });
+    const plan = (t: TabTerms): TabState =>
+      planClose(this.#pending.tabs.get(key), c, { terms: t, now: this.#opts.now(), maxSkewMs: this.#opts.maxSkewMs });
+    this.#healthy();
+    let next: TabState;
+    try {
+      next = plan(terms);
+    } catch (err) {
+      if (!(err instanceof KeydError) || err.code !== 'over_tab_limit' || !quick) throw err;
+      terms = await this.#terms(c.tabId, true);
+      this.#healthy();
+      next = plan(terms);
+    }
     await this.#commit(key, next);
     return release();
   }
 
   /**
    * Verifies `signature` over the receipt against the tab's seller keys (re-reading them once on
-   * failure), applies the resync rules, commits, then returns `release(result)`.
+   * failure) and, when `answered` is given, the buyer's signature over the voucher it answers (it
+   * must verify under `buyerKey`, the key keyd signs with); applies the resync rules, commits, then
+   * returns `release(result)`. A lane keyd lost track of in a restore resyncs only with `answered`.
    */
   async resync<T>(
     buyerKey: Uint8Array,
     r: ReceiptV1,
     signature: Uint8Array,
     release: (result: LaneSyncResult) => Promise<T>,
+    answered?: SignedVoucher,
   ): Promise<T> {
     const preimage = encodeReceiptV1(r);
     let terms = await this.#terms(r.tabId);
@@ -152,11 +212,60 @@ export class PolicyEngine {
       terms = await this.#terms(r.tabId, true);
       ensure(verifiesAny(signature, preimage, terms), 'receipt_bad_signature', "the receipt is not signed by the tab's seller key");
     }
+    if (answered !== undefined) {
+      ensure(
+        ed25519Verify(answered.signature, encodeVoucherV1(answered.voucher), buyerKey),
+        'receipt_mismatch',
+        `lane ${r.lane}: the voucher sent with receipt ${r.seq} is not signed by this buyer key`,
+      );
+    }
     this.#healthy();
     const key = tabKey(buyerKey, this.#opts.bureau, r.tabId);
-    const planned = planResync(this.#pending.tabs.get(key), r, { terms, restoredAt: this.#pending.restoredAt });
+    const planned = planResync(this.#pending.tabs.get(key), r, { terms, restoredAt: this.#pending.restoredAt }, answered?.voucher);
     await this.#commit(key, planned.tab);
     return release(syncResult(r, planned.head));
+  }
+
+  /**
+   * Drops the state of tabs that are Closed on chain: a Closed tab takes no settle and no report,
+   * so nothing keyd knows about it can matter again (a voucher on it would prove no debt, and the
+   * seller serves none). Each tab of this bureau in the state is read once (a cached read is
+   * enough: Closed is final). A tab whose state changed while it was read, or that cannot be read,
+   * is kept. Commits once when anything was dropped; drops nothing once `stopped()` says so.
+   */
+  async pruneClosed(stopped: () => boolean = () => false): Promise<PruneResult> {
+    const prefix = `@${this.#opts.bureau.index}.${this.#opts.bureau.subindex}#`;
+    const seen = new Map<string, TabState>();
+    for (const [key, tab] of this.#pending.tabs) if (key.includes(prefix)) seen.set(key, tab);
+    const ids = new Map<bigint, string[]>();
+    for (const key of seen.keys()) {
+      const id = BigInt(key.slice(key.indexOf(prefix) + prefix.length));
+      ids.set(id, [...(ids.get(id) ?? []), key]);
+    }
+    const closed: string[] = [];
+    let failed = 0;
+    for (const [id, keys] of ids) {
+      this.#healthy();
+      if (stopped()) return { checked: ids.size, pruned: 0, failed };
+      let terms: TabTerms | null;
+      try {
+        terms = await this.#opts.tabs.tabTerms(id);
+      } catch {
+        failed++;
+        continue;
+      }
+      if (terms?.closed === true) closed.push(...keys);
+    }
+    this.#healthy();
+    if (stopped()) return { checked: ids.size, pruned: 0, failed };
+    const drop = closed.filter((key) => this.#pending.tabs.get(key) === seen.get(key));
+    if (drop.length > 0) {
+      const tabs = new Map(this.#pending.tabs);
+      for (const key of drop) tabs.delete(key);
+      this.#pending = { ...this.#pending, tabs };
+      await this.#durableUpTo(++this.#planned);
+    }
+    return { checked: ids.size, pruned: drop.length, failed };
   }
 
   async #terms(tabId: bigint, fresh = false): Promise<TabTerms> {
@@ -184,7 +293,11 @@ export class PolicyEngine {
     const tabs = new Map(this.#pending.tabs);
     tabs.set(key, tab);
     this.#pending = { ...this.#pending, tabs };
-    const mine = ++this.#planned;
+    await this.#durableUpTo(++this.#planned);
+  }
+
+  /** Waits until a durable commit covers plan number `mine`. */
+  async #durableUpTo(mine: number): Promise<void> {
     while (this.#durable < mine) {
       this.#flushing ??= this.#flush();
       await this.#flushing;
@@ -203,6 +316,11 @@ export class PolicyEngine {
       this.#durable = covered;
     } catch (err) {
       this.#failure = `persisting the policy state failed (${(err as Error).message})`;
+      try {
+        this.#opts.onFailure?.(this.#failure);
+      } catch {
+        // a listener's error must not hide the failure from the requests waiting on this commit
+      }
     } finally {
       this.#flushing = null;
     }

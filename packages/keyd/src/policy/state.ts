@@ -44,6 +44,19 @@ export interface CycleTail {
   seq: bigint;
   cumulative: bigint;
   receiptHash: Uint8Array;
+  /**
+   * Only on a tail dated from an earlier receipt shown to keyd with its voucher (after a restore):
+   * the undated tail it was dated from, which a later such receipt may still move it forward to
+   * (never past). Absent on a tail keyd knows from its own vouchers.
+   */
+  bound?: TailBound;
+}
+
+/** The furthest receipt a taught cycle tail may reach: the lane's undated tail after a resync. */
+export interface TailBound {
+  seq: bigint;
+  cumulative: bigint;
+  receiptHash: Uint8Array;
 }
 
 /**
@@ -61,7 +74,7 @@ export interface SupersededVoucher {
   cycle: number | null;
 }
 
-/** Most replaced vouchers remembered per lane position (the oldest are kept). */
+/** Most replaced vouchers remembered per lane position; past it, the one with the smallest max_price is forgotten (rules.ts `withSuperseded`). */
 export const MAX_SUPERSEDED = 16;
 
 export interface LaneState {
@@ -76,6 +89,11 @@ export interface LaneState {
   boundary: CycleTail | null;
   /** Replaced vouchers at the lane's open position. */
   superseded: readonly SupersededVoucher[];
+  /**
+   * issued_at of the last voucher keyd signed on the lane (replaced ones included), or null when
+   * keyd has signed none here (or the state predates this field). The next voucher must be later.
+   */
+  issuedAt: bigint | null;
 }
 
 export interface TabState {
@@ -93,8 +111,30 @@ export interface PolicyState {
   counter: number;
   /** When a restore was detected (ms), or null. Lanes with no record of tabs opened before it are unsynced. */
   restoredAt: number | null;
+  /**
+   * The operator's restore flag (`KEYD_RESTORED=<restore date and time>`) keyd last applied to this
+   * state or one it descends from; absent when none was. A flag with this value is not applied
+   * again, so a flag left set does not unsync every lane on each start.
+   */
+  restoreFlag?: string;
   tabs: ReadonlyMap<string, TabState>;
 }
+
+/**
+ * What an operator's restore flag (`KEYD_RESTORED`, `serve --restored`) must be: the restore's date
+ * and time in ISO 8601, at least to the minute (for example `2026-11-29T10:00Z`). keyd applies a
+ * flag once and records it in the state, and a value the state already records is not applied
+ * again; a date and time makes each restore's value new.
+ */
+export const RESTORE_FLAG_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,3})?)?(Z|[+-][0-9]{2}:[0-9]{2})?$/;
+
+/** Whether `value` is a restore flag keyd accepts ({@link RESTORE_FLAG_RE}, and a real date). */
+export function isRestoreFlag(value: string): boolean {
+  return RESTORE_FLAG_RE.test(value) && !Number.isNaN(Date.parse(value));
+}
+
+/** A recorded flag, as read back from a state file (kept loose: any value keyd may have recorded). */
+const RECORDED_FLAG_RE = /^[A-Za-z0-9._:+-]{1,64}$/;
 
 /** A lane keyd has never signed on: the next voucher is seq 1 with acked 0 and a zero prev hash. */
 export const FRESH_HEAD: ReceiptedHead = Object.freeze({
@@ -165,12 +205,14 @@ const headSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('receipted'), seq: dec, cumulative: dec, receiptHash: hex32 }),
 ]);
 
+/** `bound` is written only on a tail dated from a receipt shown to keyd (absent from older state files). */
 const tailSchema = z.strictObject({
   cycle: cycle.nullable(),
   before: cycle,
   seq: dec,
   cumulative: dec,
   receiptHash: hex32,
+  bound: z.strictObject({ seq: dec, cumulative: dec, receiptHash: hex32 }).optional(),
 });
 
 const supersededSchema = z.strictObject({
@@ -181,7 +223,7 @@ const supersededSchema = z.strictObject({
   cycle: cycle.nullable(),
 });
 
-/** `cycle`, `boundary` and `superseded` are absent from state files written before keyd tracked them. */
+/** `cycle`, `boundary`, `superseded` and `issuedAt` are absent from state files written before keyd tracked them. */
 const laneSchema = z.strictObject({
   head: headSchema,
   synced: z.boolean(),
@@ -189,6 +231,7 @@ const laneSchema = z.strictObject({
   cycle: cycle.nullable().optional(),
   boundary: tailSchema.nullable().optional(),
   superseded: z.array(supersededSchema).max(MAX_SUPERSEDED).optional(),
+  issuedAt: dec.nullable().optional(),
 });
 
 const tabSchema = z.strictObject({
@@ -202,6 +245,8 @@ const stateSchema = z.strictObject({
   generation: z.string().regex(/^[0-9a-f-]{8,64}$/),
   counter: z.number().int().min(0),
   restoredAt: z.number().int().min(0).nullable(),
+  // Absent from state files written before keyd recorded it.
+  restoreFlag: z.string().regex(RECORDED_FLAG_RE).nullable().optional(),
   tabs: z.record(z.string().max(200), tabSchema),
 });
 
@@ -232,7 +277,17 @@ export function stateToJson(state: PolicyState): string {
         boundary:
           b === null
             ? null
-            : { cycle: b.cycle, before: b.before, seq: b.seq.toString(), cumulative: b.cumulative.toString(), receiptHash: toHex(b.receiptHash) },
+            : {
+                cycle: b.cycle,
+                before: b.before,
+                seq: b.seq.toString(),
+                cumulative: b.cumulative.toString(),
+                receiptHash: toHex(b.receiptHash),
+                // Only on a tail dated from a receipt keyd was shown after a restore.
+                ...(b.bound === undefined
+                  ? {}
+                  : { bound: { seq: b.bound.seq.toString(), cumulative: b.bound.cumulative.toString(), receiptHash: toHex(b.bound.receiptHash) } }),
+              },
         superseded: ls.superseded.map((x) => ({
           seq: x.seq.toString(),
           acked: x.acked.toString(),
@@ -240,6 +295,8 @@ export function stateToJson(state: PolicyState): string {
           commitment: toHex(x.commitment),
           cycle: x.cycle,
         })),
+        // Written only once known, so a state keyd has not signed on since this field stays readable by older keyd.
+        ...(ls.issuedAt === null ? {} : { issuedAt: ls.issuedAt.toString() }),
       };
     }
     tabs[key] = {
@@ -253,8 +310,15 @@ export function stateToJson(state: PolicyState): string {
     generation: state.generation,
     counter: state.counter,
     restoredAt: state.restoredAt,
+    ...(state.restoreFlag === undefined ? {} : { restoreFlag: state.restoreFlag }),
     tabs,
   })}\n`;
+}
+
+function tailOf(b: z.infer<typeof tailSchema> | null | undefined): CycleTail | null {
+  if (b == null) return null;
+  const { bound, ...tail } = b;
+  return bound === undefined ? tail : { ...tail, bound };
 }
 
 /** Parses a persisted state strictly; anything unexpected is `state_corrupt` (keyd refuses to start). */
@@ -276,22 +340,28 @@ export function stateFromJson(text: string): PolicyState {
         synced: ls.synced,
         closed: ls.closed,
         cycle: ls.cycle ?? null,
-        boundary: ls.boundary ?? null,
+        boundary: tailOf(ls.boundary),
         superseded: ls.superseded ?? [],
+        issuedAt: ls.issuedAt ?? null,
       });
     }
     tabs.set(key, { closedCycle: tab.closedCycle, spend: tab.spend, lanes });
   }
-  return { generation: parsed.data.generation, counter: parsed.data.counter, restoredAt: parsed.data.restoredAt, tabs };
+  const { generation, counter, restoredAt, restoreFlag } = parsed.data;
+  return { generation, counter, restoredAt, ...(restoreFlag == null ? {} : { restoreFlag }), tabs };
 }
 
-/** Every lane becomes unsynced; `restoredAt` is set (used when a restore is detected). */
-export function markRestored(state: PolicyState, generation: string, now: number): PolicyState {
+/**
+ * Every lane becomes unsynced; `restoredAt` is set (used when a restore is detected). `restoreFlag`
+ * records the operator flag that asked for it (otherwise the state's earlier one is kept).
+ */
+export function markRestored(state: PolicyState, generation: string, now: number, restoreFlag?: string): PolicyState {
   const tabs = new Map<string, TabState>();
   for (const [key, tab] of state.tabs) {
     const lanes = new Map<number, LaneState>();
     for (const [lane, ls] of tab.lanes) lanes.set(lane, { ...ls, synced: false });
     tabs.set(key, { ...tab, lanes });
   }
-  return { generation, counter: state.counter, restoredAt: now, tabs };
+  const flag = restoreFlag ?? state.restoreFlag;
+  return { generation, counter: state.counter, restoredAt: now, ...(flag === undefined ? {} : { restoreFlag: flag }), tabs };
 }
