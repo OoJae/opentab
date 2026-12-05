@@ -21,7 +21,7 @@ import { describe, expect, it } from 'vitest';
 import { ACCOUNTS, BUREAU, BUYER, defaultPaths, keyFileOf, keyFileVariable, LINE_TERMS, PRICES, SELLER_POLICY } from '../src/config.js';
 import { findKey } from '../src/keyd.js';
 import { CI_RECORD_FORMAT, emptyCiRecord, readCiRecord, writeCiRecord } from '../src/record.js';
-import { ciLineMessages, ciSellerPolicy, lineUsable } from '../src/setup.js';
+import { ciLineMessages, ciSellerPolicy, lineUsable, renewalProblem } from '../src/setup.js';
 
 const NOW = 1_795_000_000_000n;
 
@@ -59,6 +59,39 @@ describe('the CI line', () => {
     expect(lineUsable(line({ sessionKey: ed25519KeyId(new Uint8Array(32).fill(7)) }), NOW)).toBe(false);
     expect(lineUsable(line({ validUntil: NOW + LINE_TERMS.minRemainingMs }), NOW)).toBe(false);
     expect(lineUsable(line({ validUntil: NOW + LINE_TERMS.minRemainingMs + 1n }), NOW)).toBe(true);
+  });
+
+  it('renews (--renew-line) only locally, without open tabs, and when the owner’s credentials outlast the new line', () => {
+    const validUntil = NOW + LINE_TERMS.validForMs;
+    const lines = [{ lineId: 0n, line: line() }];
+    const later = [validUntil + 1n, validUntil + 86_400_000n];
+    const ok = { ci: false, lines, nowMs: NOW, expiries: later, validUntil };
+    expect(LINE_TERMS.validForMs).toBe(180n * 86_400_000n);
+    expect(renewalProblem(ok)).toBeNull();
+    expect(renewalProblem({ ...ok, lines: [] })).toBeNull();
+    expect(renewalProblem({ ...ok, ci: true })).toMatch(/locally only/);
+    expect(renewalProblem({ ...ok, lines: [{ lineId: 0n, line: line({ openTabs: [130n, 131n] }) }] })).toBe(
+      'line 0 still has open tabs 130,131: run once without --renew-line first, so its cleanup closes them',
+    );
+    expect(renewalProblem({ ...ok, expiries: [] })).toMatch(/no credential/);
+    // One credential that ends on or before the new line's end is enough for the bureau to refuse it.
+    expect(renewalProblem({ ...ok, expiries: [validUntil + 1n, validUntil] })).toMatch(/expires .* before the new line would .*PolicyValidity/);
+  });
+
+  it('refuses to renew while any Active CI line has open tabs, a line too close to its end included', () => {
+    const validUntil = NOW + LINE_TERMS.validForMs;
+    const ok = { ci: false, nowMs: NOW, expiries: [validUntil + 1n], validUntil };
+    // From 6 h before line 0 runs out (19 Dec 2026), no line is usable, but Defaulted tab 50 is still open on line 0:
+    // renewing then would open a new line, leave line 0 and tab 50 behind, and the run would fail at its cleanup.
+    const ending = line({ validUntil: NOW + LINE_TERMS.minRemainingMs, openTabs: [50n] });
+    expect(lineUsable(ending, NOW)).toBe(false);
+    expect(renewalProblem({ ...ok, lines: [{ lineId: 0n, line: ending }] })).toMatch(
+      /^line 0 still has open tabs 50, and it is too close to its end \(valid until .*\) for a run to close them: close them before renewing/,
+    );
+    // An older line with open tabs is refused as well, not only the newest.
+    expect(renewalProblem({ ...ok, lines: [{ lineId: 7n, line: line() }, { lineId: 0n, line: line({ openTabs: [50n] }) }] })).toMatch(/^line 0 still has open tabs 50/);
+    // Closed lines hold no tabs that could be left behind.
+    expect(renewalProblem({ ...ok, lines: [{ lineId: 0n, line: line({ status: 'Closed', openTabs: [50n] }) }] })).toBeNull();
   });
 
   it('opens on terms that pin the probe key and an attestation that anchors no identity proof', () => {

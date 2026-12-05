@@ -355,6 +355,41 @@ export function lineUsable(line: LineView | null, nowMs: bigint, marginMs: bigin
   );
 }
 
+/**
+ * Why `--renew-line` cannot replace the CI line now, or null when it can: CI never opens a line; an
+ * Active CI line with open tabs would be left behind, since the run closes only old lines without
+ * open tabs and its cleanup runs on the new line only (this holds for a line too close to its end
+ * to be used as well as for the usable one); and the bureau refuses `openLine` (PolicyValidity)
+ * unless every credential of the owner outlasts the new line.
+ */
+export function renewalProblem(o: {
+  readonly ci: boolean;
+  /** Every CI line of the probe agent on chain ({@link ciLines}): the lines the run would replace. */
+  readonly lines: readonly { readonly lineId: bigint; readonly line: LineView }[];
+  readonly nowMs: bigint;
+  /** valid_to of each of the owner's credentials (ms), as the chain reports them. */
+  readonly expiries: readonly bigint[];
+  /** valid_until of the new line (ms). */
+  readonly validUntil: bigint;
+}): string | null {
+  const day = (ms: bigint): string => new Date(Number(ms)).toISOString().slice(0, 10);
+  if (o.ci) return '--renew-line runs locally only: CI holds no CI_OWNER setup key and never opens a line';
+  for (const { lineId, line } of o.lines) {
+    if (line.status !== 'Active' || line.openTabs.length === 0) continue;
+    const tabs = line.openTabs.join(',');
+    const until = new Date(Number(line.validUntil)).toISOString();
+    if (lineUsable(line, o.nowMs)) return `line ${lineId} still has open tabs ${tabs}: run once without --renew-line first, so its cleanup closes them`;
+    return (
+      `line ${lineId} still has open tabs ${tabs}, and it is too close to its end (valid until ${until}) for a run to close them: ` +
+      'close them before renewing (a Defaulted one needs its cure or resolve-default first, e2e/testnet/README.md)'
+    );
+  }
+  if (o.expiries.length === 0) return 'CI_OWNER has no credential on chain; the bureau would refuse openLine';
+  const first = o.expiries.reduce((m, e) => (e < m ? e : m));
+  if (first <= o.validUntil) return `a credential of CI_OWNER expires ${day(first)}, before the new line would (${day(o.validUntil)}); the bureau would refuse openLine (PolicyValidity)`;
+  return null;
+}
+
 /** The probe's CI lines on chain (line ids are sequential and never deleted), newest first. */
 export async function ciLines(chain: Chain, from = 0n, max = 500n): Promise<{ lineId: bigint; line: LineView }[]> {
   const out: { lineId: bigint; line: LineView }[] = [];

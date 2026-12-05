@@ -1,12 +1,12 @@
 {
   "format": "DRP-1",
-  "purpose": "DRP-1 complaint pack for a competent Authority about a suspected malpractice pattern across accounts. It is not a debt-collection tool. Every value in it is public Concordium testnet data. Identity disclosure needs an Authority, a court order in the Privacy Guardians’ jurisdiction, two of three Privacy Guardians and the identity provider; nothing in this pack discloses an identity.",
+  "purpose": "TEST FIXTURE (synthetic). Built by services/drp’s tests from a fake chain: no value in it is chain data, and its bureau, agent tokens, accounts, credentials and transactions are made up and name no real contract, agent or person. It shows the shape of a DRP-1 complaint pack for a competent Authority about a suspected malpractice pattern across accounts; it is not a debt-collection tool. Identity disclosure needs an Authority, a court order in the Privacy Guardians’ jurisdiction, two of three Privacy Guardians and the identity provider; nothing in this pack discloses an identity.",
   "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
-  "bureau": "<13064,0>",
+  "bureau": "<9000000000000000000,0>",
   "builtAt": "2026-11-19T12:00:00.000Z",
-  "caseHash": "b4f610f74d23e0bc4866f079dea89b15f4a99ced2412ba6401721c428f6c3062",
+  "caseHash": "bcfffede9a7747a114f0011b641992aac7b7dcf2d7a4a618c6aa0807c20c8a86",
   "claimant": {
-    "sellerToken": "12",
+    "sellerToken": "9000000000000000012",
     "owner": "4hYEfHKKj7EBC39jFxyPiDbKhEawWviNuXvhJZVzQGLwWpsYRr",
     "wallet": "3K68GxJ3qE2XjyGpAQUt65YrJrxCrGsVFgWpp1PKEyDShJMq7u",
     "sessionKey": "324fd6813dd31bba8b3bdfc972dda4be64c92332c22a0e254eb18c0ed1d0fdfa"
@@ -15,7 +15,7 @@
     {
       "tabId": "1",
       "lineId": "10",
-      "buyerToken": "100",
+      "buyerToken": "9000000000000000100",
       "owner": "39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U",
       "standingKey": "account:39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U",
       "tier": 0,
@@ -29,7 +29,7 @@
       "cycleMs": "120000",
       "graceMs": "60000",
       "agreementHash": "93c617f78afcbe26361c2aa3d00acc5336d70e88df2cfb25d5d232aa9b5f345d",
-      "termsHash": "8fff0b9a0c494fe28b79136582d48d72f0b21c08238f4a5edabc6d83030fefa7",
+      "termsHash": "d55e857ce8cc9ae3c96edab70b49358b290c0ea5843f2b494ac2f7455e53430e",
       "reports": [
         {
           "txHash": "3dda545c888ef292e9458fd1da98ab044b93c8749a082ce0262e394e23800c6e",
@@ -43,7 +43,7 @@
     {
       "tabId": "2",
       "lineId": "10",
-      "buyerToken": "100",
+      "buyerToken": "9000000000000000100",
       "owner": "39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U",
       "standingKey": "account:39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U",
       "tier": 0,
@@ -57,7 +57,7 @@
       "cycleMs": "120000",
       "graceMs": "60000",
       "agreementHash": "93c617f78afcbe26361c2aa3d00acc5336d70e88df2cfb25d5d232aa9b5f345d",
-      "termsHash": "8fff0b9a0c494fe28b79136582d48d72f0b21c08238f4a5edabc6d83030fefa7",
+      "termsHash": "d55e857ce8cc9ae3c96edab70b49358b290c0ea5843f2b494ac2f7455e53430e",
       "reports": [
         {
           "txHash": "c68ffde555be59a4883a17c1685dcc25bd6f997be40aa0912c030ea66b80065a",
@@ -71,7 +71,7 @@
     {
       "tabId": "3",
       "lineId": "11",
-      "buyerToken": "101",
+      "buyerToken": "9000000000000000101",
       "owner": "3aF4QVdMXTH22sgp64YDNVr241UqyNAqQzZ3JZLMgvXu1p8ZrH",
       "standingKey": "account:3aF4QVdMXTH22sgp64YDNVr241UqyNAqQzZ3JZLMgvXu1p8ZrH",
       "tier": 0,
@@ -85,7 +85,7 @@
       "cycleMs": "120000",
       "graceMs": "60000",
       "agreementHash": "da626c19b71b0b147d935df2bc37b16ff4aeeff6b2b702ecfb4d936cf31c1e42",
-      "termsHash": "0bf1c1ed90ccb85710aa4292a1ee891c18cf13556ef8eeaca5c4011ce471baf3",
+      "termsHash": "0a36ed4155e171f75d6642a23361022d417484493dd67d939ca25423144948d3",
       "reports": [
         {
           "txHash": "eaefe5511f61814cba868ccbcefdf162254b96fd9fa257a627ecd2578354aa4e",
@@ -134,7 +134,7 @@
       ],
       "agents": [
         {
-          "token": "100",
+          "token": "9000000000000000100",
           "status": "Active",
           "currentOwner": "39E4dKTPXSHrZSB9vNDrra9tk2b43fxBRtVGcFHSDHUXPUE45U"
         }
@@ -176,7 +176,7 @@
       ],
       "agents": [
         {
-          "token": "101",
+          "token": "9000000000000000101",
           "status": "Revoked",
           "currentOwner": "3aF4QVdMXTH22sgp64YDNVr241UqyNAqQzZ3JZLMgvXu1p8ZrH"
         }
@@ -212,10 +212,10 @@
     },
     {
       "id": "still_unpaid",
-      "requirement": "Every reported tab is still unpaid when the pack is built.",
+      "requirement": "Every reported tab is still in default and unpaid when the pack is built.",
       "status": "met",
       "required": true,
-      "detail": "No listed tab has been settled up to its reported total."
+      "detail": "Every listed tab is still Defaulted on chain and not settled up to its reported total."
     },
     {
       "id": "pattern_across_accounts",
@@ -271,9 +271,9 @@
   "integrity": {
     "scheme": "HMAC-SHA256 leaves, SHA-256 Merkle root",
     "leafCount": 175,
-    "root": "9c24df67249204cce0577a8731d481e8e90fb4c2a01bf044552cfddd3e63eb24",
+    "root": "87e9825f0e8bbf60fdf63cee138b69fa3f1ed83ee94393724173f4a7815d3b9b",
     "anchor": {
-      "payload": "4f54445250319c24df67249204cce0577a8731d481e8e90fb4c2a01bf044552cfddd3e63eb24",
+      "payload": "4f544452503187e9825f0e8bbf60fdf63cee138b69fa3f1ed83ee94393724173f4a7815d3b9b",
       "txHash": null
     }
   }

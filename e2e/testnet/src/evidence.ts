@@ -13,7 +13,7 @@
  * Pure functions: tests feed them recorded values.
  */
 import { formatContractAddress, type ContractAddress, sha256, toHex } from '@opentab/codec';
-import { EVIDENCE_FORMAT, type EvidenceBundle, RECEIPT_LOG_FORMAT, type ReceiptLog, type TxKind } from '@useopentab/cli/bundle';
+import { EVIDENCE_FORMAT, type EvidenceBundle, RECEIPT_LOG_FORMAT, type ReceiptLog, type TxKind, UNPRINTABLE } from '@useopentab/cli/bundle';
 
 export const EXPLORER = 'https://ccdexplorer.io/testnet';
 export const explorerTx = (hash: string): string => `${EXPLORER}/transaction/${hash}`;
@@ -163,13 +163,23 @@ export interface TxMeasure {
 export function txLabel(m: Pick<TxMeasure, 'hash' | 'what' | 'energy' | 'feeMicroCcd' | 'feePayer'>): string {
   const tail = ` | ${m.energy} NRG, fee ${ccd(m.feeMicroCcd)} CCD paid by ${m.feePayer} | ${explorerTx(m.hash)}`;
   const room = MAX_LABEL - tail.length;
-  const what = m.what.length <= room ? m.what : `${m.what.slice(0, Math.max(0, room - 1))}…`;
+  const plain = printableText(m.what);
+  const what = plain.length <= room ? plain : `${plain.slice(0, Math.max(0, room - 1))}…`;
   return `${what}${tail}`;
 }
 
-/** Cuts `text` to at most `max` characters (with an ellipsis). */
+/**
+ * `text` with each control or bidirectional character a bundle may not hold replaced by a space (an
+ * error message with a newline would otherwise make the record one `verify demo` refuses).
+ */
+export function printableText(text: string): string {
+  return text.replace(UNPRINTABLE, ' ');
+}
+
+/** Cuts `text`, made printable ({@link printableText}), to at most `max` characters (with an ellipsis). */
 export function clip(text: string, max = MAX_LABEL): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+  const plain = printableText(text);
+  return plain.length <= max ? plain : `${plain.slice(0, max - 1)}…`;
 }
 
 export interface RunMeasurements {
@@ -187,19 +197,22 @@ export interface RunMeasurements {
 }
 
 /**
- * The start of a golden path's `run.label`: which run, CI-flagged, whether the gates ran the
- * handshake's P1 checks, and tab B's handshake binding and MCP calls. Short, so the headline
- * measurements {@link runLabel} adds still fit the bundle's 256 characters.
+ * The start of a golden path's `run.label`: which run, what produced it ({@link originTag}: the web
+ * page and `verify demo` show the label, so a local run must not read like a nightly), CI-flagged,
+ * whether the gates ran the handshake's P1 checks, and tab B's handshake binding and MCP calls.
+ * Short, so the headline measurements {@link runLabel} adds still fit the bundle's 256 characters
+ * (the bundle's `network` says testnet).
  */
 export function runPrefix(o: {
   readonly legs: readonly string[];
+  readonly origin: RunOrigin;
   readonly p1: boolean;
   readonly tabB: { readonly binding: string; readonly mcpCalls: number } | null;
 }): string {
-  const run = o.legs.length === 0 ? 'CI golden path on testnet' : `CI golden path with optional legs ${o.legs.join(', ')} on testnet`;
+  const run = o.legs.length === 0 ? 'CI golden path' : `CI golden path with optional legs ${o.legs.join(', ')}`;
   const p1 = o.p1 ? '; handshake P1 checks on' : '';
   const tabB = o.tabB === null ? '' : `; tab B: ${o.tabB.binding.toUpperCase()}, ${o.tabB.mcpCalls} MCP calls`;
-  return `${run} (CI-flagged${p1}${tabB})`;
+  return `${run} (${originTag(o.origin)}; CI-flagged${p1}${tabB})`;
 }
 
 /** The run's headline measurements, for `run.label`. */
@@ -209,7 +222,8 @@ export function runLabel(prefix: string, m: RunMeasurements): string {
     prefix,
     `${m.calls} calls on ${m.lanes} lanes in ${(m.burstMs / 1000).toFixed(1)} s, ${nonce}`,
     `sponsor ${(m.sponsorPerPaidCallMicroCcd / 1e6).toFixed(6)} CCD per paid call`,
-    m.timeTo403Ms === null ? '403 owner_defaulted not measured' : `403 owner_defaulted at seller 2 ${(m.timeTo403Ms / 1000).toFixed(1)} s after DefaultReported`,
+    // At seller 2 (the companion says so): the label leaves room for the run's origin.
+    m.timeTo403Ms === null ? '403 owner_defaulted not measured' : `403 owner_defaulted ${(m.timeTo403Ms / 1000).toFixed(1)} s after DefaultReported`,
   ];
   return clip(parts.join('; '));
 }
@@ -247,6 +261,62 @@ export function evidenceBundle(o: {
     tabs: o.tabs.map((t) => ({ tabId: t.tabId.toString(), openTx: t.openTx, settlements: [...t.settlements] })),
     receipts: [...o.receipts],
   };
+}
+
+/** What produced a run record: a GitHub Actions run (its URL and commit) or a local run (its commit). */
+export type RunOrigin =
+  | {
+      readonly kind: 'github';
+      readonly runUrl: string;
+      /** `GITHUB_RUN_ID`, and `GITHUB_RUN_ATTEMPT` (1 when absent or malformed). */
+      readonly runId: string;
+      readonly attempt: number;
+      readonly commit: string;
+      readonly workflow: string | null;
+      readonly event: string | null;
+    }
+  | { readonly kind: 'local'; readonly commit: string | null; readonly dirty: boolean };
+
+const SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * The origin of a run: GitHub Actions when `GITHUB_ACTIONS` is `true` and the run's URL can be built
+ * from `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY` and `GITHUB_RUN_ID` (with `GITHUB_RUN_ATTEMPT` when
+ * above 1) and `GITHUB_SHA` is a commit; otherwise a local run at the commit `git` reports (null when
+ * it cannot), dirty when the working tree has uncommitted changes to tracked files.
+ */
+export function runOrigin(env: NodeJS.ProcessEnv, git: () => { readonly commit: string; readonly dirty: boolean } | null): RunOrigin {
+  const server = env.GITHUB_SERVER_URL ?? '';
+  const repo = env.GITHUB_REPOSITORY ?? '';
+  const id = env.GITHUB_RUN_ID ?? '';
+  const sha = env.GITHUB_SHA ?? '';
+  if (env.GITHUB_ACTIONS === 'true' && /^https:\/\/[^/\s]+$/.test(server) && /^[\w.-]+\/[\w.-]+$/.test(repo) && /^[0-9]+$/.test(id) && SHA.test(sha)) {
+    const attempt = /^[1-9][0-9]{0,5}$/.test(env.GITHUB_RUN_ATTEMPT ?? '') ? Number(env.GITHUB_RUN_ATTEMPT) : 1;
+    const runUrl = `${server}/${repo}/actions/runs/${id}${attempt === 1 ? '' : `/attempts/${attempt}`}`;
+    return { kind: 'github', runUrl, runId: id, attempt, commit: sha, workflow: env.GITHUB_WORKFLOW ?? null, event: env.GITHUB_EVENT_NAME ?? null };
+  }
+  const local = git();
+  return { kind: 'local', commit: local !== null && SHA.test(local.commit) ? local.commit : null, dirty: local?.dirty ?? false };
+}
+
+/**
+ * The origin in a few words, for `run.label`: `GitHub run <id>` (with `attempt <n>` past the first),
+ * or `local run at <short commit>` (`with edits` when tracked files had uncommitted changes).
+ */
+export function originTag(o: RunOrigin): string {
+  if (o.kind === 'github') return `GitHub run ${o.runId}${o.attempt === 1 ? '' : ` attempt ${o.attempt}`}`;
+  if (o.commit === null) return 'local run';
+  return `local run at ${o.commit.slice(0, 7)}${o.dirty ? ' with edits' : ''}`;
+}
+
+/** The origin in one line of Markdown, for a record's companion. */
+export function originText(o: RunOrigin): string {
+  if (o.kind === 'github') {
+    const what = [o.workflow, o.event].filter((x): x is string => x !== null && x !== '').join(', ');
+    return `GitHub Actions run [${o.runUrl}](${o.runUrl})${what === '' ? '' : ` (${what})`} at commit \`${o.commit}\``;
+  }
+  if (o.commit === null) return 'a local run (its commit could not be read)';
+  return `a local run at commit \`${o.commit}\`${o.dirty ? ', with uncommitted changes to tracked files' : ''}`;
 }
 
 /**

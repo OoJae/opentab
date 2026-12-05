@@ -439,7 +439,9 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
       ledger,
       sponsor: sponsor.signer,
       relay: relay.signer,
-      policy: { ...defaultPolicy(BUREAU), finalizationTimeoutMs: 5_000 },
+      // A stopped facilitator here is frozen for good and never sends again, so a new process may
+      // recover its rows at once (deployed, `recoveryGraceMs` waits for a previous process).
+      policy: { ...defaultPolicy(BUREAU), finalizationTimeoutMs: 5_000, recoveryGraceMs: 0 },
       log: silentLogger,
       now: clock.now,
     });
@@ -595,6 +597,8 @@ export async function startLoop(opts: LoopOptions = {}): Promise<Loop> {
       ...(buyerChecks === null ? {} : { cards: buyerChecks.cards, badges: buyerChecks.badges }),
       fetch: sellerFetch,
       now: clock.now,
+      // TEST ONLY: the loop's sellers listen on http://127.0.0.1.
+      allowPrivateHosts: true,
       // A redemption whose answer was lost is resent quickly here (the default waits are seconds).
       reconcile: { delayMs: 20, maxDelayMs: 200 },
     });

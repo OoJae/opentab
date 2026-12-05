@@ -1,9 +1,19 @@
 /**
  * A TypeScript stand-in for the subset of `tab_bureau` (spec §3) the local loop exercises, plus the
- * CIS-8004 and CIS-8 registry reads it depends on. TEST ONLY: it mirrors the contract's checks and
- * effects for `openTab`, `settleTab` (the attached CCD passes straight through to the tab's
- * snapshot seller wallet, so the bureau's balance is 0 after every call) and `reportDefault`, and
- * the views `tabOf`, `lineOf`, `sellerOf`, `standingOf` and `check_spend` (reasons in the
+ * CIS-8004 and CIS-8 registry reads it depends on. TEST ONLY: it mirrors the contract's checks,
+ * reject codes, effects and event order (contracts/tab_bureau/src/contract.rs) for:
+ *
+ * - `openTab`, with the seller's daily budget of new tabs (`DailyBudget`);
+ * - `settleTab`: the attached CCD passes straight through to the tab's snapshot seller wallet (the
+ *   bureau's balance is 0 after every call), and the standing effects follow the contract: an
+ *   OnTime, acked first settlement in a cycle counts one `on_time_cycles`, a qualifying settlement
+ *   steps the ladder (`k`, the stepping seller owners, the line's `stepped_by`), a cure releases the
+ *   default on both keys; events `TabSettled`, then `DefaultCured`, then `CapStepped`;
+ * - `reportDefault` (a relay without a `ReportV1` is `Unauthorized`; a default resets the ladder);
+ * - `closeTab`: the seller side closes at once, the buyer side asks first and completes once the
+ *   seller has had its report window (`buyer_close_at`);
+ *
+ * and the views `tabOf`, `lineOf`, `sellerOf`, `standingOf` and `check_spend` (reasons in the
  * contract's order). Lines and sellers are seeded directly (openLine and registerSeller are out of
  * scope here; their own suites cover them).
  *
@@ -72,7 +82,12 @@ export interface FakeBureauConfig {
   readonly maxLanes: number;
   readonly settleWindowMs: bigint;
   readonly flagTtlMs: bigint;
+  /** `min_step`: the smallest settlement that can step the ladder. Default 100 CCD, as on testnet. */
+  readonly minStep?: bigint;
 }
+
+/** The testnet bureau's `min_step` (docs/deployments/testnet.json `minStepMicroCcd`). */
+export const DEFAULT_MIN_STEP = 100_000_000n;
 
 export interface BureauState {
   sellers: Map<bigint, SellerView>;
@@ -80,6 +95,8 @@ export interface BureauState {
   tabs: Map<bigint, TabView>;
   /** By hex(encodeStandingKey). */
   standing: Map<string, Standing>;
+  /** The seller owners that stepped each standing key since its last default, by hex(encodeStandingKey). */
+  steppers: Map<string, Uint8Array[]>;
   /** CIS-8004 agents by token id. */
   agents: Map<bigint, AgentView>;
   /** CIS-8 registrations by hex(encodeExternalKeyId). */
@@ -104,9 +121,20 @@ export interface CallEffects {
   readonly transfers: { readonly to: Uint8Array; readonly amount: bigint }[];
 }
 
+const DAY_MS = 86_400_000n;
 const MIN_CYCLE_MS = 60_000n;
-const MAX_CYCLE_MS = 366n * 86_400_000n;
+const MAX_CYCLE_MS = 366n * DAY_MS;
 const MAX_OPEN_TABS = 32;
+/** `MAX_LANES_HARD`: no tab has more lanes, whatever the config says. */
+const MAX_LANES_HARD = 16;
+/** `MAX_STEPPERS`: a line lists at most this many stepping seller owners. */
+const MAX_STEPPERS = 8;
+/** `CREDIT_STOP_SLACK_MS`: tab-gate may serve calls this long after credit stops. */
+const CREDIT_STOP_SLACK_MS = 60_000n;
+/** `u8::MAX`: the ladder step `k` saturates here. */
+const MAX_K = 255;
+/** The entrypoints here that refuse attached CCD (`ensure_no_amount`); settleTab is payable. */
+const NON_PAYABLE: ReadonlySet<string> = new Set(['openTab', 'reportDefault', 'closeTab']);
 
 const ZERO_STANDING: Standing = { k: 0, openLimits: 0n, openDefaults: 0, flagUntil: 0n, defaultsTotal: 0, onTimeCycles: 0 };
 
@@ -122,6 +150,31 @@ function cycleAt(tab: Pick<TabView, 'openedAt' | 'cycleMs'>, now: bigint): bigin
   return now <= tab.openedAt ? 0n : (now - tab.openedAt) / tab.cycleMs;
 }
 
+/** `report_opens_at`: end of `cycle` + grace + the tab's settle window. */
+function reportOpensAt(tab: Pick<TabView, 'openedAt' | 'cycleMs' | 'graceMs' | 'settleWindowMs'>, cycle: bigint): bigint {
+  return tab.openedAt + (cycle + 1n) * tab.cycleMs + tab.graceMs + tab.settleWindowMs;
+}
+
+/**
+ * `buyer_close_at`: when the buyer side may complete the close of an Active tab. Credit stops at
+ * the earlier of the line's expiry and the close request; the seller keeps a report window
+ * (`max(settle_window, cycle)`) for the cycle that holds `max(stop + slack, cured_at)`.
+ */
+export function buyerCloseAt(tab: Pick<TabView, 'openedAt' | 'cycleMs' | 'graceMs' | 'settleWindowMs' | 'closeRequestedAt' | 'curedAt'>, validUntil: bigint): bigint {
+  const stop = tab.closeRequestedAt !== null && tab.closeRequestedAt < validUntil ? tab.closeRequestedAt : validUntil;
+  let from = stop + CREDIT_STOP_SLACK_MS;
+  if (tab.curedAt !== null && tab.curedAt > from) from = tab.curedAt;
+  const window = tab.settleWindowMs > tab.cycleMs ? tab.settleWindowMs : tab.cycleMs;
+  const at = reportOpensAt(tab, cycleAt(tab, from)) + window;
+  return at > from ? at : from;
+}
+
+/** The closeTab parameter: one little-endian u64, nothing after it. */
+function decodeTabId(parameter: Uint8Array): bigint {
+  if (parameter.length !== 8) reject('ParseParams');
+  return new DataView(parameter.buffer, parameter.byteOffset, 8).getBigUint64(0, true);
+}
+
 export class FakeBureau {
   readonly config: FakeBureauConfig;
   state: BureauState;
@@ -133,6 +186,7 @@ export class FakeBureau {
       lines: new Map(),
       tabs: new Map(),
       standing: new Map(),
+      steppers: new Map(),
       agents: new Map(),
       keys: new Map(),
       usedAgreements: new Set(),
@@ -165,6 +219,8 @@ export class FakeBureau {
   execute(entrypoint: string, parameter: Uint8Array, ctx: CallContext, commit: boolean): CallEffects {
     const s = structuredClone(this.state);
     const fx: CallEffects = { events: [], transfers: [] };
+    // ensure_no_amount comes before the parameter is parsed; only settleTab takes CCD.
+    if (NON_PAYABLE.has(entrypoint) && ctx.amount !== 0n) reject('NonZeroAmount');
     s.balance += ctx.amount;
     switch (entrypoint) {
       case 'openTab':
@@ -176,6 +232,9 @@ export class FakeBureau {
       case 'reportDefault':
         this.#reportDefault(s, ctx, fx, parse(() => decodeReportDefaultParams(parameter)));
         break;
+      case 'closeTab':
+        this.#closeTab(s, ctx, fx, parameter);
+        break;
       default:
         reject('ParseParams');
     }
@@ -185,32 +244,35 @@ export class FakeBureau {
   }
 
   #openTab(s: BureauState, ctx: CallContext, fx: CallEffects, p: OpenTabParams): void {
-    if (ctx.amount !== 0n) reject('NonZeroAmount');
     const a = p.agreement;
     if (!bytesEqual(a.genesis, this.config.genesis) || !contractAddressEqual(a.bureau, this.config.address)) reject('WrongDomain');
     if (ctx.now >= a.expiry) reject('Expired');
     const hash = toHex(agreementHash(a));
     if (s.usedAgreements.has(hash)) reject('Replay');
     const line = s.lines.get(a.lineId) ?? reject('NotFound');
-    if (line.status !== 'Active' || ctx.now >= line.validUntil) reject('LineNotActive');
+    if (line.status !== 'Active') reject('LineNotActive');
+    if (ctx.now >= line.validUntil) reject('Expired');
     if (ownerFlagged(s, line, ctx.now)) reject('Flagged');
     const buyerKey = sessionKey(line.sessionKey) ?? reject('KeyNotBound');
     if (!TabAgreementV1Codec.verify(a, p.buyerSig, buyerKey)) reject('BadSignature');
     const seller = s.sellers.get(a.sellerToken) ?? reject('UnknownSeller');
     const sellerAgent = s.agents.get(a.sellerToken);
     if (sellerAgent === undefined || sellerAgent.status !== 'Active') reject('AgentNotActive');
-    if (sellerAgent.agentWallet === null || !bytesEqual(sellerAgent.agentWallet, seller.wallet) || !bytesEqual(a.sellerWallet, seller.wallet)) {
-      reject('WalletChanged');
-    }
+    if (sellerAgent.agentWallet === null) reject('NoAgentWallet');
+    if (!bytesEqual(sellerAgent.agentWallet, seller.wallet) || !bytesEqual(a.sellerWallet, seller.wallet)) reject('WalletChanged');
+    // Self-dealing: a tab that pays one of the buyer's own accounts.
     const buyerAccounts = [line.owner, ...(line.buyerWallet === null ? [] : [line.buyerWallet])];
-    if (buyerAccounts.some((acc) => bytesEqual(acc, seller.owner) || bytesEqual(acc, seller.wallet))) reject('SameOwner');
+    if (buyerAccounts.some((acc) => bytesEqual(acc, seller.owner) || bytesEqual(acc, seller.wallet)) || bytesEqual(sellerAgent.ownerAccount, line.owner)) {
+      reject('SameOwner');
+    }
     if (!bytesEqual(sellerAgent.ownerAccount, seller.owner)) reject('NotAgentOwner');
     const sellerKey = sessionKey(seller.sessionKey) ?? reject('KeyNotBound');
     if (!TabAgreementV1Codec.verify(a, p.sellerSig, sellerKey)) reject('BadSignature');
     const buyerAgent = s.agents.get(line.buyerToken);
-    if (buyerAgent === undefined || buyerAgent.status !== 'Active' || !bytesEqual(buyerAgent.ownerAccount, line.owner)) reject('AgentNotActive');
+    if (buyerAgent === undefined || buyerAgent.status !== 'Active') reject('AgentNotActive');
+    if (!bytesEqual(buyerAgent.ownerAccount, line.owner)) reject('NotAgentOwner');
     if (!keyBound(s, line.sessionKey, line.owner) || !keyBound(s, seller.sessionKey, seller.owner)) reject('KeyNotBound');
-    if (a.maxLanes < 1 || a.maxLanes > this.config.maxLanes) reject('LaneOutOfRange');
+    if (a.maxLanes < 1 || a.maxLanes > this.config.maxLanes || a.maxLanes > MAX_LANES_HARD) reject('LaneOutOfRange');
     const policy = seller.policy;
     if (
       a.cycleMs < MIN_CYCLE_MS ||
@@ -224,6 +286,10 @@ export class FakeBureau {
     }
     const standing = standingOf(s, line.standingKey);
     if (line.tier < policy.minBuyerTier || standing.k < policy.minBuyerK) reject('SellerPolicy');
+    // The seller's new tabs per UTC day (block time / 86 400 000).
+    const day = ctx.now / DAY_MS;
+    const usedToday = seller.day === day ? seller.tabsToday : 0;
+    if (usedToday >= policy.maxNewTabsPerDay) reject('DailyBudget');
     // The contract's `seller_exposure`: the line's open tabs with the same seller owner or the same
     // seller token, so sellers with one owner share per_seller_max.
     const sellerOpen = line.openTabs.reduce((sum, id) => {
@@ -268,6 +334,7 @@ export class FakeBureau {
       agreementHash: agreementHash(a),
     });
     s.lines.set(a.lineId, { ...line, openTotal: line.openTotal + a.limit, openTabs: [...line.openTabs, tabId] });
+    s.sellers.set(a.sellerToken, { ...seller, day, tabsToday: usedToday + 1 });
     fx.events.push({ type: 'TabOpened', tabId, lineId: a.lineId, sellerToken: a.sellerToken });
   }
 
@@ -290,8 +357,10 @@ export class FakeBureau {
     }
     const total = lanes.reduce((sum, l) => sum + l.chargedCumulative, 0n);
     if (c.total !== total) reject('TotalMismatch');
+    // `new_total - settled_total` must not underflow.
+    if (total < tab.settledTotal) reject('TotalMismatch');
     const due = total - tab.settledTotal;
-    if (due <= 0n || ctx.amount !== due) reject('AmountMismatch');
+    if (due === 0n || ctx.amount !== due) reject('AmountMismatch');
     const current = cycleAt(tab, ctx.now);
     const named = BigInt(c.cycle);
     if (named > current || named + 1n < current || c.cycle < (tab.lastSettledCycle ?? 0)) reject('CycleOutOfRange');
@@ -300,17 +369,27 @@ export class FakeBureau {
     const onTime = current === 0n || ctx.now <= cycleStart + tab.graceMs || (!firstInCycle && tab.lastOnTime);
     const acked = p.ackSig !== null && CloseAckV1Codec.verify(closeAckFor(c), p.ackSig, sellerKeyFor(s, tab));
 
-    let status = tab.status;
-    let curedAt = tab.curedAt;
-    if (status === 'Defaulted' && total >= tab.reportedTotal) {
-      status = 'Active';
-      curedAt = ctx.now;
-      for (const key of keysOf(line)) {
-        const st = standingOf(s, key);
-        s.standing.set(keyOf(key), { ...st, openDefaults: Math.max(0, st.openDefaults - 1) });
-      }
-      fx.events.push({ type: 'DefaultCured', tabId: c.tabId });
-    }
+    // The standing block (contract.rs settle_tab), read before any effect.
+    const lineKey = keyOf(line.standingKey);
+    const standing = standingOf(s, line.standingKey);
+    const linked = linkedKey(line);
+    const linkedClean = linked === null || ((st) => st.openDefaults === 0 && !isFlagged(st, ctx.now))(standingOf(s, linked));
+    const stepped =
+      onTime &&
+      acked &&
+      due >= (this.config.minStep ?? DEFAULT_MIN_STEP) &&
+      due <= tab.limit &&
+      standing.openDefaults === 0 &&
+      !isFlagged(standing, ctx.now) &&
+      linkedClean &&
+      standing.k < MAX_K &&
+      !bytesEqual(tab.sellerOwner, line.owner) &&
+      !bytesEqual(tab.sellerWallet, line.owner) &&
+      (line.buyerWallet === null || !bytesEqual(tab.sellerWallet, line.buyerWallet)) &&
+      !(s.steppers.get(lineKey) ?? []).some((o) => bytesEqual(o, tab.sellerOwner));
+    const cured = tab.status === 'Defaulted' && total >= tab.reportedTotal;
+
+    // Effects: the lanes and the settled total, the standing, then the CCD.
     s.tabs.set(c.tabId, {
       ...tab,
       lanes,
@@ -319,24 +398,42 @@ export class FakeBureau {
       lastSettledAt: ctx.now,
       lastAcked: acked,
       lastOnTime: onTime,
-      status,
-      curedAt,
+      ...(cured ? { status: 'Active' as const, curedAt: ctx.now } : {}),
     });
+    // Each (tab, block-time cycle) counts once: its first settlement, if OnTime and acked.
+    const next: Standing = { ...standing, onTimeCycles: onTime && acked && firstInCycle ? Math.min(standing.onTimeCycles + 1, 0xffff_ffff) : standing.onTimeCycles };
+    if (stepped) {
+      next.k = standing.k + 1;
+      s.steppers.set(lineKey, [...(s.steppers.get(lineKey) ?? []), tab.sellerOwner]);
+      const l = s.lines.get(tab.lineId) ?? reject('NotFound');
+      if (l.steppedBy.length < MAX_STEPPERS && !l.steppedBy.some((o) => bytesEqual(o, tab.sellerOwner))) s.lines.set(tab.lineId, { ...l, steppedBy: [...l.steppedBy, tab.sellerOwner] });
+    }
+    s.standing.set(lineKey, next);
+    // release_default: one default fewer on the line's key and its linked key (records that exist).
+    if (cured) {
+      for (const key of keysOf(line)) {
+        const st = s.standing.get(keyOf(key));
+        if (st !== undefined) s.standing.set(keyOf(key), { ...st, openDefaults: Math.max(0, st.openDefaults - 1) });
+      }
+    }
     // invoke_transfer: exactly the attached amount to the snapshot seller wallet.
     s.balance -= due;
     fx.transfers.push({ to: tab.sellerWallet, amount: due });
     fx.events.push({ type: 'TabSettled', tabId: c.tabId, cycle: c.cycle, onTime, acked });
+    if (cured) fx.events.push({ type: 'DefaultCured', tabId: c.tabId });
+    if (stepped) fx.events.push({ type: 'CapStepped', lineId: tab.lineId, k: next.k });
   }
 
   #reportDefault(s: BureauState, ctx: CallContext, fx: CallEffects, p: ReportDefaultParams): void {
-    if (ctx.amount !== 0n) reject('NonZeroAmount');
-    if (p.vouchers.length > 16) reject('LaneOutOfRange');
+    if (p.vouchers.length > MAX_LANES_HARD) reject('LaneOutOfRange');
     const tab = s.tabs.get(p.tabId) ?? reject('NotFound');
     if (tab.status === 'Closed') reject('TabNotActive');
     const cycleEnd = tab.openedAt + BigInt(p.cycle + 1) * tab.cycleMs;
     if (ctx.now < cycleEnd + tab.graceMs + tab.settleWindowMs) reject('TooEarly');
     const sellerSide = bytesEqual(ctx.sender, tab.sellerOwner) || bytesEqual(ctx.sender, tab.sellerWallet);
     if (!sellerSide) {
+      // A relay needs the seller's ReportV1; without one it is not allowed to report at all.
+      if (p.reportSig === null) reject('Unauthorized');
       const report = reportFor({
         genesis: this.config.genesis,
         bureau: this.config.address,
@@ -346,7 +443,7 @@ export class FakeBureau {
         openedAt: tab.openedAt,
         cycleMs: tab.cycleMs,
       });
-      if (p.reportSig === null || !ReportV1Codec.verify(report, p.reportSig, sellerKeyFor(s, tab))) reject('BadSignature');
+      if (!ReportV1Codec.verify(report, p.reportSig, sellerKeyFor(s, tab))) reject('BadSignature');
     }
     const line = s.lines.get(tab.lineId) ?? reject('NotFound');
     const buyerKey = sessionKey(line.sessionKey) ?? reject('KeyNotBound');
@@ -369,6 +466,9 @@ export class FakeBureau {
     if (proven <= tab.settledTotal || proven <= tab.reportedTotal) reject('NoDebt');
 
     const fresh = tab.status === 'Active';
+    s.tabs.set(p.tabId, { ...tab, status: 'Defaulted', reportedTotal: proven });
+    // record_default on the line's key and its linked key: a new default counts once, the ladder
+    // resets (k = 0 and no stepping seller owners) and the flag runs at least flag_ttl from now.
     for (const key of keysOf(line)) {
       const st = standingOf(s, key);
       const flagUntil = ctx.now + this.config.flagTtlMs;
@@ -379,9 +479,37 @@ export class FakeBureau {
         defaultsTotal: st.defaultsTotal + (fresh ? 1 : 0),
         flagUntil: st.flagUntil > flagUntil ? st.flagUntil : flagUntil,
       });
+      s.steppers.delete(keyOf(key));
     }
-    s.tabs.set(p.tabId, { ...tab, status: 'Defaulted', reportedTotal: proven });
     fx.events.push({ type: 'DefaultReported', tabId: p.tabId, evidenceHash: vouchersHash(p.vouchers) });
+  }
+
+  #closeTab(s: BureauState, ctx: CallContext, fx: CallEffects, parameter: Uint8Array): void {
+    const tabId = decodeTabId(parameter);
+    const tab = s.tabs.get(tabId) ?? reject('NotFound');
+    if (tab.status !== 'Active') reject('TabNotActive');
+    const line = s.lines.get(tab.lineId) ?? reject('NotFound');
+    // The seller side is the tab's own snapshot; the buyer side is the line's owner or wallet.
+    const sellerSide = bytesEqual(ctx.sender, tab.sellerOwner) || bytesEqual(ctx.sender, tab.sellerWallet);
+    const buyerSide = bytesEqual(ctx.sender, line.owner) || (line.buyerWallet !== null && bytesEqual(ctx.sender, line.buyerWallet));
+    if (!sellerSide) {
+      if (!buyerSide) reject('Unauthorized');
+      if (ctx.now < buyerCloseAt(tab, line.validUntil)) {
+        if (tab.closeRequestedAt !== null) reject('TooEarly');
+        // First step: new credit stops now; the close completes once the seller had its window.
+        s.tabs.set(tabId, { ...tab, closeRequestedAt: ctx.now });
+        return;
+      }
+    }
+    // close_tab_in_state: release the tab's limit from the line (and from the standing key when the
+    // line is already Closed).
+    s.tabs.set(tabId, { ...tab, status: 'Closed' });
+    s.lines.set(tab.lineId, { ...line, openTotal: line.openTotal > tab.limit ? line.openTotal - tab.limit : 0n, openTabs: line.openTabs.filter((id) => id !== tabId) });
+    if (line.status === 'Closed') {
+      const st = s.standing.get(lineKeyOf(line));
+      if (st !== undefined) s.standing.set(lineKeyOf(line), { ...st, openLimits: st.openLimits > tab.limit ? st.openLimits - tab.limit : 0n });
+    }
+    fx.events.push({ type: 'TabClosed', tabId });
   }
 
   // -- views ---------------------------------------------------------------
@@ -445,14 +573,26 @@ function standingOf(s: BureauState, key: StandingKey): Standing {
 
 /** The line's standing key and, for T1/T2, its linked owner account key (spec §3.4). */
 function keysOf(line: LineView): StandingKey[] {
-  return line.standingKey.kind === 'subject' ? [line.standingKey, { kind: 'account', account: line.owner }] : [line.standingKey];
+  const linked = linkedKey(line);
+  return linked === null ? [line.standingKey] : [line.standingKey, linked];
+}
+
+/** `linked_key`: a T1/T2 line's owner account key; a T0 line has none. */
+function linkedKey(line: LineView): StandingKey | null {
+  return line.standingKey.kind === 'subject' ? { kind: 'account', account: line.owner } : null;
+}
+
+function lineKeyOf(line: LineView): string {
+  return keyOf(line.standingKey);
+}
+
+/** `Standing::is_flagged`. */
+function isFlagged(st: Standing, now: bigint): boolean {
+  return st.openDefaults > 0 && now < st.flagUntil;
 }
 
 function ownerFlagged(s: BureauState, line: LineView, now: bigint): boolean {
-  return keysOf(line).some((key) => {
-    const st = standingOf(s, key);
-    return st.openDefaults > 0 && now < st.flagUntil;
-  });
+  return keysOf(line).some((key) => isFlagged(standingOf(s, key), now));
 }
 
 /** The displacement check (spec §3.5). */

@@ -45,6 +45,9 @@ export interface StartKeydOptions {
 
 /** Spawns `opentab-keyd serve` for one key directory and waits for its socket. */
 export async function startKeyd(o: StartKeydOptions): Promise<KeydDaemon> {
+  // An empty state directory made just now is keyd's first start on this machine (KEYD_INIT=1);
+  // otherwise keyd must find its state, and reports a restore when it does not.
+  const fresh = (await fsp.readdir(o.stateDir).catch(() => null)) === null;
   await privateDir(o.stateDir);
   await privateDir(path.dirname(o.socketPath));
   await fsp.rm(o.socketPath, { force: true });
@@ -57,6 +60,7 @@ export async function startKeyd(o: StartKeydOptions): Promise<KeydDaemon> {
     KEYD_BUREAU: formatContractAddress(BUREAU).replace(/[<>]/g, ''),
   };
   if (o.ciOwners !== undefined && o.ciOwners.length > 0) env.KEYD_CI_OWNERS = o.ciOwners.join(',');
+  if (fresh) env.KEYD_INIT = '1';
   const child: ChildProcess = spawn(process.execPath, [KEYD_BIN, 'serve'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr?.on('data', (d: Buffer) => {

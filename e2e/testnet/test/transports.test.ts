@@ -8,7 +8,7 @@ import { ccdTabParams, jsonRpcInterface, parseAgentCard } from '@opentab/agent-k
 import { sha256, toHex, utf8 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { autoTargetOf, FRONT_A2A_PATH, frontCard } from '../src/front.js';
-import { MAX_LABEL, runLabel, runPrefix, txLabel, type TxMeasure } from '../src/evidence.js';
+import { MAX_LABEL, originTag, type RunOrigin, runLabel, runPrefix, txLabel, type TxMeasure } from '../src/evidence.js';
 import { bindingText, callsText, type TabTransport, tabBPlan, transportsMarkdown, withTransports } from '../src/transports.js';
 
 const hash = (s: string): string => toHex(sha256(utf8(s)));
@@ -101,14 +101,34 @@ describe('the labels', () => {
 describe('the run label', () => {
   const m = { calls: 400, lanes: 16, burstMs: 123_400, walletNonceBefore: 3n, walletNonceAfter: 3n, sponsorPerPaidCallMicroCcd: 248_403, timeTo403Ms: 123_400, pastDueAfterGraceMs: 1_600 };
 
-  it('states tab B’s binding and MCP calls and keeps every headline measurement within 256 characters', () => {
-    const prefix = runPrefix({ legs: [], p1: true, tabB: { binding: 'a2a', mcpCalls: 4 } });
-    expect(prefix).toBe('CI golden path on testnet (CI-flagged; handshake P1 checks on; tab B: A2A, 4 MCP calls)');
+  const SHA = '7783a19cc5fdc24b7db914f963c40be7cc7a5927';
+  const nightly: RunOrigin = { kind: 'github', runUrl: 'https://github.com/example/opentab/actions/runs/45823431404', runId: '45823431404', attempt: 1, commit: SHA, workflow: 'nightly-testnet', event: 'schedule' };
+  const local: RunOrigin = { kind: 'local', commit: SHA, dirty: false };
+
+  it('states what produced the run, tab B’s binding and MCP calls, and keeps every headline measurement within 256 characters', () => {
+    const prefix = runPrefix({ legs: [], origin: nightly, p1: true, tabB: { binding: 'a2a', mcpCalls: 4 } });
+    expect(prefix).toBe('CI golden path (GitHub run 45823431404; CI-flagged; handshake P1 checks on; tab B: A2A, 4 MCP calls)');
     const label = runLabel(prefix, m);
     expect(label.length).toBeLessThanOrEqual(MAX_LABEL);
-    expect(label.endsWith('403 owner_defaulted at seller 2 123.4 s after DefaultReported')).toBe(true);
-    expect(runPrefix({ legs: [], p1: false, tabB: null })).toBe('CI golden path on testnet (CI-flagged)');
-    expect(runPrefix({ legs: ['drp'], p1: false, tabB: { binding: 'a2a', mcpCalls: 4 } })).toBe('CI golden path with optional legs drp on testnet (CI-flagged; tab B: A2A, 4 MCP calls)');
+    expect(label.endsWith('403 owner_defaulted 123.4 s after DefaultReported')).toBe(true);
+    expect(runPrefix({ legs: [], origin: local, p1: false, tabB: null })).toBe('CI golden path (local run at 7783a19; CI-flagged)');
+    expect(runPrefix({ legs: ['drp'], origin: local, p1: false, tabB: { binding: 'a2a', mcpCalls: 4 } })).toBe('CI golden path with optional legs drp (local run at 7783a19; CI-flagged; tab B: A2A, 4 MCP calls)');
+  });
+
+  it('never lets a local run read like a nightly in the label, and keeps the measurements for every origin (DOC-30)', () => {
+    expect(originTag(nightly)).toBe('GitHub run 45823431404');
+    expect(originTag({ ...nightly, attempt: 2 })).toBe('GitHub run 45823431404 attempt 2');
+    expect(originTag(local)).toBe('local run at 7783a19');
+    expect(originTag({ ...local, dirty: true })).toBe('local run at 7783a19 with edits');
+    expect(originTag({ kind: 'local', commit: null, dirty: false })).toBe('local run');
+    // The longest origins with the slowest measurements still keep the last figure whole (typical runs take seconds).
+    for (const origin of [{ ...nightly, attempt: 2 }, { ...local, dirty: true }]) {
+      const label = runLabel(runPrefix({ legs: [], origin, p1: true, tabB: { binding: 'a2a', mcpCalls: 4 } }), { ...m, burstMs: 12_300, timeTo403Ms: 12_300 });
+      expect(label.length, label).toBeLessThanOrEqual(MAX_LABEL);
+      expect(label.endsWith('403 owner_defaulted 12.3 s after DefaultReported'), label).toBe(true);
+      expect(label.startsWith(`CI golden path (${originTag(origin)}; `)).toBe(true);
+    }
+    expect(runLabel(runPrefix({ legs: [], origin: local, p1: true, tabB: null }), m)).not.toContain('GitHub');
   });
 });
 

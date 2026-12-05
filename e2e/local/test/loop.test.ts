@@ -205,7 +205,7 @@ describe('the local OpenTab loop', () => {
     }
     expect(total).toBe(BigInt(CALLS) * PRICE);
     expect(tabA.status()).toMatchObject({ receiptedTotal: BigInt(CALLS) * PRICE, settledTotal: 0n, calls: CALLS });
-    expect(loop.gate1.metrics.get('tabgate_paid_calls_total')).toBe(BigInt(CALLS));
+    expect(loop.gate1.metrics.get('tabgate_paid_calls_total', { payment: 'tab', via: 'http' })).toBe(BigInt(CALLS));
   }, 120_000);
 
   it('settles cycle 0 once, on time inside cycle 1, while the buyer keeps calling: the seller wallet receives exactly the amount due', async () => {

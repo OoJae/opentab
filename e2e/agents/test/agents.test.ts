@@ -26,6 +26,8 @@ import { METER_PRICES } from '@opentab/agent-meter';
 import { type AgentsWorld, startAgentsWorld } from '../src/world.js';
 
 const KINDS = ['agent_detail', 'wallet_history', 'owner_keys'] as const;
+/** Kinds Scout buys for each agent; `owner_keys` it buys once per owner (a second agent of the owner answers already_bought). */
+const PER_AGENT = KINDS.filter((k) => k !== 'owner_keys');
 // Meter's exported price for a data call (GET under /v1).
 const METER_PRICE = BigInt(METER_PRICES['GET /v1/*'] ?? '0');
 const LAPSE_CALLS = 12;
@@ -48,6 +50,11 @@ async function until(what: string, ok: () => boolean, timeoutMs = 15_000): Promi
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 25));
   }
+}
+
+/** Scout's paid calls to Meter: each agent's detail and wallet history, and each owner's keys once. */
+function scoutCalls(): number {
+  return w.subjects.length * PER_AGENT.length + new Set(w.subjects.map((s) => s.owner)).size;
 }
 
 function scriptScout(): void {
@@ -85,7 +92,9 @@ describe('agents on the local world', () => {
     const sellerBefore = w.node.balanceOf(w.meter.party.wallet.address);
 
     const r = await runReport(deps, { dryRun: false });
-    const calls = w.subjects.length * KINDS.length;
+    const calls = scoutCalls();
+    // Nine agents under four owners (population.ts): 9 + 9 + 4.
+    expect(calls).toBe(22);
     expect(r.planner.status).toBe('completed');
     expect(r.report.payments.decisions[0]).toMatchObject({ requested: 'tab', outcome: 'accepted', action: 'open_tab' });
     expect(r.report.payments.paidCalls).toBe(calls);
@@ -156,8 +165,10 @@ describe('agents on the local world', () => {
     const params = decodeReportDefaultParams(tx?.parameter ?? new Uint8Array());
     expect(params.tabId).toBe(lapseTab.tabId);
     for (const { voucher, sig } of params.vouchers) expect(ed25519Verify(sig, encodeVoucherV1(voucher), w.lapse.publicKey, { strict: true })).toBe(true);
-    // The run's evidence estimate is what the seller proved on chain.
-    expect(w.bureau.tabOf(lapseTab.tabId)).toMatchObject({ status: 'Defaulted', reportedTotal: lapseTab.provable });
+    // The run's evidence estimate is the debt the seller proved on chain: the proven total, which
+    // reported_total records, less what the tab has settled.
+    const reported = w.bureau.tabOf(lapseTab.tabId);
+    expect(reported).toMatchObject({ status: 'Defaulted', reportedTotal: (reported?.settledTotal ?? 0n) + lapseTab.provable });
     expect(w.bureau.standingOf({ kind: 'account', account: w.lapse.owner.raw }).openDefaults).toBe(1);
   }, 60_000);
 
@@ -185,7 +196,7 @@ describe('agents on the local world', () => {
   it('writes an evidence bundle that parses and whose receipt logs pass `opentab verify receipts`', async () => {
     const scoutLog = receiptLog({ wire: w.wire, genesis: GENESIS, bureau: w.bureau.config.address, tabId: scoutTab.tabId, buyerKey: w.scout.publicKey, sellerKey: w.meter.party.publicKey });
     const lapseLog = receiptLog({ wire: w.wire, genesis: GENESIS, bureau: w.bureau.config.address, tabId: lapseTab.tabId, buyerKey: w.lapse.publicKey, sellerKey: w.meter.party.publicKey });
-    expect(scoutLog.calls).toHaveLength(w.subjects.length * KINDS.length);
+    expect(scoutLog.calls).toHaveLength(scoutCalls());
     expect(lapseLog.calls).toHaveLength(LAPSE_CALLS);
     const bundle = evidenceBundle({
       runId: `local-${toHex(sha256(utf8(String(w.clock.ms)))).slice(0, 8)}`,

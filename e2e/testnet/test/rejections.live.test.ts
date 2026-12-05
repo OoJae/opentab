@@ -5,18 +5,22 @@
  * Every call is a gRPC `invokeContract` (InvokeInstance): it runs the contract on the node against
  * the state of one block and commits nothing. Nothing is signed with an account key and nothing is
  * sent. The parameters are built with @opentab/codec from public data only:
- * docs/deployments/testnet-ci.json (line 0, sellers 1311 and 1312, agent 1307) and the public
+ * docs/deployments/testnet-ci.json (the CI line, sellers 1311 and 1312, agent 1307) and the public
  * transactions of the CI run record 2026-11-20-golden-path-003024Z, the first run on the
  * verifiable build (1d75944d…0ab0 since 26 Nov 2026; 0e9c4127…1229, the same code without a source link, before). Where a check needs an ed25519 signature, the test signs with a
  * throwaway key it generates (never one on an allow-list), or replays a signature already public
  * on chain.
  *
- * When this test was written (20 Nov 2026) every tab on chain was Closed and no standing key was
- * flagged, so the checks that need an Active tab or a flagged owner run at the blocks of that run
- * where the tab was Active or the owner flagged (the node answers InvokeInstance at any block; the
- * instance ran the current module at all of them). The rest run at the last finalized block when
- * the test starts; they assume line 0 is still Active, tab 10 still Closed and the owner not
- * flagged.
+ * The checks that need an Active tab, a flagged owner or an Active line run at the blocks of that
+ * run where the tab was Active, the owner flagged or the line usable, on the run's own line 0 (the
+ * node answers InvokeInstance at any block; the instance ran the current module at all of them).
+ * The rest run at the last finalized block when the test starts, and read what they depend on from
+ * that block first instead of assuming it (src/liveFacts.ts): the CI line the record names (line 0
+ * until `--renew-line` replaces it) and the standings the contract reads for it (its standing key,
+ * and the owner's account for a T1/T2 line) decide what an openTab with signatures that do not
+ * verify answers (BadSignature while the line is Active and unexpired and the owner not flagged;
+ * LineNotActive, Expired or Flagged otherwise), and the closeTab checks use a tab of the run that
+ * is Closed at that block. The results table names the facts read.
  *
  * Skipped unless LIVE=1:  pnpm --dir e2e/testnet test:live
  */
@@ -41,28 +45,35 @@ import {
   ConsentAttestationV1Codec,
   contractAddress,
   contractAddressEqual,
+  decodeLineOfResult,
   decodeOpenTabParams,
   decodeSpendDecision,
+  decodeStandingOfResult,
   decodeTabOfResult,
   ed25519PublicKey,
   ed25519Sign,
   encodeCheckSpendParams,
   encodeClearFlagParams,
   encodeCloseTabParams,
+  encodeLineOfParams,
   encodeOpenLineParams,
   encodeOpenTabParams,
   encodeRegisterSellerParams,
   encodeReportDefaultParams,
+  encodeStandingOfParams,
   encodeTabOfParams,
   type ExternalKeyId,
   fromHex,
   KEY_TYPE_ED25519,
   type LineTermsV1,
+  type LineView,
   type SellerPolicy,
   SESSION_KEY_NAMESPACE,
   sessionKeyHash,
   type SignedVoucher,
   type SpendDecision,
+  type Standing,
+  type StandingKey,
   type TabAgreementV1,
   type TabView,
   termsHash,
@@ -74,6 +85,7 @@ import { GrpcVerifyChain, type TxRecord } from '@useopentab/cli';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACCOUNTS, BUREAU } from '../src/config.js';
 import { assertTestnetGenesis, testnetNode } from '../src/grpc.js';
+import { closedTab, factsText, junkOpenTabReject, standingKeysOf } from '../src/liveFacts.js';
 
 const LIVE = process.env.LIVE === '1';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -105,6 +117,8 @@ const CI = JSON.parse(readFileSync(path.join(ROOT, 'docs/deployments/testnet-ci.
 
 interface RunRecord {
   transactions: { hash: string; kind: string; expect?: { tabId?: string } }[];
+  lines: { lineId: string }[];
+  tabs: { tabId: string }[];
 }
 const RUN = JSON.parse(readFileSync(path.join(ROOT, `e2e/runs/${RUN_ID}.json`), 'utf8')) as RunRecord;
 function runTx(kind: string, tabId: string): string {
@@ -114,7 +128,10 @@ function runTx(kind: string, tabId: string): string {
 }
 
 const SELLER1 = CI.sellers[0] as CiDeployment['sellers'][number];
+/** The CI line the record names now (line 0 until `--renew-line` replaces it): the checks at the latest block use it. */
 const LINE_ID = BigInt(CI.line.lineId);
+/** The run record's line (line 0): the checks at the run's own blocks use it, whatever the CI line is now. */
+const RUN_LINE_ID = BigInt(RUN.lines[0]?.lineId ?? '0');
 const BUYER_TOKEN = BigInt(CI.line.buyerToken);
 const CI_OWNER = CI.line.owner;
 const CI_WALLET = ACCOUNTS.CI_WALLET;
@@ -218,6 +235,25 @@ async function expectSpend(name: string, tabId: bigint, amountAfter: bigint, at:
   expect(got, name).toBe(expected);
 }
 
+async function lineAt(lineId: bigint, at: At): Promise<LineView | null> {
+  const out = await dryRun('lineOf', encodeLineOfParams(lineId), at);
+  if (out.tag !== 'success' || out.returnValue === null) throw new Error(`lineOf ${lineId} failed: ${describeOutcome(out)}`);
+  return decodeLineOfResult(out.returnValue);
+}
+
+async function standingAt(key: StandingKey, at: At): Promise<Standing> {
+  const out = await dryRun('standingOf', encodeStandingOfParams(key), at);
+  if (out.tag !== 'success' || out.returnValue === null) throw new Error(`standingOf ${key.kind} failed: ${describeOutcome(out)}`);
+  return decodeStandingOfResult(out.returnValue);
+}
+
+/** `lineId` at `at` and the standings contract.rs `owner_flagged` reads for it (none when the line is missing). */
+async function lineFactsAt(lineId: bigint, at: At): Promise<{ readonly line: LineView | null; readonly standings: readonly Standing[] }> {
+  const line = await lineAt(lineId, at);
+  const standings = line === null ? [] : await Promise.all(standingKeysOf(line).map((k) => standingAt(k, at)));
+  return { line, standings };
+}
+
 async function tabAt(tabId: bigint, at: At): Promise<TabView> {
   const out = await dryRun('tabOf', encodeTabOfParams(tabId), at);
   if (out.tag !== 'success' || out.returnValue === null) throw new Error(`tabOf ${tabId} failed: ${describeOutcome(out)}`);
@@ -282,7 +318,7 @@ function openLineParams(terms: LineTermsV1, nowMs: bigint): Uint8Array {
   });
 }
 
-/** openTab on line 0 with seller 1 and all-zero signatures. */
+/** openTab on `lineId` (default: the CI line the record names) with seller 1 and all-zero signatures. */
 function openTabParams(nowMs: bigint, lineId = LINE_ID): Uint8Array {
   const agreement: TabAgreementV1 = {
     genesis: testnetGenesis(),
@@ -340,6 +376,8 @@ function junkVoucher(tabId: bigint, lane: number, issuedAt: bigint): SignedVouch
 
 describe.skipIf(!LIVE)(`tab_bureau <13064,0> rejection dry-runs (LIVE, read-only)`, { timeout: 300_000 }, () => {
   let latest: At & { readonly timeMs: bigint };
+  /** What the latest block shows, read before the checks that depend on it. */
+  let facts: { readonly line: LineView | null; readonly standings: readonly Standing[]; readonly closed: bigint };
 
   beforeAll(async () => {
     node = testnetNode({ timeoutMs: 30_000 });
@@ -353,6 +391,16 @@ describe.skipIf(!LIVE)(`tab_bureau <13064,0> rejection dry-runs (LIVE, read-only
       timeMs: BigInt(info.blockSlotTime.getTime()),
     };
     expect(CODES.size).toBe(36);
+    const { line, standings } = await lineFactsAt(LINE_ID, latest);
+    const runTabs = [];
+    for (const t of RUN.tabs) {
+      const tabId = BigInt(t.tabId);
+      runTabs.push({ tabId, status: (await tabAt(tabId, latest).catch(() => null))?.status ?? null });
+    }
+    const closed = closedTab(runTabs);
+    if (closed === null) throw new Error(`no tab of ${RUN_ID} is Closed at ${latest.label}`);
+    facts = { line, standings, closed };
+    rows.push({ name: `facts read: ${factsText(LINE_ID, line, standings, latest.timeMs)}; Closed tab ${closed}`, at: latest.label, entrypoint: 'lineOf, standingOf, tabOf', expected: '-', got: '-' });
   }, 120_000);
 
   afterAll(() => {
@@ -373,12 +421,14 @@ describe.skipIf(!LIVE)(`tab_bureau <13064,0> rejection dry-runs (LIVE, read-only
     await expectReject('session key hash does not match the pinned key', 'KeyNotBound', 'openLine', openLineParams(lineTerms(now, { sessionKeyHash: zeroHash() }), now), latest, { invoker: CI_OWNER });
     await expectReject('openLine for an agent token that does not exist', 'AgentNotActive', 'openLine', openLineParams(lineTerms(now, { buyerToken: 1n << 62n }), now), latest, { invoker: CI_OWNER });
     await expectReject('invalid seller policy (min_cycle_ms = 0) from the seller owner', 'SellerPolicy', 'registerSeller', encodeRegisterSellerParams({ sellerToken: BigInt(SELLER1.tokenId), sessionKey: SELLER1_KEY, policy: policy({ minCycleMs: 0n }) }), latest, { invoker: SELLER1.owner });
-    await expectReject('openTab on line 0 with signatures that do not verify', 'BadSignature', 'openTab', openTabParams(now), latest, { invoker: CI_WALLET });
+    const junkOpen = junkOpenTabReject(facts.line, facts.standings, now);
+    await expectReject(`openTab on line ${LINE_ID} with signatures that do not verify (${factsText(LINE_ID, facts.line, facts.standings, now)})`, junkOpen, 'openTab', openTabParams(now), latest, { invoker: CI_WALLET });
     await expectReject('openTab on a line that does not exist', 'NotFound', 'openTab', openTabParams(now, 1n << 40n), latest, { invoker: CI_WALLET });
-    await expectReject('closeTab of a Closed tab (10) by its seller wallet', 'TabNotActive', 'closeTab', encodeCloseTabParams(10n), latest, { invoker: SELLER1.agentWallet });
+    const closed = facts.closed;
+    await expectReject(`closeTab of a Closed tab (${closed}) by its seller wallet`, 'TabNotActive', 'closeTab', encodeCloseTabParams(closed), latest, { invoker: SELLER1.agentWallet });
     await expectReject('closeTab of a tab that does not exist', 'NotFound', 'closeTab', encodeCloseTabParams(1n << 40n), latest, { invoker: CI_WALLET });
-    await expectReject('CCD attached to closeTab', 'NonZeroAmount', 'closeTab', encodeCloseTabParams(10n), latest, { invoker: CI_WALLET, amount: 1n });
-    await expectReject('closeTab parameter with a trailing byte', 'ParseParams', 'closeTab', Uint8Array.from([...encodeCloseTabParams(10n), 0]), latest, { invoker: CI_WALLET });
+    await expectReject('CCD attached to closeTab', 'NonZeroAmount', 'closeTab', encodeCloseTabParams(closed), latest, { invoker: CI_WALLET, amount: 1n });
+    await expectReject('closeTab parameter with a trailing byte', 'ParseParams', 'closeTab', Uint8Array.from([...encodeCloseTabParams(closed), 0]), latest, { invoker: CI_WALLET });
     await expectReject('clearFlag sent by an account that is not the admin', 'Unauthorized', 'clearFlag', encodeClearFlagParams({ key: { kind: 'account', account: accountAddressFromBase58(CI_OWNER) }, evidenceHash: zeroHash() }), latest, { invoker: CI_WALLET });
   });
 
@@ -396,6 +446,11 @@ describe.skipIf(!LIVE)(`tab_bureau <13064,0> rejection dry-runs (LIVE, read-only
     const { parameter } = bureauCall(openA, 'openTab');
     expect(decodeOpenTabParams(parameter).agreement.expiry).toBeGreaterThan(openA.blockTime);
     await expectReject('replayed nonce: the same signed TabAgreementV1 sent again before its expiry', 'Replay', 'openTab', parameter, at, { invoker: CI_WALLET });
+    // The buyer-signature check, whatever the latest block's line answers (it runs out on 19 Dec 2026):
+    // here the run's line was Active and its owner not flagged, which the block's own facts confirm.
+    const lineFacts = await lineFactsAt(RUN_LINE_ID, at);
+    expect(junkOpenTabReject(lineFacts.line, lineFacts.standings, openA.blockTime), factsText(RUN_LINE_ID, lineFacts.line, lineFacts.standings, openA.blockTime)).toBe('BadSignature');
+    await expectReject(`openTab on line ${RUN_LINE_ID} with signatures that do not verify`, 'BadSignature', 'openTab', openTabParams(openA.blockTime, RUN_LINE_ID), at, { invoker: CI_WALLET });
     await expectSpend('over limit: check_spend at settled_total + limit + 1', 10n, tab.settledTotal + tab.limit + 1n, at, 'NoGo(9 OverLimit)');
     await expectSpend('within limit: check_spend at settled_total + limit', 10n, tab.settledTotal + tab.limit, at, 'Go');
     await expectReject('early reportDefault: cycle 0 before its report window opens', 'TooEarly', 'reportDefault', encodeReportDefaultParams({ tabId: 10n, cycle: 0, vouchers: [], reportSig: null }), at, { invoker: SELLER1.agentWallet });
@@ -420,7 +475,7 @@ describe.skipIf(!LIVE)(`tab_bureau <13064,0> rejection dry-runs (LIVE, read-only
     const at: At = { block: report.blockHash, label: `reportDefault 11 (height ${report.blockHeight})` };
     const tab = await tabAt(11n, at);
     expect(tab.status).toBe('Defaulted');
-    await expectReject('flagged standing: openTab on line 0 while its owner is flagged', 'Flagged', 'openTab', openTabParams(report.blockTime), at, { invoker: CI_WALLET });
+    await expectReject(`flagged standing: openTab on line ${RUN_LINE_ID} while its owner is flagged`, 'Flagged', 'openTab', openTabParams(report.blockTime, RUN_LINE_ID), at, { invoker: CI_WALLET });
     await expectSpend('flagged standing: check_spend of the owner\'s other tab (10)', 10n, 1n, at, 'NoGo(4 OwnerDefaulted)');
     await expectSpend('check_spend of the Defaulted tab (11)', 11n, 1n, at, 'NoGo(1 TabNotActive)');
     const cycleEnd = tab.openedAt + tab.cycleMs;

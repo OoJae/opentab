@@ -133,11 +133,14 @@ describe('labels', () => {
     const m = { calls: 400, lanes: 16, burstMs: 21_400, walletNonceBefore: 3n, walletNonceAfter: 3n, sponsorPerPaidCallMicroCcd: 26, timeTo403Ms: 3_100, pastDueAfterGraceMs: 1_600 };
     const label = runLabel('CI golden path', m);
     expect(label).toBe(
-      'CI golden path; 400 calls on 16 lanes in 21.4 s, CI_WALLET nonce unchanged; sponsor 0.000026 CCD per paid call; 403 owner_defaulted at seller 2 3.1 s after DefaultReported',
+      'CI golden path; 400 calls on 16 lanes in 21.4 s, CI_WALLET nonce unchanged; sponsor 0.000026 CCD per paid call; 403 owner_defaulted 3.1 s after DefaultReported',
     );
     expect(runLabel('p', { ...m, walletNonceAfter: 4n, timeTo403Ms: null })).toContain('CI_WALLET nonce 3->4');
     expect(runLabel('x'.repeat(300), m).length).toBe(MAX_LABEL);
     expect(clip('abc', 2)).toBe('a…');
+    // A bundle refuses control and bidi characters in free text: a producer writes spaces (VER-4).
+    expect(clip('settle failed:\nnonce\u202e mismatch')).toBe('settle failed: nonce  mismatch');
+    expect(txLabel({ hash: 'ab'.repeat(32), what: 'open\ttab', energy: 1n, feeMicroCcd: 1n, feePayer: 'SPONSOR' })).toMatch(/^open tab \| /);
   });
 
   it('names a run by its UTC date and time', () => {

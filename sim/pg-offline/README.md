@@ -132,13 +132,16 @@ home directory reaches a transcript.
 
 ## The DRP-1 pack
 
-`test/fixtures/drp-1.test-fixture.json` is built by `services/drp` from its test-only fake chain
-(two owner accounts derived from public labels, three defaulted tabs) with the pack key
-`SHA-256("opentab test-only seed: drp pg-offline fixture pack")`. Its `network` field is testnet's
-id and its `purpose` text, DRP-1's fixed wording, says every value is public Concordium testnet
-data; in this fixture they are values of the fake chain, and it has no anchor. The transcript
-reports the network field as a field and copies no `purpose`. `services/drp/test/pgSimFixture.test.ts`
-fails when it is no longer the pack that service builds and verifies; regenerate it with
+`test/fixtures/drp-1.test-fixture.json` is a TEST FIXTURE (synthetic). `services/drp` builds it
+from its test-only fake chain (two owner accounts derived from public labels, three defaulted tabs)
+with the pack key `SHA-256("opentab test-only seed: drp pg-offline fixture pack")`. Its bureau
+(`<9000000000000000000,0>`) and its agent tokens (9000000000000000012 and up) are synthetic ids that
+no testnet contract or agent can have, so the pack names no real operator. Its `purpose` says that
+it is a synthetic test fixture and that no value in it is chain data, in place of DRP-1's fixed
+wording. Its `network` field is testnet's id, and it has no anchor. The transcript reports the
+network field as a field and copies no `purpose`. `services/drp/test/pgSimFixture.test.ts` fails
+when it is no longer the pack that service builds and verifies, or when it names a real id;
+regenerate it with
 
 ```sh
 UPDATE_PG_SIM_FIXTURE=1 pnpm --dir services/drp exec vitest run test/pgSimFixture.test.ts

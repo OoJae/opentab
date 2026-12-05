@@ -19,6 +19,9 @@
  *  8. both tabs closed by seller 1's wallet, so the line starts the next run clean;
  *  9. the evidence bundle (e2e/runs/<id>.json) and its Markdown companion, then `verify demo`.
  *
+ * A run that stops after tab D's report and before its cure cures the default in its `finally`,
+ * while its services still run (cure.ts): in CI nothing else could cure it later.
+ *
  * Optional legs (cli.ts; local runs only, never in CI):
  *
  * - cap-step (after the exact payment, while CI_OWNER is clean and k = 0): with CI seller 3, two
@@ -33,6 +36,7 @@
  *
  * Every expectation fails closed at the first miss (ExpectationError names the step).
  */
+import { execFileSync } from 'node:child_process';
 import { existsSync, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,7 +70,8 @@ import { KeyFileAccountSigner, type KeyInfo } from '@opentab/keyd';
 import { GrpcVerifyChain, renderReport, TESTNET_ANCHOR_ACCOUNT, type TxKind, verifyDemo, verifyReceipts } from '@useopentab/cli';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { Chain, type TxFacts } from './chain.js';
-import type { Leg } from './cli.js';
+import type { Leg, RunOptions } from './cli.js';
+import { cureEarlierDefault, cureLeftDefaults, type LeftDefault } from './cure.js';
 import {
   type AccountName,
   ACCOUNTS,
@@ -85,6 +90,7 @@ import {
   FLAGGED_REJECT_CODE,
   HAPPY_TAB,
   keyFileOf,
+  LINE_TERMS,
   OWNER2_LINE_TERMS,
   type Paths,
   PRICE,
@@ -104,9 +110,12 @@ import {
   explorerInstance,
   explorerTx,
   mcpCallsOf,
+  originText,
   receiptLog,
   runIdFor,
   runLabel,
+  type RunOrigin,
+  runOrigin,
   runPrefix,
   type RunMeasurements,
   type TxMeasure,
@@ -132,6 +141,7 @@ import {
   type SellerRecord,
   writeCiRecord,
 } from './record.js';
+import { reporterLoop } from './reporterLoop.js';
 import { type BuyerHandle, type GateHandle, sponsoredSender, startBuyer, startFacilitator, startGate, startUpstream } from './services.js';
 import {
   bureauText,
@@ -145,6 +155,7 @@ import {
   onboardSeller,
   openCiLine,
   pricesFor,
+  renewalProblem,
   sellerProblem,
   sponsoredRegisterSeller,
 } from './setup.js';
@@ -154,6 +165,16 @@ export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url
 const RECORD_FILE = path.join(REPO_ROOT, 'docs', 'deployments', 'testnet-ci.json');
 const RUNS_DIR = path.join(REPO_ROOT, 'e2e', 'runs');
 const SCRIPT = 'e2e/testnet/golden-path.ts';
+
+/** The commit the repository is at and whether tracked files changed (read-only `git`), or null without git. */
+function localCommit(): { commit: string; dirty: boolean } | null {
+  try {
+    const git = (args: string[]): string => execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim();
+    return { commit: git(['rev-parse', 'HEAD']), dirty: git(['status', '--porcelain', '--untracked-files=no']) !== '' };
+  } catch {
+    return null;
+  }
+}
 
 /** Names a payer account for labels: the team account's name, else the address. */
 function nameOf(address: string | null): string {
@@ -170,6 +191,12 @@ interface RunContext {
   readonly ci: boolean;
   readonly txs: TxMeasure[];
   readonly closers: (() => Promise<void> | void)[];
+}
+
+/** The run cured `tabId` itself: `finally` has nothing left to cure on it. */
+function dropLeftDefault(list: LeftDefault[], tabId: bigint): void {
+  const i = list.findIndex((t) => t.tabId === tabId);
+  if (i >= 0) list.splice(i, 1);
 }
 
 /** Records a transaction of the run with its measured energy and fee. */
@@ -468,7 +495,7 @@ function checkHandshake(h: HandshakeOutcome, buyerPub: Uint8Array, sellerPub: Ui
  * which setup a run would reuse and what it would create or clean up first. It sends nothing,
  * starts no keyd or service, reads no key file and writes nothing.
  */
-export async function dryRunGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: readonly Leg[] = []): Promise<DryRunResult> {
+export async function dryRunGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: readonly Leg[] = [], opts: RunOptions = {}): Promise<DryRunResult> {
   const ci = env.GITHUB_ACTIONS === 'true';
   const grpc = testnetNode({ onRetry: (attempt, e) => log('node retry', { attempt, error: e instanceof Error ? e.message : String(e) }) });
   const chain = new Chain(grpc);
@@ -506,6 +533,18 @@ export async function dryRunGoldenPath(env: NodeJS.ProcessEnv = process.env, leg
   } else {
     notes.push('no usable recorded CI line; --execute would open one (local run only)');
     blocked ||= ci;
+  }
+  if (opts.renewLine === true) {
+    const validUntil = nowMs + LINE_TERMS.validForMs;
+    const expiries = await registryAdapters({ client: grpc, bureau: BUREAU, cache: { ttlMs: 0 } }).credentials.credentialExpiries(accountAddressFromBase58(BUYER.owner));
+    const problem = renewalProblem({ ci, lines, nowMs, expiries, validUntil });
+    if (problem !== null) {
+      notes.push(`--renew-line: BLOCKER: ${problem}`);
+      blocked = true;
+    } else {
+      const closing = lines.filter((l) => l.line.status === 'Active').map((l) => `line ${l.lineId} (valid until ${new Date(Number(l.line.validUntil)).toISOString()})`);
+      notes.push(`--renew-line: --execute would open a new CI line valid until ${new Date(Number(validUntil)).toISOString()} (180 days)${closing.length === 0 ? '' : `, then close ${closing.join(', ')}`}`);
+    }
   }
   // What the run's tab-gates would do: P1 checks on once the CI buyer's badge is valid (never blocks).
   const p1 = await p1ForRun(grpc, chain, usable === undefined ? [] : [usable.lineId], reusedSellers);
@@ -559,12 +598,17 @@ export interface RunResult {
   readonly passed: boolean;
 }
 
-export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: readonly Leg[] = []): Promise<RunResult> {
+export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: readonly Leg[] = [], opts: RunOptions = {}): Promise<RunResult> {
   const startedAt = new Date();
   const has = (leg: Leg): boolean => legs.includes(leg);
   const runId = runIdFor(startedAt, legs.length > 0);
   const paths = defaultPaths(env);
   const ci = env.GITHUB_ACTIONS === 'true';
+  // What produced the record: the GitHub run and its commit, or the local commit.
+  const origin = runOrigin(env, localCommit);
+  // Tabs this run let default and has not cured yet; `finally` cures them if the run stops (cure.ts).
+  const leftDefaults: LeftDefault[] = [];
+  const renewLine = opts.renewLine === true;
   const grpc = testnetNode({ onRetry: (attempt, e) => log('node retry', { attempt, error: e instanceof Error ? e.message : String(e) }) });
   const chain = new Chain(grpc);
   // Finalized-block streams: a client whose call deadline (which the web-sdk also applies to server
@@ -572,12 +616,13 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
   const streamGrpc = createTestnetGrpcClient({ timeoutMs: 6 * 3_600_000 });
   const ctx: RunContext = { grpc, chain, env, paths, ci, txs: [], closers: [] };
   const genesis = testnetGenesis();
-  log('golden path', { runId, bureau: bureauText, ci, labelled: 'CI', legs });
+  log('golden path', { runId, bureau: bureauText, ci, labelled: 'CI', legs, renewLine, origin });
 
   try {
     // 1. Preflight -------------------------------------------------------------------------------
     step('preflight');
     expectThat(!ci || legs.length === 0, 'the optional legs run locally only: CI holds none of their keys (e2e/testnet/README.md)');
+    expectThat(!ci || !renewLine, '--renew-line runs locally only: CI never opens a line (e2e/testnet/README.md)');
     const genesisHex = await assertTestnetGenesis(grpc);
     log('node is testnet', { genesis: genesisHex });
     await privateDir(paths.stateDir);
@@ -611,7 +656,26 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     let lineReused = true;
     const usable = lines.find((l) => lineUsable(l.line, nowMs));
     const recorded = record.line;
-    if (usable !== undefined && recorded !== null && BigInt(recorded.lineId) === usable.lineId) {
+    if (renewLine) {
+      // --renew-line: a new 180-day line first, then the old one closed, so a refused openLine
+      // leaves the old line in place. Checked before anything is sent.
+      const validUntil = nowMs + LINE_TERMS.validForMs;
+      const expiries = await registryAdapters({ client: grpc, bureau: BUREAU, cache: { ttlMs: 0 } }).credentials.credentialExpiries(accountAddressFromBase58(BUYER.owner));
+      const problem = renewalProblem({ ci: ctx.ci, lines, nowMs, expiries, validUntil });
+      expectThat(problem === null, `--renew-line: ${problem}`);
+      const attestorKeyd = await keyd.attestor();
+      const attestorKey = await requireKey(attestorKeyd, CI_ATTESTOR.publicKey, 'the CI attestor');
+      expectEqual(attestorKey.role, 'ci-attestor', 'CI attestor key role');
+      const opened = await openCiLine({ chain, grpc, attestor: attestorKeyd.client.attestor(attestorKey.name), ownerKeyFile: keyFileOf('CI_OWNER', env, paths.keysDir) });
+      lineId = opened.lineId;
+      lineReused = false;
+      record.line = opened.record;
+      log('setup: CI line renewed', { line: lineId.toString(), validUntil: opened.record.validUntil, replaces: usable?.lineId.toString() ?? null });
+      for (const old of lines.filter((l) => l.line.status === 'Active' && l.lineId !== lineId && l.line.openTabs.length === 0)) {
+        const hash = await closeCiLine({ chain, grpc, ownerKeyFile: keyFileOf('CI_OWNER', env, paths.keysDir), lineId: old.lineId });
+        measure(ctx, await chain.tx(hash), 'closeLine', `closeLine ${old.lineId}: CI line replaced by line ${lineId} (--renew-line)`, { sender: BUYER.owner, lineId: old.lineId.toString() });
+      }
+    } else if (usable !== undefined && recorded !== null && BigInt(recorded.lineId) === usable.lineId) {
       lineId = usable.lineId;
       log('setup reused', { line: lineId.toString(), validUntil: recorded.validUntil });
     } else {
@@ -824,17 +888,11 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
         // keyd lane state and the seller gate's receipt store (both kept in the state directory).
         const gate = gateOfSeller(tab.sellerToken);
         expectThat(gate !== undefined, `Defaulted tab ${tabId} is with seller ${tab.sellerToken}, which is not a CI seller`);
-        let cured: Awaited<ReturnType<Tab['settle']>> = null;
-        try {
+        // Without them here (a CI run's went with its runner) the step fails with the remedy.
+        const cured = await cureEarlierDefault(tabId, async () => {
           const attached = await owner.client.attach(tabId, { url: gate.url, maxPricePerCall: tab.sellerToken === BigInt(seller3?.rec.tokenId ?? -1) ? CAP_PRICE : PRICE });
-          cured = await attached.settle({ through: 'current' });
-        } catch (e) {
-          throw new Error(
-            `tab ${tabId} from an earlier run is Defaulted and could not be cured here (${e instanceof Error ? e.message : String(e)}). ` +
-              'Cure it from the machine that ran it (its keyd state and gate store are in GP_STATE_DIR), or have the admin resolveDefault after review.',
-          );
-        }
-        expectThat(cured !== null, `nothing to settle on Defaulted tab ${tabId}`);
+          return attached.settle({ through: 'current' });
+        });
         const facts = await chain.tx(cured.txHash);
         expectThat(facts.bureauEvents.some((e) => e.type === 'DefaultCured' && e.tabId === tabId), `the recovery settlement of tab ${tabId} logged no DefaultCured`);
         measure(ctx, facts, 'settleTab', `settleTab ${tabId}: cure of a default left by an earlier interrupted run, ${ccd(cured.amount)} CCD`, {
@@ -1241,7 +1299,28 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     });
 
     step('tab D: reportDefault relayed by the gate');
-    gate1.gate.start(5_000, (e) => log('reporter error', { error: e instanceof Error ? e.message : String(e) }));
+    // From here seller 1's reporter may default tab D (and D2): if the run stops before their cures,
+    // `finally` cures them while the gate and keyd still hold their receipts and lanes.
+    // The run times the reporter itself (reporterLoop.ts): before a status is read it stops the
+    // timer and waits for a pass in flight, and starts none, so no report lands after the read
+    // and stopping never reports a tab the run had not reported.
+    const reporter1 = reporterLoop(() => gate1.gate.reporter.tick(), 5_000, (e) => log('reporter error', { error: e instanceof Error ? e.message : String(e) }));
+    ctx.closers.push(() => reporter1.quiet());
+    const leftDefault = (name: string, tab: Tab): LeftDefault => ({
+      name,
+      tabId: tab.tabId,
+      status: async () => {
+        await reporter1.quiet();
+        const report = gate1.reports.find((r) => r.tabId === tab.tabId && r.kind === 'submitted');
+        if (report?.kind === 'submitted') await chain.tx(report.txHash);
+        return (await chain.tabOf(tab.tabId))?.status ?? null;
+      },
+      settle: () => tab.settle({ through: 'current' }),
+    });
+    leftDefaults.push(leftDefault('tab D', tabD));
+    if (tabD2 !== null) leftDefaults.push(leftDefault('tab D2', tabD2));
+    // gate1 already watches chain events (startGate); this is the rest of TabGate.start.
+    reporter1.start();
     log('waiting for the report window', { opensAt: new Date(Number(reportOpens)).toISOString(), inSeconds: Math.round((Number(reportOpens) - Date.now()) / 1000) });
     // At least five minutes from now: a slow tab B may have used up the wait before the window.
     const report = await until(
@@ -1416,6 +1495,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     expectEqual(cure.amount, owedD, 'cure amount (every receipted call of tab D)');
     const cureFacts = await chain.tx(cure.txHash);
     expectThat(cureFacts.bureauEvents.some((e) => e.type === 'DefaultCured' && e.tabId === tabD.tabId), 'the settlement logged no DefaultCured');
+    dropLeftDefault(leftDefaults, tabD.tabId);
     expectThat(
       cureFacts.transfers.length === 1 && cureFacts.transfers[0]!.to === seller1.agentWallet && cureFacts.transfers[0]!.amount === owedD,
       'the cure did not forward exactly the defaulted amount to seller 1 wallet',
@@ -1439,6 +1519,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
       expectEqual(cure2.amount, owedD, 'cure amount of tab D2');
       const f = await chain.tx(cure2.txHash);
       expectThat(f.bureauEvents.some((e) => e.type === 'DefaultCured' && e.tabId === tabD2.tabId), 'the D2 settlement logged no DefaultCured');
+      dropLeftDefault(leftDefaults, tabD2.tabId);
       expectThat(f.transfers.length === 1 && f.transfers[0]!.to === seller1.agentWallet && f.transfers[0]!.amount === owedD, 'the D2 cure did not forward exactly the defaulted amount to seller 1 wallet');
       expectEqual(await chain.bureauBalance(f.blockHash), 0n, 'tab_bureau balance after the D2 cure');
       measure(ctx, f, 'settleTab', `settleTab ${tabD2.tabId} cycle ${cure2.cycle}: cure of CI_OWNER2's default, ${ccd(owedD)} CCD to seller 1 wallet, DefaultCured${cure2.acked ? ', acked' : ''}`, {
@@ -1516,7 +1597,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     const txs = withTransports(ctx.txs, transports);
     const bundle = evidenceBundle({
       runId,
-      label: runLabel(runPrefix({ legs, p1: p1.gateFor !== null, tabB: { binding: openedB.handshakeBinding, mcpCalls: mcpCallsOf(logB) } }), measurements),
+      label: runLabel(runPrefix({ legs, origin, p1: p1.gateFor !== null, tabB: { binding: openedB.handshakeBinding, mcpCalls: mcpCallsOf(logB) } }), measurements),
       genesis,
       bureau: BUREAU,
       generatedAt: new Date().toISOString(),
@@ -1535,6 +1616,7 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
       summaryMarkdown({
         runId,
         startedAt,
+        origin,
         lineId,
         tabA: tabA.tabId,
         tabD: tabD.tabId,
@@ -1591,6 +1673,9 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
     log('verify demo passed', { bundle: path.relative(REPO_ROOT, bundleFile) });
     return { runId, bundleFile, summaryFile, passed: true };
   } finally {
+    // A run that stops between a report and its cure cures the default here, before its services
+    // stop: the buyer's lanes and the gate's receipts exist nowhere else in CI (cure.ts).
+    if (leftDefaults.length > 0) await cureLeftDefaults(leftDefaults, { log, sleep });
     for (const close of ctx.closers.reverse()) {
       try {
         await close();
@@ -1601,9 +1686,21 @@ export async function runGoldenPath(env: NodeJS.ProcessEnv = process.env, legs: 
   }
 }
 
-function summaryMarkdown(o: {
+/**
+ * What `opentab verify demo` does not re-check in a golden-path record: the runner's own reads and
+ * clocks. The companion says so next to the figures.
+ */
+export const NOT_RECHECKED =
+  'Not re-checked by `opentab verify demo`: these figures in the table are the runner\'s own reads and clocks: the burst\'s duration and rate, `CI_WALLET`\'s ' +
+  'next account nonce before and after the burst (`getNextAccountNonce`), the sponsor cost per paid call (summed from the fees the runner read) and the two 403 ' +
+  'timings. `verify demo` re-checks the transactions, the line, the tabs and the receipt logs from the chain, and re-proves the reported default from the ' +
+  'buyer\'s vouchers. The fee and energy figures in the tables below are the runner\'s reads too; `opentab verify tx <hash>` shows the chain\'s.';
+
+export function summaryMarkdown(o: {
   readonly runId: string;
   readonly startedAt: Date;
+  /** What produced the record: the GitHub run and commit, or the local commit. */
+  readonly origin: RunOrigin;
   readonly lineId: bigint;
   readonly tabA: bigint;
   readonly tabD: bigint;
@@ -1624,14 +1721,16 @@ function summaryMarkdown(o: {
   const rows = o.txs
     .map((t) => `| ${t.kind} | ${t.what.replace(/\|/g, '/')} | [${t.hash.slice(0, 8)}…](${explorerTx(t.hash)}) | ${t.energy} | ${ccd(t.feeMicroCcd)} | ${t.feePayer} |`)
     .join('\n');
-  return `# Golden path run ${o.runId} (CI)
+  return `# Golden path run ${o.runId} (CI-flagged)
 
-CI run on Concordium **testnet** against \`tab_bureau\` [${bureauText}](${explorerInstance(BUREAU)}). Everything here is
-CI-flagged: the buyer is the CI probe agent ${BUYER.token}, the sellers are CI agents registered under
+A golden-path run on Concordium **testnet** against \`tab_bureau\` [${bureauText}](${explorerInstance(BUREAU)}); what produced it is
+the first line below. Everything here is CI-flagged: the buyer is the CI probe agent ${BUYER.token}, the sellers are CI agents registered under
 \`https://ci.opentab.invalid/...\`, and line ${o.lineId} was attested by the flagged CI attestor (\`ci = true\` on chain,
-excluded from metrics). The default and its cure are a CI exercise of the protocol, not a customer's default.
-Machine-readable record: \`${o.runId}.json\` (\`opentab-evidence/v1\`; \`opentab verify demo --bundle\` re-checks it).
+left out of the usage metrics). The default and its cure are a CI exercise of the protocol, not a customer's default.
+Machine-readable record: \`${o.runId}.json\` (\`opentab-evidence/v1\`). \`opentab verify demo --bundle\` re-checks its transactions,
+line, tabs and receipt logs from the chain; it does not re-check the measurements below (see the note under them).
 
+- Produced by: ${originText(o.origin)}
 - Started: ${o.startedAt.toISOString()}
 - Setup: ${o.setupCreated.length === 0 ? 'both CI sellers reused' : `created ${o.setupCreated.join(', ')}`}; line ${o.lineId} ${o.lineReused ? 'reused' : 'opened in this run'}
 - Sellers: ${o.sellers.map((s) => `${s.slug} token ${s.tokenId} (wallet [${s.agentWallet.slice(0, 8)}…](${explorerAccount(s.agentWallet)}))`).join('; ')}
@@ -1649,6 +1748,8 @@ Machine-readable record: \`${o.runId}.json\` (\`opentab-evidence/v1\`; \`opentab
 | 403 past_due: the first call after the grace period (sent 1.5 s after it ended) was answered, after the grace end | ${o.m.pastDueAfterGraceMs === null ? 'n/a' : `${(o.m.pastDueAfterGraceMs / 1000).toFixed(1)} s`} |
 | Default reported | cycle ${o.report.cycle}, ${ccd(o.report.proven)} CCD proven by the buyer's own vouchers |
 | 403 owner_defaulted at seller 2, after DefaultReported finalized | ${o.m.timeTo403Ms === null ? 'n/a' : `${(o.m.timeTo403Ms / 1000).toFixed(1)} s`} |
+
+${NOT_RECHECKED}
 
 ${o.transports}
 ## Transactions
