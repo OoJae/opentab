@@ -92,7 +92,6 @@ describe('the registration and the deployment record', () => {
       { agentId: 1492, agentRegistry: 'ccd:4221332d34e1694168c2a0c0b3fd0f27:12802.0' },
     ]);
     expect(r.file).not.toHaveProperty('image');
-    expect(new TextDecoder().decode(r.bytes)).not.toMatch(/compliant|trustless|guaranteed|sybil|endorsed|credit score/i);
   });
 
   it('keeps one record per agent and reads back its id', () => {

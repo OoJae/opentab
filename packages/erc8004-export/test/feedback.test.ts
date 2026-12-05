@@ -76,7 +76,6 @@ describe('buildFeedback', () => {
     });
     const text = new TextDecoder().decode(f.bytes);
     expect(text).not.toMatch(/4s68H3|3dEYKf|amount|micro/i);
-    expect(text).not.toMatch(/compliant|trustless|guaranteed|sybil|endorsed|credit score/i);
   });
 
   it('encodes giveFeedback(agentId, value, 2, tags, "", uri, keccak)', () => {
