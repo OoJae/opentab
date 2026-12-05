@@ -9,6 +9,7 @@
 *.pem
 *.export
 *.keyfile.json
+*.evm.json
 wallet-export*.json
 ccd-signer/
 

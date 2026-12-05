@@ -32,6 +32,8 @@ export class ExportRefused extends Error {
 export interface HttpRpcOptions {
   readonly fetch?: (input: string, init?: RequestInit) => Promise<Response>;
   readonly timeoutMs?: number;
+  /** Attempts per request on transport failures. Default 3. */
+  readonly attempts?: number;
 }
 
 /** JSON-RPC 2.0 over HTTPS POST. */
@@ -41,24 +43,41 @@ export function httpEvmRpc(url: string, opts: HttpRpcOptions = {}): EvmRpc {
     throw new TypeError('the RPC URL must be https (http only for localhost)');
   }
   const f = opts.fetch ?? ((input, init) => fetch(input, init));
+  const attempts = opts.attempts ?? 3;
   let id = 0;
+  const once = async (method: string, params: readonly unknown[]): Promise<unknown> => {
+    const res = await f(u.toString(), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
+      redirect: 'error',
+    });
+    if (res.status === 429 || res.status >= 500) throw new TransientRpcError(`${method}: HTTP ${res.status}`);
+    if (!res.ok) throw new EvmRpcError(`${method}: HTTP ${res.status}`);
+    const body = (await res.json()) as { result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
+    if (body.error !== undefined) {
+      throw new EvmRpcError(`${method}: ${body.error.message ?? 'error'}`, body.error.code ?? null, typeof body.error.data === 'string' ? body.error.data : null);
+    }
+    return body.result;
+  };
   return {
     async request(method, params) {
-      const res = await f(u.toString(), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }),
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 20_000),
-        redirect: 'error',
-      });
-      if (!res.ok) throw new EvmRpcError(`${method}: HTTP ${res.status}`);
-      const body = (await res.json()) as { result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
-      if (body.error !== undefined) {
-        throw new EvmRpcError(`${method}: ${body.error.message ?? 'error'}`, body.error.code ?? null, typeof body.error.data === 'string' ? body.error.data : null);
+      // A transport failure (connect timeout, reset, 429, 5xx) is asked again; an answer never is.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await once(method, params);
+        } catch (e) {
+          if (e instanceof EvmRpcError || attempt >= attempts) throw e;
+          await new Promise((r) => setTimeout(r, 500 * 2 ** (attempt - 1)));
+        }
       }
-      return body.result;
     },
   };
+}
+
+class TransientRpcError extends Error {
+  override readonly name = 'TransientRpcError';
 }
 
 const QUANTITY = /^0x(0|[1-9a-fA-F][0-9a-fA-F]*)$/;
@@ -326,6 +345,26 @@ export class EvmReader {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Simulates `calls` in order in one block (eth_simulateV1, read-only): gas used and success of each,
+   * or null when the endpoint does not support it. Used to estimate calls that depend on an earlier
+   * one (setAgentURI right after register).
+   */
+  async simulate(calls: readonly { from: string; to: string; data: Uint8Array }[]): Promise<{ gasUsed: bigint; ok: boolean; returnData: Uint8Array }[] | null> {
+    let raw: unknown;
+    try {
+      raw = await this.rpc.request('eth_simulateV1', [{ blockStateCalls: [{ calls: calls.map((c) => ({ from: c.from, to: c.to, data: hexData(c.data) })) }] }, 'latest']);
+    } catch {
+      return null;
+    }
+    const block = Array.isArray(raw) ? (raw[0] as { calls?: unknown } | undefined) : undefined;
+    if (block === undefined || !Array.isArray(block.calls)) return null;
+    return block.calls.map((c, i) => {
+      const r = c as Record<string, unknown>;
+      return { gasUsed: quantity(r.gasUsed, `simulate[${i}].gasUsed`), ok: quantity(r.status, `simulate[${i}].status`) === 1n, returnData: dataOf(r.returnData ?? '0x', `simulate[${i}].returnData`) };
+    });
   }
 
   /** The block's timestamp (seconds). */

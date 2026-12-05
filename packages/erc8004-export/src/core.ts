@@ -11,5 +11,6 @@ export * from './constants.js';
 export * from './feedback.js';
 export * from './jcs.js';
 export * from './links.js';
+export * from './registration.js';
 export * from './rpc.js';
 export * from './standing.js';

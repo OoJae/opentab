@@ -13,7 +13,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BASE_SEPOLIA_CAIP2, bytesEqual, compressSecp256k1, evmAddress, type ExternalKeyId, fromHex, secp256k1KeyId, toHex } from '@opentab/codec';
-import type { Hex } from 'viem';
+import { type Hex, recoverMessageAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 
 export const EVM_KEY_FORMAT = 'opentab-evm-key/v1';
@@ -127,4 +127,9 @@ export async function loadEvmSigner(file: string): Promise<EvmSigner> {
       return fromHex(await account.signMessage({ message: { raw: message } }), 65);
     },
   };
+}
+
+/** The address that signed `message` with EIP-191 `personal_sign` (65-byte r‖s‖v), via viem. */
+export async function recoverPersonalSignAddress(message: Uint8Array, signature: Uint8Array): Promise<string> {
+  return recoverMessageAddress({ message: { raw: message }, signature: `0x${toHex(signature)}` });
 }

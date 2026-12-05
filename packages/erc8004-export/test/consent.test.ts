@@ -18,13 +18,16 @@ const facts = (over: Partial<ConsentFacts> = {}): ConsentFacts => ({
   ...over,
 });
 
+const TEXT = new TextDecoder().decode(VALUE);
+const swap = (from: string, to: string): Uint8Array => utf8(TEXT.replace(from, to));
+
 describe('the consent value', () => {
-  it('is JCS with exactly the known members, at most 400 bytes', () => {
-    const text = new TextDecoder().decode(VALUE);
-    expect(text).toBe(
-      `{"agentId":"7","agentRegistry":"eip155:84532:0x8004A818BFB912233c491871b3d84c89A494BD9e","metric":"paymentReliability","notAfter":"2027-03-31T00:00:00Z","owner":"${O2}","reputationRegistry":"eip155:84532:0x8004B663056A597Dffe9eCcC1965A193B7388713","sellers":["1494","1495"],"v":1}`,
+  it('is one canonical line with exactly the known fields, at most 400 bytes, and no character the live module refuses', () => {
+    expect(TEXT).toBe(
+      `opentab.erc8004/v1;owner=${O2};agentRegistry=eip155:84532:0x8004A818BFB912233c491871b3d84c89A494BD9e;agentId=7;reputationRegistry=eip155:84532:0x8004B663056A597Dffe9eCcC1965A193B7388713;sellers=1494,1495;metric=paymentReliability;notAfter=2027-03-31T00:00:00Z`,
     );
     expect(VALUE.length).toBeLessThanOrEqual(400);
+    expect(TEXT).not.toMatch(/["'<>&\x00-\x1f]/);
     expect(parseConsentValue(VALUE).kind).toBe('consent');
     expect(consentValueSha256(VALUE)).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -37,22 +40,27 @@ describe('the consent value', () => {
   });
 
   it.each([
-    ['not JCS (whitespace)', utf8(new TextDecoder().decode(VALUE).replace(',', ', '))],
-    ['an extra member', jcsBytes({ ...(JSON.parse(new TextDecoder().decode(VALUE)) as object), extra: 1 })],
-    ['another registry', jcsBytes({ ...(JSON.parse(new TextDecoder().decode(VALUE)) as object), agentRegistry: 'eip155:1:0x8004A818BFB912233c491871b3d84c89A494BD9e' })],
-    ['v 2', jcsBytes({ ...(JSON.parse(new TextDecoder().decode(VALUE)) as object), v: 2 })],
-    ['duplicate sellers', jcsBytes({ ...(JSON.parse(new TextDecoder().decode(VALUE)) as object), sellers: ['1494', '1494'] })],
-    ['an impossible date', jcsBytes({ ...(JSON.parse(new TextDecoder().decode(VALUE)) as object), notAfter: '2027-02-30T00:00:00Z' })],
-    ['more than 400 bytes', jcsBytes({ ...(JSON.parse(new TextDecoder().decode(VALUE)) as object), sellers: Array.from({ length: 16 }, (_, i) => String(10_000_000 + i)) })],
-    ['not UTF-8', Uint8Array.of(0xff, 0xfe)],
+    ['JSON', jcsBytes({ v: 1, owner: O2 })],
+    ['another prefix', swap('opentab.erc8004/v1;', 'opentab.erc8004/v2;')],
+    ['an extra field', utf8(`${TEXT};extra=1`)],
+    ['fields out of order', utf8(TEXT.replace('agentId=7;', '').replace('metric=', 'agentId=7;metric='))],
+    ['another registry', swap('agentRegistry=eip155:84532:', 'agentRegistry=eip155:1:')],
+    ['a lowercase registry address', swap('0x8004A818BFB912233c491871b3d84c89A494BD9e', '0x8004a818bfb912233c491871b3d84c89a494bd9e')],
+    ['duplicate sellers', swap('sellers=1494,1495', 'sellers=1494,1494')],
+    ['an empty seller', swap('sellers=1494,1495', 'sellers=1494,')],
+    ['an impossible date', swap('2027-03-31T00:00:00Z', '2027-02-30T00:00:00Z')],
+    ['a quote', swap('metric=paymentReliability', 'metric="paymentReliability"')],
+    ['a newline', utf8(`${TEXT}\n`)],
+    ['more than 400 bytes', swap('sellers=1494,1495', `sellers=${Array.from({ length: 16 }, (_, i) => String(10_000_000 + i)).join(',')}`)],
+    ['not ASCII', Uint8Array.of(0xc3, 0xa9)],
   ])('is invalid with %s', (_name, bytes) => {
     expect(parseConsentValue(bytes).kind).toBe('invalid');
   });
 
-  it('is withdrawn when empty or {"revoked":true,"v":1}, and absent when the key is missing', () => {
+  it('is withdrawn when empty or opentab.erc8004/v1;revoked, and absent when the key is missing', () => {
     expect(parseConsentValue(new Uint8Array())).toEqual({ kind: 'withdrawn' });
     expect(parseConsentValue(WITHDRAWN_VALUE)).toEqual({ kind: 'withdrawn' });
-    expect(new TextDecoder().decode(WITHDRAWN_VALUE)).toBe('{"revoked":true,"v":1}');
+    expect(new TextDecoder().decode(WITHDRAWN_VALUE)).toBe('opentab.erc8004/v1;revoked');
     expect(parseConsentValue(null)).toEqual({ kind: 'absent' });
   });
 });
@@ -68,7 +76,7 @@ describe('evaluateConsent: the validity matrix', () => {
     ['absent', { value: null }, 'no opentab.erc8004/v1 metadata on the buyer agent'],
     ['withdrawn', { value: WITHDRAWN_VALUE }, 'the consent was withdrawn'],
     ['emptied', { value: new Uint8Array() }, 'the consent was withdrawn'],
-    ['invalid', { value: utf8('{}') }, 'the consent value is invalid: v is not 1'],
+    ['invalid', { value: utf8('{}') }, 'the consent value is invalid: the value does not start with opentab.erc8004/v1;'],
     ['owner changed (agent transferred)', { agent: { owner: OTHER, status: 'Active' } }, `the consent names owner ${O2}, but the agent's owner is ${OTHER}`],
     ['agent revoked', { agent: { owner: O2, status: 'Revoked' } }, 'the buyer agent is Revoked'],
     ['agent gone', { agent: null }, 'the buyer agent does not exist'],
