@@ -6,15 +6,20 @@
  *   pnpm exec tsx scripts/testnet/upgrade-bureau.ts [<module.wasm.v1>]             dry run
  *   pnpm exec tsx scripts/testnet/upgrade-bureau.ts [<module.wasm.v1>] --execute   sends
  *
- * The default module is contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1, the verifiable
- * build recorded in docs/deployments/verifiable-build.json. The module must carry that build info
- * (image and source archive hash).
+ * The default module is contracts/tab_bureau/target/verifiable-v2/tab_bureau-sourcelink.wasm.v1,
+ * the verifiable build of the EVM-session-key module recorded in
+ * docs/deployments/verifiable-build-v2.json (the build of the module the instance runs now stays in
+ * docs/deployments/verifiable-build.json). The module must carry that build info (image and source
+ * archive hash).
  *
  * Both modes check that the node's genesis is the testnet genesis. They read the instance from
  * docs/deployments/testnet.json and check that it runs the recorded module. They check that its
  * admin is DEPLOYER and that its `config` view returns the recorded init bytes. They read every
  * view: config, each line and tab, the sellers, the standing keys, capOf and check_spend. The dry
- * run calls `upgrade` with invokeContract when the module is already on chain. It sends nothing.
+ * run calls `upgrade` with invokeContract when the module is already on chain; before it is, it
+ * calls `upgrade` to the module the instance already runs (same checks: the running module's
+ * `upgrade` parses the live state and accepts the admin, migrate None). It prints what --execute
+ * would send. It sends nothing and reads no key file: it acts as the record's admin address.
  *
  * --execute deploys the module from DEPLOYER (skipped when it is already on chain;
  * `moduleHashAlreadyExists` is fine). It checks that the on-chain module bytes equal the local
@@ -30,8 +35,8 @@
  * Once the upgrade has finalized and the instance runs the new module, it writes
  * docs/deployments/testnet.json and keeps every other field. It exits 1 if any check failed.
  *
- * DEPLOYER's wallet export is read by path at runtime (OPENTAB_KEYS_DIR, default ~/opentab-keys)
- * and never printed. Transaction hashes are the node's. Each one is also recomputed as SHA-256 of
+ * With --execute only, DEPLOYER's wallet export is read by path at runtime (OPENTAB_KEYS_DIR,
+ * default ~/opentab-keys) and never printed; its address must be the record's admin. Transaction hashes are the node's. Each one is also recomputed as SHA-256 of
  * the serialized block item (web-sdk 12's getAccountTransactionHash leaves out the kind byte).
  */
 import { createHash } from 'node:crypto';
@@ -91,9 +96,10 @@ import {
 
 const REPO = resolve(import.meta.dirname, '..', '..');
 const RECORD_PATH = join(REPO, 'docs', 'deployments', 'testnet.json');
-const BUILD_RECORD_PATH = join(REPO, 'docs', 'deployments', 'verifiable-build.json');
+const BUILD_RECORD_FILE = 'docs/deployments/verifiable-build-v2.json';
+const BUILD_RECORD_PATH = join(REPO, ...BUILD_RECORD_FILE.split('/'));
 const CI_RECORD_PATH = join(REPO, 'docs', 'deployments', 'testnet-ci.json');
-const DEFAULT_MODULE = join(REPO, 'contracts', 'tab_bureau', 'target', 'verifiable', 'tab_bureau.wasm.v1');
+const DEFAULT_MODULE = join(REPO, 'contracts', 'tab_bureau', 'target', 'verifiable-v2', 'tab_bureau-sourcelink.wasm.v1');
 const KEYS = process.env.OPENTAB_KEYS_DIR ?? join(homedir(), 'opentab-keys');
 const EXPLORER = 'https://ccdexplorer.io/testnet';
 /** Upper bound on the ids probed by lineOf / tabOf (the ids are sequential from 0). */
@@ -250,10 +256,16 @@ const genesis = BlockHash.toHexString((await read(() => client.getConsensusStatu
 if (genesis !== TESTNET_GENESIS_HEX) throw new Error(`not testnet: genesis ${genesis}`);
 console.log(`node genesis is testnet (${genesis.slice(0, 8)}…)`);
 
-const wallet = parseWallet(readFileSync(join(KEYS, 'DEPLOYER.export'), 'utf8'));
-const deployerBase58 = wallet.value.address;
+// The dry run acts as the record's admin address and reads no key; --execute loads DEPLOYER's
+// wallet export and requires it to be that address.
+const deployerBase58 = record.admin;
 const deployer = AccountAddress.fromBase58(deployerBase58);
-if (deployerBase58 !== record.admin) throw new Error(`DEPLOYER.export is ${deployerBase58}, the record's admin is ${record.admin}`);
+let signer: ReturnType<typeof buildAccountSigner> | null = null;
+if (execute) {
+  const wallet = parseWallet(readFileSync(join(KEYS, 'DEPLOYER.export'), 'utf8'));
+  if (wallet.value.address !== record.admin) throw new Error(`DEPLOYER.export is ${wallet.value.address}, the record's admin is ${record.admin}`);
+  signer = buildAccountSigner(wallet);
+}
 
 const failures: string[] = [];
 const check = (ok: boolean, what: string): void => {
@@ -386,6 +398,7 @@ interface Sent {
 
 async function submit(label: string, build: (nonce: SequenceNumber.Type) => Transaction.Signable): Promise<Sent> {
   const { nonce } = await read(() => client.getNextAccountNonce(deployer));
+  if (signer === null) throw new Error('internal: no signer outside --execute');
   const finalized = await Transaction.signAndFinalize(build(nonce), signer);
   const localHash = toHex(sha256(Transaction.serializeBlockItem(finalized)));
   const hash = TransactionHash.toHexString(await client.sendTransaction(finalized));
@@ -396,7 +409,6 @@ async function submit(label: string, build: (nonce: SequenceNumber.Type) => Tran
   return { hash, blockHash: outcome.blockHash, summary: outcome.summary as BlockItemSummary };
 }
 
-const signer = buildAccountSigner(wallet);
 const meta = (nonce: SequenceNumber.Type) => ({ sender: deployer, nonce, expiry: TransactionExpiry.futureMinutes(10) });
 
 // ---------------------------------------------------------------------------
@@ -446,10 +458,48 @@ async function dryRun(block: BlockHash.Type): Promise<bigint> {
   return r.usedEnergy.value;
 }
 
+/** `upgrade` to the module the instance already runs (dry run only): the running module's upgrade path on live state. */
+async function dryRunSameModule(block: BlockHash.Type): Promise<void> {
+  const param = encodeUpgradeParams({ module: fromHex(oldRef, 32), migrate: null });
+  const r = await invoke('upgrade', param, block, 500_000n);
+  if (r.tag !== 'success') {
+    check(false, `upgrade to the running module ${oldRef.slice(0, 8)}… as the admin: ${json(r)}`);
+    return;
+  }
+  const events = traceEvents(r.events);
+  const upgraded = events.filter((e) => e.tag === TransactionEventTag.Upgraded);
+  check(
+    upgraded.length === 1 && upgraded[0]?.tag === TransactionEventTag.Upgraded && upgraded[0].from === oldRef && upgraded[0].to === oldRef,
+    `upgrade to the running module ${oldRef.slice(0, 8)}… as the admin (migrate None): success, ${r.usedEnergy.value} NRG, Upgraded ${oldRef.slice(0, 8)}… -> ${oldRef.slice(0, 8)}…`,
+  );
+  check(!events.some((e) => e.tag === TransactionEventTag.Transferred), 'that dry run moves no CCD');
+  const asStranger = await read(() =>
+    client.invokeContract(
+      {
+        contract: BUREAU,
+        method: ReceiveName.fromString(`${BUREAU_CONTRACT_NAME}.upgrade`),
+        parameter: Parameter.fromBuffer(arrayBuffer(param)),
+        invoker: ContractAddress.create(0n, 0n),
+        energy: Energy.create(500_000n),
+      },
+      block,
+    ),
+  );
+  check(asStranger.tag === 'failure', `upgrade invoked by another sender is refused (${asStranger.tag})`);
+}
+
 let onChain = await moduleOnChain(newRef);
 if (!execute) {
+  console.log('--execute would send, from DEPLOYER (the admin):');
+  console.log(
+    onChain === null
+      ? `  1. deployModule: ${fileBytes.length} bytes, module ${newRef}, ${deployEnergy.value} NRG`
+      : `  1. (no deployModule: ${newRef} is already on chain)`,
+  );
+  console.log(`  2. updateContract ${bureauText} tab_bureau.upgrade, 0 CCD, parameter ${toHex(upgradeParam)} (module ${newRef}, migrate None)`);
   if (onChain === null) {
     console.log(`module ${newRef} is not on chain yet: --execute deploys it first, then dry-runs and sends upgrade`);
+    await dryRunSameModule(startBlock);
   } else {
     check(bytesEqual(onChain, local.wasm), 'on-chain module bytes equal the local module');
     await dryRun(startBlock);
@@ -579,7 +629,7 @@ if (upgraded) {
     verifiableBuildImage: buildRecord.image.reference,
     verifiableBuildImageDigest: buildRecord.image.digest,
     verifiableBuildSourceArchiveSha256: buildRecord.sourceArchive.sha256,
-    verifiableBuildRecord: 'docs/deployments/verifiable-build.json',
+    verifiableBuildRecord: BUILD_RECORD_FILE,
   };
   writeFileSync(RECORD_PATH, JSON.stringify(updated, null, 2) + '\n');
   console.log(`wrote ${RECORD_PATH}`);
