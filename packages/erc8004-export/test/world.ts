@@ -33,7 +33,7 @@ import {
 } from '@opentab/codec';
 import { privateKeyToAccount } from 'viem/accounts';
 import { parseTransaction, type Hex } from 'viem';
-import { type AbiValue, decodeCall, encodeAbi, type EvmLog, topic0, topicOf } from '../src/abi.js';
+import { type AbiValue, decodeAbi, decodeCall, encodeAbi, type EvmLog, topic0, topicOf } from '../src/abi.js';
 import type { BlockRef, BureauTx, CcdReads } from '../src/ccd.js';
 import { decodeGetMetadataResult } from '../src/ccd.js';
 import type { BureauEventLocator } from '../src/collect.js';
@@ -83,8 +83,10 @@ export const recordedTx = (hash: string): BureauTx | null => {
 
 /** CcdReads answering from the recording (views at the window's end block only). */
 export function recordedCcd(): CcdReads {
+  // The views were recorded at the window's end block; the next block (the recorded "finalized"
+  // one) changed none of them.
   const atEnd = (block: string) => {
-    if (block !== REC.window.toBlock) throw new Error(`not recorded at block ${block}`);
+    if (block !== REC.window.toBlock && block !== REC.blocks[3]!.hash) throw new Error(`not recorded at block ${block}`);
   };
   return {
     genesis: async () => TESTNET_GENESIS_HEX,
@@ -242,7 +244,9 @@ export class World implements CcdReads {
     const b = this.block(height);
     const hash = toHex(sha256(utf8(`tx ${this.#txCount++}`)));
     // Round-trip through the codec so the events are exactly what a node would decode.
-    this.txs.set(hash, { hash, blockHash: b.hash, blockHeight: height, blockTime: b.timeMs, ok: opts.ok ?? true, entrypoints: ['tab_bureau.x'], events: events.map((e) => decodeBureauEvent(encodeBureauEvent(e))) });
+    const entry = { TabOpened: 'openTab', TabSettled: 'settleTab', DefaultReported: 'reportDefault', DefaultCured: 'settleTab', TabClosed: 'closeTab' } as Record<string, string>;
+    const entrypoints = [`tab_bureau.${entry[events[0]?.type ?? ''] ?? 'other'}`];
+    this.txs.set(hash, { hash, blockHash: b.hash, blockHeight: height, blockTime: b.timeMs, ok: opts.ok ?? true, entrypoints, events: events.map((e) => decodeBureauEvent(encodeBureauEvent(e))) });
     const tab = opts.tab ?? events.map((e) => ('tabId' in e ? e.tabId : null)).find((t) => t !== null) ?? null;
     if (tab !== null && opts.hidden !== true) this.located.set(tab, [...(this.located.get(tab) ?? []), hash]);
     return hash;
@@ -309,11 +313,16 @@ export function standardWorld(): World {
 // The fake Base Sepolia
 
 const word = (v: AbiValue, t: Parameters<typeof encodeAbi>[0][number]): string => `0x${toHex(encodeAbi([t], [v]))}`;
+const decodeAbiData = (data: Uint8Array) =>
+  decodeAbi(['uint64', 'int128', 'uint8', 'string', 'string', 'string', 'string', 'bytes32'], data) as [bigint, bigint, bigint, string, string, string, string, Uint8Array];
 
 export class FakeEvm implements EvmRpc {
   chainId = 84532;
   versions: Record<string, string> = { [IDENTITY_REGISTRY.toLowerCase()]: '2.0.0', [REPUTATION_REGISTRY.toLowerCase()]: '2.0.0' };
   owners = new Map<bigint, string>();
+  tokenUris = new Map<bigint, string>();
+  /** `${agentId}:${client lowercase}:${index}` of revoked posts. */
+  revoked = new Set<string>();
   logs: EvmLog[] = [];
   receipts = new Map<string, unknown>();
   sent: string[] = [];
@@ -373,6 +382,19 @@ export class FakeEvm implements EvmRpc {
         if (owner === undefined) throw new EvmRpcError('execution reverted: ERC721NonexistentToken', 3);
         return word(owner, 'address');
       }
+      case 'tokenURI': {
+        const uri = this.tokenUris.get(call.args[0] as bigint);
+        if (uri === undefined) throw new EvmRpcError('execution reverted: ERC721NonexistentToken', 3);
+        return word(uri, 'string');
+      }
+      case 'readFeedback': {
+        const [agentId, client, index] = call.args as [bigint, string, bigint];
+        const mine = this.logs.filter((l) => l.topics[1] === topicOf(agentId) && l.topics[2] === topicOf(client.toLowerCase()));
+        const log = mine[Number(index) - 1];
+        if (log === undefined || index === 0n) throw new EvmRpcError('execution reverted: index out of bounds', 3);
+        const [, value, decimals, tag1, tag2] = decodeAbiData(log.data);
+        return `0x${toHex(encodeAbi(['int128', 'uint8', 'string', 'string', 'bool'], [value, decimals, tag1, tag2, this.revoked.has(`${agentId}:${client.toLowerCase()}:${index}`)]))}`;
+      }
       case 'getLastIndex': {
         const [agentId, client] = call.args as [bigint, string];
         return word(BigInt(this.logs.filter((l) => l.blockNumber <= block && l.topics[1] === topicOf(agentId) && l.topics[2] === topicOf(client.toLowerCase())).length), 'uint64');
@@ -408,8 +430,12 @@ export class FakeEvm implements EvmRpc {
   /** Confirms a sent raw transaction from `client` (adds its log and a success receipt). */
   confirm(raw: string, client: string): string {
     const tx = parseTransaction(raw as Hex);
-    const hash = `0x${toHex(keccak256(fromHex(raw)))}`;
-    const log = this.addFeedback(client, fromHex(tx.data!), hash);
+    return this.confirmCalldata(fromHex(tx.data!), client, `0x${toHex(keccak256(fromHex(raw)))}`);
+  }
+
+  /** Mines a giveFeedback `calldata` from `client` as transaction `hash` (its log and a success receipt). */
+  confirmCalldata(calldata: Uint8Array, client: string, hash: string): string {
+    const log = this.addFeedback(client, calldata, hash);
     this.receipts.set(hash, {
       transactionHash: hash,
       status: '0x1',
@@ -423,4 +449,3 @@ export class FakeEvm implements EvmRpc {
     return hash;
   }
 }
-

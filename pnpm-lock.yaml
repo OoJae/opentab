@@ -637,6 +637,9 @@ importers:
       '@opentab/codec':
         specifier: workspace:*
         version: link:../codec
+      '@opentab/erc8004-export':
+        specifier: workspace:*
+        version: link:../erc8004-export
       '@opentab/indexer-client':
         specifier: workspace:*
         version: link:../indexer-client

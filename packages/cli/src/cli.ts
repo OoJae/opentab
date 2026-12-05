@@ -33,6 +33,10 @@ export const USAGE = `usage: opentab <command> [options] [--json]
                                          OpenTab's own agents, or the agent --token names: registered and Active,
                                          agentWallet not the owner, card at agent_uri = on-chain metadata_hash,
                                          hosted check-badge valid
+  verify erc8004 <0x Base Sepolia tx hash> [--rpc <url>]
+                                         an OpenTab ERC-8004 post, from both chains: not revoked, the file's hash,
+                                         the poster bound in CIS-8 to the seller's owner, the buyer's consent, the
+                                         standing recomputed from tab_bureau events (default --rpc https://sepolia.base.org)
 
   init --role buyer|seller --name <n> --owner <acct> --wallet <acct> --base-url <https>
        [--owner-key <export>] [--wallet-key <export>] [--step <s> --tx <hash>] [--wallet-signature <hex>]
@@ -102,6 +106,7 @@ const OPTIONS = {
   mode: { type: 'string', default: 'full' },
   'exact-price': { type: 'string' },
   image: { type: 'string', default: 'opentab-tab-gate' },
+  rpc: { type: 'string' },
 } as const;
 
 type Values = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true; strict: true }>>['values'];
@@ -129,7 +134,7 @@ async function dispatch(env: CommandEnv, positionals: string[], v: Values): Prom
       const timeoutS = Number(v.timeout);
       if (!Number.isInteger(timeoutS) || timeoutS < 1 || timeoutS > 3600) throw new CliError('usage', '--timeout must be whole seconds');
       const { runVerify } = await import('./commands/verify.js');
-      return { report: await runVerify(env, { sub, target, tx: v.tx, settlements: v.settlement ?? [], bundle: v.bundle, offline: v.offline, timeoutS, token: v.token }) };
+      return { report: await runVerify(env, { sub, target, tx: v.tx, settlements: v.settlement ?? [], bundle: v.bundle, offline: v.offline, timeoutS, token: v.token, rpc: v.rpc }) };
     }
     case 'init': {
       if (sub !== undefined) throw new CliError('usage', 'init takes options only');

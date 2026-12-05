@@ -10,6 +10,7 @@ import type { CliIo } from '../io.js';
 import type { CardFetchResult } from '../liveCards.js';
 import type { AgentRegistryReader } from '../verify/agents.js';
 import type { VerifyChain } from '../verify/chain.js';
+import type { Erc8004VerifyDeps } from '../verify/erc8004.js';
 import type { TabSettler } from './tab.js';
 
 export interface VerifyChainOptions {
@@ -45,6 +46,11 @@ export interface CommandEnv {
    * transient failure; with `opts.deadlineAt`, no attempt or wait runs past it.
    */
   cardFetcher(opts?: VerifyChainOptions): DeadlineCardFetcher;
+  /**
+   * The reads of `verify erc8004`: Base Sepolia at `rpc`, the testnet node, and the indexer as a
+   * locator (INDEXER_URL, else the public one). Absent in an environment that cannot read Base.
+   */
+  erc8004?(opts: { readonly rpc: string }): Promise<Erc8004VerifyDeps>;
   /** Releases network clients. */
   close(): Promise<void>;
 }
