@@ -1,6 +1,7 @@
 {
   "name": "@opentab/client",
   "version": "0.0.0",
+  "private": true,
   "description": "Buyer SDK: lanes, vouchers, receipts, cycle close and settleTab redemption",
   "type": "module",
   "license": "Apache-2.0",

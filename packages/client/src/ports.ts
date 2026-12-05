@@ -1,11 +1,12 @@
 /**
- * Ports: the chain reads and the facilitator calls the buyer SDK makes. `adapters/grpc.ts` reads
- * the chain over web-sdk 12 gRPC and `adapters/facilitator.ts` speaks the facilitator's HTTP API
- * (services/facilitator/API.md); tests and the local end-to-end loop use fakes.
+ * Ports: the chain access and the facilitator calls the buyer SDK makes. `adapters/grpc.ts` reads
+ * the chain over web-sdk 12 gRPC (and sends the buyer's self-paid fallback) and
+ * `adapters/facilitator.ts` speaks the facilitator's HTTP API (services/facilitator/API.md); tests
+ * and the local end-to-end loop use fakes.
  */
 import type { ContractAddress, LineView, TabView } from '@opentab/codec';
 
-/** Read-only chain access. Implementations throw when the chain cannot be read. */
+/** Chain access. Implementations throw when the chain cannot be read. */
 export interface ClientChain {
   /** `tab_bureau.tabOf`. */
   tabOf(tabId: bigint): Promise<TabView | null>;
@@ -19,7 +20,19 @@ export interface ClientChain {
    * when the contract would reject it.
    */
   dryRun(request: DryRunInput): Promise<bigint>;
+  /**
+   * Optional. Sends a transaction its sender signed alone (no sponsor: the sender pays the fee), as
+   * the hex of `AccountTransactionV0.serialize`, and waits until it is finalized. Throws a
+   * ClientError: `self_paid_refused` when the node does not accept it (its nonce is taken, for
+   * example), `self_paid_rejected` when it was finalized but rejected, `self_paid_unconfirmed`
+   * (with `details.txHash`) when it is not finalized in time. Without it, the buyer settles only
+   * through the facilitator.
+   */
+  sendSelfPaid?(transactionHex: string): Promise<SubmitResult>;
 }
+
+/** What the SDK reports about recoveries it made on its own (a self-paid settlement, a missing ack). */
+export type ClientLog = (level: 'info' | 'warn', message: string, fields: Readonly<Record<string, unknown>>) => void;
 
 export interface DryRunInput {
   /** Base58check sender. */
@@ -49,6 +62,8 @@ export interface SubmitResult {
 export interface RedeemResult extends SubmitResult {
   /** microCCD forwarded to the seller's snapshot wallet. */
   readonly amount: bigint;
+  /** True when the buyer wallet sent the settleTab itself and paid the fee (the facilitator refused it). */
+  readonly selfPaid?: boolean;
 }
 
 /**

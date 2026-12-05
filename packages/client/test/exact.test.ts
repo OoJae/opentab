@@ -6,7 +6,7 @@
  */
 import { Transaction } from '@concordium/web-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ClientError, CCD_ASSET, type OpenTabClient } from '../src/index.js';
+import { ClientError, CCD_ASSET, ExactPayer, exactOffer, type OpenTabClient } from '../src/index.js';
 import {
   decodeHeader,
   EXACT_PRICE,
@@ -34,9 +34,10 @@ afterEach(async () => {
   world = undefined;
 });
 
+/** The world, and a client whose `fetch` may pay exact at the seller's origin (`exactOrigins`). */
 async function setup(opts: { exact?: boolean } = {}): Promise<{ w: ExactWorld; client: OpenTabClient }> {
   world = await startWorld(opts);
-  return { w: world, client: world.client() };
+  return { w: world, client: world.client({ exactOrigins: [ORIGIN] }) };
 }
 
 function paidRequests(w: ExactWorld) {
@@ -151,9 +152,11 @@ describe('x402 exact one-off purchases', () => {
   it('caps a single exact payment (default 25 CCD, configurable)', async () => {
     const { w } = await setup();
     w.rewrite = () => paymentRequired([exactAccept(w, { amount: '25000001' })]);
-    await expect(w.client().fetch(`${ORIGIN}/v1/quote`)).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'exact_not_allowed');
+    await expect(w.client({ exactOrigins: [ORIGIN] }).fetch(`${ORIGIN}/v1/quote`)).rejects.toSatisfy(
+      (e: unknown) => e instanceof ClientError && e.code === 'exact_not_allowed',
+    );
     w.rewrite = () => paymentRequired([exactAccept(w, { amount: EXACT_PRICE.toString() })]);
-    await expect(w.client({ maxExactAmount: EXACT_PRICE - 1n }).fetch(`${ORIGIN}/v1/quote`)).rejects.toSatisfy(
+    await expect(w.client({ maxExactAmount: EXACT_PRICE - 1n, exactOrigins: [ORIGIN] }).fetch(`${ORIGIN}/v1/quote`)).rejects.toSatisfy(
       (e: unknown) => e instanceof ClientError && e.code === 'exact_not_allowed',
     );
     expect(paidRequests(w)).toHaveLength(0);
@@ -201,5 +204,58 @@ describe('x402 exact one-off purchases', () => {
     expect(answers.map((r) => r.status)).toEqual([200, 200, 200]);
     expect(w.chain.sent).toHaveLength(3);
     expect(w.chain.balanceOf(w.seller.address)).toBe(3n * EXACT_PRICE);
+  });
+});
+
+describe('x402 exact: consent and a total budget', () => {
+  it('fetch pays exact only to the origins the client lists; anywhere else a 402 is refused before any payment', async () => {
+    const { w } = await setup();
+    const client = w.client();
+    await expect(client.fetch(`${ORIGIN}/v1/quote?i=1`)).rejects.toSatisfy(
+      (e: unknown) => e instanceof ClientError && e.code === 'exact_not_allowed' && e.status === 402 && e.details['origin'] === ORIGIN,
+    );
+    // Only the unpaid probe went out; nothing was signed or sent on chain.
+    expect(w.sent).toHaveLength(1);
+    expect(paidRequests(w)).toHaveLength(0);
+    expect(w.chain.sent).toHaveLength(0);
+    expect(client.exactSpent()).toBe(0n);
+    // An answer that asks for no payment is passed through.
+    w.rewrite = () => Response.json({ free: true });
+    expect(await (await client.fetch(`${ORIGIN}/v1/quote`)).json()).toEqual({ free: true });
+  });
+
+  it('refuses an exact payment that would go over exactBudget before signing it', async () => {
+    const { w } = await setup();
+    const client = w.client({ exactOrigins: [ORIGIN], exactBudget: EXACT_PRICE - 1n });
+    await expect(client.fetch(`${ORIGIN}/v1/quote`)).rejects.toSatisfy(
+      (e: unknown) => e instanceof ClientError && e.code === 'exact_budget_exhausted' && e.details['budget'] === String(EXACT_PRICE - 1n),
+    );
+    await expect(client.payExact(`${ORIGIN}/v1/quote`)).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'exact_budget_exhausted');
+    expect(paidRequests(w)).toHaveLength(0);
+    expect(w.chain.sent).toHaveLength(0);
+    expect(client.exactSpent()).toBe(0n);
+  });
+
+  it('counts every payment it signs against the budget', async () => {
+    const { w } = await setup();
+    const header = paymentRequired([exactAccept(w)]).headers.get('PAYMENT-REQUIRED')!;
+    const offer = exactOffer(header, NETWORK)!;
+    const payer = new ExactPayer({ wallet: w.buyer.signer, network: NETWORK, nextNonce: async () => 1n, budget: 2n * EXACT_PRICE });
+    await payer.pay(offer);
+    await payer.pay(offer);
+    expect(payer.spent).toBe(2n * EXACT_PRICE);
+    await expect(payer.pay(offer)).rejects.toSatisfy(
+      (e: unknown) => e instanceof ClientError && e.code === 'exact_budget_exhausted' && e.details['spent'] === String(2n * EXACT_PRICE),
+    );
+    expect(payer.spent).toBe(2n * EXACT_PRICE);
+  });
+
+  it('stops paying through fetch and payExact together once the budget is spent', async () => {
+    const { w } = await setup();
+    const client = w.client({ exactOrigins: [ORIGIN], exactBudget: EXACT_PRICE });
+    expect((await client.fetch(`${ORIGIN}/v1/quote?i=1`)).status).toBe(200);
+    await expect(client.payExact(`${ORIGIN}/v1/quote?i=2`)).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'exact_budget_exhausted');
+    expect(w.chain.sent).toHaveLength(1);
+    expect(client.exactSpent()).toBe(EXACT_PRICE);
   });
 });

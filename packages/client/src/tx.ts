@@ -3,9 +3,13 @@
  * version 1 `UpdateContract` to the bureau, naming the facilitator's sponsor with one signature,
  * signed by the buyer wallet as sender, serialized with `AccountTransactionV1.serialize` (the
  * sponsor slot stays empty; the facilitator co-signs).
+ *
+ * The self-paid fallback ({@link signSelfPaidUpdate}) is the same update as a version 0 transaction
+ * with no sponsor: the buyer wallet signs it alone and pays the fee.
  */
 import {
   AccountAddress,
+  AccountTransactionV0,
   AccountTransactionV1,
   CcdAmount,
   ContractAddress as SdkContractAddress,
@@ -63,6 +67,32 @@ export async function signSponsoredUpdate(u: SponsoredUpdate): Promise<string> {
   const signature = await u.sender.signAsSender(signable);
   const finalized = Transaction.finalize(Transaction.addSignature(signable, signature)) as AccountTransactionV1.Type;
   return toHex(AccountTransactionV1.serialize(finalized));
+}
+
+/** A bureau update the sender signs alone and pays for (no sponsor). */
+export type SelfPaidUpdate = Omit<SponsoredUpdate, 'sponsor'>;
+
+/** Builds and signs a version 0 UpdateContract with no sponsor; returns `AccountTransactionV0.serialize` as hex. */
+export async function signSelfPaidUpdate(u: SelfPaidUpdate): Promise<string> {
+  const signable = Transaction.updateContract(
+    {
+      amount: CcdAmount.fromMicroCcd(u.amount),
+      address: SdkContractAddress.create(u.bureau.index, u.bureau.subindex),
+      receiveName: ReceiveName.fromString(`${BUREAU_CONTRACT_NAME}.${u.entrypoint}`),
+      message: Parameter.fromBuffer(arrayBuffer(u.parameter)),
+    },
+    Energy.create(u.executionEnergy),
+  )
+    .addMetadata({
+      sender: AccountAddress.fromBase58(u.sender.address),
+      nonce: SequenceNumber.create(u.nonce),
+      expiry: TransactionExpiry.fromEpochSeconds(u.expiry),
+    })
+    .build();
+  const signature = await u.sender.signAsSender(signable);
+  const finalized = Transaction.finalize(Transaction.addSignature(signable, signature));
+  if (finalized.version !== 0) throw new Error('a self-paid update is a version 0 transaction');
+  return toHex(AccountTransactionV0.serialize(finalized));
 }
 
 /**

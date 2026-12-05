@@ -35,7 +35,7 @@ export interface OpenTabFacts {
   readonly lineStanding: Standing;
   /** The line's open tabs that `tabOf` returned (the contract skips the others too). */
   readonly openTabs: readonly { readonly tabId: bigint; readonly view: TabView }[];
-  /** The time the plan is judged at (ms), for the daily budget. */
+  /** The time the plan is made for (ms), for the daily budget. */
   readonly nowMs: bigint;
 }
 

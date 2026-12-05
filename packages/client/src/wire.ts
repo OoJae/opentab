@@ -22,6 +22,7 @@ import {
   VoucherV1Codec,
 } from '@opentab/codec';
 import { z } from 'zod';
+import { untilAborted } from './deadline.js';
 import { ClientError } from './errors.js';
 
 export const PAYMENT_SIGNATURE_HEADER = 'PAYMENT-SIGNATURE';
@@ -212,14 +213,25 @@ export function parsePaymentRequired(value: string): { schemes: string[]; batch:
   return { schemes: parsed.data.accepts.map((a) => a.scheme), batch };
 }
 
-/** Reads a response body up to `limit` bytes; null when it is larger. */
-export async function readBody(res: Response, limit: number): Promise<Uint8Array | null> {
+/**
+ * Reads a response body up to `limit` bytes; null when it is larger. With `signal`, the whole read
+ * stops when it aborts (a deadline over the full body, not just between chunks) and throws its
+ * reason; the body is cancelled.
+ */
+export async function readBody(res: Response, limit: number, signal?: AbortSignal): Promise<Uint8Array | null> {
   if (res.body === null) return new Uint8Array();
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    let chunk: Awaited<ReturnType<typeof reader.read>>;
+    try {
+      chunk = await (signal === undefined ? reader.read() : untilAborted(reader.read(), signal));
+    } catch (e) {
+      void reader.cancel().catch(() => undefined);
+      throw e;
+    }
+    const { done, value } = chunk;
     if (done) break;
     total += value.byteLength;
     if (total > limit) {
@@ -237,9 +249,9 @@ export async function readBody(res: Response, limit: number): Promise<Uint8Array
   return out;
 }
 
-/** Parses a bounded JSON control body (error, close, status); null when it is not JSON. */
-export async function readJson(res: Response): Promise<unknown> {
-  const bytes = await readBody(res, MAX_CONTROL_BODY_BYTES);
+/** Parses a bounded JSON control body (error, close, status); null when it is not JSON. `signal` bounds the read (see {@link readBody}). */
+export async function readJson(res: Response, signal?: AbortSignal): Promise<unknown> {
+  const bytes = await readBody(res, MAX_CONTROL_BODY_BYTES, signal);
   if (bytes === null) throw new ClientError('malformed_response', `the ${res.status} body exceeds ${MAX_CONTROL_BODY_BYTES} bytes`);
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown;

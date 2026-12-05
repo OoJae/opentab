@@ -78,7 +78,11 @@ export interface SnapshotScope {
   readonly sellerKeys: readonly Uint8Array[];
 }
 
-/** Checks one lane of a seller's lane snapshot: a receipt of this tab and lane, signed by its seller key. */
+/**
+ * Checks one lane of a seller's lane snapshot: a receipt of this tab and lane, signed by its seller
+ * key. That alone says nothing about what the buyer agreed to pay: check the voucher it answers too
+ * ({@link verifySnapshotVoucher}) before anything builds on it.
+ */
 export function verifySnapshotReceipt(scope: SnapshotScope, lane: number, receipt: Uint8Array, sig: Uint8Array): ReceiptV1 {
   let r: ReceiptV1;
   try {
@@ -91,6 +95,35 @@ export function verifySnapshotReceipt(scope: SnapshotScope, lane: number, receip
   if (r.chargedCumulative < r.charged) fail('charged_cumulative');
   if (!signedByAny(sig, receipt, scope.sellerKeys)) throw new ClientError('bad_receipt', "the receipt is not signed by the tab's seller key");
   return r;
+}
+
+/**
+ * Checks the voucher a snapshot receipt answers, as the seller sends it with the receipt: it must
+ * be the buyer's own VoucherV1 (it hashes to the receipt's voucher_hash, sits at the receipt's
+ * domain, tab, lane and seq, and carries the buyer's signature under `buyerKey`), and the receipt
+ * must charge at most its max_price on top of its acked_cumulative. A seller-signed receipt alone
+ * could claim any debt; with the voucher it claims no more than the buyer signed for. Returns the
+ * voucher (its issued_at dates the call); throws `bad_receipt` otherwise, also when there is none.
+ */
+export function verifySnapshotVoucher(r: ReceiptV1, voucher: Uint8Array | undefined, sig: Uint8Array | undefined, buyerKey: Uint8Array): VoucherV1 {
+  if (voucher === undefined || sig === undefined) {
+    throw new ClientError('bad_receipt', 'the seller sent the receipt without the voucher it answers', { details: { field: 'voucher' } });
+  }
+  let v: VoucherV1;
+  try {
+    v = decodeVoucherV1(voucher);
+  } catch (e) {
+    throw new ClientError('bad_receipt', `not a VoucherV1: ${(e as Error).message}`, { details: { field: 'voucher' } });
+  }
+  if (!bytesEqual(sha256(voucher), r.voucherHash)) fail('voucher_hash');
+  if (!bytesEqual(v.genesis, r.genesis) || !contractAddressEqual(v.bureau, r.bureau)) fail('domain');
+  if (v.tabId !== r.tabId || v.lane !== r.lane || v.seq !== r.seq) fail('position');
+  if (!ed25519Verify(sig, voucher, buyerKey, STRICT)) {
+    throw new ClientError('bad_receipt', 'the voucher sent with the receipt is not signed by this buyer key', { details: { field: 'voucher_sig' } });
+  }
+  if (r.charged > v.maxPrice) fail('charged');
+  if (r.chargedCumulative !== v.ackedCumulative + r.charged) fail('charged_cumulative');
+  return v;
 }
 
 /**
