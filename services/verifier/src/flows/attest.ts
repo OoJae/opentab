@@ -6,7 +6,8 @@
  *  1. terms: decode, this network and bureau, not expired;
  *  2. key choice: production or flagged CI key (mode.ts);
  *  3. the verification request is one this attestor anchored, for these terms, still live, verified
- *     through this attestor (same VAA and audit record id), in the same key mode;
+ *     through this attestor (same VAA and audit record id), in the same key mode, for a tier it
+ *     still offers;
  *  4. the request context binds the terms (ContextString = hex(terms_hash), ResourceID = buyer token)
  *     and its claims are exactly the policy's claims for the type and tier;
  *  5. the presentation answers that request: same given context, one account credential, the
@@ -57,7 +58,7 @@ import {
   parseVerificationRequest,
   singleCredential,
 } from '../v1.js';
-import { checkOwnership, liveRequest, statementsHashHex } from './common.js';
+import { checkOffered, checkOwnership, liveRequest, statementsHashHex } from './common.js';
 
 export interface AttestResult {
   /** hex(ConsentAttestationV1), domain tag included: the signed bytes. */
@@ -125,6 +126,7 @@ async function runChecksAndSign(deps: VerifierDeps, body: AttestBody, authorizat
   }
   trail.tier = rec.tier;
   trail.credentialType = rec.credentialType;
+  checkOffered(deps, rec.tier);
 
   // 4. Request binding and statements.
   const vr = parseVerificationRequest(JSON.parse(rec.requestJson));

@@ -20,6 +20,14 @@ export interface HttpVerificationServiceOptions {
   readonly baseUrl: string;
   /** Must exceed the service's own request timeout. */
   readonly timeoutMs: number;
+  /**
+   * The service's `GET /health` on its monitoring port (e.g. `http://cvs:8001/health`), which must
+   * answer 2xx. Without it, {@link HttpVerificationService.health} only checks that the API port
+   * answers HTTP at all.
+   */
+  readonly healthUrl?: string | null;
+  /** Timeout of the health check (default 5 s). */
+  readonly healthTimeoutMs?: number;
   readonly fetch?: typeof fetch;
 }
 
@@ -52,12 +60,37 @@ function upstreamCode(body: unknown): string | undefined {
 export class HttpVerificationService implements VerificationServicePort {
   readonly #baseUrl: string;
   readonly #timeoutMs: number;
+  readonly #healthUrl: string | null;
+  readonly #healthTimeoutMs: number;
   readonly #fetch: typeof fetch;
 
   constructor(opts: HttpVerificationServiceOptions) {
     this.#baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.#timeoutMs = opts.timeoutMs;
+    this.#healthUrl = opts.healthUrl ?? null;
+    this.#healthTimeoutMs = opts.healthTimeoutMs ?? 5_000;
     this.#fetch = opts.fetch ?? fetch;
+  }
+
+  /**
+   * With a health URL, its answer must be 2xx; without one, any HTTP answer from the API port's
+   * root (the service has no route there, so 404) shows it is up. Throws `upstream_unavailable`.
+   */
+  async health(): Promise<void> {
+    let res: Response;
+    try {
+      res = await this.#fetch(this.#healthUrl ?? `${this.#baseUrl}/`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(this.#healthTimeoutMs),
+        redirect: 'error',
+      });
+      await res.body?.cancel();
+    } catch {
+      throw new VerifierError('upstream_unavailable', 503, 'the verification service is unreachable');
+    }
+    if (this.#healthUrl !== null && !res.ok) {
+      throw new VerifierError('upstream_unavailable', 503, `the verification service health check answered HTTP ${res.status}`);
+    }
   }
 
   createVerificationRequest(body: CreateVerificationRequestBody): Promise<unknown> {

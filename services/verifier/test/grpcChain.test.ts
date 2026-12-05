@@ -1,4 +1,4 @@
-import { type ConcordiumGRPCClient, CredentialStatus, RpcError, VerifiablePresentationV1, VerificationRequestV1 } from '@concordium/web-sdk';
+import { AccountAddress, CcdAmount, type ConcordiumGRPCClient, CredentialStatus, RpcError, VerifiablePresentationV1, VerificationRequestV1 } from '@concordium/web-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { chainFailureFields, GrpcChain } from '../src/adapters/grpcChain.js';
 import { VerifierError } from '../src/errors.js';
@@ -91,5 +91,22 @@ describe('GrpcChain', () => {
       { read: 'agentOf', error: 'RpcError', code: 'UNAVAILABLE', message: 'Received HTTP status code 429' },
       { read: 'accountEvidence', error: 'Error', code: '', message: 'deadline exceeded' },
     ]);
+  });
+
+  it('reads the available balance of an account, and reports a failed read', async () => {
+    const seen: string[] = [];
+    const asked: string[] = [];
+    const grpc = {
+      getAccountInfo: vi.fn(async (address: AccountAddress.Type) => {
+        asked.push(AccountAddress.toBase58(address));
+        return { accountAvailableBalance: CcdAmount.fromMicroCcd(1_234_567n) };
+      }),
+    };
+    const chain = new GrpcChain(grpc as unknown as ConcordiumGRPCClient, registry, ANCHOR, undefined, (read) => seen.push(read));
+    await expect(chain.accountBalance(ANCHOR)).resolves.toBe(1_234_567n);
+    expect(asked).toEqual([ANCHOR]);
+    grpc.getAccountInfo.mockRejectedValueOnce(new RpcError('Received HTTP status code 429', 'UNAVAILABLE'));
+    expect((await err(chain.accountBalance(ANCHOR))).code).toBe('chain_unavailable');
+    expect(seen).toEqual(['accountBalance']);
   });
 });

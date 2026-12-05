@@ -34,10 +34,19 @@ describe('loadConfig', () => {
       maxVerifyAttempts: 3,
       ciTokenSha256: null,
       ciOwners: [],
-      reownProjectId: null,
       corsOrigins: [],
-      trustProxy: false,
+      proxyMode: 'none',
+      createPerClientPerHour: 10,
+      createPerClientPerDay: 40,
+      createPerOwnerPerHour: 20,
+      createPerTermsPerHour: 5,
       anchorsPerDay: 500,
+      anchorsReservedForNewOwners: 100,
+      offeredTiers: [0],
+      cvsHealthUrl: null,
+      anchorLowFloatMicroCcd: 200_000_000n,
+      metricsTokenSha256: null,
+      commit: null,
     });
     expect(c.policy).toEqual({ individualIdps: [0, 3, 5], companyIdps: [4], residenceCountries: EEA_COUNTRIES, companyCountries: EEA_COUNTRIES, minAge: 18 });
   });
@@ -51,19 +60,68 @@ describe('loadConfig', () => {
       RESIDENCE_COUNTRIES: 'DE,FR',
       CORS_ORIGINS: 'https://a.example,http://localhost:5173',
       TRUST_PROXY: '1',
-      REOWN_PROJECT_ID: '0123456789abcdef0123456789abcdef',
     });
     expect(c.ciOwners).toEqual([CI_OWNER]);
     expect(c.ciTokenSha256).toHaveLength(32);
     expect(c.policy.individualIdps).toEqual([0]);
     expect(c.policy.residenceCountries).toEqual(['DE', 'FR']);
     expect(c.corsOrigins).toEqual(['https://a.example', 'http://localhost:5173']);
-    expect(c.trustProxy).toBe(true);
+    // TRUST_PROXY=1 outside Railway is the self-hosted Caddy front.
+    expect(c.proxyMode).toBe('caddy');
+  });
+
+  it('keys clients on Railway\'s headers when TRUST_PROXY=1 runs on Railway, or when named', () => {
+    expect(loadConfig({ ...BASE, TRUST_PROXY: '1', RAILWAY_PROJECT_ID: 'p' }).proxyMode).toBe('railway');
+    expect(loadConfig({ ...BASE, TRUST_PROXY: '1', RAILWAY_SERVICE_ID: ' ' }).proxyMode).toBe('caddy');
+    expect(loadConfig({ ...BASE, TRUST_PROXY: 'railway' }).proxyMode).toBe('railway');
+    expect(loadConfig({ ...BASE, TRUST_PROXY: 'caddy', RAILWAY_PROJECT_ID: 'p' }).proxyMode).toBe('caddy');
+    expect(loadConfig({ ...BASE, TRUST_PROXY: 'none', RAILWAY_PROJECT_ID: 'p' }).proxyMode).toBe('none');
+    expect(loadConfig({ ...BASE, TRUST_PROXY: '0', RAILWAY_PROJECT_ID: 'p' }).proxyMode).toBe('none');
+    expect(loadConfig({ ...BASE, TRUST_PROXY: '1', RAILWAY_PRIVATE_DOMAIN: 'verifier.railway.internal' }).proxyMode).toBe('railway');
+  });
+
+  it('accepts the TRUST_PROXY names the indexer and the Bureau use for the same rules', () => {
+    const mode = (TRUST_PROXY: string, extra: Record<string, string> = {}) => loadConfig({ ...BASE, TRUST_PROXY, ...extra }).proxyMode;
+    expect([mode('last-hop'), mode('off'), mode('false'), mode('true')]).toEqual(['caddy', 'none', 'none', 'caddy']);
+    expect(mode('true', { RAILWAY_ENVIRONMENT_ID: 'e' })).toBe('railway');
+  });
+
+  it('reads the build commit as a label, leaving out one that is not a commit hash', () => {
+    expect(loadConfig({ ...BASE, OPENTAB_COMMIT: ' 41B8883 ' }).commit).toBe('41b8883');
+    expect(loadConfig({ ...BASE, OPENTAB_COMMIT: 'a'.repeat(40) }).commit).toBe('a'.repeat(40));
+    for (const bad of ['41b888', 'main', 'g'.repeat(40), 'a'.repeat(65)]) expect(loadConfig({ ...BASE, OPENTAB_COMMIT: bad }).commit).toBeNull();
+  });
+
+  it('offers T0 only unless OFFERED_TIERS names more', () => {
+    expect(loadConfig(BASE).offeredTiers).toEqual([0]);
+    expect(loadConfig({ ...BASE, OFFERED_TIERS: '2, 0,2' }).offeredTiers).toEqual([0, 2]);
+    expect(loadConfig({ ...BASE, OFFERED_TIERS: '0,1,2' }).offeredTiers).toEqual([0, 1, 2]);
+  });
+
+  it('reads the readiness and metrics settings', () => {
+    const c = loadConfig({
+      ...BASE,
+      CVS_HEALTH_URL: 'http://cvs.railway.internal:8001/health',
+      ANCHOR_LOW_FLOAT_CCD: '12.5',
+      METRICS_TOKEN_SHA256: 'cd'.repeat(32),
+      CREATE_PER_OWNER_PER_HOUR: '7',
+      CREATE_PER_TERMS_PER_HOUR: '3',
+      CREATE_PER_CLIENT_PER_DAY: '25',
+      ANCHORS_RESERVED_FOR_NEW_OWNERS: '0',
+    });
+    expect([c.createPerClientPerDay, c.anchorsReservedForNewOwners]).toEqual([25, 0]);
+    // The reserve must leave anchors open to everyone.
+    expect(() => loadConfig({ ...BASE, ANCHORS_PER_DAY: '100', ANCHORS_RESERVED_FOR_NEW_OWNERS: '100' })).toThrow('ANCHORS_RESERVED_FOR_NEW_OWNERS');
+    expect(c.cvsHealthUrl).toBe('http://cvs.railway.internal:8001/health');
+    expect(c.anchorLowFloatMicroCcd).toBe(12_500_000n);
+    expect(c.metricsTokenSha256).toHaveLength(32);
+    expect([c.createPerOwnerPerHour, c.createPerTermsPerHour]).toEqual([7, 3]);
+    expect(loadConfig({ ...BASE, ANCHOR_LOW_FLOAT_CCD: '0' }).anchorLowFloatMicroCcd).toBe(0n);
   });
 
   it('treats empty variables as unset', () => {
-    const c = loadConfig({ ...BASE, CI_ATTESTOR_SEED_FILE: '', REOWN_PROJECT_ID: ' ', VERIFIER_PORT: '' });
-    expect([c.keyFiles.ciAttestor, c.reownProjectId, c.port]).toEqual([null, null, 8080]);
+    const c = loadConfig({ ...BASE, CI_ATTESTOR_SEED_FILE: '', VERIFIER_PORT: '' });
+    expect([c.keyFiles.ciAttestor, c.port]).toEqual([null, 8080]);
   });
 
   it('takes the attestor keys from keyd instead of seed files', () => {
@@ -88,8 +146,17 @@ describe('loadConfig', () => {
     [{ RESIDENCE_COUNTRIES: 'de' }],
     [{ INDIVIDUAL_IDPS: 'x' }],
     [{ CORS_ORIGINS: 'https://a.example/path' }],
-    [{ REOWN_PROJECT_ID: 'short' }],
     [{ MIN_AGE: '3' }],
+    [{ TRUST_PROXY: 'yes' }],
+    [{ TRUST_PROXY: 'Railway' }],
+    [{ OFFERED_TIERS: '3' }],
+    [{ OFFERED_TIERS: 'T1' }],
+    [{ ANCHOR_LOW_FLOAT_CCD: '-1' }],
+    [{ ANCHOR_LOW_FLOAT_CCD: '1.2345678' }],
+    [{ ANCHOR_LOW_FLOAT_CCD: 'lots' }],
+    [{ METRICS_TOKEN_SHA256: 'xyz' }],
+    [{ CVS_HEALTH_URL: 'ftp://cvs/health' }],
+    [{ CREATE_PER_OWNER_PER_HOUR: '0' }],
   ])('rejects %j', (overrides) => {
     expect(() => loadConfig({ ...BASE, ...overrides })).toThrow(ConfigError);
   });

@@ -1,4 +1,6 @@
-# OpenTab verifier stack on Concordium TESTNET. Deployment steps: docs/runbooks/verifier.md.
+# OpenTab verifier stack on Concordium TESTNET, for self-hosting and development. Steps:
+# docs/runbooks/verifier.md. The hosted attestor does not use this file: it runs on Railway with keyd
+# holding the attestor key (infra/railway/topology.ts).
 #
 #   caddy     public HTTPS (ports 80/443); routes only the attestor's public endpoints
 #   attestor  the Bureau consent attestor (this package), the only public API
@@ -47,6 +49,7 @@ services:
     environment:
       CVS_URL: http://cvs:8000
       CVS_TIMEOUT_MS: "100000" # must exceed the service's request timeout above
+      CVS_HEALTH_URL: http://cvs:8001/health # its monitoring address; /healthz reports cvs_unreachable otherwise
       GRPC_HOST: grpc.testnet.concordium.com
       GRPC_PORT: "20000"
       BUREAU_CONTRACT: ${BUREAU_CONTRACT:?the tab_bureau address, e.g. <13000,0>}
@@ -59,10 +62,12 @@ services:
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
       CI_TOKEN_SHA256: ${CI_TOKEN_SHA256:-}
       CI_OWNERS: ${CI_OWNERS:-}
-      REOWN_PROJECT_ID: ${REOWN_PROJECT_ID:?the Reown (WalletConnect) project id of the consent page}
+      REOWN_PROJECT_ID: ${REOWN_PROJECT_ID:-} # optional; the consent page does not use it
       CORS_ORIGINS: ${CORS_ORIGINS:-}
-      TRUST_PROXY: "1" # only Caddy reaches this container
+      TRUST_PROXY: caddy # only Caddy reaches this container; it sets X-Forwarded-For to the client
+      OFFERED_TIERS: ${OFFERED_TIERS:-0}
       ANCHORS_PER_DAY: ${ANCHORS_PER_DAY:-500}
+      ANCHOR_LOW_FLOAT_CCD: ${ANCHOR_LOW_FLOAT_CCD:-}
     volumes:
       - ${VERIFIER_KEYS_DIR:?directory with attestor.seed, subject-hmac.key, audit.key (outside the repo)}:/run/keys:ro
       - ${VERIFIER_DATA_DIR:?writable directory for the attestor database}:/data

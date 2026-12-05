@@ -3,8 +3,12 @@
  * credential type and tier, binds them to the line (ContextString = hex(terms_hash), ResourceID =
  * the buyer agent token) and asks the verification service to anchor the request (CCDVRA).
  *
- * Anchoring spends CCD, so the terms, the buyer agent's owner and the owner account are checked
- * first. The service's answer is checked against what was asked before it is stored.
+ * Anchoring spends CCD, so the terms, the tier (offered by this attestor), the buyer agent's owner
+ * and the owner account are checked first, then the owner's and the terms' hourly quotas from this
+ * client and the daily anchor budget are spent. The terms are unsigned, so nothing a client spends
+ * for an owner counts against that owner's requests from another address, and part of the anchor
+ * budget is kept for owners with no request today. The service's answer is checked against what was
+ * asked before it is stored.
  */
 import type { CreateRequestBody } from '../api.js';
 import type { VerifierDeps } from '../deps.js';
@@ -13,7 +17,7 @@ import { resolveMode } from '../mode.js';
 import { checkRequestedClaims, requestedClaims } from '../policy.js';
 import { checkTerms, decodeTerms } from '../terms.js';
 import { checkRequestContext, contextValue, parseVerificationRequest, type VerificationRequestJson } from '../v1.js';
-import { checkOwnership, statementsHashHex, takeAnchorBudget } from './common.js';
+import { checkOffered, checkOwnership, statementsHashHex, takeCreateAnchor, takeCreateQuotas } from './common.js';
 
 export interface CreateRequestResult {
   /** Pass this to the wallet (`requestVerifiablePresentationV1`) and back to verify. */
@@ -27,19 +31,23 @@ export interface CreateRequestResult {
   readonly expiresAt: number;
 }
 
+/** `client` is the caller's per-client key (its address; app.ts), which the hourly quotas are keyed on. */
 export async function createVerificationRequest(
   deps: VerifierDeps,
   body: CreateRequestBody,
   authorization: string | undefined,
+  client = 'local',
 ): Promise<CreateRequestResult> {
   const { settings } = deps;
   const now = deps.now();
   const t = decodeTerms(body.terms);
   checkTerms(t, settings, now);
   const claims = requestedClaims(settings.policy, body.credentialType, body.tier, Number(t.terms.validUntil), now);
+  checkOffered(deps, body.tier);
   const mode = resolveMode(authorization, t.owner, settings.ci, deps.signers.ci !== null);
   await checkOwnership(deps, t);
-  takeAnchorBudget(deps);
+  takeCreateQuotas(deps, t.owner, t.contextString, client);
+  takeCreateAnchor(deps, t.owner);
 
   const raw = await deps.cvs.createVerificationRequest({
     connectionId: body.connectionId,

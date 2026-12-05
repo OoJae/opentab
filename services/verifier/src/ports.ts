@@ -25,6 +25,8 @@ export interface ChainPort {
   accountEvidence(address: string): Promise<AccountEvidence>;
   /** CIS-8004 `agentOf`; null for an unknown token. */
   agentOf(tokenId: bigint): Promise<AgentView | null>;
+  /** An account's available balance in microCCD (`getAccountInfo`), for the ANCHOR float check. */
+  accountBalance(address: string): Promise<bigint>;
 }
 
 /** Body of credential-verification-service `POST /verifiable-presentations/create-verification-request`. */
@@ -46,4 +48,6 @@ export interface VerifyPresentationBody {
 export interface VerificationServicePort {
   createVerificationRequest(body: CreateVerificationRequestBody): Promise<unknown>;
   verifyPresentation(body: VerifyPresentationBody): Promise<unknown>;
+  /** Resolves when the service answers its health check; throws when it does not. */
+  health(): Promise<void>;
 }

@@ -3,6 +3,7 @@
  * @opentab/registry for account evidence and CIS-8004 reads. Read-only.
  */
 import {
+  AccountAddress,
   type ConcordiumGRPCClient,
   CredentialStatus,
   isRpcError,
@@ -27,7 +28,7 @@ function unavailable(): VerifierError {
 }
 
 /** Told about each node or registry read that ends in `chain_unavailable`, before the refusal. */
-export type ChainReadFailure = (read: 'agentOf' | 'accountEvidence' | 'verifyPresentation', error: unknown) => void;
+export type ChainReadFailure = (read: 'agentOf' | 'accountEvidence' | 'verifyPresentation' | 'accountBalance', error: unknown) => void;
 
 /** Primitive log fields for a failed read: the error's class, gRPC code and message (no payloads). */
 export function chainFailureFields(read: string, error: unknown): Record<string, string> {
@@ -97,6 +98,16 @@ export class GrpcChain implements ChainPort {
     } catch (e) {
       if (isRpcError(e) && e.code === 'NOT_FOUND') throw refuse('owner_not_found', 'the owner account does not exist');
       this.#onFailure('accountEvidence', e);
+      throw unavailable();
+    }
+  }
+
+  async accountBalance(address: string): Promise<bigint> {
+    try {
+      const info = await this.#grpc.getAccountInfo(AccountAddress.fromBase58(address));
+      return info.accountAvailableBalance.microCcdAmount;
+    } catch (e) {
+      this.#onFailure('accountBalance', e);
       throw unavailable();
     }
   }
