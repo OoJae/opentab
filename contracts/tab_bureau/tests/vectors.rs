@@ -19,6 +19,15 @@
 //! is `signer_seed`. The seeds are TEST-ONLY. Output is deterministic:
 //! running the test twice yields byte-identical files.
 //!
+//! Every case signed by a buyer session key (`signer` `buyer-session-*`) also
+//! carries `"evm"`: the same `bytes` signed by the TEST-ONLY EVM session key
+//! (spec §2.0), `{ "secret", "public_key_compressed", "address",
+//! "eip191_digest", "signature" }`, where `secret` is
+//! `keccak256("opentab TEST-ONLY seed: evm session key")`, `address` is EIP-55,
+//! `eip191_digest` is `keccak256("\x19Ethereum Signed Message:\n" ‖
+//! decimal(len(bytes)) ‖ bytes)` and `signature` is the 64-byte `r‖s` (low S,
+//! RFC 6979) over it. `hash` stays SHA-256 of `bytes` whatever the key.
+//!
 //! Also writes `spec/vectors/contract-types.json`: `{ "name", "type", "fields",
 //! "bytes" }` for the `init` parameter, every entrypoint parameter, every view
 //! return value, every event and every reject code, with `bytes` =
@@ -33,7 +42,7 @@
 //!   §3.8 name of the reason) and `what_name` on the `ParamsChanged` events
 //!   (the admin entrypoint of that `what`).
 mod common;
-use common::*;
+use common::{evm::*, *};
 use concordium_std::{to_bytes, AccountAddress, Amount, ContractAddress, HashSha2256, Timestamp};
 use ed25519_dalek::{Signer as _, SigningKey, Verifier};
 use std::path::PathBuf;
@@ -312,7 +321,7 @@ fn case_json<M: SignedMessage + Fields>(c: &Case<M>) -> J {
     // Self-checks: the signature verifies and the bytes start with the tag.
     key.verifying_key().verify(&bytes, &sig).expect("signature verifies");
     assert!(bytes.starts_with(M::TAG));
-    J::O(vec![
+    let mut out = vec![
         ("name", J::S(c.name.to_string())),
         ("fields", c.msg.fields()),
         ("bytes", hx(&bytes)),
@@ -320,6 +329,43 @@ fn case_json<M: SignedMessage + Fields>(c: &Case<M>) -> J {
         ("signer_seed", hx(&seed)),
         ("public_key", hx(&key.verifying_key().to_bytes())),
         ("signature", hx(&sig.to_bytes())),
+    ];
+    if c.signer.starts_with("buyer-session") {
+        out.push(("evm", evm_j(&bytes)));
+    }
+    J::O(out)
+}
+
+/// EIP-55 mixed-case form of a 20-byte address.
+fn eip55(addr: &[u8; 20]) -> String {
+    let lower = hex::encode(addr);
+    let hash = hex::encode(keccak256(lower.as_bytes()));
+    let mut out = String::from("0x");
+    for (c, h) in lower.chars().zip(hash.chars()) {
+        out.push(if h.to_digit(16).unwrap() >= 8 { c.to_ascii_uppercase() } else { c });
+    }
+    out
+}
+
+/// The `"evm"` object of a buyer-signed case: `bytes` signed by the TEST-ONLY
+/// EVM session key with EIP-191 `personal_sign` (spec §2.0).
+fn evm_j(bytes: &[u8]) -> J {
+    let key = EvmKey::spec();
+    let digest = eip191_digest_ref(bytes);
+    // The contract's own prefix gives the same digest.
+    assert_eq!(keccak256(&tab_bureau::sig::eip191_message(bytes)), digest);
+    let (sig, _recid) = key.sign_digest(digest);
+    // libsecp256k1 signs with a low S and verifies its own signature.
+    let secp = secp256k1::Secp256k1::verification_only();
+    let pk = secp256k1::PublicKey::from_slice(&key.pk33).unwrap();
+    secp.verify_ecdsa(&secp256k1::Message::from_slice(&digest).unwrap(), &secp256k1::ecdsa::Signature::from_compact(&sig).unwrap(), &pk)
+        .expect("EVM signature verifies");
+    J::O(vec![
+        ("secret", hx(&key.secret_bytes())),
+        ("public_key_compressed", hx(&key.pk33)),
+        ("address", J::S(eip55(&key.address()))),
+        ("eip191_digest", hx(&digest)),
+        ("signature", hx(&sig)),
     ])
 }
 
@@ -1439,6 +1485,71 @@ fn contract_types(
         out.push(with_extra(j, "what_name", J::S(name.to_string())));
     }
 
+    // EVM session keys (spec §1.2, §2.0): the key id a line pins, an openLine
+    // pinning it, a lineOf answer, and an openTab whose buyer_sig is the
+    // 64-byte EIP-191 signature. Same types and layouts as the ed25519 entries.
+    let evm = EvmKey::spec();
+    let evm_key = evm.key_id(BASE_SEPOLIA);
+    let mut e = entry("ExternalKeyId/evm session key (eip155:84532, secp256k1-compressed)", "ExternalKeyId", key_j(&evm_key), &evm_key);
+    if let J::O(ref mut f) = e {
+        f.push(("hash", hx(&sha256(&to_bytes(&evm_key)))));
+    }
+    out.push(e);
+    let evm_terms = LineTerms { session_key_hash: HashSha2256(sha256(&to_bytes(&evm_key))), ..terms.clone() };
+    let evm_terms_hash = sha256(&evm_terms.signing_bytes());
+    let evm_attestation = ConsentAttestation { terms_hash: HashSha2256(evm_terms_hash), ..attestation.clone() };
+    let evm_ol = OpenLineParams {
+        terms: evm_terms.clone(),
+        session_key: evm_key.clone(),
+        attestation: evm_attestation.clone(),
+        attestor_key: concordium_std::PublicKeyEd25519(vk("attestor")),
+        attestation_sig: sign_with("attestor", &evm_attestation.signing_bytes()),
+    };
+    out.push(entry(
+        "OpenLineParams/evm (LineTermsV1/1 pinning the EVM session key)",
+        "OpenLineParams",
+        J::O(vec![
+            ("terms", evm_terms.fields()),
+            ("session_key", key_j(&evm_ol.session_key)),
+            ("attestation", evm_attestation.fields()),
+            ("attestor_key", pk_j(&evm_ol.attestor_key)),
+            ("attestation_sig", sig_j(&evm_ol.attestation_sig)),
+        ]),
+        &evm_ol,
+    ));
+    let evm_line = Line {
+        buyer_token: 1253,
+        owner,
+        buyer_wallet: Some(AccountAddress(sha256(b"vectors:account:buyer-wallet-a"))),
+        session_key: evm_key.clone(),
+        tier: 0,
+        standing_key: StandingKey::Account(owner),
+        line_limit: Amount::from_ccd(400),
+        per_seller_max: Amount::from_ccd(200),
+        max_cycle_ms: 86_400_000,
+        valid_until: evm_terms.valid_until,
+        open_total: Amount::zero(),
+        ci: false,
+        status: LineStatus::Active,
+        stepped_by: vec![],
+        open_tabs: vec![],
+        terms_hash: HashSha2256(evm_terms_hash),
+        opened_at: Timestamp::from_timestamp_millis(t0),
+    };
+    out.push(entry("Option<Line>/Some, EVM session key (lineOf)", "Option<Line>", line_j(&evm_line), &Some(evm_line.clone())));
+    let agreement_bytes = agreement.msg.signing_bytes();
+    let evm_ot = OpenTabParams {
+        agreement: agreement.msg.clone(),
+        buyer_sig: concordium_std::SignatureEd25519(evm.sign_digest(eip191_digest_ref(&agreement_bytes)).0),
+        seller_sig: sign_with("seller-session-a", &agreement_bytes),
+    };
+    out.push(entry(
+        "OpenTabParams/evm (TabAgreementV1/1, buyer_sig by the EVM session key)",
+        "OpenTabParams",
+        J::O(vec![("agreement", evm_ot.agreement.fields()), ("buyer_sig", sig_j(&evm_ot.buyer_sig)), ("seller_sig", sig_j(&evm_ot.seller_sig))]),
+        &evm_ot,
+    ));
+
     // Reject codes (spec §3.10): the `i32` a rejected call returns, little-endian.
     for e in Error::ALL {
         let name = format!("{e:?}");
@@ -1476,6 +1587,45 @@ fn golden_vectors_are_deterministic_and_written() {
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
     }
+}
+
+#[test]
+fn evm_vectors_match_viem() {
+    // Spike S-B2: viem 2.58.0 (`signMessage({ message: { raw } })`) gives these
+    // for VoucherV1/1 and the TEST-ONLY key, plus a trailing v byte 1b.
+    let text = generate().into_iter().find(|(name, _)| name == "VoucherV1.json").unwrap().1;
+    assert!(text.contains("\"eip191_digest\": \"7ce2746daadf31766bdaf413742bef95a6028f1d3ab086ff54d49289c5c95f35\""));
+    assert!(text.contains(
+        "\"signature\": \"5dbc5efbacee7e6799f8709a61b6ae5208f718c8c93063fc76b7fce15caeb31775da27edb8672481aec58eac7e28eb5fca60d343cdbbb4864619c99790c5b545\""
+    ));
+    let key = EvmKey::spec();
+    assert_eq!(hex::encode(key.secret_bytes()), "08635c8dd5946bb589ae91cc5c869660f1812a6ff0ad825e98a2c93dcdb52d8d");
+    assert_eq!(hex::encode(key.pk33), "02d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde");
+    assert_eq!(eip55(&key.address()), "0xd672c4C476B0FA5d73611f714B4767871c95C647");
+}
+
+#[test]
+fn contract_verifies_evm_vector_signatures() {
+    // A voucher, an agreement and a close signed as in the vectors' "evm"
+    // objects verify on chain under a line pinned to that key.
+    let mut env = Env::new();
+    let owner = env.party("evm-vector-owner");
+    let wallet = env.party("evm-vector-wallet");
+    let token = env.register_agent(&owner);
+    env.set_agent_wallet(token, &owner, &wallet).expect("wallet");
+    let key = EvmKey::spec();
+    let session_id = env.bind_evm_key(&owner, &key, BASE_SEPOLIA).expect("bind the vector key");
+    let b = EvmBuyer { owner, wallet, token, key, session_id };
+    let s = env.new_seller("seller");
+    let line = env.open_evm_line(&b, Amount::from_ccd(100));
+    let tab = env.open_tab_by(&b.signer(), b.wallet.addr, &s, line, Amount::from_ccd(100), 1);
+    let v = env.voucher_by(&b.signer(), tab, 0, 2, Amount::from_ccd(3), env.now());
+    assert_eq!(v.sig.0, b.key.sign_digest(eip191_digest_ref(&v.voucher.signing_bytes())).0);
+    env.advance(2 * HOUR);
+    env.report(s.owner.addr, &env.report_params(tab, 0, vec![v], None)).expect("report from an EVM voucher");
+    let close = env.close_voucher(tab, 2, vec![lane(0, 2, Amount::from_ccd(3))], Amount::from_ccd(3));
+    let p = env.settle_params_by(&b.signer(), close, None);
+    env.settle(b.wallet.addr, &p, Amount::from_ccd(3)).expect("EVM close");
 }
 
 #[test]

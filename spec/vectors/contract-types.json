@@ -1091,6 +1091,121 @@
     "what_name": "acceptAdmin"
   },
   {
+    "name": "ExternalKeyId/evm session key (eip155:84532, secp256k1-compressed)",
+    "type": "ExternalKeyId",
+    "fields": {
+      "namespace": "eip155:84532",
+      "key_type": "secp256k1-compressed",
+      "public_key": "02d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde"
+    },
+    "bytes": "0c0000006569703135353a383435333214000000736563703235366b312d636f6d707265737365642100000002d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde",
+    "hash": "04a270a6403d92a2af706de3ea7ae64f67aad4f04c5db688dbaaca45c1ca3639"
+  },
+  {
+    "name": "OpenLineParams/evm (LineTermsV1/1 pinning the EVM session key)",
+    "type": "OpenLineParams",
+    "fields": {
+      "terms": {
+        "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+        "bureau": {
+          "index": "13042",
+          "subindex": "0"
+        },
+        "buyer_token": "1253",
+        "owner": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347",
+        "session_key_hash": "04a270a6403d92a2af706de3ea7ae64f67aad4f04c5db688dbaaca45c1ca3639",
+        "line_limit": "400000000",
+        "per_seller_max": "200000000",
+        "max_cycle_ms": "86400000",
+        "valid_until": "1798113600000",
+        "nonce": "1",
+        "expiry": "1795525200000"
+      },
+      "session_key": {
+        "namespace": "eip155:84532",
+        "key_type": "secp256k1-compressed",
+        "public_key": "02d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde"
+      },
+      "attestation": {
+        "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+        "bureau": {
+          "index": "13042",
+          "subindex": "0"
+        },
+        "owner": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347",
+        "terms_hash": "f20d5aac7f245fe5e98e15dd2d905f4062c0c4eafb583ee24bf4c90066a18d61",
+        "vra_tx": "5a22564c8be711d1d3f028fe67263cd9bb46113498e1ff3518a7e6c9a2a99d9e",
+        "vaa_tx": "0a59e91bbe9e2c48ad2d0d0ca8bc74c549566af33b2967f7c9ef8e7b5b98603b",
+        "statements_hash": "822109f0f3c5533f4c1d549581083036adb2050b58b0b6935cc42b2171c7e07d",
+        "tier": "0",
+        "subject_key": "0000000000000000000000000000000000000000000000000000000000000000",
+        "valid_until": "1795525200000"
+      },
+      "attestor_key": "d82e0fa57e4fb360c5bbbbe8f612faaf74a7e4c781c7d83c90f2f8fc3dd57a01",
+      "attestation_sig": "73ea96939f3b788e58ec860a89e976a6a6b4334c8b64a23df96e5897ebc39662f2d898eadcdc2cc0f325934f2eeb006d2ef73cd230869d2fd212857680aefb00"
+    },
+    "bytes": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f232000000000000000000000000000008e5040000000000009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e34704a270a6403d92a2af706de3ea7ae64f67aad4f04c5db688dbaaca45c1ca36390084d7170000000000c2eb0b00000000005c2605000000000022eca7a201000001000000000000008048a40da20100000c0000006569703135353a383435333214000000736563703235366b312d636f6d707265737365642100000002d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f23200000000000000000000000000009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347f20d5aac7f245fe5e98e15dd2d905f4062c0c4eafb583ee24bf4c90066a18d615a22564c8be711d1d3f028fe67263cd9bb46113498e1ff3518a7e6c9a2a99d9e0a59e91bbe9e2c48ad2d0d0ca8bc74c549566af33b2967f7c9ef8e7b5b98603b822109f0f3c5533f4c1d549581083036adb2050b58b0b6935cc42b2171c7e07d0000000000000000000000000000000000000000000000000000000000000000008048a40da2010000d82e0fa57e4fb360c5bbbbe8f612faaf74a7e4c781c7d83c90f2f8fc3dd57a0173ea96939f3b788e58ec860a89e976a6a6b4334c8b64a23df96e5897ebc39662f2d898eadcdc2cc0f325934f2eeb006d2ef73cd230869d2fd212857680aefb00"
+  },
+  {
+    "name": "Option<Line>/Some, EVM session key (lineOf)",
+    "type": "Option<Line>",
+    "fields": {
+      "buyer_token": "1253",
+      "owner": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347",
+      "buyer_wallet": "310b1b9a0b5f142ec224ffeac11e3a97215a85369463c68641c162e26b8ce528",
+      "session_key": {
+        "namespace": "eip155:84532",
+        "key_type": "secp256k1-compressed",
+        "public_key": "02d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde"
+      },
+      "tier": "0",
+      "standing_key": {
+        "variant": "Account",
+        "value": "9de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e347"
+      },
+      "line_limit": "400000000",
+      "per_seller_max": "200000000",
+      "max_cycle_ms": "86400000",
+      "valid_until": "1798113600000",
+      "open_total": "0",
+      "ci": false,
+      "status": "Active",
+      "stepped_by": [],
+      "open_tabs": [],
+      "terms_hash": "f20d5aac7f245fe5e98e15dd2d905f4062c0c4eafb583ee24bf4c90066a18d61",
+      "opened_at": "1795521600000"
+    },
+    "bytes": "01e5040000000000009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e34701310b1b9a0b5f142ec224ffeac11e3a97215a85369463c68641c162e26b8ce5280c0000006569703135353a383435333214000000736563703235366b312d636f6d707265737365642100000002d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde00009de3bbb9c21189aaa63873b8ff078365b868364187609aeafbf968abc8a1e3470084d7170000000000c2eb0b00000000005c2605000000000022eca7a20100000000000000000000000000000000f20d5aac7f245fe5e98e15dd2d905f4062c0c4eafb583ee24bf4c90066a18d61005a6d0da2010000"
+  },
+  {
+    "name": "OpenTabParams/evm (TabAgreementV1/1, buyer_sig by the EVM session key)",
+    "type": "OpenTabParams",
+    "fields": {
+      "agreement": {
+        "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+        "bureau": {
+          "index": "13042",
+          "subindex": "0"
+        },
+        "line_id": "0",
+        "seller_token": "1254",
+        "seller_wallet": "9b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc27953819",
+        "limit": "150000000",
+        "cycle_ms": "3600000",
+        "grace_ms": "600000",
+        "max_lanes": "16",
+        "price_schedule_hash": "eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f20",
+        "terms_hash": "be472d76c414182cbe749e19fc153875e97b569a5bbc42bf8fe29e4c4404ffc6",
+        "handshake_hash": "4d4849f1cd369424a627f355c17160adaa628599fea6b956ffb59e241ce17d2f",
+        "nonce": "42",
+        "expiry": "1795522200000"
+      },
+      "buyer_sig": "c9f942fcc9ad3a1e0407f0d77b9842a99608ca62957225e61cb95a701106e6e23a484288ec6e644d28c16c875f3550653a08469c4b638090d8c3e7b68789fbd5",
+      "seller_sig": "40062203e4e52a253c874942f1f0071cf403ac9d4f1a227a76c124bd07b5c0837f61a0122597a918c69f2c8a80fa0489f58895dd43fe57af204ae1f956bb9b09"
+    },
+    "bytes": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796f2320000000000000000000000000000000000000000000008e6040000000000009b6ee576c8a41944fd527625b4b8015d20eb888d3d9655fda2ee24cc2795381980d1f0080000000080ee360000000000c0270900000000001000eab26c68f49983ce899f55138c40ea5b05ec0c7fb8ca7b215cd1655b14823f20be472d76c414182cbe749e19fc153875e97b569a5bbc42bf8fe29e4c4404ffc64d4849f1cd369424a627f355c17160adaa628599fea6b956ffb59e241ce17d2f2a00000000000000c081760da2010000c9f942fcc9ad3a1e0407f0d77b9842a99608ca62957225e61cb95a701106e6e23a484288ec6e644d28c16c875f3550653a08469c4b638090d8c3e7b68789fbd540062203e4e52a253c874942f1f0071cf403ac9d4f1a227a76c124bd07b5c0837f61a0122597a918c69f2c8a80fa0489f58895dd43fe57af204ae1f956bb9b09"
+  },
+  {
     "name": "RejectCode/ParseParams",
     "type": "RejectCode",
     "fields": {

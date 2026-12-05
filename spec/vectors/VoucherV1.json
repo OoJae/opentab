@@ -20,7 +20,14 @@
     "hash": "3a66464c37d606dbd2335c1ca423476f940b91e5e165518a676fd1f0c56d14f6",
     "signer_seed": "13b4b313f0da5d5385fde19cee13a8f09c23fb11da1cb7198afe75804555a4a6",
     "public_key": "8f2c1b035d6c2b62088158e27f4e7c6905dc5ac32471ad0ed9b47fbb4f3c00ea",
-    "signature": "173c80fbb6e611d962f6d62e09c8aae2250d46e84b92d44438b88695c71a3d3a8770427adcdf50568a5f91a87935ee076aef1a3db3ba86bc2713ebaab9e3b20c"
+    "signature": "173c80fbb6e611d962f6d62e09c8aae2250d46e84b92d44438b88695c71a3d3a8770427adcdf50568a5f91a87935ee076aef1a3db3ba86bc2713ebaab9e3b20c",
+    "evm": {
+      "secret": "08635c8dd5946bb589ae91cc5c869660f1812a6ff0ad825e98a2c93dcdb52d8d",
+      "public_key_compressed": "02d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde",
+      "address": "0xd672c4C476B0FA5d73611f714B4767871c95C647",
+      "eip191_digest": "7ce2746daadf31766bdaf413742bef95a6028f1d3ab086ff54d49289c5c95f35",
+      "signature": "5dbc5efbacee7e6799f8709a61b6ae5208f718c8c93063fc76b7fce15caeb31775da27edb8672481aec58eac7e28eb5fca60d343cdbbb4864619c99790c5b545"
+    }
   },
   {
     "name": "VoucherV1/2 lane 15, seq 1000",
@@ -43,6 +50,13 @@
     "hash": "72ad6b2e1ed00f42b2a37ac8abc091c6f1348f6d68b97e8816d1d8287ca815d9",
     "signer_seed": "ca747fc9dccb66e76cd7b6ab344dc7ca6caa9f0cddb2e7a9fcce5ab192f3b33a",
     "public_key": "f42ca6fbf5b3fa0aadd00c76a364f61e2b775da306e57643b732ca52500162d0",
-    "signature": "1ca2c08baeb6a0c73322903b562cfb4177b07f95d8b5dee6bfa09bb5bf51c4de3645d2e6f0c8f91b8874c354147ec5ed39df0f7ba8289af02fb65b275cdbb103"
+    "signature": "1ca2c08baeb6a0c73322903b562cfb4177b07f95d8b5dee6bfa09bb5bf51c4de3645d2e6f0c8f91b8874c354147ec5ed39df0f7ba8289af02fb65b275cdbb103",
+    "evm": {
+      "secret": "08635c8dd5946bb589ae91cc5c869660f1812a6ff0ad825e98a2c93dcdb52d8d",
+      "public_key_compressed": "02d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde",
+      "address": "0xd672c4C476B0FA5d73611f714B4767871c95C647",
+      "eip191_digest": "b7fd83de031ea06727e6664f5426d7a67bb6e4258f3c453519e91141c348435e",
+      "signature": "dfae4351f7841a54537a980435a61707a915d782c1b206c7b44a14e20e77c65d412db7ad192fa5846440cc87a7cab4a02b64d361ad4a46b5682eea7aee5e93ea"
+    }
   }
 ]
