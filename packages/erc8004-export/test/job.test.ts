@@ -206,7 +206,7 @@ describe('runOnce: idempotency', () => {
     expect(sameDay).toMatchObject({ kind: 'skip', reason: 'a post for the UTC day of 2026-12-04T06:00:00Z exists (feedback index 1)' });
   });
 
-  it('refuses when getLastIndex counts posts the log scan did not find', async () => {
+  it('refuses when getLastIndex counts a post that cannot be found on chain', async () => {
     const first = await runOnce(CFG, setup().deps);
     if (first.kind !== 'planned') throw new Error('expected a plan');
     const evm = new FakeEvm();
@@ -214,7 +214,7 @@ describe('runOnce: idempotency', () => {
     Object.assign(log, { blockNumber: 1n });
     const o = await runOnce(CFG, setup({ evm }).deps);
     expect(o.kind).toBe('refused');
-    expect(reasons(o)[0]).toMatch(/getLastIndex says 1 posts/);
+    expect(reasons(o)[0]).toMatch(/getLastIndex says 1 posts by .*, but they could not all be read: feedback 1 by .* was not found at block 67870000/);
   });
 
   it('with --execute, records the transaction hash before sending, then the confirmation', async () => {

@@ -9,7 +9,7 @@
  * reason. Nothing is ever posted below 95.00 %, and no path revokes, responds or posts a lower value.
  */
 import { accountAddressToBase58, evmAddressEqual, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
-import type { NewFeedbackLog } from './abi.js';
+import { decodeNewFeedback, type NewFeedbackLog } from './abi.js';
 import type { BlockRef, CcdReads } from './ccd.js';
 import { type BureauEventLocator, collectStandingEvents, windowAt } from './collect.js';
 import { CONSENT_KEY, DAY_MS, FIRST_POST_BLOCK, REPUTATION_REGISTRY } from './constants.js';
@@ -208,10 +208,30 @@ export async function runOnce(cfg: JobConfig, d: JobDeps): Promise<JobOutcome> {
   if (recorded?.status === 'confirmed') return { kind: 'skip', reason: `already posted in ${recorded.txHash ?? 'an earlier run'}`, feedback, facts };
   const lastIndex = await d.evm.getLastIndex(agentId, d.poster);
   if (lastIndex > 0n) {
-    const latest = await d.evm.blockNumber();
-    const posts = await d.evm.newFeedbackLogs(agentId, d.poster, cfg.firstPostBlock ?? FIRST_POST_BLOCK, latest);
-    if (BigInt(posts.length) < lastIndex) {
-      return refused([`getLastIndex says ${lastIndex} posts by ${d.poster}, but only ${posts.length} NewFeedback logs were found since block ${cfg.firstPostBlock ?? FIRST_POST_BLOCK}`]);
+    // The state file's confirmed posts give their logs through their receipts; any other index is
+    // found on chain (postsByIndex), so a lost state file never leads to a second post.
+    const known: NewFeedbackLog[] = [];
+    for (const p of state.posts) {
+      if (p.txHash === null || p.agentId !== agentId.toString()) continue;
+      const r = await d.evm.receipt(p.txHash);
+      for (const l of r?.logs ?? []) {
+        try {
+          const f = decodeNewFeedback(l);
+          if (f.agentId === agentId && evmAddressEqual(f.clientAddress, d.poster)) known.push(f);
+        } catch {
+          // not a NewFeedback log
+        }
+      }
+    }
+    const missing: bigint[] = [];
+    for (let i = 1n; i <= lastIndex; i++) if (!known.some((k) => k.feedbackIndex === i)) missing.push(i);
+    let posts = known;
+    if (missing.length > 0) {
+      try {
+        posts = [...known, ...(await d.evm.postsByIndex(agentId, d.poster, cfg.firstPostBlock ?? FIRST_POST_BLOCK, missing))];
+      } catch (e) {
+        return refused([`getLastIndex says ${lastIndex} posts by ${d.poster}, but they could not all be read: ${(e as Error).message}`]);
+      }
     }
     const same = posts.find((p) => toHex(p.feedbackHash) === toHex(feedback.hash));
     if (same !== undefined) return { kind: 'skip', reason: `already posted (feedback index ${same.feedbackIndex}, ${same.log.transactionHash})`, feedback, facts };

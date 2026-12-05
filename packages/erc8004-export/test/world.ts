@@ -347,7 +347,7 @@ export class FakeEvm implements EvmRpc {
           .map((l) => this.#rawLog(l));
       }
       case 'eth_call':
-        return this.#call(params[0] as { to: string; data: string });
+        return this.#call(params[0] as { to: string; data: string }, params[1] === 'latest' || params[1] === undefined ? this.block : BigInt(String(params[1])));
       case 'eth_sendRawTransaction':
         return this.#send(String(params[0]));
       default:
@@ -359,7 +359,7 @@ export class FakeEvm implements EvmRpc {
     return { address: l.address, topics: l.topics, data: `0x${toHex(l.data)}`, blockNumber: `0x${l.blockNumber.toString(16)}`, blockHash: l.blockHash, transactionHash: l.transactionHash, logIndex: `0x${l.logIndex.toString(16)}` };
   }
 
-  #call(tx: { to: string; data: string }): string {
+  #call(tx: { to: string; data: string }, block: bigint): string {
     const data = fromHex(tx.data);
     const to = tx.to.toLowerCase();
     if (toHex(data.subarray(0, 4)) === toHex(keccak256(utf8('getL1FeeUpperBound(uint256)')).subarray(0, 4))) return word(20_000_000_000n, 'uint256');
@@ -375,7 +375,7 @@ export class FakeEvm implements EvmRpc {
       }
       case 'getLastIndex': {
         const [agentId, client] = call.args as [bigint, string];
-        return word(BigInt(this.logs.filter((l) => l.topics[1] === topicOf(agentId) && l.topics[2] === topicOf(client)).length), 'uint64');
+        return word(BigInt(this.logs.filter((l) => l.blockNumber <= block && l.topics[1] === topicOf(agentId) && l.topics[2] === topicOf(client.toLowerCase())).length), 'uint64');
       }
       default:
         throw new Error(`fake RPC: eth_call ${call.name} not supported`);

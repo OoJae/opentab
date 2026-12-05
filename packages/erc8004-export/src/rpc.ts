@@ -258,14 +258,42 @@ export class EvmReader {
 
   /**
    * Every `NewFeedback` log `client` gave `agentId` in [fromBlock, toBlock], in chunks of `chunk`
-   * blocks (public endpoints limit the range of one eth_getLogs).
+   * blocks (sepolia.base.org allows 200 blocks per eth_getLogs).
    */
-  async newFeedbackLogs(agentId: bigint, client: string, fromBlock: bigint, toBlock: bigint, chunk = 10_000n): Promise<NewFeedbackLog[]> {
+  async newFeedbackLogs(agentId: bigint, client: string, fromBlock: bigint, toBlock: bigint, chunk = 200n): Promise<NewFeedbackLog[]> {
     const out: NewFeedbackLog[] = [];
     for (let start = fromBlock; start <= toBlock; start += chunk) {
       const end = start + chunk - 1n < toBlock ? start + chunk - 1n : toBlock;
       const logs = await this.getLogs({ address: this.reputation, topics: [topic0('NewFeedback'), topicOf(agentId), topicOf(client)], fromBlock: start, toBlock: end });
       for (const l of logs) out.push(decodeNewFeedback(l));
+    }
+    return out;
+  }
+
+  /**
+   * Every post `client` made about `agentId` since `fromBlock`, found without a long log scan: for
+   * each feedback index, the first block whose `getLastIndex` reaches it (bisection over historical
+   * eth_call), then that one block's logs. Throws when an index cannot be found.
+   */
+  async postsByIndex(agentId: bigint, client: string, fromBlock: bigint, indices?: readonly bigint[]): Promise<NewFeedbackLog[]> {
+    const tip = await this.blockNumber();
+    const last = await this.getLastIndex(agentId, client, tip);
+    const out: NewFeedbackLog[] = [];
+    let lo = fromBlock;
+    for (let i = 1n; i <= last; i++) {
+      if (indices !== undefined && !indices.includes(i)) continue;
+      let a = lo;
+      let b = tip;
+      if ((await this.getLastIndex(agentId, client, a)) >= i) b = a;
+      while (b - a > 1n) {
+        const mid = (a + b) / 2n;
+        if ((await this.getLastIndex(agentId, client, mid)) >= i) b = mid;
+        else a = mid;
+      }
+      const found = (await this.newFeedbackLogs(agentId, client, b, b)).find((l) => l.feedbackIndex === i);
+      if (found === undefined) throw new EvmRpcError(`feedback ${i} by ${client} about agent ${agentId} was not found at block ${b}`);
+      out.push(found);
+      lo = b;
     }
     return out;
   }
