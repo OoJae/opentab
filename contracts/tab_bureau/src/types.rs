@@ -95,6 +95,46 @@ pub const ATTESTOR_NAMESPACE: &str = "ccdtab:attestor-v1";
 pub const KEY_TYPE_ED25519: &str = "ed25519";
 /// CIS-8 proof scheme used to bind ccd-tab keys (raw ed25519).
 pub const PROOF_SCHEME: &str = "solana-ed25519";
+/// Key type of an EVM session key in CIS-8: a 33-byte SEC1 compressed
+/// secp256k1 key (spec §1.2). The live CIS-8 module stores and returns EVM
+/// keys in this form, so it is the only form a line may pin.
+pub const KEY_TYPE_SECP256K1_COMPRESSED: &str = "secp256k1-compressed";
+/// CIS-8 proof scheme that binds an EVM key (EIP-191 `personal_sign`).
+pub const PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN: &str = "ethereum-personal-sign";
+/// Prefix of the CAIP-2 namespace of an EVM chain (`eip155:<chain id>`).
+pub const EIP155_NAMESPACE_PREFIX: &str = "eip155:";
+
+/// A buyer session key, by signature scheme (spec §1.2, §2.0). The scheme is
+/// a function of the pinned `ExternalKeyId` alone, never of a message or a
+/// signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionKey {
+    /// `ccdtab:session-v1` / `ed25519` / 32 bytes: ed25519 over the message.
+    Ed25519(PublicKeyEd25519),
+    /// `eip155:<chain id>` / `secp256k1-compressed` / 33 bytes: ECDSA
+    /// secp256k1 over the EIP-191 `personal_sign` digest of the message.
+    Secp256k1(PublicKeyEcdsaSecp256k1),
+}
+
+/// A 64-byte session signature: ed25519 `R‖S`, or secp256k1 `r‖s` (low S),
+/// as the line's pinned key requires. The same type as before, so every
+/// parameter layout and the schema (`ByteArray(64)`) are unchanged.
+pub type SessionSig = SignatureEd25519;
+
+/// Whether `namespace` is `eip155:` followed by an EIP-155 chain id: 1 to 32
+/// decimal digits (the CAIP-2 reference length), without a leading zero.
+pub fn is_eip155_namespace(namespace: &str) -> bool {
+    match namespace.strip_prefix(EIP155_NAMESPACE_PREFIX) {
+        Some(reference) => {
+            let digits = reference.as_bytes();
+            !digits.is_empty()
+                && digits.len() <= 32
+                && digits[0] != b'0'
+                && digits.iter().all(|d| d.is_ascii_digit())
+        }
+        None => false,
+    }
+}
 
 impl ExternalKeyId {
     /// A ccd-tab session key: namespace `ccdtab:session-v1`, type `ed25519`.
@@ -114,6 +154,30 @@ impl ExternalKeyId {
         }
         let bytes: [u8; 32] = self.public_key.as_slice().try_into().ok()?;
         Some(PublicKeyEd25519(bytes))
+    }
+
+    /// The secp256k1 public key if this is a well-formed EVM session key:
+    /// namespace `eip155:<chain id>` (see [`is_eip155_namespace`]), key type
+    /// `secp256k1-compressed`, and a 33-byte key whose first byte is `02` or
+    /// `03`. An uncompressed key (65 bytes, `secp256k1-uncompressed`) is not
+    /// one: CIS-8 answers `ownerOfKey` with the compressed form.
+    pub fn session_secp256k1(&self) -> Option<PublicKeyEcdsaSecp256k1> {
+        if !is_eip155_namespace(&self.namespace) || self.key_type != KEY_TYPE_SECP256K1_COMPRESSED {
+            return None;
+        }
+        let bytes: [u8; 33] = self.public_key.as_slice().try_into().ok()?;
+        if bytes[0] != 0x02 && bytes[0] != 0x03 {
+            return None;
+        }
+        Some(PublicKeyEcdsaSecp256k1(bytes))
+    }
+
+    /// A buyer session key of either scheme (spec §1.2, §3.5 condition 5).
+    /// Seller session keys stay ed25519 ([`Self::session_ed25519`]).
+    pub fn buyer_session_key(&self) -> Option<SessionKey> {
+        self.session_ed25519()
+            .map(SessionKey::Ed25519)
+            .or_else(|| self.session_secp256k1().map(SessionKey::Secp256k1))
     }
 }
 
@@ -345,8 +409,8 @@ pub struct OpenLineParams {
 #[derive(Serial, Deserial, SchemaType, Clone, Debug, PartialEq, Eq)]
 pub struct OpenTabParams {
     pub agreement: TabAgreement,
-    /// By the line's pinned session key.
-    pub buyer_sig: SignatureEd25519,
+    /// By the line's pinned session key, in its scheme ([`SessionSig`]).
+    pub buyer_sig: SessionSig,
     /// By the seller's pinned session key.
     pub seller_sig: SignatureEd25519,
 }
@@ -355,7 +419,8 @@ pub struct OpenTabParams {
 #[derive(Serial, Deserial, SchemaType, Clone, Debug, PartialEq, Eq)]
 pub struct SettleTabParams {
     pub close: CloseVoucher,
-    pub buyer_sig: SignatureEd25519,
+    /// By the line's pinned session key, in its scheme ([`SessionSig`]).
+    pub buyer_sig: SessionSig,
     /// `CloseAckV1` signature by the seller key. The acknowledged message is
     /// rebuilt from `close` with `issued_at = close.issued_at`.
     pub ack_sig: Option<SignatureEd25519>,
@@ -365,7 +430,8 @@ pub struct SettleTabParams {
 #[derive(Serial, Deserial, SchemaType, Clone, Debug, PartialEq, Eq)]
 pub struct SignedVoucher {
     pub voucher: Voucher,
-    pub sig: SignatureEd25519,
+    /// By the line's pinned session key, in its scheme ([`SessionSig`]).
+    pub sig: SessionSig,
 }
 
 /// §3.6 `ReportDefaultParams`.
