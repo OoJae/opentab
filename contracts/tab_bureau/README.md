@@ -22,10 +22,18 @@ src/
   errors.rs     reject codes -7300..-7335
   registry.rs   strict parsers for agentOf / ownerOfKey, the displacement check, module refs
   rules.rs      pure rules: credential policies, cap ladder, cycle maths, lane rules
+  sig.rs        session signatures: ed25519, or an EVM key's EIP-191 personal_sign (spec §2.0)
   contract.rs   state, init, entrypoints, views
 tests/
   common/       harness: live registries, real keys, agents, wallets, CIS-8 bindings
+                (common/evm.rs: EVM session keys with ethereum-personal-sign bindings)
   flows.rs      success paths of every entrypoint, ladder, default and cure, close, admin
+  evm.rs        EVM buyer session keys: the full flow and every negative (key forms, unbound,
+                displaced, revoked, high S, 65-byte, cross-scheme signatures)
+  cis8_evm.rs   the live CIS-8 module accepts the codec-built EVM proof and answers the
+                compressed key id
+  upgrade.rs    upgrade from the live module 1d75944d with migrate None: every view unchanged,
+                old flows work, EVM lines work, rollback and forward again
   review_fixes.rs  regression tests that replay each finding of the second review round
   errors.rs     every reject code that can be triggered
   registry_changes.rs  displacement, revoke / transfer / re-key, revoked seller, module refs
@@ -33,7 +41,9 @@ tests/
   energy.rs     energy measurements (regenerates ENERGY.md)
   vectors.rs    golden vectors (regenerates spec/vectors/*.json)
   smoke.rs      the live registries answer in the layouts the parsers expect
-  fixtures/     live testnet CIS-8004 and CIS-8 modules (.wasm.v1) and their schemas
+  fixtures/     live testnet CIS-8004 and CIS-8 modules (.wasm.v1) and their schemas, and the
+                module the live tab_bureau instance runs (tab_bureau-1d75944d.wasm.v1,
+                scripts/fetch-bureau-module.ts)
 ```
 
 ## Build
@@ -123,7 +133,11 @@ The rules below are now all in spec draft 0.2 (§3); this summary is kept for re
   fields that CIS-8004 §AgentView lists. The parser accepts exactly that layout. An unknown token
   (`None`) counts as an inactive agent.
 - **Session keys.** Pinned keys must be exact CIS-8 `ExternalKeyId`s with namespace
-  `ccdtab:session-v1`, key type `ed25519` and a 32-byte key. Any other key is `KeyNotBound`.
+  `ccdtab:session-v1`, key type `ed25519` and a 32-byte key, or, for a buyer only (spec draft
+  0.7), namespace `eip155:<chain id>`, key type `secp256k1-compressed` and a 33-byte key starting
+  `02` or `03`. Any other key is `KeyNotBound`. The signature scheme follows the pinned key
+  (`src/sig.rs`): an EVM key's signatures are EIP-191 `personal_sign` over the exact message
+  bytes, 64 bytes `r‖s` with a low S, in the same parameter slots.
   `openTab` runs the displacement check on both pinned keys (the line's buyer key for the line
   owner, the seller's key for the registered seller owner), so a revoked or displaced key opens
   no new tab (`KeyNotBound`).
