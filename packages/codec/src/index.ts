@@ -42,6 +42,7 @@ export {
 export * from './constants.js';
 export * from './crypto.js';
 export * from './events.js';
+export * from './evm.js';
 export * from './handshake.js';
 export * from './messages.js';
 export * from './params.js';
