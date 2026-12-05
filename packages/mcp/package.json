@@ -1,6 +1,7 @@
 {
   "name": "@opentab/mcp",
   "version": "0.0.0",
+  "private": true,
   "description": "MCP tools on ccd-tab/v1 tabs: the seller's paid-tool endpoint and the buyer's local proxy that pays each call through _meta[\"x402/payment\"]",
   "type": "module",
   "license": "Apache-2.0",

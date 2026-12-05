@@ -12,6 +12,8 @@
  *
  * Each call is paid at its tool's listed price (`Tab.priced`), never above `maxPricePerCall`; a
  * seller that asks more for it (`402 max_price_too_low`) is paid its 402 price once, within that cap.
+ * A priced tool reaches the host marked neither read-only nor idempotent ({@link withPaidHints}),
+ * whatever the seller declares: every call of it spends from the tab.
  */
 import type { Tab } from '@opentab/client';
 import { McpError, type CallToolResult, CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -39,6 +41,76 @@ export interface SellerTools {
 
 /** A tool call may take this long at the seller (Meter's `ask` makes a model call with one retry). */
 export const TOOL_CALL_TIMEOUT_MS = 120_000;
+
+/** A connection to the seller's MCP endpoint that can be closed (an MCP SDK `Client` fits). */
+export interface SellerConnection extends SellerTools {
+  close(): Promise<void>;
+}
+
+/**
+ * The seller's MCP endpoint, connected on first use and again after a connect that failed, so the
+ * proxy can start, attach its tabs and settle them while the endpoint does not answer: settling
+ * needs the chain, keyd, the facilitator and the seller's HTTP tab endpoints, not MCP. A call made
+ * while it cannot connect fails as that connect failed (a connection error, or the endpoint's
+ * HTTP status), and the next call connects again.
+ */
+export class SellerLink implements SellerConnection {
+  readonly #connect: () => Promise<SellerConnection>;
+  #connection: Promise<SellerConnection> | null = null;
+  /** Whether `#connection` has connected. */
+  #ready = false;
+  #closed = false;
+
+  constructor(connect: () => Promise<SellerConnection>) {
+    this.#connect = connect;
+  }
+
+  /** Connects now if not connected; throws what the connect threw. */
+  async connect(): Promise<void> {
+    await this.#get();
+  }
+
+  #get(): Promise<SellerConnection> {
+    if (this.#closed) return Promise.reject(new Error("the seller's MCP connection is closed"));
+    if (this.#connection === null) {
+      this.#ready = false;
+      this.#connection = this.#connect().then(
+        (c) => {
+          this.#ready = true;
+          return c;
+        },
+        (e: unknown) => {
+          this.#connection = null;
+          throw e;
+        },
+      );
+    }
+    return this.#connection;
+  }
+
+  async listTools(params?: { cursor?: string }): Promise<{ tools: Tool[]; nextCursor?: string | undefined }> {
+    return (await this.#get()).listTools(params);
+  }
+
+  async callTool(params: { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> }, resultSchema?: undefined, options?: { timeout?: number }): Promise<unknown> {
+    return (await this.#get()).callTool(params, resultSchema, options);
+  }
+
+  /** Closes the connection; one still connecting is closed once it connects, without waiting for it. */
+  async close(): Promise<void> {
+    this.#closed = true;
+    const connection = this.#connection;
+    this.#connection = null;
+    if (connection === null) return;
+    const closing = connection
+      .then(
+        (c) => c.close(),
+        () => undefined,
+      )
+      .catch(() => undefined);
+    if (this.#ready) await closing;
+  }
+}
 
 /**
  * The SDK's own errors for a request that got no answer. A seller could send these codes in a
@@ -106,6 +178,17 @@ export function listedPrice(tool: Pick<Tool, '_meta'>): bigint | null {
   return parsed.success ? BigInt(parsed.data.priceMicroCcd) : null;
 }
 
+/**
+ * A tool as the proxy lists it to the host. A priced tool is marked `readOnlyHint: false` and
+ * `idempotentHint: false` whatever the seller declares: each call spends from the tab (a retry is
+ * a new voucher), so a host must not skip its approval as read-only or retry it as idempotent. The
+ * seller's other hints stay. A free tool is listed as the seller lists it.
+ */
+export function withPaidHints(tool: Tool): Tool {
+  if (listedPrice(tool) === null) return tool;
+  return { ...tool, annotations: { ...tool.annotations, readOnlyHint: false, idempotentHint: false } };
+}
+
 export type ProxyLog = (level: 'debug' | 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
 
 export interface BuyerProxyOptions {
@@ -116,6 +199,8 @@ export interface BuyerProxyOptions {
   readonly tab: (tool: string, args: Record<string, unknown>) => Promise<Tab>;
   /** The tab already held, if any, without opening one (for the status tool). */
   readonly heldTab?: () => Tab | null;
+  /** Every tab held (the one paying first), for the status tool's `otherTabs`. */
+  readonly heldTabs?: () => readonly Tab[];
   /** The most one call may cost, microCCD: each voucher's `max_price` is at most this. */
   readonly maxPricePerCall: bigint;
   readonly name?: string;
@@ -124,6 +209,13 @@ export interface BuyerProxyOptions {
   /** How long the seller's tool list is reused. Default 60 s. */
   readonly listTtlMs?: number;
   readonly now?: () => number;
+  /**
+   * Called when the seller's tools cannot be listed (its MCP endpoint does not answer). With it, the
+   * server declares `tools.listChanged`, answers the host's listing with its own tool alone, and the
+   * caller tells the host to list again (`server.sendToolListChanged()`) once the seller lists its
+   * tools. Without it, the host's listing fails as the seller's did.
+   */
+  readonly onListFailed?: (error: unknown) => void;
 }
 
 /** The proxy's own free tool: the tab's amounts, read locally. */
@@ -186,20 +278,30 @@ export function createBuyerProxy(opts: BuyerProxyOptions): Server {
       cursor = res.nextCursor;
       if (cursor === undefined) break;
     }
-    listed = { at: now(), tools: all.filter((t) => t.name !== TAB_STATUS_TOOL) };
+    listed = { at: now(), tools: all.filter((t) => t.name !== TAB_STATUS_TOOL).map(withPaidHints) };
     return listed.tools;
   }
 
   const statusTool: Tool = {
     name: TAB_STATUS_TOOL,
     title: 'OpenTab: tab status',
-    description: `The buyer's tab with ${new URL(opts.origin).origin}: receipted, settled and outstanding amounts in microCCD, and its lanes. Free and local: it sends nothing.`,
+    description: `The buyer's tab with ${new URL(opts.origin).origin}: receipted, settled and outstanding amounts in microCCD, and its lanes; any other tab this proxy holds there, with its outstanding amount. Free and local: it sends nothing.`,
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: false },
   };
 
-  const server = new Server({ name: opts.name ?? 'opentab-mcp', version: opts.version ?? '0.0.0' }, { capabilities: { tools: { listChanged: false } } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...(await tools()), statusTool] }));
+  const onListFailed = opts.onListFailed;
+  const server = new Server({ name: opts.name ?? 'opentab-mcp', version: opts.version ?? '0.0.0' }, { capabilities: { tools: { listChanged: onListFailed !== undefined } } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    try {
+      return { tools: [...(await tools()), statusTool] };
+    } catch (e) {
+      if (onListFailed === undefined) throw e;
+      log('warn', "the seller's tools could not be listed; the host is told to list them again once the seller answers", { error: e instanceof Error ? e.message : String(e) });
+      onListFailed(e);
+      return { tools: [statusTool] };
+    }
+  });
   server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
     const { name } = request.params;
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
@@ -207,6 +309,7 @@ export function createBuyerProxy(opts: BuyerProxyOptions): Server {
       const tab = opts.heldTab?.() ?? null;
       if (tab === null) return text({ tab: null, message: 'no tab is open with this seller yet; the first paid call opens or attaches it' });
       const s = tab.status();
+      const others = (opts.heldTabs?.() ?? []).filter((t) => t !== tab);
       return text({
         tabId: s.tabId.toString(),
         // Active, or (a tab still being settled, which pays no calls) Defaulted.
@@ -217,6 +320,7 @@ export function createBuyerProxy(opts: BuyerProxyOptions): Server {
         outstanding: s.outstanding.toString(),
         calls: s.calls,
         lanes: s.lanes.map((l) => ({ lane: l.lane, seq: l.seq.toString(), cumulative: l.cumulative.toString(), blocked: l.blocked })),
+        ...(others.length === 0 ? {} : { otherTabs: others.map((t) => ({ tabId: t.tabId.toString(), state: t.view.status, outstanding: t.status().outstanding.toString() })) }),
       });
     }
     let tool = (await tools()).find((t) => t.name === name);
