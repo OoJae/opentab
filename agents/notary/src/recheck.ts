@@ -3,7 +3,7 @@
  * setAgentURI, lint the registered card again (local recomputation) and ask the hosted
  * check-badge. The hosted verdict is reported next to the local one; it never decides.
  */
-import { agentBadge } from '@opentab/registry';
+import { type AgentView, agentBadge } from '@opentab/registry';
 import { type LintReport, lintSubject } from './lint.js';
 import { resolveSubject, type SubjectDeps } from './subject.js';
 
@@ -18,8 +18,9 @@ export interface RecheckResult {
   readonly hostedError: string | null;
 }
 
-export async function recheck(token: bigint, deps: SubjectDeps & { readonly hosted: HostedBadgeCheck | null }): Promise<RecheckResult> {
-  const report = lintSubject(await resolveSubject({ token: token.toString() }, deps));
+/** `agent`: the token's registry record when the caller has just read it (not read again). */
+export async function recheck(token: bigint, deps: SubjectDeps & { readonly hosted: HostedBadgeCheck | null }, agent?: AgentView | null): Promise<RecheckResult> {
+  const report = lintSubject(await resolveSubject({ token: token.toString() }, deps, agent === undefined ? {} : { agent }));
   let hosted: RecheckResult['hosted'] = null;
   let hostedError: string | null = deps.hosted === null ? 'not configured' : null;
   if (deps.hosted !== null) {

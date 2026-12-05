@@ -15,8 +15,11 @@
  * collapsed) is looked up in a small cache of recent questions (`cacheSize`, `cacheTtlMs`), which
  * keeps the model's query or its refusal, invalid output or unsupported verdict (never an API
  * error); concurrent identical questions share one call. A cached query is run again, so the data
- * is current. Every outcome says whether the model was called (`modelCalled`), which the paid API
- * passes on for the per-buyer limit at the edge (`askLimit.ts`).
+ * is current. A question leaves the cache once it is `cacheTtlMs` old, whether or not it is asked
+ * again: expired entries are swept from the oldest end on every lookup and by a timer set for the
+ * oldest entry's expiry, so none is kept in memory past the TTL (the DPIA's 10 minutes). Every
+ * outcome says whether the model was called (`modelCalled`), which the paid API passes on for the
+ * per-buyer limit at the edge (`askLimit.ts`).
  */
 import { type Claude, type ClaudeClientLike, quoteUntrusted } from '@opentab/agent-kit';
 import type { Answer, MeterService } from '../service.js';
@@ -91,6 +94,8 @@ export class AskService {
   /** Recent questions, oldest first. */
   readonly #cache = new Map<string, { readonly at: number; readonly resolved: Resolved }>();
   readonly #inFlight = new Map<string, Promise<Resolved>>();
+  /** Fires at the oldest entry's expiry (unref'd: it never keeps the process alive). */
+  #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(claude: Claude<ClaudeClientLike>, service: MeterService, opts: AskOptions = {}) {
     this.#claude = claude;
@@ -113,8 +118,9 @@ export class AskService {
   async resolve(question: string, signal?: AbortSignal): Promise<AskResolution> {
     if (this.#cacheSize === 0) return { ...(await this.#model(question, signal)), modelCalled: true };
     const key = questionKey(question);
+    this.sweep();
     const hit = this.#cache.get(key);
-    if (hit !== undefined && this.#now() - hit.at < this.#cacheTtlMs) return { ...hit.resolved, modelCalled: false };
+    if (hit !== undefined) return { ...hit.resolved, modelCalled: false };
     const pending = this.#inFlight.get(key);
     if (pending !== undefined) return { ...(await pending), modelCalled: false };
     const call = this.#model(question, signal);
@@ -128,6 +134,40 @@ export class AskService {
     }
   }
 
+  /** Questions kept now. */
+  get cacheSize(): number {
+    return this.#cache.size;
+  }
+
+  /** Drops every question that is `cacheTtlMs` old or older (oldest first), and re-arms the timer. */
+  sweep(): void {
+    const now = this.#now();
+    for (const [k, v] of this.#cache) {
+      if (now - v.at < this.#cacheTtlMs) break;
+      this.#cache.delete(k);
+    }
+    this.#arm(now);
+  }
+
+  /** Stops the sweep timer (the cache is still swept on lookups). */
+  close(): void {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+
+  #arm(now: number): void {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    const oldest = this.#cache.values().next();
+    if (oldest.done === true) return;
+    const due = Math.max(0, oldest.value.at + this.#cacheTtlMs - now);
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      this.sweep();
+    }, due + 1);
+    this.#timer.unref?.();
+  }
+
   #remember(key: string, resolved: Resolved): void {
     this.#cache.delete(key);
     this.#cache.set(key, { at: this.#now(), resolved });
@@ -135,6 +175,7 @@ export class AskService {
       if (this.#cache.size <= this.#cacheSize) break;
       this.#cache.delete(k);
     }
+    this.sweep();
   }
 
   async #model(question: string, signal?: AbortSignal): Promise<Resolved> {

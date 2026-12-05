@@ -156,6 +156,31 @@ describe('AskService cache', () => {
     expect(fake.requests).toHaveLength(5);
   });
 
+  it('drops a question once it is older than the TTL, without another lookup', async () => {
+    let t = 0;
+    const { ask } = setupWith({ cacheTtlMs: 600_000, now: () => t }, q({ kind: 'agent', token: '5' }), q({ kind: 'agent', token: '6' }));
+    await ask.resolve('who owns agent 5?');
+    t = 300_000;
+    await ask.resolve('who owns agent 6?');
+    expect(ask.cacheSize).toBe(2);
+    t = 600_000;
+    ask.sweep();
+    expect(ask.cacheSize).toBe(1);
+    t = 900_000;
+    ask.sweep();
+    expect(ask.cacheSize).toBe(0);
+    ask.close();
+  });
+
+  it('sweeps on a timer set for the oldest question, so an idle cache empties by itself', async () => {
+    const { ask } = setupWith({ cacheTtlMs: 20 }, q({ kind: 'agent', token: '5' }));
+    await ask.resolve('who owns agent 5?');
+    expect(ask.cacheSize).toBe(1);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(ask.cacheSize).toBe(0);
+    ask.close();
+  });
+
   it('makes one model call for the same question asked concurrently', async () => {
     const { ask, fake } = setup(q({ kind: 'agent', token: '5' }));
     const outs = await Promise.all([ask.ask('History of agent 5?'), ask.ask('History of agent 5?'), ask.ask('History of agent 5?')]);

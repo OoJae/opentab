@@ -14,6 +14,7 @@ import {
   runLapse,
   STAGED_NOTICE,
 } from '../src/index.js';
+import type { TabView } from '@opentab/codec';
 import { AGENT_TOKEN, FakeChain, FakeTab, FakeTabs, memoryLogger, METER, OPENED_AT, tabView } from './fixtures.js';
 
 function options(extra: Partial<RunOptions> = {}): RunOptions & { tabs: FakeTabs; store: MemoryStateStore } {
@@ -371,9 +372,42 @@ describe('runLapse: default evidence', () => {
     expect((await runLapse(o)).evidence).toEqual({ provableMicroCcd: '2000000', defaultProvable: true });
   });
 
-  it('provableFrom subtracts what is settled', () => {
-    expect(provableFrom(new Map([[0, 5n], [1, 3n]]), 6n)).toBe(2n);
-    expect(provableFrom(new Map([[0, 5n]]), 9n)).toBe(0n);
-    expect(provableFrom(new Map(), 0n)).toBe(0n);
+  it('provableFrom counts as the contract does: recorded or acknowledged per lane, every lane, capped, less what is settled', () => {
+    const lanes = (...cumulative: bigint[]) => cumulative.map((c) => ({ seq: 0n, chargedCumulative: c }));
+    const view = (over: Partial<TabView>) => tabView({ lanes: lanes(0n, 0n, 0n, 0n), ...over });
+    expect(provableFrom(view({ settledTotal: 6n }), new Map([[0, 5n], [1, 3n]]))).toBe(2n);
+    expect(provableFrom(view({ settledTotal: 9n }), new Map([[0, 5n]]))).toBe(0n);
+    expect(provableFrom(view({}), new Map())).toBe(0n);
+    // A lane this run did not move still counts what is recorded on chain for it (a settled earlier cycle).
+    expect(provableFrom(view({ lanes: lanes(5n, 3n, 0n, 0n), settledTotal: 8n }), new Map([[0, 7n]]))).toBe(2n);
+    // A voucher below what is recorded proves nothing more; a lane past maxLanes is not the tab's.
+    expect(provableFrom(view({ lanes: lanes(5n, 0n, 0n, 0n), settledTotal: 5n }), new Map([[0, 4n], [9, 50n]]))).toBe(0n);
+    // At most settled + limit.
+    expect(provableFrom(view({ limit: 10n, settledTotal: 4n }), new Map([[0, 30n]]))).toBe(10n);
+  });
+
+  it("counts an earlier settlement on another lane, as the contract does (a run's own vouchers alone would prove nothing)", async () => {
+    // Lane 1 was settled at 3 CCD in an earlier cycle; this run pays on lane 0 only.
+    const settled = tabView({ lanes: [{ seq: 0n, chargedCumulative: 0n }, { seq: 3n, chargedCumulative: 3_000_000n }, { seq: 0n, chargedCumulative: 0n }, { seq: 0n, chargedCumulative: 0n }], settledTotal: 3_000_000n });
+    const o = options({ switchAfterCalls: 3, tabs: new FakeTabs(new FakeTab(9n, settled)) });
+    // Call 3 acknowledges 2 CCD on lane 0; with lane 1's 3 CCD the proven total is 5 CCD, 2 CCD above what is settled.
+    expect((await runLapse(o)).evidence).toEqual({ provableMicroCcd: '2000000', defaultProvable: true });
+  });
+
+  it('reads the tab again for the proof, and uses its view at open when that read fails', async () => {
+    const o = options({ switchAfterCalls: 3 });
+    let reads = 0;
+    o.tabs.tab.refresh = async () => {
+      reads++;
+      return tabView({ limit: 1_500_000n });
+    };
+    // The tab read at the end caps the proof at its limit (1.5 CCD).
+    expect((await runLapse(o)).evidence).toEqual({ provableMicroCcd: '1500000', defaultProvable: true });
+    expect(reads).toBe(1);
+    const { log, lines } = memoryLogger();
+    const down = options({ switchAfterCalls: 3, log });
+    down.tabs.tab.refresh = async () => Promise.reject(Object.assign(new Error('UNAVAILABLE'), { code: 'unavailable' }));
+    expect((await runLapse(down)).evidence).toEqual({ provableMicroCcd: '2000000', defaultProvable: true });
+    expect(lines.find((l) => l['level'] === 'warn')?.['msg']).toMatch(/could not be read again/);
   });
 });

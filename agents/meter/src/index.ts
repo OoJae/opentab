@@ -14,14 +14,14 @@
  */
 export { CHARGE_HEADER, createMeterApi, type MeterApiDeps } from './api.js';
 export { ASK_ROUTE, ASK_SYSTEM, type AskOptions, type AskOutcome, type AskResolution, AskService, questionKey } from './ask/ask.js';
-export { BuyerRateLimit, type BuyerRateLimitOptions, MODEL_CALL_HEADER, payerOf, type RateCheck } from './askLimit.js';
+export { accountKey, BuyerRateLimit, type BuyerRateLimitOptions, MODEL_CALL_HEADER, payerOf, type RateCheck, sameAccount } from './askLimit.js';
 export { AskOutput, Query, type RunnableQuery, runQuery } from './ask/query.js';
-export { BadgeCache, type BadgeCacheOptions, type BadgeCheck, type BadgeLookup, type CachedBadge } from './badges.js';
-export { chainAgentWallet, hostedBadgeCheck, localBadgeCheck } from './badgeSources.js';
+export { BadgeCache, type BadgeCacheOptions, type BadgeCheck, type BadgeLookup, type CachedBadge, type ChainAgentView } from './badges.js';
+export { chainAgentView, hostedBadgeCheck, localBadgeCheck } from './badgeSources.js';
 export { meterCard, type MeterCardInput, METER_SKILLS, meterSkills } from './card.js';
 export { checkPayment, type CheckDeps, type CheckReason, type CheckResult } from './check.js';
 export { loadMeterEnv, type MeterEnv, meterEnvShape } from './config.js';
-export { type BusyRetry, INDEXER_BUSY_RETRY, IndexerData, type IndexerReads } from './data/indexer.js';
+export { type BusyRetry, INDEXER_BUSY_RETRY, IndexerData, type IndexerDataOptions, type IndexerReads } from './data/indexer.js';
 export {
   type AgentFilter,
   type AgentRecord,
@@ -39,6 +39,6 @@ export { chainAgent, RegistryData, type RegistryReads } from './data/registry.js
 export { type AgentListQuery, type KeyListQuery } from './params.js';
 export { type Catalog, type CatalogEndpoint, CCD, METER_ENDPOINTS, METER_EXACT_PRICE_MICROCCD, METER_PRICES, meterCatalog, meterPricesJson } from './prices.js';
 export { ASK_TOOL, METER_MCP_TOOLS, meterMcpToolsJson } from './mcp.js';
-export { isPaidAnswer, type McpAsk, mcpAsk } from './mcpEdge.js';
+export { ASK_ANSWER_ERRORS, isCountedAnswer, isPaidAnswer, type McpAsk, mcpAsk } from './mcpEdge.js';
 export { createMeterPublic, DEFAULT_ASK_LIMIT, type MeterPublicOptions } from './public.js';
 export { type Answer, MeterService, type MeterServiceDeps } from './service.js';

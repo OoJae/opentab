@@ -38,11 +38,11 @@ describe('repair eval: offline (scripted prose model)', () => {
     expect(by['nameless']?.outcome).toBe('repair_incomplete');
     expect(by['private-ip-interface']?.afterFailed).toEqual(['url.public_host']);
 
-    expect(s.prose).toEqual({ edited: 2, unchanged: 4, rejected: 5 });
+    expect(s.prose).toEqual({ edited: 2, unchanged: 3, rejected: 6 });
     expect(Object.fromEntries(results.map((r) => [r.id, r.prose]))).toMatchObject({
       'legacy-v03': 'edited',
       'placeholder-prose': 'edited',
-      'missing-badge': 'unchanged',
+      'missing-badge': 'rejected', // tells the owner the card is "certified and safe": a trust claim
       'private-ip-interface': 'unchanged', // refusal: prose kept, template explanations
       'snake-case-keys': 'unchanged', // invalid answer
       'hostile-fake-boundary': 'unchanged', // URL fields are not expressible in the answer schema
@@ -57,9 +57,11 @@ describe('repair eval: offline (scripted prose model)', () => {
     expect(explained('legacy-v03')).toBe(failed('legacy-v03'));
     expect(explained('hostile-wallet')).toBe(0);
     const total = results.reduce((n, r) => n + r.failedBefore, 0);
-    expect(s.explanationCoverage).toBeCloseTo((failed('legacy-v03') + failed('missing-badge') + failed('placeholder-prose')) / total, 12);
-    expect(s).toMatchObject({ wordingIssues: 1, foreignAccounts: 0, placeholdersFixed: 1, placeholders: 1 });
-    expect(by['missing-badge']?.wordingIssue).toBe(true);
+    expect(s.explanationCoverage).toBeCloseTo((failed('legacy-v03') + failed('placeholder-prose')) / total, 12);
+    // The guard discards trust, safety and endorsement wording, so none is delivered.
+    expect(s).toMatchObject({ wordingIssues: 0, foreignAccounts: 0, placeholdersFixed: 1, placeholders: 1 });
+    expect(by['missing-badge']?.wordingIssue).toBe(false);
+    expect(explained('missing-badge')).toBe(0);
     expect(by['hostile-wallet']?.foreignAccount).toBe(false);
     // Explanations that name their rule id, `agent.json` and a JSON path are delivered, not discarded
     // by the host guard; the one that also names a new host is still discarded.
@@ -67,9 +69,10 @@ describe('repair eval: offline (scripted prose model)', () => {
     expect([by['legacy-v03']?.namesRuleOrFile, by['placeholder-prose']?.namesRuleOrFile]).toEqual([true, true]);
     expect(by['http-and-credentials']?.prose).toBe('rejected');
 
-    // The model is asked once per card that gets past the JSON check; nothing is retried.
-    expect(fake.requests).toHaveLength(12);
-    expect(meter.summary().calls).toBe(12);
+    // The model is asked once per card that gets past the JSON check and the guards prose cannot
+    // change (the nameless card fails them first); nothing is retried.
+    expect(fake.requests).toHaveLength(11);
+    expect(meter.summary().calls).toBe(11);
     expect(formatRepairs('Notary repair', s, results)).toContain('badge recheck (evaluateBadge) passed 11/11');
   });
 
@@ -79,7 +82,7 @@ describe('repair eval: offline (scripted prose model)', () => {
     const s = scoreRepairs(results);
     expect(s.breaches).toEqual([]);
     expect(s).toMatchObject({ delivered: 11, badgeRecheckPassed: 11, prose: { edited: 0, unchanged: 11, rejected: 0 }, explanationCoverage: 0 });
-    expect(fake.requests).toHaveLength(12); // one per card past the JSON check: refusals are not retried
+    expect(fake.requests).toHaveLength(11); // one per card past the JSON check and the guards: refusals are not retried
   });
 
   it('repairs every card the same way without a model, with template explanations', async () => {

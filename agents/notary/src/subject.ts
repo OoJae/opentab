@@ -100,17 +100,20 @@ export async function readSigners(chain: NotaryChain, subject: Pick<LintSubject,
   }
 }
 
-/** Resolves a lint request into a subject, with the CIS-8 bindings of the keys that signed the card. */
-export async function resolveSubject(req: LintRequest, deps: SubjectDeps): Promise<LintSubject> {
-  const subject = await resolveCard(req, deps);
+/**
+ * Resolves a lint request into a subject, with the CIS-8 bindings of the keys that signed the card.
+ * `known.agent`: the request token's registry record when the caller has just read it (not read again).
+ */
+export async function resolveSubject(req: LintRequest, deps: SubjectDeps, known: { readonly agent?: AgentView | null } = {}): Promise<LintSubject> {
+  const subject = await resolveCard(req, deps, known.agent);
   return { ...subject, signers: await readSigners(deps.chain, subject) };
 }
 
-async function resolveCard(req: LintRequest, deps: SubjectDeps): Promise<LintSubject> {
+async function resolveCard(req: LintRequest, deps: SubjectDeps, known: AgentView | null | undefined): Promise<LintSubject> {
   const bytes = req.card === undefined ? null : inlineBytes(req.card);
   if (req.token === undefined) return { mode: 'card', bytes };
   const token = BigInt(req.token);
-  const agent = await readAgent(deps.chain, token);
+  const agent = known !== undefined ? known : await readAgent(deps.chain, token);
   if (bytes !== null) return { mode: 'draft', token, agent, bytes };
   if (agent === null || agent.agentUri === null || agent.agentUri.length === 0) return { mode: 'token', token, agent, bytes: null, fetchError: 'no agent_uri' };
   const fetched = await deps.fetchCard(agent.agentUri);

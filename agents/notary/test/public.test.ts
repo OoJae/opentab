@@ -19,7 +19,7 @@ import {
 import { CCD_TAB_EXTENSION_URI, HANDSHAKE_PATH } from '@opentab/handshake';
 import { externalKeyId, MAX_SIGNER_READS, RateLimitedError, serializeExternalKeyId } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
-import { createNotaryPublic, type HostedBadgeCheck, type NotaryPublicOptions, notaryCard, RULE_IDS } from '../src/index.js';
+import { addressKey, clientKey, createNotaryPublic, type HostedBadgeCheck, ipv6Key, type NotaryPublicOptions, notaryCard, proxyModeOf, RULE_IDS, TtlCache } from '../src/index.js';
 import { AGENT_URI, agentView, FakeChain, FakeHost, goodCardBytes, goodCardJson, legacyCardJson, sha, utf8 } from './fixtures.js';
 
 const BASE = 'https://notary.opentab.example';
@@ -71,7 +71,9 @@ describe('Notary public app: free routes', () => {
     const base = goodCardJson();
     const prot = cardProtected(cardKid({ chain: TESTNET_CAIP2, cis8: TESTNET_CIS8, keyId }));
     const bytes = utf8(JSON.stringify(withCardSignature(base, { protected: prot, signature: base64urlEncode(ed25519Sign(cardSigningInput(prot, base), seed)) })));
-    const { app: a, chain, host } = app();
+    // The key binding changes between lints of the same pinned card: answers are not kept here (a
+    // kept answer is keyed by the registry record and would not see the CIS-8 change for 60 s).
+    const { app: a, chain, host } = app({ freeCacheTtlMs: 0 });
     host.files.set(AGENT_URI, bytes);
     chain.agent = agentView({ metadataHash: sha(bytes) });
     const key = externalKeyId(keyId.namespace, keyId.keyType, keyId.publicKey);
@@ -166,7 +168,183 @@ describe('Notary public app: free routes', () => {
   });
 });
 
+describe('Notary public app: free checks per client, cached', () => {
+  const from = (a: ReturnType<typeof app>['app'], ip: string, path: string, body?: unknown) =>
+    a.request(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': ip }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+
+  it("gives each client its own slots: one client's stalled lints do not turn others away", async () => {
+    const { app: a, chain } = app({ proxyMode: 'railway' });
+    const held: (() => void)[] = [];
+    let calls = 0;
+    chain.agentOf = async () => {
+      calls++;
+      if (calls <= 2) await new Promise<void>((r) => held.push(r));
+      return agentView();
+    };
+    const first = from(a, '198.51.100.1', '/v1/lint', { token: '5' });
+    const second = from(a, '198.51.100.1', '/v1/lint', { token: '5' });
+    while (held.length < 2) await new Promise((r) => setTimeout(r, 1));
+    // The stalled client is at its two slots; another client is served at once.
+    expect((await from(a, '198.51.100.1', '/v1/lint', { token: '5' })).status).toBe(429);
+    expect((await from(a, '198.51.100.1', '/v1/recheck/5')).status).toBe(429);
+    expect((await from(a, '203.0.113.9', '/v1/lint', { token: '5' })).status).toBe(200);
+    for (const r of held) r();
+    expect([(await first).status, (await second).status]).toEqual([200, 200]);
+  });
+
+  it('reads X-Real-IP only when a proxy is trusted: off Railway a client cannot pick its own slots', async () => {
+    const { app: a, chain } = app();
+    const held: (() => void)[] = [];
+    chain.agentOf = async () => {
+      await new Promise<void>((r) => held.push(r));
+      return agentView();
+    };
+    // Without a trusted proxy every request here comes from the same socket, whatever X-Real-IP says.
+    const runs = [from(a, '198.51.100.1', '/v1/lint', { token: '5' }), from(a, '198.51.100.2', '/v1/lint', { token: '6' })];
+    while (held.length < 2) await new Promise((r) => setTimeout(r, 1));
+    expect((await from(a, '198.51.100.3', '/v1/lint', { token: '7' })).status).toBe(429);
+    for (const r of held) r();
+    expect((await Promise.all(runs)).map((r) => r.status)).toEqual([200, 200]);
+  });
+
+  it("reads the client as the Bureau does: X-Real-IP, else X-Forwarded-For, behind Railway's edge; the last hop behind a proxy", () => {
+    const ctx = (headers: Record<string, string>, remoteAddress = '10.0.0.9') =>
+      ({ req: { header: (n: string) => headers[n.toLowerCase()] }, env: { incoming: { socket: { remoteAddress } } } }) as unknown as Parameters<typeof clientKey>[0];
+    expect(clientKey(ctx({ 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '203.0.113.1' }), 'railway')).toBe('198.51.100.7');
+    expect(clientKey(ctx({ 'x-forwarded-for': '203.0.113.1, 10.0.0.2' }), 'railway')).toBe('203.0.113.1');
+    expect(clientKey(ctx({}), 'railway')).toBe('private:10.0.0.9');
+    expect(clientKey(ctx({ 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '203.0.113.1, 198.51.100.8' }), 'last-hop')).toBe('198.51.100.8');
+    expect(clientKey(ctx({ 'x-real-ip': '198.51.100.7' }), 'off')).toBe('10.0.0.9');
+    expect(clientKey(ctx({ 'x-real-ip': '2001:db8:1:2::1' }), 'railway')).toBe('2001:db8:1:2::/64');
+    expect(proxyModeOf(undefined, {})).toBe('off');
+    expect(proxyModeOf(undefined, { RAILWAY_PRIVATE_DOMAIN: 'notary.railway.internal' })).toBe('railway');
+  });
+
+  it('keys IPv6 clients on their /64, and IPv4 clients on their address', () => {
+    expect(ipv6Key('2001:db8:1:2::1')).toBe('2001:db8:1:2::/64');
+    expect(ipv6Key('2001:0db8:0001:0002:ffff:ffff:ffff:ffff')).toBe('2001:db8:1:2::/64');
+    expect(ipv6Key('::ffff:198.51.100.7')).toBe('198.51.100.7');
+    expect(ipv6Key('198.51.100.7')).toBeNull();
+    expect(ipv6Key('1:2:3')).toBeNull();
+    expect(addressKey(' 198.51.100.7 ')).toBe('198.51.100.7');
+    expect(addressKey('[2001:db8:1:2::9]')).toBe('2001:db8:1:2::/64');
+    expect(addressKey('x'.repeat(100))).toHaveLength(64);
+  });
+
+  it('keeps a lint by the registry record and the card for a while, and a new pin is a new lint', async () => {
+    let now = 0;
+    const { app: a, chain, host } = app({ now: () => now });
+    expect(await (await post(a, '/v1/lint', { token: '5' })).json()).toMatchObject({ pass: true });
+    expect(await (await post(a, '/v1/lint', { token: '5' })).json()).toMatchObject({ pass: true });
+    expect(host.fetched).toHaveLength(1);
+    // The owner pins another card: another registry record, so the card is fetched again.
+    const legacy = utf8(JSON.stringify(legacyCardJson()));
+    host.files.set(AGENT_URI, legacy);
+    chain.agent = agentView({ metadataHash: sha(legacy) });
+    expect(await (await post(a, '/v1/lint', { token: '5' })).json()).toMatchObject({ pass: false });
+    expect(host.fetched).toHaveLength(2);
+    // An inline card is part of the key.
+    await post(a, '/v1/lint', { token: '5', card: goodCardJson() });
+    await post(a, '/v1/lint', { token: '5', card: goodCardJson({ description: 'Another draft.' }) });
+    expect(host.fetched).toHaveLength(2);
+    now += 60_000;
+    await post(a, '/v1/lint', { token: '5' });
+    expect(host.fetched).toHaveLength(3);
+  });
+
+  it('shares one computation between identical lints in flight', async () => {
+    const real = new FakeHost().fetch;
+    let release!: () => void;
+    let fetches = 0;
+    const stalled = new Promise<void>((r) => (release = r));
+    const counted: typeof real = async (uri) => {
+      fetches++;
+      await stalled;
+      return real(uri);
+    };
+    const shared = app({ fetchCard: counted, proxyMode: 'railway' });
+    const runs = ['198.51.100.1', '198.51.100.2', '198.51.100.3'].map((ip) => from(shared.app, ip, '/v1/lint', { token: '5' }));
+    while (fetches === 0) await new Promise((r) => setTimeout(r, 1));
+    await new Promise((r) => setTimeout(r, 5));
+    release();
+    expect((await Promise.all(runs)).map((r) => r.status)).toEqual([200, 200, 200]);
+    expect(fetches).toBe(1);
+  });
+
+  it('keeps a recheck by the registry record, so the hosted check-badge is asked once', async () => {
+    let asked = 0;
+    const hosted: HostedBadgeCheck = async () => {
+      asked++;
+      return { badgeValid: true, issues: [] };
+    };
+    const { app: a, chain } = app({ hosted });
+    await a.request('/v1/recheck/5', { method: 'POST' });
+    await a.request('/v1/recheck/5', { method: 'POST' });
+    expect(asked).toBe(1);
+    chain.agent = agentView({ metadataHash: 'ef'.repeat(32) });
+    await a.request('/v1/recheck/5', { method: 'POST' });
+    expect(asked).toBe(2);
+  });
+
+  it('does not keep a failed check', async () => {
+    const { app: a, chain } = app();
+    chain.down = true;
+    expect((await post(a, '/v1/lint', { token: '5' })).status).toBe(503);
+    chain.down = false;
+    expect((await post(a, '/v1/lint', { token: '5' })).status).toBe(200);
+    const cache = new TtlCache<string>({ ttlMs: 1_000, size: 2 });
+    await expect(cache.get('k', async () => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
+    expect(await cache.get('k', async () => null)).toBeNull();
+    expect(cache.size).toBe(0);
+    expect(await cache.get('k', async () => 'v')).toBe('v');
+    expect(await cache.get('k', async () => 'w')).toBe('v');
+  });
+});
+
 describe('Notary A2A skills', () => {
+  it('admits A2A lints apart from HTTP lints: stalled A2A lints of one caller turn neither HTTP clients nor other A2A callers away', async () => {
+    const { app: a, chain } = app({ proxyMode: 'railway' });
+    const held: (() => void)[] = [];
+    let calls = 0;
+    chain.agentOf = async () => {
+      calls++;
+      if (calls <= 2) await new Promise<void>((r) => held.push(r));
+      return agentView();
+    };
+    const lint = (token: string, ip: string) =>
+      a.request('/a2a/v1', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'A2A-Version': '1.0', 'x-real-ip': ip },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ data: { token } }] }, metadata: { skillId: 'lint' } } }),
+      });
+    const stalled = [lint('5', '198.51.100.1'), lint('6', '198.51.100.1')];
+    while (held.length < 2) await new Promise((r) => setTimeout(r, 1));
+    const other = (await (await lint('7', '203.0.113.9')).json()) as { result?: { message: { parts: { data?: { mode: string } }[] } }; error?: unknown };
+    expect(other.error).toBeUndefined();
+    expect(other.result?.message.parts.find((p) => p.data !== undefined)?.data?.mode).toBe('token');
+    expect((await post(a, '/v1/lint', { token: '8' })).status).toBe(200);
+    for (const r of held) r();
+    expect((await Promise.all(stalled)).map((r) => r.status)).toEqual([200, 200]);
+  });
+
+  it('lets A2A lints take at most FREE_CONCURRENCY slots, and none of the HTTP routes\'', async () => {
+    const { app: a, chain } = app({ freeConcurrency: 1 });
+    let release!: () => void;
+    let calls = 0;
+    chain.agentOf = async () => {
+      calls++;
+      if (calls === 1) await new Promise<void>((r) => (release = r));
+      return agentView();
+    };
+    const first = a2a(a, 'lint', [{ data: { token: '5' } }]);
+    while (calls === 0) await new Promise((r) => setTimeout(r, 1));
+    const busy = (await (await a2a(a, 'lint', [{ data: { token: '6' } }])).json()) as { error?: { message: string } };
+    expect(busy.error?.message).toContain('busy');
+    expect((await post(a, '/v1/lint', { token: '7' })).status).toBe(200);
+    release();
+    expect((await first).status).toBe(200);
+  });
+
   it('lints a card sent as a data part or as text, and a token', async () => {
     const { app: a } = app();
     const asData = (await (await a2a(a, 'lint', [{ data: { card: goodCardJson() } }])).json()) as { result: { message: { parts: { data?: { pass: boolean } }[] } } };

@@ -37,7 +37,8 @@ import { waitForOwnCard } from './ready.js';
 
 async function drillDeps(config: DrillConfig, log: Logger) {
   const grpc = createTestnetGrpcClient({ host: config.grpc.host, port: config.grpc.port });
-  const keyd = new KeydClient({ socketPath: config.keydSocket });
+  // At least 60 s: keyd's worst case is about 45 s, and a request given up on early may still commit.
+  const keyd = new KeydClient({ socketPath: config.keydSocket, timeoutMs: config.keydTimeoutMs });
   const handshake = registryAdapters({ client: grpc, bureau: config.bureau });
   const clientChain = new GrpcClientChain(grpc, { bureau: config.bureau });
   // Every hello over the HTTP binding and its answer, for the probe's report (exchange.ts).

@@ -10,7 +10,7 @@ One process, two listeners:
 
 | Listener | Serves | Exposure |
 |---|---|---|
-| `PORT` (public app) | `GET /healthz`, `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` (302), `POST /a2a/v1` (and the card's own A2A path), free `GET /v1/catalog`; everything else goes through the **edge** to tab-gate | public origin (`PUBLIC_BASE_URL`) |
+| `PORT` (public app) | `GET /healthz`, `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` (the current card, 200), `POST /a2a/v1` (and the card's own A2A path), free `GET /v1/catalog`; everything else goes through the **edge** to tab-gate | public origin (`PUBLIC_BASE_URL`) |
 | `API_PORT` (paid API) | the routes below | private network only: tab-gate's `UPSTREAM_URL` |
 
 Why an edge: the registered card puts the handshake, terms, A2A and the API on one origin, and
@@ -37,7 +37,7 @@ tab-gate's `PRICES` to `meterPricesJson()`.
 | `GET /v1/agents/:token/badge` | 0.005 CCD | `{ token, badge: BadgeResult \| null, hosted: BadgeResult \| null }` |
 | `GET /v1/cis8/keys?owner=&namespace=&status=&limit=&cursor=` | 0.005 CCD | `{ source: 'indexer', items: Cis8Key[], next }` |
 | `GET /v1/cis8/keys/:namespace/:keyId?keyType=ed25519` | 0.005 CCD | `{ source, key }` (exact ExternalKeyId; registry fallback) |
-| `GET /v1/check?token=&payTo=` | 0.005 CCD | `CheckResult`: `ok` only if the agent is Active, `payTo` is its current agentWallet (re-read on chain before an `ok` from a cached badge) and not its owner, its badge is valid for that wallet and its owner account is not flagged; `reasons[]` otherwise |
+| `GET /v1/check?token=&payTo=` | 0.005 CCD | `CheckResult`: `ok` only if the agent is Active, `payTo` is its current agentWallet and not its owner (nor an alias of the owner), its badge is valid for that wallet and its owner account is not flagged, all decided on the agent's record on chain before an `ok`; `reasons[]` otherwise |
 | `POST /v1/ask` `{ question }` (3..1000 chars, at least one letter) | 3 CCD | `{ query, result }` |
 
 **Without a tab**, every paid route takes one x402 `exact` CCD payment per call of
@@ -64,8 +64,7 @@ Types are the indexer contract's (`@opentab/indexer-client`). Every input is par
   names no buyer; below), which never reach tab-gate.
 
 One `200` is not charged either: an agent record from the **registry fallback**. When the indexer
-cannot answer a single agent lookup (down, or still busy after six attempts: 429 and 503 are retried
-with waits of 0.25 s doubling to 8 s), `GET /v1/agents/:token` answers the current CIS-8004 record
+cannot answer a single agent lookup (down, or still busy: below), `GET /v1/agents/:token` answers the current CIS-8004 record
 read on chain, `{ source: 'registry', agent: ChainAgent }`. It has no history and no keys, which is
 what the route sells, and a buyer that needs them (Scout reports it as `registry_fallback`) cannot
 use it. So the paid API marks that answer, and an `ask` whose result is one, with
@@ -75,6 +74,16 @@ is receipted at 0, an exact payment is not settled, and tab-gate removes the hea
 were charged. Other answers that use the fallback are charged as usual, because they answer what
 was asked: `GET /v1/cis8/keys/:namespace/:keyId` (the owner and status of one exact key) and
 `GET /v1/check` (decided from the current record).
+
+**Indexer reads** (`src/data/indexer.ts`). The indexer limits each client to a fixed window per
+minute, and every buyer's paid call reaches it from Meter as one client. So Meter spends few
+requests on a burst: concurrent identical reads share one request, and an answer ("no such record"
+included) is kept for 2 s, less than the indexer's own lag behind the chain; failures are not
+kept. A busy answer (429, 503) is retried up to six times, waiting 0.25 s doubling to 8 s, or the
+answer's `Retry-After` when that is longer, at most 20 s in all. A `Retry-After` that ends past
+that budget ends the read at once (a single lookup then falls back to the chain) instead of asking
+again inside the indexer's window. On 28 Nov 2026, before the shared reads and the cache, 80 of 400
+burst calls for one agent got the registry fallback (`e2e/runs/2026-11-28-hosted-211449Z.md`).
 
 ### ask
 
@@ -95,7 +104,9 @@ Uncharged answers (400 and above) still cost a model call, so `ask` refuses what
   (invisible characters removed, NFKC, spacing collapsed; case kept, since account addresses are
   case-sensitive) is looked up first. A hit reuses the model's query (run again against current
   data) or its refusal, invalid output or `unsupported` verdict. API errors are not kept.
-  Concurrent identical questions share one model call.
+  Concurrent identical questions share one model call. A question leaves memory once it is 10
+  minutes old, asked again or not: expired entries are swept on every lookup and by a timer set
+  for the oldest entry's expiry.
 - **Per-buyer limit** (`src/askLimit.ts`, at the public edge): each tab (`tab:<id>`, from the
   voucher in `PAYMENT-SIGNATURE`) and each exact payer (`payer:<account>`, the sponsored
   transaction's sender; all aliases of an account count as one payer, named by its alias whose last
@@ -144,10 +155,21 @@ checks, receipts and store as the HTTP route it maps to (`services/tab-gate/READ
 Without a tab, a call takes one exact payment of 25 CCD in `_meta["x402/payment"]`, as over HTTP. A
 buyer adds Meter to an MCP host with `@opentab/mcp`'s proxy (`packages/mcp/README.md`).
 
+Every tool is paid, so none is annotated `readOnlyHint` or `idempotentHint` true (all are
+`destructiveHint: false`, `openWorldHint: true`): a host may skip its approval for a read-only
+tool, or retry an idempotent one freely, and each call or retry spends from the buyer's tab.
+
 The per-buyer `ask` limit applies to `meter_ask` over MCP too: the edge reads the buyer from the
 JSON-RPC body (`params._meta["x402/payment"]`, `src/mcpEdge.ts`) and answers `429 rate_limited`
-before tab-gate. It counts every paid `meter_ask` answer, cached ones included, because the
-model-call mark stays inside tab-gate's MCP answer; a refused payment is never counted. The edge
+before tab-gate. The model-call mark stays inside tab-gate's MCP answer, so the edge counts what
+the answer shows: every paid `meter_ask` answer, cached ones included, and every refusal by the
+paid ask API itself once it read the question (`unsupported_question`, `ask_refused`,
+`ask_unanswerable`, `llm_unavailable`, `not_found`, `data_unavailable`, with a status other than
+402). tab-gate settles no exact payment for such a refusal and frees its nonce, so without the
+count one signed exact payment could be sent again and again, each time a model call. A refusal by
+the payment pipeline (a 402, bad arguments, a malformed or forged payment, a nonce or payment in
+flight, the facilitator down) is never counted, so a payment naming another buyer cannot use up
+that buyer's budget. The edge
 fails closed: it answers `400` without forwarding a body that is not UTF-8 JSON, a JSON-RPC batch,
 or a `meter_ask` whose payment names no tab or payer it can read. tab-gate pays only a
 PaymentPayload object and passes it on as the very header the edge read, so every paid `meter_ask`
@@ -161,14 +183,19 @@ lookups sharing one computation. The hosted check-badge is refreshed in the back
 every 15 minutes per agent and not at all while the service's `Retry-After` runs. With
 `REGISTRY_READS=off` the indexer's cached badge is served.
 
-Each cached result keeps the agentWallet it was computed for. Before `/v1/check` (and `ask`'s
-`check`) answers `ok` from a cached result, it re-reads `agent_wallet` on chain (CIS-8004
-`agentOf`): when the wallet has changed, the cached badge is dropped and recomputed, and `payTo` is
-compared with the wallet read on chain, so an agentWallet change inside `BADGE_TTL_MS` (or an
-indexer that has not followed it yet) never answers `ok` with the old badge. A result computed for
-the answer carries its own chain read, so no second read is made. When the chain cannot be read,
-the check answers `503 data_unavailable` (uncharged), never `ok`. With `REGISTRY_READS=off` the
-comparison uses the indexer's record.
+Each cached result keeps the agentWallet and owner it was computed for. Before `/v1/check` (and
+`ask`'s `check`) answers `ok`, it decides on the agent's record on chain (CIS-8004 `agentOf`): its
+status, owner and agentWallet from one read, not the indexer's. A result computed for the answer
+carries its own read; a cached one is read again. When the wallet or the owner account has changed
+(the card's badge block names both), the cached badge is dropped and recomputed, and a
+recomputation that still describes the previous record counts as no badge (`badge_unknown`);
+`payTo` is compared with that wallet, `agent_revoked` and `wallet_is_owner` follow that status and
+owner, and the standing read is that owner's. So a revocation, a transfer or an agentWallet change
+inside `BADGE_TTL_MS`, or an indexer that has not followed it yet, never answers `ok` on a badge
+computed for the previous record. Accounts are compared as accounts: a `payTo` that is an alias of the owner (the same first 29
+bytes) is `wallet_is_owner`; `payTo` must be the agentWallet address itself. When the chain cannot
+be read, the check answers `503 data_unavailable` (uncharged), never `ok`. With
+`REGISTRY_READS=off` the indexer's record decides.
 
 ## A2A
 
@@ -204,9 +231,9 @@ tab `EXACT_PRICE_MICROCCD=<METER_EXACT_PRICE_MICROCCD>` (25 CCD, below).
 ```sh
 pnpm --dir agents/meter start                                   # tsx src/main.ts
 docker build -f agents/meter/Dockerfile -t opentab-meter .      # from the repo root
-rtk proxy pnpm --dir agents/meter exec vitest run
+pnpm --dir agents/meter exec vitest run
 pnpm --dir agents/meter typecheck
-LIVE_LLM=1 rtk proxy pnpm --dir agents/meter exec vitest run test/live.test.ts   # spends API credit
+LIVE_LLM=1 pnpm --dir agents/meter exec vitest run test/live.test.ts   # spends API credit
 ```
 
 ## Mocked vs live
@@ -218,13 +245,23 @@ SQLite receipts) and the paid API, with only the bureau faked: a 0.005 CCD data 
 refused `ask` and a 404 receipted at 0, an `ask` over the per-tab limit answered 429 at the edge
 (the lane goes on with the next paid call), and 12 concurrent calls over the lanes.
 `test/mcpRoundtrip.test.ts` runs the same path over MCP: an MCP host → `@opentab/mcp`'s buyer proxy
-→ the edge's `POST /mcp` → tab-gate's MCP endpoint → the paid API, one tab shared with HTTP calls.
+→ the edge's `POST /mcp` → tab-gate's MCP endpoint → the paid API, one tab shared with HTTP calls;
+and one exact payment sent again with each `meter_ask` through tab-gate's exact path (a fake
+facilitator), whose unsettled refusals use up the payer's ask budget.
 
-## Needs the domain or funded testnet accounts
+## Proven on testnet (as of 29 Nov 2026)
 
-- `PUBLIC_BASE_URL` (the domain): the card's URLs and the terms/handshake URLs are pinned in the
-  registered card.
-- The registered seller (registerSeller with `METER_PRICES`' hash), tab-gate with keyd's seller key,
-  and a live line and tab to be paid live.
-- A deployed indexer at `INDEXER_URL`; `REGISTRY_READS` reads testnet gRPC; the hosted check-badge.
-- `ANTHROPIC_API_KEY` in the host's secret store for `ask`.
+- Paid data calls on a tab, settled by the buyer: Scout's tab 33 with Meter, 7,536 calls in eight
+  `settleTab`s, and a burst of 400 calls on 16 lanes in 64.52 s (tab 46, one settlement of 1.6 CCD,
+  [91a26f10…](https://ccdexplorer.io/testnet/transaction/91a26f101fd125162d653246ff88c213e6f02a0fa7a9008966b29369f0c0af70)).
+  Record: [`e2e/runs/2026-11-28-hosted-211449Z.md`](../../e2e/runs/2026-11-28-hosted-211449Z.md).
+- Meter's tab-gate proved a STAGED default from the buyer's own vouchers (`reportDefault` of tab 47,
+  [fc24fa47…](https://ccdexplorer.io/testnet/transaction/fc24fa47f7da2df9b8f2531f1afc71a1137f640928e117bb728ac31f2e936777)),
+  and the buyer cured it (`settleTab`,
+  [7486c59f…](https://ccdexplorer.io/testnet/transaction/7486c59fdedd0dc0ca93a1cbe7dc3e2d149721fc0a0e26c7a925506e919a3e62)),
+  in the same record.
+- Live and read-only (`docs/decisions.md`, 26 Nov 2026): `POST /mcp` lists the 8 tools and refuses
+  a batch; a `POST /v1/ask` with an unreadable payment gets `400 malformed_payment`, an unpaid one the
+  402 offer.
+
+Still open: no paid `ask` and no paid MCP tool call is in a recorded run yet.

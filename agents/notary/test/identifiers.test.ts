@@ -41,7 +41,9 @@ describe('textIdentifiers', () => {
     expect(ids(`Owner: ${OWNER.match(/.{1,5}/g)?.join(' ')} (the agent card names it).`)).toEqual([OWNER]);
   });
 
-  it('stays linear on long adversarial input', () => {
+  // Retried: under a parallel test run, a busy spell can still slow every run of one size (a
+  // quadratic scan fails every attempt).
+  it('stays linear on long adversarial input', { retry: 2, timeout: 60_000 }, () => {
     // Growth, not a wall-clock bound (a shared runner can be slow by any factor): 8 times the input
     // may take about 8 times as long, where a quadratic scan takes 64 times. Each size keeps its
     // fastest run, since load only ever adds time, and the sizes are timed alternately so a busy
@@ -63,7 +65,7 @@ describe('textIdentifiers', () => {
       }
       expect(fastBig / fastSmall, `${JSON.stringify(unit)}: ${fastSmall.toFixed(2)} ms, 8x: ${fastBig.toFixed(2)} ms`).toBeLessThan(24);
     }
-  }, 60_000);
+  });
 
   it('does not read ordinary prose as a grouped address', () => {
     expect(ids('The agent card has no badge yet: add the badge block, then ask the owner to sign setAgentURI again.')).toEqual([]);

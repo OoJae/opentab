@@ -2,8 +2,9 @@ import { CCD_TAB_EXTENSION_URI, BADGE_EXTENSION_URI, ccdTabParams, EnvError, par
 import { fakeMessage } from '@opentab/agent-kit/testing';
 import { contractAddress, ed25519PublicKey, ed25519Sign, jcs, sha256, testnetGenesis, utf8 } from '@opentab/codec';
 import { createDrpHandler, type DrpChain, encodeDrpAuthHeader, encodeDrpRequestV1 } from '@opentab/drp';
+import type { ProxyMode } from '@opentab/indexer-client';
 import { describe, expect, it } from 'vitest';
-import { BureauService, bureauCard, createBureauApp, loadBureauConfig, SKILL_IDS } from '../src/index.js';
+import { BureauService, type BureauServiceOptions, bureauCard, createBureauApp, loadBureauConfig, SKILL_IDS } from '../src/index.js';
 import { fakeClaude, FakeIndexer, memoryLogger, NOW, OWNER, STATE_RECORDS } from './fixtures.js';
 
 const BASE = 'https://bureau.opentab.example';
@@ -11,7 +12,7 @@ const BUREAU = contractAddress(13064n, 0n);
 const TOKEN = 'operator-token-0123456789abcdef0123456789';
 const memo = { summary: 's', relevantFacts: [], requesterClaims: [], questionsForReviewer: [], options: [{ action: 'no_change', considerations: 'c' }] };
 
-function app(opts: { drp?: (req: Request) => Promise<Response>; operatorToken?: string | null } = {}) {
+function app(opts: { drp?: (req: Request) => Promise<Response>; operatorToken?: string | null; proxyMode?: ProxyMode; service?: Partial<BureauServiceOptions> } = {}) {
   const indexer = new FakeIndexer();
   indexer.records.set(OWNER, STATE_RECORDS.flagged);
   const { claude } = fakeClaude({ 'bureau.review-memo': [fakeMessage.json(memo)] });
@@ -26,16 +27,29 @@ function app(opts: { drp?: (req: Request) => Promise<Response>; operatorToken?: 
         drpCalls.push(req);
         return Response.json({ pack: 'stub' });
       }),
+    ...opts.service,
   });
   const { log, lines } = memoryLogger();
-  const a = createBureauApp({ service, card: bureauCard({ publicBaseUrl: BASE, bureau: BUREAU }), publicBaseUrl: BASE, operatorToken: opts.operatorToken === undefined ? TOKEN : opts.operatorToken, log });
+  const a = createBureauApp({
+    service,
+    card: bureauCard({ publicBaseUrl: BASE, bureau: BUREAU }),
+    publicBaseUrl: BASE,
+    operatorToken: opts.operatorToken === undefined ? TOKEN : opts.operatorToken,
+    log,
+    ...(opts.proxyMode === undefined ? {} : { proxyMode: opts.proxyMode }),
+  });
   return { app: a, indexer, drpCalls, lines };
 }
 
-async function a2a(appInstance: ReturnType<typeof app>['app'], skillId: string, parts: unknown[]): Promise<{ result?: { message: { parts: Record<string, unknown>[]; metadata?: Record<string, unknown> } }; error?: { code: number } }> {
+async function a2a(
+  appInstance: ReturnType<typeof app>['app'],
+  skillId: string,
+  parts: unknown[],
+  headers: Record<string, string> = {},
+): Promise<{ result?: { message: { parts: Record<string, unknown>[]; metadata?: Record<string, unknown> } }; error?: { code: number } }> {
   const res = await appInstance.request('/a2a/v1', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'a2a-version': '1.0' },
+    headers: { 'content-type': 'application/json', 'a2a-version': '1.0', ...headers },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: 'm1', role: 'ROLE_USER', parts }, metadata: { skillId } } }),
   });
   expect(res.status).toBe(200);
@@ -98,7 +112,11 @@ describe('HTTP routes', () => {
   it('serves its card and health', async () => {
     const { app: a } = app();
     expect((await a.request('/healthz')).status).toBe(200);
-    expect((await a.request('/.well-known/agent-card.json')).status).toBe(302);
+    // agent-kit answers the current card itself (200, no redirect: some A2A card resolvers refuse one).
+    const card = await a.request('/.well-known/agent-card.json');
+    expect(card.status).toBe(200);
+    expect(new Uint8Array(await card.arrayBuffer())).toEqual(bureauCard({ publicBaseUrl: BASE, bureau: BUREAU }));
+    expect(card.headers.get('content-location')).toMatch(new RegExp(`^${BASE}/cards/[0-9a-f]{64}\\.json$`));
   });
 });
 
@@ -151,6 +169,37 @@ describe('A2A skills', () => {
   });
 });
 
+describe('clients', () => {
+  const review = (a: ReturnType<typeof app>['app'], ip: string): Promise<Response> =>
+    Promise.resolve(a.request('/v1/review', { method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': ip }, body: JSON.stringify({ key: OWNER, reason: 'paid' }) }));
+
+  it('behind Railway, keys HTTP callers on X-Real-IP and passes the address on to the indexer', async () => {
+    const { app: a, indexer } = app({ proxyMode: 'railway', service: { reviewsPerClientPerHour: 1 } });
+    expect((await a.request(`/v1/standing/${OWNER}/explain`, { headers: { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6' } })).status).toBe(200);
+    expect((await review(a, '203.0.113.7')).status).toBe(202);
+    expect((await review(a, '203.0.113.7')).status).toBe(429);
+    expect((await review(a, '198.51.100.1')).status).toBe(202);
+    expect(indexer.forwarded).toEqual(['203.0.113.7', '203.0.113.7', '198.51.100.1']);
+  });
+
+  it('applies the same per-client limits to A2A calls', async () => {
+    const { app: a, indexer } = app({ proxyMode: 'railway', service: { reviewsPerClientPerHour: 1 } });
+    const ask = (ip: string) => a2a(a, SKILL_IDS.review, [{ data: { key: OWNER, reason: 'paid' } }], { 'x-real-ip': ip });
+    expect((await ask('203.0.113.7')).result?.message.parts[0]?.['data']).toMatchObject({ status: 202 });
+    expect((await ask('203.0.113.7')).result?.message.parts[0]?.['data']).toMatchObject({ error: 'too_many_requests', status: 429 });
+    expect((await ask('2001:db8:1:2::9')).result?.message.parts[0]?.['data']).toMatchObject({ status: 202 });
+    expect(indexer.forwarded).toEqual(['203.0.113.7', '2001:db8:1:2:0:0:0:9']);
+  });
+
+  it('without a proxy mode ignores the headers a client sends', async () => {
+    const { app: a, indexer } = app({ service: { reviewsPerClientPerHour: 1 } });
+    expect((await review(a, '203.0.113.7')).status).toBe(202);
+    // Another X-Real-IP is the same (unknown) client here.
+    expect((await review(a, '198.51.100.1')).status).toBe(429);
+    expect(indexer.forwarded).toEqual([undefined]);
+  });
+});
+
 describe('bureauCard', () => {
   it('is a valid A2A v1.0 card whose URLs all come from PUBLIC_BASE_URL', () => {
     const r = parseAgentCard(bureauCard({ publicBaseUrl: BASE, bureau: BUREAU }));
@@ -183,6 +232,15 @@ describe('loadBureauConfig', () => {
   it('reads defaults', () => {
     const c = loadBureauConfig(base);
     expect(c).toMatchObject({ port: 8080, publicBaseUrl: BASE, bureau: { index: 13064n, subindex: 0n }, anthropicApiKey: null, operatorToken: null, badge: null, patternMinAccounts: 2 });
+    expect(c).toMatchObject({ draftsPerHour: 30, draftsPerClientPerHour: 2, reviewsPerHour: 120, reviewsPerClientPerHour: 5, proxyMode: 'off' });
+  });
+
+  it('finds clients behind Railway’s edge on Railway, and reads TRUST_PROXY', () => {
+    expect(loadBureauConfig({ ...base, RAILWAY_ENVIRONMENT_ID: 'e1' }).proxyMode).toBe('railway');
+    expect(loadBureauConfig({ ...base, RAILWAY_ENVIRONMENT_ID: 'e1', TRUST_PROXY: 'false' }).proxyMode).toBe('off');
+    expect(loadBureauConfig({ ...base, TRUST_PROXY: 'last-hop' }).proxyMode).toBe('last-hop');
+    expect(loadBureauConfig({ ...base, DRAFTS_PER_CLIENT_PER_HOUR: '2', REVIEWS_PER_CLIENT_PER_HOUR: '3' })).toMatchObject({ draftsPerClientPerHour: 2, reviewsPerClientPerHour: 3 });
+    expect(() => loadBureauConfig({ ...base, TRUST_PROXY: 'maybe' })).toThrow(/TRUST_PROXY/);
   });
 
   it('needs the API key only when drafts are on, and never echoes values', () => {

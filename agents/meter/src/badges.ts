@@ -4,20 +4,27 @@
  * background, at most once per `hostedTtlMs` per agent, and not at all while the hosted service
  * has asked us to wait (Retry-After). Without a local recomputer the indexer's cached badge is used.
  *
- * Each result is kept with the agentWallet it was computed for: a badge describes the registry
- * record (the card must name the registry's agentWallet), so the payment check uses {@link
- * BadgeCache.lookup} to tell a result computed for a previous wallet from a current one and
- * recompute it.
+ * Each result is kept with the agentWallet, and the on-chain record, it was computed for: a badge
+ * describes the registry record (the card must name the registry's agentWallet and owner), so the
+ * payment check uses {@link BadgeCache.lookup} to tell a result computed for a previous wallet or
+ * owner from a current one and recompute it.
  */
 import type { BadgeResult } from '@opentab/indexer-client';
 import type { MeterData } from './data/port.js';
 
+/** What CIS-8004 `agentOf` says of an agent, as one read: the payment check decides on it. */
+export interface ChainAgentView {
+  readonly owner: string;
+  readonly agentWallet: string | null;
+  readonly status: 'Active' | 'Revoked';
+}
+
 /**
  * One badge check: null when the agent does not exist; `{ badge: null }` when it exists but no
  * result is known. `agentWallet` is the registry agentWallet the result was computed for, when the
- * source knows it.
+ * source knows it; `view` is the on-chain record it was computed from, when it read the chain.
  */
-export type BadgeCheck = (token: bigint) => Promise<{ readonly badge: BadgeResult | null; readonly agentWallet?: string | null } | null>;
+export type BadgeCheck = (token: bigint) => Promise<{ readonly badge: BadgeResult | null; readonly agentWallet?: string | null; readonly view?: ChainAgentView } | null>;
 
 export interface BadgeCacheOptions {
   readonly data: MeterData;
@@ -53,12 +60,20 @@ export interface BadgeLookup {
   readonly wallet: string | null | undefined;
   /** True when the cache answered without recomputing. */
   readonly fromCache: boolean;
+  /** The on-chain record a result computed for this lookup was read from (undefined from the cache, or when its source did not read the chain). */
+  readonly view: ChainAgentView | undefined;
+  /**
+   * The on-chain record the result, cached or not, was computed from (its owner, wallet and status);
+   * undefined when its source did not read the chain.
+   */
+  readonly computedFor: ChainAgentView | undefined;
 }
 
 interface Entry {
   local: BadgeResult | null;
   localAt: number;
   wallet: string | null | undefined;
+  view: ChainAgentView | undefined;
   hosted: BadgeResult | null;
   hostedAt: number;
 }
@@ -118,11 +133,11 @@ export class BadgeCache {
         this.#entries.delete(key);
         return null;
       }
-      entry = this.#store(key, { local: local.badge, localAt: now, wallet: local.agentWallet, hosted: entry?.hosted ?? null, hostedAt: entry?.hostedAt ?? 0 });
+      entry = this.#store(key, { local: local.badge, localAt: now, wallet: local.agentWallet, view: local.view, hosted: entry?.hosted ?? null, hostedAt: entry?.hostedAt ?? 0 });
       fromCache = false;
     }
     this.#maybeRefreshHosted(key, token, entry);
-    return { result: { token: key, badge: entry.local, hosted: entry.hosted }, wallet: entry.wallet, fromCache };
+    return { result: { token: key, badge: entry.local, hosted: entry.hosted }, wallet: entry.wallet, fromCache, view: fromCache ? undefined : entry.view, computedFor: entry.view };
   }
 
   /** Resolves when every background hosted refresh started so far has finished (tests, shutdown). */

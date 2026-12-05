@@ -17,9 +17,9 @@ import {
   ccdTabExtension,
   encodeAgentCard,
 } from '@opentab/agent-kit';
-import { lintSubject } from './lint.js';
+import type { LintReport } from './lint.js';
 import { type Catalog, notaryCatalog } from './prices.js';
-import { LintRequest, resolveSubject, type SubjectDeps } from './subject.js';
+import { LintRequest } from './subject.js';
 
 export const NOTARY_SKILLS = Object.freeze([
   { id: 'lint', name: 'Card lint', description: 'Pass/fail and detailed checks of an Agent Card and its badge.', tags: ['badge', 'a2a'] },
@@ -52,13 +52,18 @@ export function notaryCard(input: NotaryCardInput): Uint8Array {
   return encodeAgentCard(card);
 }
 
-/** Admission for free routes that read the chain or fetch cards: at most `max` at once. */
+/** Admission for one kind of work: at most `max` at once. */
 export class Limiter {
   #active = 0;
   readonly #max: number;
 
   constructor(max: number) {
     this.#max = max;
+  }
+
+  /** Every slot is taken. */
+  get busy(): boolean {
+    return this.#active >= this.#max;
   }
 
   /** Runs `fn` if a slot is free; null when all slots are taken. */
@@ -82,7 +87,12 @@ function lintRequestOf(data: readonly unknown[], text: string) {
   throw new A2aError(A2A_ERROR.INVALID_PARAMS, 'send a data part { token } or { card }, or the card JSON as text');
 }
 
-export function notarySkills(catalog: Catalog, deps: SubjectDeps & { readonly limiter: Limiter }): A2aSkill[] {
+/** What the A2A skills need: the free lint (admitted and cached as `free.ts` does), null when busy. */
+export interface NotarySkillDeps {
+  readonly lint: (req: LintRequest) => Promise<LintReport | null>;
+}
+
+export function notarySkills(catalog: Catalog, deps: NotarySkillDeps): A2aSkill[] {
   const repairEndpoint = catalog.endpoints.find((e) => e.path === '/v1/repair');
   return [
     {
@@ -90,7 +100,7 @@ export function notarySkills(catalog: Catalog, deps: SubjectDeps & { readonly li
       accepts: ['text', 'data'],
       handle: async (req) => {
         const request = lintRequestOf(req.data, req.text);
-        const report = await deps.limiter.run(async () => lintSubject(await resolveSubject(request, deps)));
+        const report = await deps.lint(request);
         if (report === null) throw new A2aError(A2A_ERROR.INTERNAL_ERROR, 'busy; try again shortly');
         return {
           parts: [

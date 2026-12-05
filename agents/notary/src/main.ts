@@ -57,6 +57,10 @@ async function main(): Promise<void> {
     repair,
     hosted: hosted === null ? null : (badge) => hosted.checkBadge(badge),
     freeConcurrency: env.FREE_CONCURRENCY,
+    freePerClient: env.FREE_PER_CLIENT,
+    freeCacheTtlMs: env.FREE_CACHE_TTL_MS,
+    repairConcurrency: env.REPAIR_CONCURRENCY,
+    proxyMode: env.proxyMode,
     ...(env.TAB_GATE_URL === undefined ? {} : { gate: { url: env.TAB_GATE_URL } }),
     log,
   });

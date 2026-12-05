@@ -4,6 +4,7 @@
  */
 import { BadgeParamsSchema, type BadgeParams, EnvError, envFields, loadEnv, type LogLevel } from '@opentab/agent-kit';
 import { type ContractAddress, parseContractAddress } from '@opentab/codec';
+import { onRailway, type ProxyMode, proxyModeOf } from '@opentab/indexer-client';
 import { TESTNET_GRPC_HOST, TESTNET_GRPC_PORT } from '@opentab/registry';
 import { z } from 'zod';
 import { DEFAULT_DRP_ANCHOR_ACCOUNT, DEFAULT_DRP_NONCE_DB, type DrpAnchorConfig } from './drp.js';
@@ -17,7 +18,14 @@ export interface BureauConfig {
   /** Set when model drafts are on (`LLM_DRAFTS=on`). */
   readonly anthropicApiKey: string | null;
   readonly draftsPerHour: number;
+  readonly draftsPerClientPerHour: number;
   readonly reviewsPerHour: number;
+  readonly reviewsPerClientPerHour: number;
+  /**
+   * How the client of a request is found (`TRUST_PROXY`: railway, last-hop, true, false; unset:
+   * railway on Railway, where the edge sets X-Real-IP, else off).
+   */
+  readonly proxyMode: ProxyMode;
   /** Bearer token of the operator-only memo route; the route is off without it. */
   readonly operatorToken: string | null;
   readonly badge: BadgeParams | null;
@@ -41,7 +49,10 @@ const shape = {
   LLM_DRAFTS: z.enum(['on', 'off']).default('off'),
   ANTHROPIC_API_KEY: envFields.anthropicApiKey().optional(),
   DRAFTS_PER_HOUR: envFields.int(0, 10_000, 30),
+  DRAFTS_PER_CLIENT_PER_HOUR: envFields.int(0, 10_000, 2),
   REVIEWS_PER_HOUR: envFields.int(1, 100_000, 120),
+  REVIEWS_PER_CLIENT_PER_HOUR: envFields.int(1, 10_000, 5),
+  TRUST_PROXY: z.enum(['railway', 'last-hop', 'true', 'false', '1', '0']).optional(),
   OPERATOR_TOKEN: z.string().min(32, 'at least 32 characters').max(512).optional(),
   BADGE_PARAMS: z.string().max(16_384).optional(),
   CARDS_DIR: envFields.cardsDir(),
@@ -89,7 +100,10 @@ export function loadBureauConfig(env: Readonly<Record<string, string | undefined
     grpc: { host: e.GRPC_HOST, port: e.GRPC_PORT },
     anthropicApiKey: e.LLM_DRAFTS === 'on' ? (e.ANTHROPIC_API_KEY ?? null) : null,
     draftsPerHour: e.DRAFTS_PER_HOUR,
+    draftsPerClientPerHour: e.DRAFTS_PER_CLIENT_PER_HOUR,
     reviewsPerHour: e.REVIEWS_PER_HOUR,
+    reviewsPerClientPerHour: e.REVIEWS_PER_CLIENT_PER_HOUR,
+    proxyMode: proxyModeOf(e.TRUST_PROXY, env, onRailway(env) ? 'railway' : 'off'),
     operatorToken: e.OPERATOR_TOKEN ?? null,
     badge,
     cards: e.CARDS_DIR !== undefined && e.CARD_SHA256 !== undefined ? { dir: e.CARDS_DIR, sha256: e.CARD_SHA256 } : null,

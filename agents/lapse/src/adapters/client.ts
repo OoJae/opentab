@@ -4,7 +4,7 @@
  * {@link LapseTab}: keyd signs every voucher and close, and settleTab goes through the
  * facilitator's `/redeem`.
  */
-import type { OpenTabClient } from '@opentab/client';
+import { ClientError, type OpenTabClient } from '@opentab/client';
 import type { LapseTab, LapseTabs } from '../ports.js';
 
 export interface ClientTabsOptions {
@@ -30,16 +30,24 @@ export function clientTabs(o: ClientTabsOptions): LapseTabs {
   return {
     async openTab(): Promise<LapseTab> {
       const found = await offer();
-      const { tab } = await o.client.openTab({
-        url: o.offerUrl,
-        sellerToken: o.sellerToken,
-        payTo: found.payTo,
-        limit: o.limit,
-        cycleMs: o.cycleMs,
-        maxLanes: o.maxLanes,
-        maxPricePerCall: found.maxPricePerCall,
-      });
-      return tab;
+      try {
+        const { tab } = await o.client.openTab({
+          url: o.offerUrl,
+          sellerToken: o.sellerToken,
+          payTo: found.payTo,
+          limit: o.limit,
+          cycleMs: o.cycleMs,
+          maxLanes: o.maxLanes,
+          maxPricePerCall: found.maxPricePerCall,
+        });
+        return tab;
+      } catch (e) {
+        // The openTab failed after its tab opened on chain (the error names it, COR-15): attach that
+        // tab instead of leaving it for a second one.
+        const opened = e instanceof ClientError ? e.details['tabId'] : undefined;
+        if (typeof opened !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(opened)) throw e;
+        return o.client.attach(BigInt(opened), { url: o.offerUrl, maxPricePerCall: found.maxPricePerCall });
+      }
     },
     async attach(tabId: bigint): Promise<LapseTab> {
       const found = await offer();

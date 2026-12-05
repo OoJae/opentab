@@ -1,7 +1,7 @@
 /**
  * Meter's public app (`PORT`): the free routes served here, everything paid forwarded to tab-gate.
  *
- * - `GET /healthz`, `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` (302),
+ * - `GET /healthz`, `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` (the current card, 200),
  *   `POST /a2a/v1` (and the card's own A2A path): from @opentab/agent-kit;
  * - `GET /v1/catalog`: free;
  * - the handshake, terms, `/tab/:id` and every priced route: forwarded to tab-gate (the edge);
@@ -18,7 +18,7 @@ import { a2aHandshakeExtension, gateForward } from '@opentab/handshake';
 import { MCP_PATH } from '@opentab/mcp/wire';
 import { BuyerRateLimit, MODEL_CALL_HEADER, payerOf, type RateCheck } from './askLimit.js';
 import { meterSkills } from './card.js';
-import { isPaidAnswer, mcpAsk } from './mcpEdge.js';
+import { isCountedAnswer, mcpAsk } from './mcpEdge.js';
 import { METER_PRICES, meterCatalog } from './prices.js';
 
 export interface MeterPublicOptions {
@@ -96,9 +96,10 @@ export function createMeterPublic(opts: MeterPublicOptions): AgentApp {
       }
       const res = await forward(c);
       if (ask.buyer === null) return res;
-      // Count a paid ask answer (the model-call mark stays inside tab-gate's MCP answer).
+      // Count a paid ask answer, or the paid API's own refusal of an unsettled one (mcpEdge.ts):
+      // the model-call mark stays inside tab-gate's MCP answer.
       const bytes = new Uint8Array(await res.arrayBuffer());
-      if (isPaidAnswer(bytes)) limit.consume(ask.buyer);
+      if (isCountedAnswer(bytes)) limit.consume(ask.buyer);
       return new Response(bytes, { status: res.status, headers: res.headers });
     });
     app.post('/v1/ask', async (c) => {

@@ -101,6 +101,85 @@ describe('IndexerData', () => {
     expect(failed).toBe(1);
   });
 
+  it('shares one request between concurrent identical reads, and keeps an answer for a moment', async () => {
+    let now = 0;
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow = async () => {
+      calls++;
+      await gate;
+      return detail(5n);
+    };
+    const d = new IndexerData(indexer({ agent: slow }), { cacheTtlMs: 2_000, now: () => now });
+    const burst = Promise.all([d.agent(5n), d.agent(5n), d.agent(5n)]);
+    release();
+    expect((await burst).every((r) => r?.source === 'indexer')).toBe(true);
+    expect(calls).toBe(1);
+    now += 1_999;
+    await d.agent(5n);
+    expect(calls).toBe(1);
+    now += 1;
+    await d.agent(5n);
+    expect(calls).toBe(2);
+    // Another read is another key.
+    await d.agent(6n);
+    expect(calls).toBe(3);
+  });
+
+  it('keeps "no such record" like any answer, and never keeps a failure', async () => {
+    let calls = 0;
+    let fail = true;
+    const d = new IndexerData(
+      indexer({
+        agent: async () => {
+          calls++;
+          if (fail) throw new IndexerApiError(502, 'http_error', 'x');
+          throw new IndexerApiError(404, 'not_found', 'x');
+        },
+      }),
+      { cacheTtlMs: 2_000, now: () => 0 },
+    );
+    await expect(d.agent(9n)).rejects.toBeInstanceOf(DataError);
+    fail = false;
+    expect(await d.agent(9n)).toBeNull();
+    expect(await d.agent(9n)).toBeNull();
+    expect(calls).toBe(2);
+  });
+
+  it("waits out the indexer's Retry-After, and gives up at once when it ends past the wait budget", async () => {
+    const busy = (retryAfterMs: number) => Object.assign(new IndexerApiError(429, 'rate_limited', 'busy'), { retryAfterMs });
+    const slept: number[] = [];
+    const retry = { attempts: 6, baseDelayMs: 250, maxDelayMs: 8_000, maxTotalMs: 20_000, sleep: async (ms: number) => void slept.push(ms) };
+    let calls = 0;
+    const d = new IndexerData(
+      indexer({
+        agent: async () => {
+          calls++;
+          if (calls === 1) throw busy(3_000);
+          return detail(5n);
+        },
+      }),
+      { retry, cacheTtlMs: 0 },
+    );
+    expect(await d.agent(5n)).toMatchObject({ source: 'indexer' });
+    expect(slept).toEqual([3_000]);
+    // A window that outlasts the budget: no wait and no second request, so a lookup falls back at once.
+    slept.length = 0;
+    let tries = 0;
+    const long = new IndexerData(
+      indexer({
+        agent: async () => {
+          tries++;
+          throw busy(45_000);
+        },
+      }),
+      { retry, cacheTtlMs: 0 },
+    );
+    await expect(long.agent(5n)).rejects.toMatchObject({ name: 'DataError', kind: 'unavailable' });
+    expect([tries, slept]).toEqual([1, []]);
+  });
+
   it('does not answer a key lookup with a key of another type', async () => {
     const d = new IndexerData(indexer({ cis8Key: async () => key({ keyType: 'secp256k1' }) }));
     expect(await d.cis8Key({ namespace: 'ccdtab:session-v1', keyType: 'ed25519', keyId: '11'.repeat(32) })).toBeNull();

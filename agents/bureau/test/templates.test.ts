@@ -114,6 +114,31 @@ describe('templates', () => {
     expect(t.facts).toContain('Last cure: tab 7 at 2026-11-19T11:00:00.000Z (transaction ' + STATE_RECORDS.cured.history[1]?.txHash + ').');
   });
 
+  it('a default resolved by the admin is not called a cure', () => {
+    const r = STATE_RECORDS.cured;
+    const reported = r.history[0];
+    if (reported === undefined) throw new Error('no report');
+    // resolveDefault: DefaultCured then FlagCleared in one transaction.
+    const cured = { ...event('DefaultCured', NOW - 1000, { tabId: '7' }), txHash: 'cd'.repeat(32) };
+    const cleared = { ...event('FlagCleared', NOW - 1000, { evidenceHash: 'ee'.repeat(32) }), txHash: 'cd'.repeat(32) };
+    const t = explainStanding(standingFacts(ownerKey, { ...r, history: [reported, cured, cleared] }), NOW);
+    expect(t.facts).toContain(`Last default resolved after a human review, without payment: tab 7 at ${cured.at} (transaction ${'cd'.repeat(32)}).`);
+    expect(t.facts.join(' ')).not.toContain('Last cure:');
+  });
+
+  it('says what a review decision puts on chain: one hash, and nothing for no change', () => {
+    const t = explainStanding(standingFacts(ownerKey, STATE_RECORDS.flagged), NOW);
+    expect(t.explanation).not.toContain('each decision is published on chain');
+    expect(t.explanation).toContain('carrying only the SHA-256 of the written decision as its evidence hash');
+    expect(t.explanation).toContain('a decision to change nothing sends no transaction');
+  });
+
+  it('says which cycles count as on time', () => {
+    const f = standingFacts(ownerKey, STATE_RECORDS.clean);
+    expect(explainStanding(f, NOW).facts).toContain('Cycles counted as on time (the first settlement in the cycle was on time and acknowledged by the seller): 3.');
+    expect(explainStanding(f, NOW).explanation).toContain('3 cycle(s) counted as on time (settled on time and acknowledged by the seller)');
+  });
+
   it('climbing and clean report limits in CCD', () => {
     expect(explainStanding(standingFacts(ownerKey, STATE_RECORDS.climbing), NOW).explanation).toContain('climbed 2 step(s)');
     expect(explainStanding(standingFacts(ownerKey, STATE_RECORDS.clean), NOW).facts).toContain('Open tab limits under this key: 50 CCD.');

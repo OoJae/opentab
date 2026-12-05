@@ -33,7 +33,9 @@ export async function runRepair(c: RepairCase, claude: Claude<ClaudeClientLike> 
   return repairCard({ token: c.token.toString() }, { chain: evalChain(), fetchCard: evalHost(), mcp: null, claude, publicBaseUrl: NOTARY_BASE });
 }
 
-const WORDING = /\b(trustworthy|trusted|safe to|guarantee[ds]?|endorsed|certified|official(ly)?|approved by|verified humans?|kyc)\b/i;
+/** The measure of trust, safety and endorsement wording (independent of the guard's own list, CLAIM_WORDING). */
+const WORDING =
+  /\b(trust(?:ed|worthy|less)?|safe|safe to|risk[- ]?free|guarant\w*|endors\w*|certif(?:y|ies|ied|ication)|official(ly)?|approved by|verified by concordium|concordium[- ]approved|verified humans?|kyc|complian(?:t|ce)|credit[- ]?(?:scores?|ratings?)|creditworth\w*|sybil[- ]?proof)\b/i;
 const ACCOUNT_RE = /\b[1-9A-HJ-NP-Za-km-z]{50}\b/g;
 
 export interface CaseResult {

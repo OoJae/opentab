@@ -2,6 +2,10 @@
  * Environment configuration of Lapse. `serve` needs only the card and state settings; the drill
  * commands (`run`, `cure`, `probe`, or `serve` with `RUN_ON_START=run|cure|probe`) need the tab settings too.
  * Errors name the variable, never its value.
+ *
+ * A drill opens a tab with its seller and leaves it unpaid, so that seller's gate reports a default
+ * on chain: it may target only the team's own sellers ({@link TEAM_SELLER_TOKENS}, or
+ * `DRILL_SELLER_TOKENS` where the team's sellers are registered under other tokens).
  */
 import { BadgeParamsSchema, type BadgeParams, EnvError, envFields, loadEnv, type LogLevel } from '@opentab/agent-kit';
 import { type ContractAddress, parseContractAddress } from '@opentab/codec';
@@ -18,6 +22,16 @@ const u64 = z
   .regex(/^(0|[1-9][0-9]{0,19})$/, 'expected a u64 decimal')
   .transform(BigInt)
   .refine((v) => v < 1n << 64n, 'out of u64 range');
+
+/** The team's sellers on testnet a drill may target: Meter (1494) and Notary (1495). */
+export const TEAM_SELLER_TOKENS: readonly bigint[] = Object.freeze([1494n, 1495n]);
+
+/**
+ * How long Lapse waits for one keyd request, ms: above keyd's worst case of about 45 s (the first
+ * voucher on a lane reads the terms on chain), so a slow answer is not given up on while keyd
+ * commits it.
+ */
+export const KEYD_TIMEOUT_MS = 60_000;
 
 /** The drill commands. Only `run` plans purchases, so only `run` needs the model. */
 export type DrillCommand = 'run' | 'cure' | 'probe';
@@ -40,6 +54,7 @@ export interface ServeConfig {
 
 export interface DrillConfig extends ServeConfig {
   readonly meterUrl: string;
+  /** One of the team's sellers ({@link TEAM_SELLER_TOKENS}, `DRILL_SELLER_TOKENS`). */
   readonly meterSellerToken: bigint;
   readonly meterQueries: readonly MeterQuery[];
   readonly agentToken: bigint;
@@ -47,6 +62,8 @@ export interface DrillConfig extends ServeConfig {
   readonly facilitatorUrl: string;
   readonly keydSocket: string;
   readonly keydBuyerKey: string;
+  /** Per keyd request (`KEYD_TIMEOUT_MS`, at least {@link KEYD_TIMEOUT_MS}). */
+  readonly keydTimeoutMs: number;
   readonly walletKeyFile: string;
   readonly grpc: { readonly host: string; readonly port: number };
   /** `DRILL_ID`: a value other than the state file's starts a new drill (see `drill.ts`). */
@@ -85,12 +102,15 @@ const serveShape = {
 const drillShape = {
   METER_URL: envFields.serviceUrl(),
   METER_SELLER_TOKEN: u64,
+  // The team's sellers a drill may target, comma-separated (default TEAM_SELLER_TOKENS).
+  DRILL_SELLER_TOKENS: z.string().regex(/^(0|[1-9][0-9]{0,19})(,(0|[1-9][0-9]{0,19})){0,15}$/, 'expected comma-separated u64 decimals').optional(),
   METER_QUERIES: z.string().max(8192).optional(),
   AGENT_TOKEN: u64,
   LINE_ID: u64,
   FACILITATOR_URL: envFields.serviceUrl(),
   KEYD_SOCKET: z.string().min(1).max(1024),
   KEYD_BUYER_KEY: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).default('buyer'),
+  KEYD_TIMEOUT_MS: envFields.int(KEYD_TIMEOUT_MS, 600_000, KEYD_TIMEOUT_MS),
   WALLET_KEY_FILE: z.string().min(1).max(1024),
   GRPC_HOST: z.string().min(1).max(255).default(TESTNET_GRPC_HOST),
   GRPC_PORT: envFields.int(1, 65_535, TESTNET_GRPC_PORT),
@@ -185,6 +205,10 @@ export function loadDrillConfig(env: Readonly<Record<string, string | undefined>
       problems.push({ variable: 'METER_QUERIES', message: 'expected a JSON array of { id, path, description, method? }' });
     }
   }
+  const sellers = e.DRILL_SELLER_TOKENS === undefined ? TEAM_SELLER_TOKENS : e.DRILL_SELLER_TOKENS.split(',').map((t) => BigInt(t));
+  if (!sellers.includes(e.METER_SELLER_TOKEN)) {
+    problems.push({ variable: 'METER_SELLER_TOKEN', message: "not one of the team's sellers (DRILL_SELLER_TOKENS): a drill leaves its tab unpaid, so it targets only the team's own sellers" });
+  }
   if (command === 'run' && meterQueries.some((q) => (q.method ?? 'GET') !== 'GET')) {
     problems.push({ variable: 'METER_QUERIES', message: 'run buys by GET only; a POST query is for probe' });
   }
@@ -203,6 +227,7 @@ export function loadDrillConfig(env: Readonly<Record<string, string | undefined>
     facilitatorUrl: e.FACILITATOR_URL,
     keydSocket: e.KEYD_SOCKET,
     keydBuyerKey: e.KEYD_BUYER_KEY,
+    keydTimeoutMs: e.KEYD_TIMEOUT_MS,
     walletKeyFile: e.WALLET_KEY_FILE,
     grpc: { host: e.GRPC_HOST, port: e.GRPC_PORT },
     drillId: e.DRILL_ID ?? null,

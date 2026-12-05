@@ -13,6 +13,7 @@ const explainAll = (failed: readonly RuleId[]) => failed.map((ruleId) => ({ rule
 
 const SCRIPT: Readonly<Record<string, (failed: readonly RuleId[]) => BetaMessage>> = {
   'legacy-v03': (f) => fakeMessage.json({ description: 'Answers questions about probes on Concordium testnet.', skills: [{ id: 'probe', description: 'Probes one registry record.', examples: null }], explanations: explainAll(f) }),
+  // A trust claim in Notary's own voice: the wording guard must discard the edit.
   'missing-badge': (f) => fakeMessage.json({ description: null, skills: [], explanations: f.map((ruleId) => ({ ruleId, text: 'Your card is now certified and safe to use.' })) }),
   'badge-names-owner': () => fakeMessage.json({ description: null, skills: [], explanations: [{ ruleId: 'card.hash', text: 'The hash passed.' }] }),
   // A new host is still caught when it sits next to rule ids and file names.

@@ -66,13 +66,17 @@ export function factLines(f: StandingFacts, nowMs: number): string[] {
     `Open tab limits under this key: ${formatCcd(f.openLimits)} CCD.`,
     `Open defaults: ${f.openDefaults}.`,
     `Defaults recorded in total: ${f.defaultsTotal}.`,
-    `On-time settled cycles: ${f.onTimeCycles}.`,
+    `Cycles counted as on time (the first settlement in the cycle was on time and acknowledged by the seller): ${f.onTimeCycles}.`,
     flagLine(f, nowMs),
   ];
   const report = last(f.history, 'DefaultReported');
   if (report !== undefined) lines.push(`Last default reported: ${tabRef(report)}.`);
   const cure = last(f.history, 'DefaultCured');
-  if (cure !== undefined) lines.push(`Last cure: ${tabRef(cure)}.`);
+  if (cure !== undefined) {
+    // resolveDefault logs DefaultCured then FlagCleared in one transaction: a resolution, not a cure by payment.
+    const resolved = f.history.some((e) => e.kind === 'FlagCleared' && e.txHash === cure.txHash);
+    lines.push(resolved ? `Last default resolved after a human review, without payment: ${tabRef(cure)}.` : `Last cure: ${tabRef(cure)}.`);
+  }
   const cleared = last(f.history, 'FlagCleared');
   if (cleared !== undefined) {
     lines.push(`Last flag cleared after human review: ${cleared.at} (transaction ${cleared.txHash}${cleared.evidenceHash === null ? '' : `, evidence hash ${cleared.evidenceHash}`}).`);
@@ -82,7 +86,8 @@ export function factLines(f: StandingFacts, nowMs: number): string[] {
 
 const HISTORY = 'Chain history is permanent; flags stop affecting decisions after the TTL.';
 const PAY_AS_YOU_GO = 'Exact pay-as-you-go payments remain possible; no credit is extended.';
-const REVIEW = 'If you believe a report is wrong, request a human review: people decide every review, and each decision is published on chain with its evidence hash.';
+const REVIEW =
+  "If you believe a report is wrong, request a human review: people decide every review. A decision that changes the record (a flag cleared or a default resolved) is sent on chain by the bureau's admin, carrying only the SHA-256 of the written decision as its evidence hash; the decision itself stays off chain, and a decision to change nothing sends no transaction.";
 const RULES = 'Payment standing comes from deterministic rules applied to on-chain events; no AI scores it.';
 
 function body(state: StandingState, f: StandingFacts, nowMs: number): string[] {
@@ -96,13 +101,13 @@ function body(state: StandingState, f: StandingFacts, nowMs: number): string[] {
       ];
     case 'clean':
       return [
-        `No default is recorded under this key. Its open tab limits total ${formatCcd(f.openLimits)} CCD and it has ${f.onTimeCycles} on-time settled cycle(s).`,
+        `No default is recorded under this key. Its open tab limits total ${formatCcd(f.openLimits)} CCD and it has ${f.onTimeCycles} cycle(s) counted as on time (settled on time and acknowledged by the seller).`,
         'Sellers that read the bureau see no flag.',
       ];
     case 'climbing':
       return [
         `No default is recorded under this key. It has climbed ${f.k} step(s) of the cap ladder through on-time settlements acknowledged by distinct sellers, which raises the limit its lines may hold.`,
-        `Its open tab limits total ${formatCcd(f.openLimits)} CCD and it has ${f.onTimeCycles} on-time settled cycle(s).`,
+        `Its open tab limits total ${formatCcd(f.openLimits)} CCD and it has ${f.onTimeCycles} cycle(s) counted as on time (settled on time and acknowledged by the seller).`,
       ];
     case 'flagged':
       return [
