@@ -8,6 +8,14 @@ Messages that are signed but never reach `tab_bureau`, so the Rust vector genera
 | `DrpRequestV1.json` | spec §2.11 | 126 | `services/drp/test/drpVector.ts` | `services/drp/test/drpVector.test.ts`, `packages/keyd/test/drpVector.test.ts` |
 | `AgentCardSignatureV1.json` | spec §2.12 | a JWS signing input | `packages/keyd/test/cardVector.ts` | `packages/keyd/test/cardVector.test.ts`, `packages/codec/test/agentCard.test.ts`, `packages/registry/test/cardSignature.test.ts` |
 
+One more off-chain vector file lives beside the codec's tests rather than here:
+`packages/codec/test/fixtures/offchain/request-hash.json`, the golden values of `request_hash` (6
+cases: spec §2.4, including both MCP tool-binding forms of §4.1, a request that is not normalised
+and a binary body) and `response_hash` (3 cases, §2.5). Its expected hashes were computed with
+Python's `hashlib` over the literal preimages, not with `@opentab/codec`, so a second implementation
+has fixed bytes to match. `packages/codec/test/offchainVectors.test.ts` checks the codec and
+`node:crypto` against it, and fails when the file is missing or empty.
+
 Regenerate (do not edit by hand):
 
 ```sh
@@ -35,3 +43,15 @@ In `DrpRequestV1.json`, `fields` use the encodings of `spec/vectors/README.md`; 
 of its 16 bytes, and `seller_token` is a plain `u64` (not the AgentTokenId form). The seeds follow
 the same convention, `seed(x) = SHA-256("opentab test-only seed: " ‖ x)`. All seeds and keys are
 TEST-ONLY and must never hold value.
+
+## `request_hash` and `response_hash`
+
+`packages/codec/test/fixtures/offchain/request-hash.json` holds golden vectors for the two hashes a
+voucher and a receipt bind (spec §2.4 `request_hash = H(method ‖ " " ‖ path-and-query ‖ "\n" ‖
+body)`, §2.5 `response_hash = H(response body)`, and the MCP request binding of §4.1): 6
+`request_hash` cases (a JSON body, an empty body, both forms of an MCP tool call, a path and query
+taken as sent, a binary body) and 3 `response_hash` cases. Each case gives the method, path and
+query, body and preimage as hex, and the hash. They were computed with Python's `hashlib` over the
+literal preimage bytes, not with `@opentab/codec`, so another implementation has fixed bytes to
+match; `packages/codec/test/offchainVectors.test.ts` checks the codec and `node:crypto` against them.
+The file lives beside that test, not in this folder.

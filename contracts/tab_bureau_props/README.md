@@ -5,12 +5,24 @@ every file of `contracts/tab_bureau` is part of the verifiable build's source ar
 ([`docs/deployments/verifiable-build.json`](../../docs/deployments/verifiable-build.json)). Any change there would
 break the reproduction of the module that `<13064,0>` runs.
 
-- `tests/props.rs`: properties over seeded random call sequences (below).
+- `tests/props.rs`: properties over seeded random call sequences (below). Its oracle computes the
+  rules (cycle ends, caps, proven totals) on its own, not through `tab_bureau::rules`;
+  `oracle_agrees_with_the_contract_rules` checks the two agree.
+- `tests/branches.rs`: pinned branches the other suites leave open (every refusal of `raiseLimit`
+  before its signature check), and today's behaviour at the edges the spec documents: a voucher
+  dated exactly end(c) counts as evidence for cycle c, evidence above `reported_total` after
+  `resolveDefault` is a new default, `resolveDefault` restores neither the ladder nor
+  `defaults_total`, and a seller key revoked in CIS-8 still signs `raiseLimit` and `ReportV1`.
+- `tests/upgrade_state.rs`: an upgrade against filled state, before it is sent on chain (the check
+  `docs/runbooks/bureau-upgrade.md` requires). `TAB_BUREAU_UPGRADE_FROM` names the module the
+  instance runs and `TAB_BUREAU_UPGRADE_TO` the candidate (each a `.wasm.v1` or raw `.wasm`; by
+  default this source's build, so the module upgrades to itself). Its step 4 is the only check of
+  `steppers`, `used_terms` and `used_agreements` before an upgrade.
 - `tests/transfer_failed.rs`: reject code -7331 `TransferFailed`.
 - `src/lib.rs`: the deterministic generator the tests draw from (SplitMix64). There is no random-testing crate, so every
   case can be replayed from its seed.
 
-Both test files compile the contract crate's harness, `contracts/tab_bureau/tests/common/mod.rs`, as is (`#[path]`).
+The test files compile the contract crate's harness, `contracts/tab_bureau/tests/common/mod.rs`, as is (`#[path]`).
 That harness deploys the live testnet CIS-8004 and CIS-8 modules from its fixtures, and `tests/fixtures` here is a
 symlink to them. All keys are TEST-ONLY, derived from public labels.
 
@@ -25,7 +37,7 @@ versions as the root one and adds no crate, so `cargo test --offline` works with
 
 ```sh
 cd contracts/tab_bureau_props
-cargo test --locked                 # lib, props (8 shards) and transfer_failed
+cargo test --locked                 # lib, props (8 shards), branches, upgrade_state and transfer_failed
 PROPS_CASES=16 cargo test --test props
 PROPS_SEED=0x2 PROPS_CASE=37 PROPS_VERBOSE=1 cargo test --test props props_5 -- --nocapture
 ```

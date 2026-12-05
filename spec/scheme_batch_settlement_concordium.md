@@ -1,6 +1,6 @@
 # Scheme: `batch-settlement` on `Concordium`
 
-Status: draft 0.2 (26 Nov 2026), for ccd-tab/v1 draft 0.4. This document binds the upstream x402
+Status: draft 0.3 (29 Nov 2026), for ccd-tab/v1 draft 0.7. This document binds the upstream x402
 [`batch-settlement`](https://github.com/x402-foundation/x402/blob/main/specs/schemes/batch-settlement/scheme_batch_settlement.md)
 scheme to Concordium. Every byte that is signed, hashed or sent to the contract is defined in
 [`ccd-tab-v1.md`](ccd-tab-v1.md) (cited below as "ccd-tab §n"); this document says how those
@@ -13,12 +13,13 @@ document; see [Upstream proposal](#upstream-proposal).
 ## Summary
 
 The `batch-settlement` scheme on Concordium is a **credit-backed** binding in which **the seller
-underwrites** (see [Trust model](#trust-model)). A verified human opens one credit line for their AI
-agent. The agent opens a *tab* with each seller after a mutual handshake. It then pays every call
-with an off-chain `VoucherV1`, signed by a session key that the line pins in the CIS-8 key registry.
-The seller answers each voucher with a signed `ReceiptV1`, so no call needs a chain transaction.
-Once per cycle the buyer sends one sponsored `tab_bureau.settleTab`. That transaction forwards
-exactly the CCD due to the seller's wallet and records the settlement in the same step.
+underwrites** (see [Trust model](#trust-model)). The owner of a buyer agent opens one credit line
+for the agent in the `tab_bureau` contract. The agent opens a *tab* with each seller after a mutual
+handshake. It then pays every call with an off-chain `VoucherV1`, signed by a session key that the
+line pins in the CIS-8 key registry. The seller answers each voucher with a signed `ReceiptV1`, so
+no call needs a chain transaction. Once per cycle the buyer sends one sponsored
+`tab_bureau.settleTab`. That transaction forwards exactly the CCD due to the seller's wallet and
+records the settlement in the same step.
 
 A buyer that skips its tab is proven in default on-chain from its own vouchers. From then on,
 every seller that reads the bureau refuses it.
@@ -79,7 +80,9 @@ the `VoucherV1` that continues that lane's last verified receipt:
 - `prev_receipt_hash` is H(last receipt) (32 zero bytes on an unused lane);
 - `max_price` is the requirement's `amount`;
 - `request_hash` is H(method ‖ " " ‖ path-and-query ‖ "\n" ‖ body);
-- `issued_at` is now.
+- `issued_at` is now, and later than the `issued_at` of the lane's previous voucher (ccd-tab
+  §2.4: on each lane it strictly increases, so at most one voucher per lane is dated exactly at a
+  cycle's end).
 
 The seller serves the call, signs `ReceiptV1` with `charged ≤ max_price` and
 `charged_cumulative = acked_cumulative + charged`, and returns it. The buyer verifies the receipt
@@ -161,7 +164,7 @@ address a proxy may have forwarded the request to.
 | `asset` | string | yes | `"CCD"`. ccd-tab/v1 settles native CCD only. |
 | `amount` | string | yes | The most one call may charge, in microCCD. It becomes the voucher's `max_price`. |
 | `payTo` | string | yes | The seller's CIS-8004 agentWallet. This is informative: a settlement always pays the tab's **snapshot** seller wallet, which the handshake checks against this value and `openTab` checks on-chain. |
-| `maxTimeoutSeconds` | number | yes | 60. A voucher is accepted only within 120 s of the seller's clock (see [Verification](#verification-rules)). |
+| `maxTimeoutSeconds` | number | yes | 60. A voucher is accepted only when dated at most 120 s before and 15 s after the seller's clock (see [Verification](#verification-rules)). |
 | `extra.binding` | string | yes | `"ccd-tab/v1"`. |
 | `extra.bureau` | object | yes | The `tab_bureau` instance as `{ index, subindex }`, `u64` decimal strings. Every message names it. |
 | `extra.sellerToken` | string | yes | The seller agent's CIS-8004 token id. |
@@ -336,10 +339,16 @@ these checks.
    stored response when it kept it) and charges nothing again. The same voucher presented with a
    different signature is `voucher_conflict`. One still in flight is `voucher_in_flight`, unless
    it has been in flight for more than 120 s; then the seller serves it again.
-5. **Freshness.** `|now − issued_at| ≤ 120 s` (`voucher_stale`, with the seller's `now`).
+5. **Freshness.** `now − 120 s ≤ issued_at ≤ now + 15 s` (`voucher_stale`, with the seller's
+   `now`). A seller may allow less ahead, never more than it allows behind. The contract allows 60 s
+   of slack after a close request or a line's expiry when it picks the last cycle a seller may
+   report (ccd-tab §3.8), so a voucher dated further ahead could carry calls no report reaches.
 6. **The tab.** `tabOf(tab_id)` exists (`unknown_tab`) and is with this seller's token
    (`wrong_seller`). The lane is below `max_lanes` (`lane_out_of_range`), and
-   `issued_at ≥ opened_at` (`voucher_stale`).
+   `issued_at ≥ opened_at` (`voucher_stale`). `issued_at` is before the tab's
+   `close_requested_at`, if a close was requested (`tab_not_active`), and before the line's
+   `valid_until` (`line_expired`), so a buyer cannot date calls past the point where its credit
+   stops.
 7. **The pinned CIS-8 session key.** The signature verifies over the voucher bytes against
    `lineOf(tab.line_id).session_key`. That key must be namespace `ccdtab:session-v1`, type
    `ed25519`, 32 bytes (`key_not_bound`, `bad_signature`). `tab_bureau` pinned this key at
@@ -358,6 +367,11 @@ these checks.
 12. **Limit.** `amount_after` is the receipted totals of all lanes, plus the prices of live calls
     in flight on other lanes, plus this `amount`. `check_spend(tab_id, amount_after)` must be Go,
     which means `amount_after − settled_total ≤ limit` (`over_limit`).
+13. **Unproven charges** (optional seller policy). `reportDefault` proves only what a later voucher
+    acknowledges, so the last call on each lane is never provable. A seller MAY bound the charges
+    no voucher it holds acknowledges yet: each other lane's last receipt or in-flight reservation,
+    plus this `amount`, beyond `settled_total`. Above its bound it refuses `unproven_limit`, and the
+    call is not claimed or charged.
 
 The seller then claims the call in its store and serves it.
 
@@ -436,7 +450,10 @@ MUST check that:
 3. `charged ≤ max_price` and `charged_cumulative = acked_cumulative + charged`;
 4. `response_hash` is H(response body as received), unless the seller says the body was not
    retained;
-5. the signature verifies under the tab's snapshot seller key (`tabOf(tab_id).seller_key`);
+5. the signature verifies under the key the contract would check (ccd-tab §3.7): the seller's
+   current `sellerOf` key while the seller record keeps the tab's seller owner, otherwise the tab's
+   snapshot seller key (`tabOf(tab_id).seller_key`); after a key rotation the buyer reads the seller
+   record again;
 6. `commitmentId` and `charged` in the receipt object agree with the receipt.
 
 A receipt that fails any check leaves the lane blocked until a resync from a seller-signed receipt.
@@ -450,6 +467,8 @@ A receipt that fails any check leaves the lane blocked until a resync from a sel
 | 403 | 402 | `key_not_bound`, the check_spend NoGo reasons, `past_due` |
 | 409 | 402 | `lane_busy`, `voucher_conflict` |
 | 409 | 402 | `voucher_in_flight`: the voucher **is** on the seller's books |
+| 409 | 402 | `unproven_limit` (optional, step 13) |
+| 429 | — | `rate_limited`, with `Retry-After`: tab-gate's per-client budget of requests it refused itself, checked before any chain read |
 | 503 | 402 | `chain_unavailable` |
 
 tab-gate's refusal body is `{ "error": "<code>", "message": "<text>", ...details }`. A 402 also
@@ -478,7 +497,7 @@ lane, so a buyer that lost state can resync: tab-gate puts it in
   "ccd-tab/v1": {
     "corrective": {
       "tabId": "<u64 decimal>",
-      "lanes": [{ "lane": 0, "seq": "<u64 decimal>", "receipt": "<hex(ReceiptV1)>", "sig": "<hex(seller signature)>" }]
+      "lanes": [{ "lane": 0, "seq": "<u64 decimal>", "receipt": "<hex(ReceiptV1)>", "sig": "<hex(seller signature)>", "voucher": "<hex(VoucherV1)>", "voucherSig": "<hex(buyer signature)>" }]
     }
   }
 }
@@ -498,21 +517,33 @@ corrective-only `extra.channelState`:
   "maxPricePerCall": "<same as amount>",
   "corrective": {
     "tabId": "<u64 decimal>",
-    "lanes": [{ "lane": 0, "seq": "<u64 decimal>", "receipt": "<hex(ReceiptV1)>", "sig": "<hex(seller signature)>" }]
+    "lanes": [{ "lane": 0, "seq": "<u64 decimal>", "receipt": "<hex(ReceiptV1)>", "sig": "<hex(seller signature)>", "voucher": "<hex(VoucherV1)>", "voucherSig": "<hex(buyer signature)>" }]
   }
 }
 ```
 
-A seller MAY add `voucher` and `voucherSig` to a lane entry: the hex of the `VoucherV1` the receipt
-answers and the buyer's signature over it. Clients MUST ignore lane fields they do not use.
+A seller MUST add `voucher` and `voucherSig` to every lane entry, as in the examples above: the hex
+of the `VoucherV1` the receipt answers and the buyer's signature over it. Clients MUST ignore lane
+fields they do not use.
 
-The client checks the lane receipt (domain, tab, lane, `seq ≥ 1`, signed by the tab's seller key).
-It then resyncs keyd's lane from it. keyd accepts only a receipt for a voucher it signed, so a
-seller cannot inflate a lane. The client retries the call once, with the next voucher. A corrective
+The client checks the lane receipt (domain, tab, lane, `seq ≥ 1`, signed by the tab's seller key)
+and the voucher with it: the voucher hashes to the receipt's `voucher_hash`, sits at its tab, lane
+and `seq`, carries the buyer's own signature, and the receipt charges at most its `max_price` with
+`charged_cumulative = acked_cumulative + charged`. An entry that fails, or that lacks the voucher,
+leaves the lane blocked; an entry older than the lane's head never moves it back. The client then
+resyncs keyd's lane from the receipt and its voucher, and keyd checks the same. After a restore of
+keyd, whose lanes are then unsynced, this is the only way a lane resyncs; a receipt alone would let
+the seller name any debt. The client retries the call once, with the next voucher. A corrective
 `extra` is never part of the requirement the client echoes in `accepted`.
 
-`GET /tab/:id` returns the whole lane snapshot (`lanes`) with the receipted, settled and outstanding
-totals, `settlementDue` and `pastDue`.
+`GET /tab/:id` returns the whole lane snapshot (`lanes`, each entry with its voucher as above) with
+the receipted, settled and outstanding totals, `settlementDue` and `pastDue`. `GET
+/tab/:id?cycle=<n>` returns `lanes` as of the end of cycle `n` instead (each lane's last receipt whose
+voucher is dated before that cycle ends) and echoes `cycle`; a value that is not a `u32` decimal is
+`400 malformed_request`, and a cycle that ends after every voucher the seller can hold gets the
+latest lanes. A buyer that restarted reads it to settle a finished cycle, taking only entries whose
+voucher is dated in cycle `n` or earlier. A close never states more than `settled_total + limit`:
+`settleTab` takes any total the close states, so the buyer's keyd and client refuse a larger one.
 
 ---
 
@@ -522,6 +553,13 @@ The facilitator uses the standard x402 facilitator interface (`/supported`, `/ve
 It never receives voucher state, and no value moves per call. Its role in this binding is
 redemption: its sponsor account pays the fee of the buyer's `settleTab`. What else a deployment
 sponsors is its own policy (see Security considerations, item 9).
+
+**Not hosted yet.** No deployed facilitator serves this interface (29 Nov 2026). OpenTab's
+facilitator (`https://pay.useopentab.com/supported`) lists the `exact` scheme only, and buyers
+redeem through its `POST /redeem` directly, the endpoint that `POST /settle` below forwards to. The
+facilitator scheme of `packages/x402-batch-settlement-concordium` implements this section and runs
+in that package's tests only. Until a deployment lists `batch-settlement` in `/supported`, a client
+MUST NOT expect it there and redeems through `/redeem`.
 
 ### `GET /supported`
 
@@ -573,7 +611,9 @@ checks that the kind names its binding and bureau instance.
 `transaction` is the wire form of the facilitator's `POST /redeem` (`services/facilitator/API.md`): a
 version 1 `UpdateContract` of `tab_bureau.settleTab`. The buyer wallet signs it as sender, and it
 names the facilitator's sponsor with no sponsor signature yet. Before forwarding, the facilitator
-checks the following:
+MUST check all of the following, reading `tabOf(tab_id)` from the bureau at its last finalized
+block. A facilitator that cannot read the bureau MUST refuse the redemption rather than skip the
+checks that need the tab:
 
 - the entrypoint is `tab_bureau.settleTab` on the bureau in `extra`, and the transaction names one
   of the facilitator's sponsor accounts (`not_sponsored` otherwise);
@@ -655,8 +695,9 @@ same request is idempotent: `/redeem` keys on the transaction hash and resumes w
 
 ## Commitment expiry
 
-- **Acceptance.** A seller accepts a voucher only within 120 s of `issued_at` (both ways) and not
-  before the tab opened. A voucher that is not accepted is void: the buyer's lane rewinds and the
+- **Acceptance.** A seller accepts a voucher only when `issued_at` is at most 120 s behind and
+  15 s ahead of its clock, not before the tab opened, and before the tab's `close_requested_at` and
+  the line's `valid_until`. A voucher that is not accepted is void: the buyer's lane rewinds and the
   next voucher reuses the `seq`.
 - **Redeemable.** The receipted charges of cycle c are redeemable by the buyer's `settleTab`
   naming c during cycle c or c+1. They are on time until `end(c) + grace_ms`. After that, the
@@ -729,7 +770,7 @@ The codes are bare snake_case, as tab-gate sends them.
 | `unsupported_scheme`, `wrong_network` | seller, facilitator | another scheme or network |
 | `wrong_domain` | seller, facilitator | another genesis or bureau |
 | `request_hash_mismatch` | seller | the voucher binds another request |
-| `voucher_stale` | seller, facilitator | `issued_at` outside 120 s, or before the tab opened |
+| `voucher_stale` | seller, facilitator | `issued_at` more than 120 s behind or 15 s ahead, or before the tab opened |
 | `unknown_tab`, `wrong_seller`, `lane_out_of_range` | seller, facilitator | the tab is unknown, with another seller, or has no such lane |
 | `key_not_bound`, `bad_signature` | seller, facilitator | not signed by the line's pinned `ccdtab:session-v1` key |
 | `max_price_too_low` | seller, facilitator | `max_price < amount` |
@@ -737,6 +778,8 @@ The codes are bare snake_case, as tab-gate sends them.
 | `lane_out_of_sync` | seller | corrective: the voucher does not continue its lane |
 | `lane_busy`, `voucher_in_flight`, `voucher_conflict` | seller | concurrency on a lane or a commitment |
 | `past_due` | seller | a finished cycle is unsettled past its grace |
+| `unproven_limit` | seller | the charges no voucher acknowledges yet would pass the seller's bound (optional) |
+| `rate_limited` | seller | too many refused requests from this client (`429`, `Retry-After`) |
 | `request_too_large`, `response_not_retained`, `receipt_unavailable`, `chain_unavailable` | seller | limits and availability |
 | `close_mismatch` | seller | the close does not match the receipts (corrective snapshot) |
 | `accepted_mismatch` | facilitator | the payload's `accepted` names another scheme or network than the requirement |
@@ -752,10 +795,10 @@ The codes are bare snake_case, as tab-gate sends them.
 
 1. **Replay prevention.** A voucher is single-use by construction. Its `commitmentId` is unique in
    the seller's store, so a replay gets the original receipt and no new charge. Its lane position
-   `(tab_id, lane, seq)` is taken once, and `issued_at` must be within 120 s. Domain tags keep one
-   ccd-tab message kind from being replayed as another; `genesis` and `bureau` keep a message to one
-   chain and one contract instance. On-chain, settlements only move `settled_total` up, and
-   agreements are single-use.
+   `(tab_id, lane, seq)` is taken once, and `issued_at` must be at most 120 s old and 15 s ahead.
+   Domain tags keep one ccd-tab message kind from being replayed as another; `genesis` and
+   `bureau` keep a message to one chain and one contract instance. On-chain, settlements only move
+   `settled_total` up, and agreements are single-use.
 2. **Authorization scope.** A voucher authorizes one request (`request_hash`) to one seller (the
    tab's on-chain agreement) for at most `max_price`. The seller's charge must continue the lane's
    cumulative total. keyd caps the buyer's total exposure per tab at `settled_total + limit`, and
@@ -771,9 +814,13 @@ The codes are bare snake_case, as tab-gate sends them.
    identity`) so the bytes do not change in transit. Compare
    [x402-foundation/x402#3140](https://github.com/x402-foundation/x402/pull/3140), which hashes
    the decoded entity body instead.
-6. **Lost state.** A buyer resyncs only from seller-signed receipts. keyd accepts only a receipt for
-   a voucher it signed. A seller that loses receipts loses those charges: the buyer's vouchers prove
-   only `acked_cumulative`.
+6. **Lost state.** A buyer resyncs a lane only from a seller-signed receipt sent with the
+   buyer-signed voucher it answers, within that voucher's `max_price` and acked total, and never
+   back to an older receipt; keyd checks the same, also after a restore of its state, and refuses
+   any close above `settled_total + limit`. A seller that leaves receipts out of an end-of-cycle
+   snapshot can make a restarted buyer under-state that cycle; the buyer reads the snapshot again
+   until the cycle is settled. A seller that loses receipts loses those charges: the buyer's
+   vouchers prove only `acked_cumulative`.
 7. **Hot session key.** Anything signed before a revocation binds the line up to its limits. A
    provable default is capped at `settled_total + limit` per tab.
 8. **Clocks.** OnTime comes from block time. PastDue and default evidence are dated by the seller
@@ -851,3 +898,4 @@ self-contained:
 |---|---|---|
 | 0.1 | 2026-11-18 | Initial draft against ccd-tab/v1 draft 0.2 |
 | 0.2 | 2026-11-26 | Aligned with the upstream proposal: on-chain components, the seller's public origin, numbered client verification rules, the facilitator's sponsor check, flag expiry, the NoGo codes in full, facilitator scope |
+| 0.3 | 2026-11-29 | The summary's wording follows the upstream proposal; `issued_at` strictly increases per lane, is accepted at most 120 s behind and 15 s ahead, and not at or after a close request or the line's expiry; snapshot entries MUST carry their vouchers, and a buyer resyncs only on a voucher it signed; `GET /tab/:id?cycle=<n>`; receipts verify under the key the contract checks; optional `unproven_limit` and `rate_limited`; the facilitator's tab checks are required, and no deployed facilitator serves this binding yet |

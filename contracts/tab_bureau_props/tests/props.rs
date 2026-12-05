@@ -44,8 +44,15 @@
 //! `overflow-checks = true` (an unchecked overflow traps instead of
 //! wrapping); set `TAB_BUREAU_WASM` to test another build.
 //!
+//! The expected outcomes come from the oracle in this file (cycles, the
+//! report window and the provable cap, written from the spec), not from
+//! `tab_bureau::rules`; `oracle_agrees_with_the_contract_rules` compares the
+//! two on random inputs.
+//!
 //! Knobs (environment): `PROPS_CASES` (total cases, default 96),
-//! `PROPS_STEPS` (calls per case, default 100), `PROPS_SEED` (base seed),
+//! `PROPS_STEPS` (calls per case, default 100), `PROPS_SEED` (base seed,
+//! decimal or `0x` hex; the CI run uses the fixed default, and a scheduled
+//! run can pass a new one each day, e.g. `PROPS_SEED=$(date -u +%Y%m%d)`),
 //! `PROPS_CASE` (run only that case index), `PROPS_VERBOSE` (print every
 //! call). A failing case prints its index, the base seed and its last calls.
 #[path = "../../tab_bureau/tests/common/mod.rs"]
@@ -211,6 +218,104 @@ macro_rules! shards {
 }
 
 shards!(props_0 = 0, props_1 = 1, props_2 = 2, props_3 = 3, props_4 = 4, props_5 = 5, props_6 = 6, props_7 = 7);
+
+// ------------------------------------------------------------------ oracle
+
+/// The rules the properties check against, written here from the spec's text
+/// (spec/ccd-tab-v1.md §2.4, §3.7) in `u128` arithmetic, not taken from
+/// `tab_bureau::rules`: a mistake in the contract's own rule functions would
+/// otherwise be repeated by the oracle and pass unnoticed.
+/// `oracle_agrees_with_the_contract_rules` compares the two on random inputs.
+mod oracle {
+    /// The cycle containing `now`: cycles are `[opened_at + c * cycle_ms,
+    /// opened_at + (c + 1) * cycle_ms)`, and a time before the opening counts
+    /// as cycle 0.
+    pub fn current_cycle(opened_at: u64, now: u64, cycle_ms: u64) -> u64 {
+        if now <= opened_at || cycle_ms == 0 {
+            return 0;
+        }
+        (now - opened_at) / cycle_ms
+    }
+
+    fn fits(x: u128) -> Option<u64> {
+        u64::try_from(x).ok()
+    }
+
+    /// `end(c) = opened_at + (c + 1) * cycle_ms`, `None` past `u64::MAX`.
+    pub fn cycle_end(opened_at: u64, cycle: u32, cycle_ms: u64) -> Option<u64> {
+        fits(opened_at as u128 + (cycle as u128 + 1) * cycle_ms as u128)
+    }
+
+    /// Reports of cycle `c` open at `end(c) + grace_ms + settle_window_ms`.
+    pub fn report_opens_at(opened_at: u64, cycle: u32, cycle_ms: u64, grace_ms: u64, settle_window_ms: u64) -> Option<u64> {
+        let end = cycle_end(opened_at, cycle, cycle_ms)? as u128;
+        fits(end + grace_ms as u128 + settle_window_ms as u128)
+    }
+
+    /// No report proves more than `settled_total + limit` (saturating at `u64::MAX`).
+    pub fn provable_cap(settled_total: u64, limit: u64) -> u128 {
+        (settled_total as u128 + limit as u128).min(u64::MAX as u128)
+    }
+}
+
+#[test]
+fn oracle_agrees_with_the_contract_rules() {
+    // Differential check on random inputs, edges near 0 and u64::MAX included,
+    // from the run's base seed.
+    let mut r = Rng::new(settings().seed ^ 0x0EAC1E);
+    let pick = |r: &mut Rng| -> u64 {
+        match r.below(4) {
+            0 => r.below(1_000),
+            1 => u64::MAX - r.below(1_000),
+            2 => r.next_u64() >> r.below(64),
+            _ => r.next_u64(),
+        }
+    };
+    for _ in 0..20_000 {
+        let (opened, now, cycle_ms, grace, window) = (pick(&mut r), pick(&mut r), pick(&mut r).max(1), pick(&mut r), pick(&mut r));
+        let cycle = (pick(&mut r) % (u32::MAX as u64 + 1)) as u32;
+        assert_eq!(
+            oracle::current_cycle(opened, now, cycle_ms),
+            rules::current_cycle(ts(opened), ts(now), cycle_ms),
+            "current_cycle({opened}, {now}, {cycle_ms})"
+        );
+        assert_eq!(oracle::cycle_end(opened, cycle, cycle_ms), rules::cycle_end(ts(opened), cycle, cycle_ms), "cycle_end");
+        let tab = Tab {
+            line_id: 0,
+            seller_token: 0,
+            seller_owner: AccountAddress([0; 32]),
+            seller_wallet: AccountAddress([0; 32]),
+            seller_key: PublicKeyEd25519([0; 32]),
+            limit: amt(pick(&mut r)),
+            cycle_ms,
+            grace_ms: grace,
+            settle_window_ms: window,
+            max_lanes: 1,
+            opened_at: ts(opened),
+            lanes: vec![],
+            settled_total: amt(pick(&mut r)),
+            last_settled_cycle: None,
+            last_settled_at: None,
+            last_acked: false,
+            last_on_time: false,
+            reported_total: Amount::zero(),
+            status: TabStatus::Active,
+            close_requested_at: None,
+            cured_at: None,
+            agreement_hash: ZERO_HASH,
+        };
+        assert_eq!(
+            oracle::report_opens_at(opened, cycle, cycle_ms, grace, window),
+            rules::report_opens_at(&tab, cycle),
+            "report_opens_at"
+        );
+        assert_eq!(
+            oracle::provable_cap(tab.settled_total.micro_ccd, tab.limit.micro_ccd),
+            rules::provable_cap(&tab).micro_ccd as u128,
+            "provable_cap"
+        );
+    }
+}
 
 fn run_case(seed: u64, steps: u64) -> Stats {
     let mut c = Case::new(seed);
@@ -943,7 +1048,7 @@ impl Case {
             return;
         };
         let now = self.now();
-        let current = rules::current_cycle(tab.opened_at, ts(now), tab.cycle_ms);
+        let current = oracle::current_cycle(tab.opened_at.timestamp_millis(), now, tab.cycle_ms);
         let tm = &self.tabs[t as usize];
         let bi = tm.buyer;
         let mut lanes: Vec<LaneState> = Vec::new();
@@ -1122,7 +1227,7 @@ impl Case {
             return;
         };
         let now = self.now();
-        let current = rules::current_cycle(tab.opened_at, ts(now), tab.cycle_ms);
+        let current = oracle::current_cycle(tab.opened_at.timestamp_millis(), now, tab.cycle_ms);
         let r = &mut self.rng;
         // The last cycle whose report window has opened, if any.
         let base = tab.opened_at.timestamp_millis().saturating_add(tab.grace_ms).saturating_add(tab.settle_window_ms);
@@ -1137,7 +1242,7 @@ impl Case {
             _ => u32::MAX as u64,
         };
         let cycle32 = cycle.min(u32::MAX as u64) as u32;
-        let cycle_end = rules::cycle_end(tab.opened_at, cycle32, tab.cycle_ms);
+        let cycle_end = oracle::cycle_end(tab.opened_at.timestamp_millis(), cycle32, tab.cycle_ms);
         let tm = &self.tabs[t as usize];
         let mut vouchers: Vec<SignedVoucher> = Vec::new();
         for l in 0..tm.max_lanes as usize {
@@ -1231,12 +1336,13 @@ impl Case {
         }
         let proven128: u128 = per_lane.iter().map(|x| *x as u128).sum();
         let overflow = proven128 > u64::MAX as u128;
-        let cap = rules::provable_cap(&tab).micro_ccd as u128;
+        let cap = oracle::provable_cap(tab.settled_total.micro_ccd, tab.limit.micro_ccd);
         let proven = proven128.min(cap) as u64;
         let in_window = vouchers.iter().all(|v| {
             cycle_end.is_some_and(|e| v.voucher.issued_at.timestamp_millis() <= e) && v.voucher.issued_at >= tab.opened_at
         });
-        let opens = rules::report_opens_at(&tab, cycle32).is_some_and(|o| now >= o);
+        let opens = oracle::report_opens_at(tab.opened_at.timestamp_millis(), cycle32, tab.cycle_ms, tab.grace_ms, tab.settle_window_ms)
+            .is_some_and(|o| now >= o);
         let valid = mutation == "none" && authorized && tab.status != TabStatus::Closed && opens && in_window && !overflow;
         let p = ReportDefaultParams {
             tab_id: t,
