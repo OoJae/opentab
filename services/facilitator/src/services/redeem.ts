@@ -44,7 +44,9 @@ export class RedeemService {
     const sender = tx.finalized.header.sender.address;
     const key = `redeem:${tx.clientHash}`;
     const hash = `${request.tabId}:${tx.clientHash}`;
-    return this.#pipeline.deps.queue.run(sender, () => this.#pipeline.run(key, hash, () => this.#prepare(request.tabId, tx, key, hash)));
+    // The sender is authenticated before the request takes its queue lane or any budget.
+    await this.#pipeline.verifySenderSignature(tx);
+    return this.#pipeline.inLane(sender, () => this.#pipeline.run(key, hash, () => this.#prepare(request.tabId, tx, key, hash)));
   }
 
   async #prepare(tabId: bigint, tx: DecodedSponsored, requestKey: string, requestHash: string): Promise<Prepared> {
@@ -86,7 +88,7 @@ export class RedeemService {
       throw new FacilitatorError('amount_mismatch', 403, `attached ${attached} microCCD, due ${due}`, { due: due.toString() });
     }
 
-    await pipeline.checkSenderState(tx);
+    await pipeline.checkNonce(tx);
     const used = await pipeline.dryRun({
       invoker: sender,
       contract: pipeline.deps.policy.bureau,
@@ -99,7 +101,6 @@ export class RedeemService {
     const finalized = withSponsorSignature(tx.signable, await sponsor.signAsSponsor(tx.signable));
     return {
       finalized,
-      caps: pipeline.caps(sponsor.address),
       reservation: {
         kind: 'redeem',
         requestKey,

@@ -46,10 +46,6 @@ export const relaySchema = z
   })
   .strict();
 
-export const paidCallsSchema = z
-  .object({ txHash: z.string().regex(/^[0-9a-f]{64}$/), calls: u64String.refine((v) => v > 0n && v <= 1_000_000n) })
-  .strict();
-
 const shortString = z.string().max(256);
 
 const requirementsSchema = z

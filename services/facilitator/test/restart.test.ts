@@ -9,10 +9,11 @@
  * (recover() at start records every outcome without waiting for a retry).
  */
 import { encodePruneExpiredParams, TESTNET_CAIP2, toHex } from '@opentab/codec';
+import { expiredStanding, standingId } from './helpers/fakeChain.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { TxOutcome } from '../src/chain/port.js';
 import { payment } from './helpers/exactPayment.js';
-import { accounts, CCD, clientTx, closeFor, json, makeHarness, settleParameter, type Harness } from './helpers/harness.js';
+import { accounts, ageRows, CCD, clientTx, closeFor, json, makeHarness, settleParameter, type Harness } from './helpers/harness.js';
 
 /** A hook that never returns: the process holding it is, for every purpose, stopped. */
 const stop = (): Promise<void> => new Promise<void>(() => {});
@@ -129,6 +130,8 @@ describe('a facilitator restarted in the middle of a redemption', () => {
     await until('the reservation', async () => (await rows(h)).length === 1);
     h.chain.beforeSend = null;
     expect(h.chain.sent).toHaveLength(0);
+    // The process stopped long ago (a fresh reservation may still be another process's).
+    await ageRows(h.sql);
 
     const restarted = await makeHarness({ restartOn: h.chain });
     expect(await restarted.facilitator.recover()).toEqual({ finalized: 0, rejected: 0, released: 1, pending: 0 });
@@ -189,6 +192,13 @@ describe('a facilitator restarted in the middle of a redemption', () => {
   });
 
   it('a relayed pruneExpired is not sent twice after a restart between submission and record', async () => {
+    const key = standingId({ kind: 'account', account: accounts.owner.raw });
+    h.chain.standings.set(key, expiredStanding());
+    // The node prunes the key: after the restart it is no longer prunable, and the retry must
+    // follow the transaction it already sent rather than check the key again.
+    h.chain.onUpdate = (receiveName) => {
+      if (receiveName === 'tab_bureau.pruneExpired') h.chain.standings.delete(key);
+    };
     const body = { entrypoint: 'pruneExpired', parameter: toHex(encodePruneExpiredParams([{ kind: 'account', account: accounts.owner.raw }])) };
     h.chain.afterSend = stop;
     await crash(body, '/relay');
@@ -204,6 +214,7 @@ describe('a facilitator restarted in the middle of a redemption', () => {
   });
 
   it('recover() at start also records a relayed transaction the stopped process submitted, without any retry', async () => {
+    h.chain.standings.set(standingId({ kind: 'account', account: accounts.owner.raw }), expiredStanding());
     const body = { entrypoint: 'pruneExpired', parameter: toHex(encodePruneExpiredParams([{ kind: 'account', account: accounts.owner.raw }])) };
     h.chain.afterSend = stop;
     await crash(body, '/relay');
@@ -362,6 +373,7 @@ describe('a facilitator restarted in the middle of an x402 exact settlement', ()
     await until('the reservation', async () => (await rows(h)).length === 1 && (await rows(h))[0]!.tx_hash !== null);
     h.chain.beforeSend = null;
     expect(h.chain.sent).toHaveLength(0);
+    await ageRows(h.sql);
 
     const restarted = await makeHarness({ restartOn: h.chain });
     expect(await restarted.facilitator.recover()).toEqual({ finalized: 0, rejected: 0, released: 1, pending: 0 });
@@ -403,7 +415,14 @@ describe('a facilitator restarted in the middle of an x402 exact settlement', ()
 
     const restarted = await makeHarness({ restartOn: h.chain });
     expect(await restarted.facilitator.recover()).toEqual({ finalized: 0, rejected: 1, released: 0, pending: 0 });
-    expect(await json(await restarted.post('/settle', body))).toMatchObject({ success: false, transaction: hash, payer: accounts.buyer.address });
+    // The same reason the first attempt answers (exact.test.ts), not one that depends on the restart.
+    expect(await json(await restarted.post('/settle', body))).toMatchObject({
+      success: false,
+      errorReason: 'transaction_rejected',
+      errorMessage: 'the transfer was rejected on chain: RejectedReceive',
+      transaction: hash,
+      payer: accounts.buyer.address,
+    });
     expect(h.chain.sent).toHaveLength(1);
   });
 
@@ -431,6 +450,127 @@ describe('a facilitator restarted in the middle of an x402 exact settlement', ()
     expect(await json(await h.post('/settle', body))).toEqual({ success: true, network: TESTNET_CAIP2, transaction: hash, payer: accounts.buyer.address });
     expect(h.chain.sent).toHaveLength(1);
     expect((await rows(h)).map((r) => r.status)).toEqual(['finalized']);
+    expect(h.chain.balanceOf(accounts.seller.address)).toBe(1_000_050_000n);
+  });
+});
+
+describe('a deploy: the new process starts while the previous one still serves', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = await makeHarness();
+  });
+
+  const redeemBody = async (): Promise<{ tabId: string; transaction: string }> => ({
+    tabId: '1',
+    transaction: await clientTx(h.chain, { parameter: settleParameter(closeFor([[0, 3n, 5n * CCD]])), amount: 5n * CCD }),
+  });
+
+  /** Holds the old process just before it records the hash of its reserved transaction. */
+  function holdBeforeSending(): ReturnType<typeof gate> {
+    const held = gate();
+    const sending = h.ledger.sending.bind(h.ledger);
+    h.ledger.sending = async (id, txHash) => {
+      await held.wait();
+      return sending(id, txHash);
+    };
+    return held;
+  }
+
+  it("recover() leaves a fresh reservation alone: it may be the old process's, about to be sent", async () => {
+    const held = holdBeforeSending();
+    const body = await redeemBody();
+    const old = h.post('/redeem', body);
+    await until('the reservation', () => held.waiting());
+
+    const restarted = await makeHarness({ restartOn: h.chain });
+    expect(await restarted.facilitator.recover()).toEqual({ finalized: 0, rejected: 0, released: 0, pending: 1 });
+    expect((await rows(restarted)).map((r) => r.status)).toEqual(['reserved']);
+    // A retry that reaches the new process meanwhile is told to come back, and nothing is sent twice.
+    const retry = await restarted.post('/redeem', body);
+    expect(retry.status).toBe(409);
+    expect((await json(retry))['error']).toBe('request_in_progress');
+
+    // The old process goes on and lands it; the next recovery has nothing left to do.
+    held.open();
+    expect((await old).status).toBe(200);
+    expect(h.chain.sent).toHaveLength(1);
+    expect(await restarted.facilitator.recover()).toEqual({ finalized: 0, rejected: 0, released: 0, pending: 0 });
+    expect(await json(await restarted.post('/redeem', body))).toMatchObject({ txHash: h.chain.sent[0]!.hash });
+  });
+
+  it('once older than the grace period, an unsent reservation is released', async () => {
+    const held = holdBeforeSending();
+    const body = await redeemBody();
+    void h.post('/redeem', body).catch(() => undefined);
+    await until('the reservation', () => held.waiting());
+    const restarted = await makeHarness({ restartOn: h.chain });
+    expect(await restarted.facilitator.recover()).toMatchObject({ released: 0, pending: 1 });
+    await ageRows(h.sql, '3 minutes');
+    expect(await restarted.facilitator.recover()).toMatchObject({ released: 1, pending: 0 });
+  });
+
+  it('a reservation the old process starts sending while recovery reads it is not released under it', async () => {
+    const held = holdBeforeSending();
+    const body = await redeemBody();
+    const old = h.post('/redeem', body);
+    await until('the reservation', () => held.waiting());
+    // The old process has been stalled for longer than the grace period.
+    await ageRows(h.sql, '3 minutes');
+    // Once it has recorded its hash, the old process stops just before the node takes the transaction.
+    const atNode = gate();
+    h.chain.beforeSend = atNode.wait;
+
+    const restarted = await makeHarness({ restartOn: h.chain });
+    // Recovery reads the row (no hash yet); the old process records its hash before the release lands.
+    const release = restarted.ledger.release.bind(restarted.ledger);
+    restarted.ledger.release = async (...args) => {
+      held.open();
+      await until('the old process to record its hash', () => atNode.waiting());
+      return release(...args);
+    };
+    expect(await restarted.facilitator.recover()).toEqual({ finalized: 0, rejected: 0, released: 0, pending: 1 });
+    expect((await rows(h)).map((r) => r.status)).toEqual(['reserved']);
+
+    // The old process lands it, and the ledger records it.
+    h.chain.beforeSend = null;
+    atNode.open();
+    expect((await old).status).toBe(200);
+    expect(h.chain.sent).toHaveLength(1);
+    expect((await rows(h)).map((r) => [r.status, r.tx_hash])).toEqual([['finalized', h.chain.sent[0]!.hash]]);
+    expect(await json(await restarted.post('/redeem', body))).toMatchObject({ txHash: h.chain.sent[0]!.hash });
+  });
+
+  it('a reservation the new process released is never sent by the old one', async () => {
+    const held = holdBeforeSending();
+    const body = await redeemBody();
+    const old = h.post('/redeem', body);
+    await until('the reservation', () => held.waiting());
+    const restarted = await makeHarness({ restartOn: h.chain, policy: { recoveryGraceMs: 0 } });
+    expect(await restarted.facilitator.recover()).toMatchObject({ released: 1 });
+
+    held.open();
+    const res = await old;
+    expect(res.status).toBe(409);
+    expect((await json(res))['error']).toBe('reservation_released');
+    expect(h.chain.sent).toHaveLength(0);
+    // The buyer's retry settles it once.
+    expect((await restarted.post('/redeem', body)).status).toBe(200);
+    expect(h.chain.sent).toHaveLength(1);
+  });
+
+  it('an x402 exact reservation the new process released is never sent by the old one', async () => {
+    const held = holdBeforeSending();
+    const body = await payment(h);
+    const old = h.post('/settle', body);
+    await until('the reservation', () => held.waiting());
+    const restarted = await makeHarness({ restartOn: h.chain, policy: { recoveryGraceMs: 0 } });
+    expect(await restarted.facilitator.recover()).toMatchObject({ released: 1 });
+
+    held.open();
+    expect(await json(await old)).toMatchObject({ success: false, errorReason: 'reservation_released', transaction: '' });
+    expect(h.chain.sent).toHaveLength(0);
+    expect(await json(await restarted.post('/settle', body))).toMatchObject({ success: true });
+    expect(h.chain.sent).toHaveLength(1);
     expect(h.chain.balanceOf(accounts.seller.address)).toBe(1_000_050_000n);
   });
 });

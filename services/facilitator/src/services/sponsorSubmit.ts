@@ -29,7 +29,9 @@ export class SponsorSubmitService {
     const tx = decodeSponsoredTransaction(transaction);
     const sender = tx.finalized.header.sender.address;
     const key = `submit:${tx.clientHash}`;
-    return this.#pipeline.deps.queue.run(sender, () => this.#pipeline.run(key, tx.clientHash, () => this.#prepare(tx, key)));
+    // The sender is authenticated before the request takes its queue lane or any budget.
+    await this.#pipeline.verifySenderSignature(tx);
+    return this.#pipeline.inLane(sender, () => this.#pipeline.run(key, tx.clientHash, () => this.#prepare(tx, key)));
   }
 
   async #prepare(tx: DecodedSponsored, requestKey: string): Promise<Prepared> {
@@ -48,14 +50,13 @@ export class SponsorSubmitService {
     const sender = tx.finalized.header.sender.address;
     const owner = entrypoint === BUREAU_ENTRYPOINTS.openTab ? await this.#openTabOwner(parameter, sender) : await this.#closeTabOwner(parameter, sender);
 
-    await pipeline.checkSenderState(tx);
+    await pipeline.checkNonce(tx);
     const used = await pipeline.dryRun({ invoker: sender, contract: pipeline.deps.policy.bureau, receiveName, parameter, amount: 0n });
     pipeline.checkExecutionEnergy(tx.executionEnergy, used);
     const quote = await pipeline.quote(tx.totalEnergy, sponsor.address);
     const finalized = withSponsorSignature(tx.signable, await sponsor.signAsSponsor(tx.signable));
     return {
       finalized,
-      caps: pipeline.caps(sponsor.address),
       reservation: {
         kind: 'sponsor_submit',
         requestKey,

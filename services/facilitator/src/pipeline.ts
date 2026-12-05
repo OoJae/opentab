@@ -4,12 +4,13 @@
  * reservation, submission, finalization, and the ledger record that makes retries idempotent.
  */
 import { AccountTransactionV1, type AccountInfo, type Transaction } from '@concordium/web-sdk';
-import { accountAddressFromBase58, bureauErrorName, bytesEqual, type ContractAddress } from '@opentab/codec';
-import type { ChainPort, ChainRates, DryRunRequest, TxOutcome } from './chain/port.js';
+import { BUREAU_ENTRYPOINTS, bureauErrorName, type ContractAddress } from '@opentab/codec';
+import { canonicalAccount, sameAccount } from './account.js';
+import { isNotFound, type ChainPort, type ChainRates, type DryRunRequest, type TxOutcome } from './chain/port.js';
 import type { Policy } from './config.js';
 import { energyToMicroCcd, energyToMicroEur, microCcdToMicroEur, withMargin } from './cost.js';
 import { FacilitatorError, badRequest, forbidden, messageOf } from './errors.js';
-import type { Caps, Ledger, LedgerRow, Reservation, TxKind } from './ledger/ledger.js';
+import type { Ledger, LedgerRow, Limit, Reservation, SpendScope, TxKind } from './ledger/ledger.js';
 import type { Logger, Metrics } from './metrics.js';
 import type { KeyedQueue } from './queue.js';
 import type { AccountTxSigner } from './signer.js';
@@ -35,10 +36,9 @@ export interface Reply {
   readonly body: Readonly<Record<string, unknown>>;
 }
 
-/** A transaction ready to submit, with its ledger reservation. */
+/** A transaction ready to submit, with its ledger reservation (its limits: {@link Pipeline.limitsFor}). */
 export interface Prepared {
   readonly reservation: Reservation;
-  readonly caps: Caps;
   readonly finalized: Transaction.Finalized;
 }
 
@@ -56,7 +56,12 @@ export interface RecoveryReport {
   readonly rejected: number;
   /** Reserved, never reached the node: released (they no longer count against a budget). */
   readonly released: number;
-  /** Not resolved yet (the node could not be asked, or the transaction is not finalized yet). */
+  /**
+   * Not resolved yet: the node could not be asked, the transaction is not finalized yet, or the
+   * row is a reservation without a known transaction that changed less than
+   * `policy.recoveryGraceMs` ago (another process, such as the previous deployment, may still be
+   * sending it). Run recovery again later.
+   */
   readonly pending: number;
 }
 
@@ -66,6 +71,12 @@ export interface RecoveryReport {
  * hash ahead of that submission). Builds are signed for a wallet to submit and are not resumed.
  */
 const RECOVERABLE: readonly TxKind[] = ['redeem', 'sponsor_submit', 'relay', 'exact'];
+
+/**
+ * The kinds the sponsor pays for besides `/redeem`. Together they stop at the sponsor cap less
+ * `policy.redeemReservedDailyMicroEur`, so they can never use up what honest settlements need.
+ */
+export const SPONSOR_SHARED_KINDS: readonly TxKind[] = ['exact', 'sponsor_submit', 'sponsor_build'];
 
 const RATES_TTL_MS = 60_000;
 
@@ -126,18 +137,26 @@ export class Pipeline {
   }
 
   /**
-   * Checks the transaction against the sender's account: the next nonce (409 `nonce_mismatch`, so
-   * the client rebuilds) and the sender signature. Returns the sender's account info.
+   * The sender's account as the node has it: 403 `invalid_sender_signature` for an account that
+   * does not exist, 503 `chain_unavailable` when the node cannot be asked.
    */
-  async checkSenderState(tx: DecodedSponsored): Promise<AccountInfo> {
-    const { header } = tx.finalized;
-    const next = await this.deps.chain.getNextAccountNonce(header.sender.address);
-    if (header.nonce.value !== next) {
-      throw new FacilitatorError('nonce_mismatch', 409, `sender nonce is ${next}, transaction has ${header.nonce.value}`, {
-        expectedNonce: next.toString(),
-      });
+  async senderAccount(address: string): Promise<AccountInfo> {
+    try {
+      return await this.deps.chain.getAccountInfo(address);
+    } catch (e) {
+      if (isNotFound(e)) throw forbidden('invalid_sender_signature', 'the sender account does not exist');
+      throw this.unavailable('cannot read the sender account', e);
     }
-    const info = await this.deps.chain.getAccountInfo(header.sender.address);
+  }
+
+  /**
+   * Verifies the sender signature of a client-signed transaction against the sender's keys on
+   * chain (403 `invalid_sender_signature`). Run it before the request takes the sender's queue
+   * lane or any budget, so a forged transaction naming someone else's account occupies neither.
+   */
+  async verifySenderSignature(tx: DecodedSponsored): Promise<void> {
+    const { header } = tx.finalized;
+    const info = await this.senderAccount(header.sender.address);
     let valid: boolean;
     try {
       valid = await AccountTransactionV1.verifySignature(
@@ -149,7 +168,34 @@ export class Pipeline {
       valid = false;
     }
     if (!valid) throw forbidden('invalid_sender_signature', 'the sender signature does not verify');
-    return info;
+  }
+
+  /** The transaction's nonce must be the sender's next nonce (409 `nonce_mismatch`, so the client rebuilds). */
+  async checkNonce(tx: DecodedSponsored): Promise<void> {
+    const { header } = tx.finalized;
+    const next = await this.deps.chain.getNextAccountNonce(header.sender.address);
+    if (header.nonce.value !== next) {
+      throw new FacilitatorError('nonce_mismatch', 409, `sender nonce is ${next}, transaction has ${header.nonce.value}`, {
+        expectedNonce: next.toString(),
+      });
+    }
+  }
+
+  /**
+   * Runs `task` in the queue lane of `account`. Every alias of one account shares the lane: they
+   * share one nonce.
+   */
+  inLane<T>(account: string, task: () => Promise<T>): Promise<T> {
+    return this.deps.queue.run(canonicalAccount(account), task);
+  }
+
+  /**
+   * A 503 `chain_unavailable` whose message names what failed and nothing of the node's own error
+   * text, which is logged instead.
+   */
+  unavailable(what: string, e: unknown, details: Record<string, string | number | null> = {}): FacilitatorError {
+    this.deps.log('warn', what, { error: messageOf(e), ...details });
+    return new FacilitatorError('chain_unavailable', 503, `${what}; retry the same request`, details);
   }
 
   /** Dry-runs a contract update; returns the execution energy it used or a 422 `dry_run_failed`. */
@@ -187,7 +233,7 @@ export class Pipeline {
       this.#rates = { at: now, value };
       return value;
     } catch (e) {
-      throw new FacilitatorError('chain_unavailable', 503, `cannot read chain parameters: ${messageOf(e)}`);
+      throw this.unavailable('cannot read the chain parameters', e);
     }
   }
 
@@ -218,13 +264,74 @@ export class Pipeline {
     return balance;
   }
 
-  /** Daily caps for a fee payer. */
-  caps(feePayer: string): Caps {
+  /**
+   * The daily limits a reservation must fit, each over its own pool of today's rows. Owner budgets
+   * count every alias of the owner's account together.
+   * - `/redeem`: the owner's redeem budget and the whole sponsor cap.
+   * - x402 exact, `/sponsor/submit`, `/sponsor/build`: the owner's budget for these kinds, their
+   *   shared cap (the sponsor cap less what is reserved for `/redeem`) and the whole sponsor cap.
+   * - relayed `reportDefault`: the seller owner's relay budget and the report cap (the relay cap
+   *   less the prune cap). An owner not in `policy.relayReservedOwners` gets the small per-owner
+   *   relay budget and stops at the report cap less `policy.relayReservedDailyMicroEur`, so no
+   *   seller owner can use up the reports of the operator's own sellers.
+   * - relayed `pruneExpired`: the prune cap only (the relay account itself is the owner).
+   */
+  limitsFor(r: Pick<Reservation, 'kind' | 'owner' | 'feePayer' | 'entrypoint'>): Limit[] {
     const p = this.deps.policy;
-    return {
-      ownerMicroEur: p.ownerDailyMicroEur,
-      feePayerMicroEur: feePayer === this.deps.sponsor.address ? p.sponsorDailyMicroEur : p.relayDailyMicroEur,
-    };
+    const owner = (kinds: readonly TxKind[], microEur = p.ownerDailyMicroEur): Limit => ({
+      code: 'owner_budget_exceeded',
+      message: `daily sponsorship budget of ${r.owner} is used up`,
+      microEur,
+      scope: { owner: r.owner, kinds },
+    });
+    const cap = (microEur: bigint, scope: SpendScope, message: string): Limit => ({
+      code: 'global_cap_exceeded',
+      message,
+      microEur: microEur > 0n ? microEur : 0n,
+      scope,
+    });
+    const feePayer = r.feePayer;
+    if (feePayer === this.deps.relay.address) {
+      if (r.entrypoint === BUREAU_ENTRYPOINTS.pruneExpired) {
+        return [cap(p.pruneDailyMicroEur, { feePayer, entrypoints: [BUREAU_ENTRYPOINTS.pruneExpired] }, 'the daily cap of relayed pruneExpired calls is used up')];
+      }
+      const reports = { feePayer, entrypoints: [BUREAU_ENTRYPOINTS.reportDefault] };
+      const reportCap = p.relayDailyMicroEur - p.pruneDailyMicroEur;
+      if (p.relayReservedOwners.some((o) => sameAccount(o, r.owner))) {
+        return [owner(['relay']), cap(reportCap, reports, 'the daily cap of relayed reports is used up')];
+      }
+      const reserved = p.relayReservedOwners.length > 0 ? p.relayReservedDailyMicroEur : 0n;
+      return [
+        owner(['relay'], p.relayOwnerDailyMicroEur),
+        cap(reportCap - reserved, reports, 'the daily cap of relayed reports is used up'),
+      ];
+    }
+    const whole = cap(p.sponsorDailyMicroEur, { feePayer }, 'the daily sponsorship cap is used up');
+    if (r.kind === 'redeem') return [owner(['redeem']), whole];
+    return [
+      owner(SPONSOR_SHARED_KINDS),
+      cap(
+        p.sponsorDailyMicroEur - p.redeemReservedDailyMicroEur,
+        { feePayer, kinds: SPONSOR_SHARED_KINDS },
+        'the daily sponsorship cap for this kind of transaction is used up (the rest is kept for settlements)',
+      ),
+      whole,
+    ];
+  }
+
+  /**
+   * The recorded reply of `existing`, the ledger row of this request's key, when it is finished;
+   * null while it is not. 409 `request_conflict` when the key was used for a different request.
+   */
+  replay(existing: LedgerRow, requestHash: string): Reply | null {
+    if (existing.requestHash !== requestHash) {
+      throw new FacilitatorError('request_conflict', 409, 'this request key was used for a different request');
+    }
+    if (existing.response !== null && (existing.status === 'finalized' || existing.status === 'rejected')) {
+      this.deps.metrics.inc('facilitator_idempotent_replays_total', { kind: existing.kind });
+      return JSON.parse(existing.response) as Reply;
+    }
+    return null;
   }
 
   /**
@@ -236,18 +343,17 @@ export class Pipeline {
    * the node took the transaction therefore leaves a `reserved` row with that hash, and the next
    * attempt asks the node for it instead of preparing again (a second preparation would see the
    * used nonce or nothing due, and a relay would send a second transaction).
+   *
+   * Nothing is sent when the reservation was released before its hash could be recorded (another
+   * process's recovery took it for abandoned): 409 `reservation_released`, and a retry prepares it
+   * again.
    */
   async run(requestKey: string, requestHash: string, prepare: () => Promise<Prepared>): Promise<Reply> {
     const { ledger } = this.deps;
     const existing = await ledger.find(requestKey);
     if (existing !== null) {
-      if (existing.requestHash !== requestHash) {
-        throw new FacilitatorError('request_conflict', 409, 'this request key was used for a different request');
-      }
-      if (existing.response !== null && (existing.status === 'finalized' || existing.status === 'rejected')) {
-        this.deps.metrics.inc('facilitator_idempotent_replays_total', { kind: existing.kind });
-        return JSON.parse(existing.response) as Reply;
-      }
+      const recorded = this.replay(existing, requestHash);
+      if (recorded !== null) return recorded;
       if (existing.status === 'submitted' && existing.txHash !== null) return this.#await(existing, existing.txHash);
       if (existing.status === 'reserved') {
         const resumed = await this.#resume(existing);
@@ -255,9 +361,9 @@ export class Pipeline {
       }
     }
     const prepared = await prepare();
-    const id = await ledger.reserve(prepared.reservation, prepared.caps);
+    const id = await ledger.reserve(prepared.reservation, this.limitsFor(prepared.reservation));
     const expected = transactionHash(prepared.finalized);
-    await ledger.sending(id, expected);
+    if (!(await ledger.sending(id, expected))) throw reservationReleased();
     let txHash: string;
     try {
       txHash = await this.deps.chain.sendTransaction(prepared.finalized);
@@ -267,17 +373,13 @@ export class Pipeline {
       try {
         onChain = await this.#onChain(expected);
       } catch {
-        throw new FacilitatorError(
-          'chain_unavailable',
-          503,
-          `the submission failed (${messageOf(e)}) and the node cannot say whether it has the transaction; retry the same request`,
-          { txHash: expected },
-        );
+        throw this.unavailable('the submission failed and the node cannot say whether it has the transaction', e, { txHash: expected });
       }
       if (!onChain) {
         await ledger.release(id, 'submission_failed');
         this.deps.metrics.inc('facilitator_transactions_total', { kind: prepared.reservation.kind, outcome: 'submission_failed' });
-        throw new FacilitatorError('submission_failed', 502, `the node did not accept the transaction: ${messageOf(e)}`);
+        this.deps.log('warn', 'the node did not accept a transaction', { kind: prepared.reservation.kind, txHash: expected, error: messageOf(e) });
+        throw new FacilitatorError('submission_failed', 502, 'the node did not accept the transaction');
       }
       this.deps.log('warn', 'submission answered with an error, but the node has the transaction', { txHash: expected, error: messageOf(e) });
       txHash = expected;
@@ -302,7 +404,7 @@ export class Pipeline {
     const counts = { finalized: 0, rejected: 0, released: 0, pending: 0 };
     for (const row of await this.deps.ledger.unfinished(RECOVERABLE)) {
       try {
-        const outcome = await this.deps.queue.run(row.sender, () => this.#recoverRow(row.requestKey));
+        const outcome = await this.inLane(row.sender, () => this.#recoverRow(row.requestKey));
         if (outcome !== 'skipped') counts[outcome]++;
       } catch (e) {
         counts.pending++;
@@ -337,15 +439,29 @@ export class Pipeline {
   /**
    * A `reserved` row an earlier attempt left: follows its transaction to the outcome when the node
    * has it; otherwise releases the row (it never reached the chain) and returns null.
+   *
+   * A row this process did not reserve that changed less than `policy.recoveryGraceMs` ago is
+   * left alone (409 `request_in_progress`): during a deploy the previous process is still serving,
+   * and may be about to send it. The release itself happens only if the row is still as it was
+   * read: when its owner recorded a hash (or an outcome) meanwhile, the row is resolved as it is now.
    */
-  async #resume(row: LedgerRow): Promise<Reply | null> {
+  async #resume(row: LedgerRow, reread = false): Promise<Reply | null> {
     if (row.txHash !== null && (await this.#onChain(row.txHash))) {
       this.deps.log('warn', 'resuming a transaction an interrupted attempt submitted', { kind: row.kind, txHash: row.txHash });
       await this.deps.ledger.submitted(row.id, row.txHash);
       return this.#await(row, row.txHash);
     }
-    await this.deps.ledger.release(row.id, 'abandoned');
-    return null;
+    if (!this.deps.ledger.isMine(row.id) && row.ageMs < this.deps.policy.recoveryGraceMs) throw requestInProgress();
+    if (await this.deps.ledger.release(row.id, 'abandoned', row.txHash)) return null;
+    // Changed since it was read: another process is sending it, or has recorded what became of it.
+    const current = await this.deps.ledger.find(row.requestKey);
+    if (current === null || current.status === 'released') return null;
+    if (reread) throw requestInProgress();
+    if (current.status === 'reserved') return this.#resume(current, true);
+    if (current.status === 'submitted' && current.txHash !== null) return this.#await(current, current.txHash);
+    const recorded = recordedReply(current);
+    if (recorded === null) throw requestInProgress();
+    return recorded;
   }
 
   /**
@@ -359,9 +475,7 @@ export class Pipeline {
     try {
       return (await chain.transactionStatus(txHash)) !== 'unknown';
     } catch (e) {
-      throw new FacilitatorError('chain_unavailable', 503, `cannot read the status of ${txHash}: ${messageOf(e)}; retry the same request`, {
-        txHash,
-      });
+      throw this.unavailable(`cannot read the status of ${txHash}`, e, { txHash });
     }
   }
 
@@ -370,9 +484,8 @@ export class Pipeline {
     try {
       outcome = await this.deps.chain.waitForFinalization(txHash, this.deps.policy.finalizationTimeoutMs);
     } catch (e) {
-      throw new FacilitatorError('finalization_timeout', 504, `not finalized yet: ${messageOf(e)}; retry the same request`, {
-        txHash,
-      });
+      this.deps.log('warn', 'finalization wait ended', { kind: row.kind, txHash, error: messageOf(e) });
+      throw new FacilitatorError('finalization_timeout', 504, 'not finalized yet; retry the same request', { txHash });
     }
     const reply = row.kind === 'exact' ? exactReplyFor(this.deps.policy.network, row.sender, outcome) : replyFor(row.kind, outcome, row.amountMicroCcd);
     let costMicroEur = row.costMicroEur;
@@ -405,18 +518,31 @@ export class Pipeline {
   }
 }
 
-/** Concordium account aliases share their first 29 bytes; a malformed address matches nothing. */
-export function sameAccount(a: string, b: string): boolean {
-  if (a === b) return true;
-  let x: Uint8Array;
-  let y: Uint8Array;
-  try {
-    x = accountAddressFromBase58(a);
-    y = accountAddressFromBase58(b);
-  } catch {
-    return false;
-  }
-  return bytesEqual(x.subarray(0, 29), y.subarray(0, 29));
+export { sameAccount } from './account.js';
+
+/** The 409 of a reservation another process may still be sending. */
+function requestInProgress(): FacilitatorError {
+  return new FacilitatorError('request_in_progress', 409, 'another process may still be sending this transaction; retry the same request in a minute');
+}
+
+/**
+ * The reply a finished row recorded, as {@link Pipeline.resume} returns it (an exact row keeps the
+ * x402 `SettleResponse`, which becomes the body); null for a row that is not finished.
+ */
+function recordedReply(row: LedgerRow): Reply | null {
+  if (row.response === null || (row.status !== 'finalized' && row.status !== 'rejected')) return null;
+  const parsed = JSON.parse(row.response) as unknown;
+  if (row.kind === 'exact') return { status: row.status === 'finalized' ? 200 : 422, body: parsed as Record<string, unknown> };
+  return parsed as Reply;
+}
+
+/** The 409 of a reservation released (by another process's recovery) before it was sent. */
+export function reservationReleased(): FacilitatorError {
+  return new FacilitatorError(
+    'reservation_released',
+    409,
+    'the reservation was released before the transaction was sent; nothing was sent, retry the same request',
+  );
 }
 
 /**

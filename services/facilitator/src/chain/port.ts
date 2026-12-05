@@ -3,7 +3,7 @@
  * web-sdk 12 `ConcordiumGRPCNodeClient` and `@opentab/registry`; tests use an in-memory fake.
  */
 import type { AccountInfo, Ratio, Transaction } from '@concordium/web-sdk';
-import type { ContractAddress, LineView, TabView } from '@opentab/codec';
+import type { ContractAddress, LineView, SellerView, Standing, StandingKey, TabView } from '@opentab/codec';
 
 /** A read-only contract invocation (gRPC `InvokeInstance`) standing in for a transaction. */
 export interface DryRunRequest {
@@ -50,6 +50,15 @@ export interface TxOutcome {
   readonly transfer: { readonly to: string; readonly amount: bigint; readonly asset: string } | null;
 }
 
+/**
+ * A gRPC NOT_FOUND: the node does not know the transaction hash or the account. Every port throws
+ * an error with this code from `getAccountInfo` for an account that does not exist.
+ */
+export function isNotFound(e: unknown): boolean {
+  const code = (e as { code?: unknown } | null)?.code;
+  return code === 'NOT_FOUND' || code === 5;
+}
+
 /** What the node knows of a transaction hash (`GetBlockItemStatus`). */
 export type TxNodeStatus = 'unknown' | 'pending' | 'finalized';
 
@@ -88,6 +97,7 @@ export interface ChainPort {
    * pipeline cannot tell an interrupted submission from one that never happened, and releases it.
    */
   transactionStatus?(txHash: string): Promise<TxNodeStatus>;
+  /** The account's state; throws a NOT_FOUND error ({@link isNotFound}) for an unknown account. */
   getAccountInfo(address: string): Promise<AccountInfo>;
   getNextAccountNonce(address: string): Promise<bigint>;
   getBlockChainParameters(): Promise<ChainRates>;
@@ -97,6 +107,18 @@ export interface ChainPort {
   tabOf(tabId: bigint): Promise<TabView | null>;
   /** `tab_bureau.lineOf`. */
   lineOf(lineId: bigint): Promise<LineView | null>;
+  /**
+   * `tab_bureau.standingOf` (all zeros for a key with no record). Without it, `/relay` cannot tell
+   * whether a `pruneExpired` would prune anything, and refuses it.
+   */
+  standingOf?(key: StandingKey): Promise<Standing>;
+  /**
+   * `tab_bureau.sellerOf(token)`. `/relay` reads it to learn which key the contract checks a
+   * `ReportV1` signature against: the seller's current pinned key while the seller record still
+   * belongs to the tab's seller owner. Without it, a relayed report must be signed with the key the
+   * tab snapshotted at `openTab`.
+   */
+  sellerOf?(tokenId: bigint): Promise<SellerView | null>;
   /** Protocol-level token state, or null for an unknown token. */
   getTokenState(tokenId: string): Promise<TokenState | null>;
   /** An account's state for a token, or null when it holds no state for it. */

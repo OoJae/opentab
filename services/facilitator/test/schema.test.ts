@@ -45,9 +45,9 @@ describe('the facilitator schema', () => {
 
   it('migrate creates the schema and puts every table there, schema_migrations included', async () => {
     const { sql } = fresh();
-    expect(await migrate(sql)).toEqual([1]);
+    expect(await migrate(sql)).toEqual([1, 2]);
     expect(await tablesBySchema(sql)).toEqual({ facilitator: ['schema_migrations', 'sponsored_tx'] });
-    expect((await sql.query<{ version: number }>('SELECT version FROM facilitator.schema_migrations')).rows.map((r) => Number(r.version))).toEqual([1]);
+    expect((await sql.query<{ version: number }>('SELECT version FROM facilitator.schema_migrations')).rows.map((r) => Number(r.version))).toEqual([1, 2]);
     expect(await migrate(sql)).toEqual([]);
   });
 

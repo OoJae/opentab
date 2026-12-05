@@ -18,10 +18,15 @@ import { transactionHash } from '../tx/wire.js';
 
 /** One settlement's submission, as {@link SponsorFacilitatorSigner.submitting} sees it. */
 export interface Submission {
-  /** Records the hash before the transaction is sent (the ledger writes it ahead). */
+  /**
+   * Records the hash before the transaction is sent (the ledger writes it ahead). When it throws,
+   * nothing is sent: the error is kept in {@link Submission.refused}.
+   */
   readonly beforeSubmit: (txHash: string) => Promise<void>;
-  /** The hash of the transaction about to be sent, once known. */
+  /** The hash of the transaction, once it was recorded and is about to be sent. */
   txHash: string | null;
+  /** Why `beforeSubmit` refused the submission (nothing was sent), else undefined. */
+  refused?: unknown;
   /**
    * Set when the node answered the submission with an error and then could not say whether it has
    * the transaction: it may be on chain, so its reservation must not be released.
@@ -79,8 +84,13 @@ export class SponsorFacilitatorSigner implements FacilitatorConcordiumSigner {
     const txHash = transactionHash(finalized);
     const submission = this.#submission.getStore();
     if (submission !== undefined) {
+      try {
+        await submission.beforeSubmit(txHash);
+      } catch (e) {
+        submission.refused = e;
+        throw e;
+      }
       submission.txHash = txHash;
-      await submission.beforeSubmit(txHash);
     }
     try {
       return await this.#chain.sendTransaction(finalized);

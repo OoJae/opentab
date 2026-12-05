@@ -5,6 +5,7 @@ import {
   CcdAmount,
   ContractAddress,
   Energy,
+  Parameter,
   RejectReasonTag,
   ReturnValue,
   TokenAmount,
@@ -19,12 +20,12 @@ import {
   type ContractContext,
   type InvokeContractResult,
 } from '@concordium/web-sdk';
-import { encodeLineOfResult, encodeTabOfResult, toHex } from '@opentab/codec';
+import { encodeLineOfResult, encodeSellerOfResult, encodeTabOfResult, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { GrpcChain, summarize, type GrpcClient } from '../src/chain/grpc.js';
 import { arrayBuffer } from '../src/tx/wire.js';
 import { accountInfo } from './helpers/accounts.js';
-import { accounts, BUREAU, lineFixture, tabFixture } from './helpers/harness.js';
+import { accounts, BUREAU, lineFixture, sellerFixture, tabFixture } from './helpers/harness.js';
 
 const HASH = 'ab'.repeat(32);
 const BLOCK = 'cd'.repeat(32);
@@ -51,7 +52,12 @@ function fakeClient(overrides: Partial<Record<keyof GrpcClient, unknown>> = {}):
     invokeContract: async (ctx: ContractContext): Promise<InvokeContractResult> => {
       calls.push(ctx);
       const name = ctx.method.value;
-      const bytes = name === 'tab_bureau.tabOf' ? encodeTabOfResult(tabFixture()) : encodeLineOfResult(lineFixture());
+      const bytes =
+        name === 'tab_bureau.tabOf'
+          ? encodeTabOfResult(tabFixture())
+          : name === 'tab_bureau.sellerOf'
+            ? encodeSellerOfResult(sellerFixture())
+            : encodeLineOfResult(lineFixture());
       return { tag: 'success', usedEnergy: Energy.create(500n), events: [], returnValue: ReturnValue.fromBuffer(arrayBuffer(bytes)) };
     },
     waitForTransactionFinalization: async () => ({ blockHash: BlockHash.fromHexString(BLOCK), summary: base(TransactionKindString.Update, { events: [] }) }),
@@ -99,7 +105,10 @@ describe('GrpcChain', () => {
     const chain = new GrpcChain(client, { bureau: BUREAU, registry });
     expect(await chain.tabOf(1n)).toEqual(tabFixture());
     expect(await chain.lineOf(1n)).toEqual(lineFixture());
-    expect(calls.map((c) => c.method.value)).toEqual(['tab_bureau.tabOf', 'tab_bureau.lineOf']);
+    expect(await chain.sellerOf(20n)).toEqual(sellerFixture());
+    expect(calls.map((c) => c.method.value)).toEqual(['tab_bureau.tabOf', 'tab_bureau.lineOf', 'tab_bureau.sellerOf']);
+    // The token id is a plain little-endian u64.
+    expect(toHex(Parameter.toBuffer(calls[2]!.parameter!))).toBe('1400000000000000');
     expect(await chain.getAgentWallet(20n)).toBe(accounts.seller.address);
     expect(await chain.getAgentWallet(21n)).toBeNull();
     expect(await chain.getNextAccountNonce(accounts.buyer.address)).toBe(4n);

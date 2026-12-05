@@ -3,10 +3,23 @@
  * - rule 9 in full: no facilitator account (sponsor or relay) as sender or recipient;
  * - payTo is the CIS-8004 agentWallet of the paid agent (`extra.sellerToken`);
  * - CCD only, unless a PLT is allow-listed, with a pause / allow-list / deny-list preflight;
- * - an energy cap; the accepted requirements equal the presented ones;
- * - a payment-identifier for idempotency.
+ * - an energy cap, and at most `exactEnergyMultiple` times the transfer's standard energy;
+ * - a CCD amount of at least `minExactMicroCcd` (no dust payments at the sponsor's expense);
+ * - the accepted requirements equal the presented ones;
+ * - a payment-identifier for idempotency;
+ * - the sender signature, checked against the sender's keys on chain, so a forged payment never
+ *   takes the payer's queue lane or a budget.
  */
-import { AccountTransactionType, Cbor, CborAccountAddress, TokenAmount, Transaction, type Payload } from '@concordium/web-sdk';
+import {
+  AccountTransactionType,
+  Cbor,
+  CborAccountAddress,
+  Energy,
+  getAccountTransactionHandler,
+  TokenAmount,
+  Transaction,
+  type Payload,
+} from '@concordium/web-sdk';
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 import { forbidden, badRequest, messageOf } from '../errors.js';
 import { canonicalJson, fingerprint } from '../hash.js';
@@ -79,6 +92,18 @@ function transferOf(payload: Payload.Type): Transfer {
     default:
       throw forbidden('unexpected_transaction_type', `transaction type ${payload.type} is not a payment`);
   }
+}
+
+/**
+ * Total energy of `signable` at the SDK's execution energy for its payload type (what
+ * `Transaction.transfer` and `Transaction.tokenUpdate` set), signatures and size included: what
+ * the transfer costs when built the standard way.
+ */
+export function standardEnergy(signable: Transaction.Signable): bigint {
+  const handler = getAccountTransactionHandler(signable.payload.type) as { getBaseEnergyCost(payload: unknown): bigint };
+  const execution = handler.getBaseEnergyCost(signable.payload);
+  return Transaction.preFinalized({ ...signable, header: { ...signable.header, executionEnergyAmount: Energy.create(execution) } } as Transaction.Signable)
+    .header.energyAmount.value;
 }
 
 /** The idempotency key and fingerprint of a payment (no chain reads). */
@@ -161,6 +186,9 @@ export async function checkExactPolicy(
   if (transfer.recipient !== requirements.payTo) throw forbidden('recipient_mismatch', 'the transfer does not pay payTo');
   if (isCcd(requirements.asset)) {
     if (transfer.asset !== 'CCD') throw forbidden('asset_type_mismatch', 'CCD requirements need a CCD transfer');
+    if (transfer.amount < policy.minExactMicroCcd) {
+      throw forbidden('amount_below_minimum', `exact payments below ${policy.minExactMicroCcd} microCCD are not sponsored`);
+    }
   } else {
     if (!policy.pltAllowList.includes(requirements.asset)) {
       throw forbidden('asset_not_allowed', `asset ${requirements.asset} is not allow-listed`);
@@ -175,8 +203,32 @@ export async function checkExactPolicy(
 
   const totalEnergy = Transaction.preFinalized(signable).header.energyAmount.value;
   pipeline.checkEnergyCap(totalEnergy);
+  // The reservation is the declared energy: keep it near what the transfer really costs.
+  let standard: bigint;
+  try {
+    standard = standardEnergy(signable);
+  } catch {
+    throw forbidden('invalid_token_operations', 'the transfer energy cannot be computed');
+  }
+  const most = standard * policy.exactEnergyMultiple;
+  if (totalEnergy > most) {
+    throw forbidden('energy_over_margin', `energy ${totalEnergy} exceeds ${policy.exactEnergyMultiple} times the transfer's standard ${standard} NRG`);
+  }
 
+  await verifySender(pipeline, signable, payer);
   return { payer, recipient: transfer.recipient, amount: transfer.amount, asset: transfer.asset, totalEnergy, paymentId, requestKey, requestHash };
+}
+
+/** The sender signature against the sender's keys on chain (403 `invalid_sender_signature`). */
+async function verifySender(pipeline: Pipeline, signable: Extract<Transaction.Signable, { version: 1 }>, payer: string): Promise<void> {
+  const info = await pipeline.senderAccount(payer);
+  let valid: boolean;
+  try {
+    valid = await Transaction.verifySignature(signable, signable.signatures.sender, info);
+  } catch {
+    valid = false;
+  }
+  if (!valid) throw forbidden('invalid_sender_signature', 'the sender signature does not verify');
 }
 
 /** PLT preflight: the token is known and not paused; neither party is denied or missing from an allow list. */

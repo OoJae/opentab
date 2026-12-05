@@ -4,6 +4,10 @@
  * margin, signs it as the sponsor, and returns it twice: as web-sdk JSON for
  * `Transaction.signableFromJSON` (Browser Wallet) and as hex of the unsigned body with the sponsor
  * signature beside it. The owner's wallet adds the sender signature and submits it. Only allow-listed (bureau, entrypoint) pairs, sent by the owner, are built.
+ *
+ * Anyone may ask for a build naming any account (the wallet signs later), so a build never waits in
+ * that account's queue lane, which its settlements and payments use: builds have a lane of their
+ * own per account, and the request is checked before it takes it.
  */
 import {
   AccountAddress,
@@ -25,6 +29,7 @@ import {
   decodeRegisterSellerParams,
   type ContractAddress,
 } from '@opentab/codec';
+import { canonicalAccount } from '../account.js';
 import { withMargin } from '../cost.js';
 import { badRequest, FacilitatorError, forbidden, messageOf } from '../errors.js';
 import { fingerprint } from '../hash.js';
@@ -56,13 +61,8 @@ export class SponsorBuildService {
     this.#pipeline = pipeline;
   }
 
-  build(request: BuildRequest): Promise<Reply> {
-    return this.#pipeline.deps.queue.run(request.sender, () => this.#build(request));
-  }
-
-  async #build(request: BuildRequest): Promise<Reply> {
+  async build(request: BuildRequest): Promise<Reply> {
     const pipeline = this.#pipeline;
-    const { chain, sponsor, ledger, policy, now } = pipeline.deps;
     const { sender, entrypoint, parameter } = request;
     if (pipeline.isOurAccount(sender)) throw forbidden('sponsor_as_sender', 'a facilitator account cannot be the sender');
     pipeline.checkInstance(request.contract);
@@ -70,9 +70,18 @@ export class SponsorBuildService {
       throw forbidden('entrypoint_not_allowed', `/sponsor/build does not build ${entrypoint}`);
     }
     await this.#checkParameter(entrypoint, parameter, sender);
+    // One build at a time per account (one build per nonce), in a lane apart from the account's
+    // own: a build sends nothing, so it neither waits for nor holds up a settlement or payment.
+    return pipeline.deps.queue.run(buildLane(sender), () => this.#build(request));
+  }
 
+  async #build(request: BuildRequest): Promise<Reply> {
+    const pipeline = this.#pipeline;
+    const { chain, sponsor, ledger, policy, now } = pipeline.deps;
+    const { sender, entrypoint, parameter } = request;
     const nonce = await chain.getNextAccountNonce(sender);
-    const requestKey = `build:${sender}:${nonce}`;
+    // One build per account and nonce, whichever alias names it: only one of them can execute.
+    const requestKey = `build:${canonicalAccount(sender)}:${nonce}`;
     const requestHash = fingerprint(entrypoint, parameter);
     const existing = await ledger.find(requestKey);
     const nowSeconds = BigInt(Math.floor(now() / 1000));
@@ -117,47 +126,60 @@ export class SponsorBuildService {
         sponsor: sponsor.address,
       },
     };
-    const id = await ledger.reserve(
-      {
-        kind: 'sponsor_build',
-        requestKey,
-        requestHash,
-        owner: sender,
-        sender,
-        feePayer: sponsor.address,
-        entrypoint,
-        energyLimit: totalEnergy,
-        costMicroCcd: quote.microCcd,
-        costMicroEur: quote.microEur,
-        amountMicroCcd: 0n,
-        paidCalls: 0n,
-      },
-      pipeline.caps(sponsor.address),
-      'built',
-    );
+    const reservation = {
+      kind: 'sponsor_build',
+      requestKey,
+      requestHash,
+      owner: sender,
+      sender,
+      feePayer: sponsor.address,
+      entrypoint,
+      energyLimit: totalEnergy,
+      costMicroCcd: quote.microCcd,
+      costMicroEur: quote.microEur,
+      amountMicroCcd: 0n,
+      paidCalls: 0n,
+    } as const;
+    const id = await ledger.reserve(reservation, pipeline.limitsFor(reservation), 'built');
     await ledger.saveResponse(id, JSON.stringify(reply));
     pipeline.deps.metrics.inc('facilitator_transactions_total', { kind: 'sponsor_build', outcome: 'built' });
     return reply;
   }
 
-  /** Strict parameter decoding, plus the sender checks the parameter allows before a dry run. */
+  /**
+   * Strict parameter decoding, plus the sender checks the parameter allows before a dry run. Only a
+   * decoding failure is `400 invalid_parameter`; a line that cannot be read is `503
+   * chain_unavailable`, without the node's error text.
+   */
   async #checkParameter(entrypoint: string, parameter: Uint8Array, sender: string): Promise<void> {
-    try {
-      if (entrypoint === BUREAU_ENTRYPOINTS.openLine) {
-        const { terms } = decodeOpenLineParams(parameter);
-        checkDomain(this.#pipeline, terms.genesis, terms.bureau);
-        if (accountAddressToBase58(terms.owner) !== sender) throw forbidden('sender_not_owner', 'the terms name another owner');
-      } else if (entrypoint === BUREAU_ENTRYPOINTS.registerSeller) {
-        decodeRegisterSellerParams(parameter);
-      } else {
-        const lineId = decodeIdParams(parameter);
-        const line = await this.#pipeline.deps.chain.lineOf(lineId);
-        if (line === null) throw new FacilitatorError('line_not_found', 404, `line ${lineId} does not exist`);
-        if (accountAddressToBase58(line.owner) !== sender) throw forbidden('sender_not_owner', 'only the line owner closes it');
+    const decode = <T>(read: (bytes: Uint8Array) => T): T => {
+      try {
+        return read(parameter);
+      } catch (e) {
+        throw badRequest('invalid_parameter', `not a ${entrypoint} parameter: ${messageOf(e)}`);
       }
-    } catch (e) {
-      if (e instanceof FacilitatorError) throw e;
-      throw badRequest('invalid_parameter', `not a ${entrypoint} parameter: ${messageOf(e)}`);
+    };
+    if (entrypoint === BUREAU_ENTRYPOINTS.openLine) {
+      const { terms } = decode(decodeOpenLineParams);
+      checkDomain(this.#pipeline, terms.genesis, terms.bureau);
+      if (accountAddressToBase58(terms.owner) !== sender) throw forbidden('sender_not_owner', 'the terms name another owner');
+    } else if (entrypoint === BUREAU_ENTRYPOINTS.registerSeller) {
+      decode(decodeRegisterSellerParams);
+    } else {
+      const lineId = decode(decodeIdParams);
+      let line;
+      try {
+        line = await this.#pipeline.deps.chain.lineOf(lineId);
+      } catch (e) {
+        throw this.#pipeline.unavailable('cannot read the line', e);
+      }
+      if (line === null) throw new FacilitatorError('line_not_found', 404, `line ${lineId} does not exist`);
+      if (accountAddressToBase58(line.owner) !== sender) throw forbidden('sender_not_owner', 'only the line owner closes it');
     }
   }
+}
+
+/** The queue lane of builds naming `sender` (every alias of the account shares it). */
+export function buildLane(sender: string): string {
+  return `build:${canonicalAccount(sender)}`;
 }

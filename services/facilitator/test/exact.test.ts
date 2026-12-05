@@ -1,5 +1,6 @@
 import { accountAddressToBase58, TESTNET_CAIP2 } from '@opentab/codec';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { testAccount } from './helpers/accounts.js';
 import { payment, type PaymentOptions } from './helpers/exactPayment.js';
 import { accounts, BUREAU, json, makeHarness, SELLER_TOKEN, type Harness } from './helpers/harness.js';
 
@@ -213,8 +214,26 @@ describe('x402 exact', () => {
       await expectInvalid({ nonce: 5n }, 'preflight_nonce_mismatch');
     });
 
-    it('a signature by another key (official rule 8)', async () => {
+    it('a signature by another key, refused before it takes the payer lane or a budget', async () => {
       await expectInvalid({ signWith: accounts.stranger }, 'invalid_sender_signature');
+      // Nothing was reserved, not even for a moment.
+      expect((await h.sql.query('SELECT 1 FROM sponsored_tx')).rows).toHaveLength(0);
+    });
+
+    it('a payer account the node does not know', async () => {
+      const ghost = await payment(h, { sender: testAccount('ghost-payer'), nonce: 1n });
+      expect(await verify(ghost)).toMatchObject({ isValid: false, invalidReason: 'invalid_sender_signature', invalidMessage: 'the sender account does not exist' });
+    });
+
+    it('a dust payment below the minimum', async () => {
+      await expectInvalid({ amount: 49_999n }, 'amount_below_minimum');
+      expect(await verify(await payment(h, { amount: 50_000n }))).toMatchObject({ isValid: true });
+    });
+
+    it('energy above twice what the transfer costs built the standard way', async () => {
+      // A CCD transfer's standard execution energy is 300 NRG; the total adds signatures and size.
+      await expectInvalid({ executionEnergy: 1_000n }, 'energy_over_margin');
+      expect(await verify(await payment(h, { executionEnergy: 600n }))).toMatchObject({ isValid: true });
     });
 
     it('accepted requirements that differ from the presented ones', async () => {
@@ -294,12 +313,88 @@ describe('x402 exact', () => {
     });
   });
 
-  it('a payment rejected on chain is recorded with its fee', async () => {
+  it('a payment rejected on chain is recorded with its fee, as transaction_rejected (the reason a retry after a restart gives)', async () => {
     h.chain.rejectNext = -1;
-    const s = await settle(await payment(h));
-    expect(s['success']).toBe(false);
-    expect(String(s['errorReason'])).toMatch(/^finalization_failed/);
+    const body = await payment(h);
+    const s = await settle(body);
+    expect(s).toEqual({
+      success: false,
+      errorReason: 'transaction_rejected',
+      errorMessage: 'the transfer was rejected on chain: RejectedReceive',
+      transaction: h.chain.sent[0]!.hash,
+      network: TESTNET_CAIP2,
+      payer: accounts.buyer.address,
+    });
     const row = await h.ledger.findByTxHash(String(s['transaction']));
-    expect(row).toMatchObject({ status: 'rejected', costMicroCcd: 150_000n });
+    expect(row).toMatchObject({ status: 'rejected', costMicroCcd: 150_000n, errorCode: 'transaction_rejected' });
+    // The replay is the same answer.
+    expect(await settle(body)).toEqual(s);
+  });
+
+  it('a transfer not final in time answers finalization_timeout naming it, and the retry resumes it', async () => {
+    const wait = h.chain.waitForFinalization.bind(h.chain);
+    let fail = true;
+    h.chain.waitForFinalization = async (txHash: string) => {
+      if (fail) throw new Error('14 UNAVAILABLE: deadline exceeded at grpc.internal:20000');
+      return wait(txHash);
+    };
+    const body = await payment(h);
+    const first = await settle(body);
+    expect(first).toEqual({
+      success: false,
+      errorReason: 'finalization_timeout',
+      errorMessage: 'the transfer is not final yet; retry the same payment',
+      transaction: h.chain.sent[0]!.hash,
+      network: TESTNET_CAIP2,
+      payer: accounts.buyer.address,
+    });
+    fail = false;
+    expect(await settle(body)).toMatchObject({ success: true, transaction: h.chain.sent[0]!.hash });
+    expect(h.chain.sent).toHaveLength(1);
+  });
+
+  it('answers the scheme reasons as bare codes, the detail in the message', async () => {
+    // The scheme refuses an expiry beyond maxTimeoutSeconds (300) as `expiry_too_far_in_future: ...`.
+    const v = await verify(await payment(h, { expirySeconds: 500 }));
+    expect(v).toMatchObject({ isValid: false, invalidReason: 'expiry_too_far_in_future', invalidMessage: 'max offset is 300s' });
+    const s = await settle(await payment(h, { expirySeconds: 500 }));
+    expect(s).toMatchObject({ success: false, errorReason: 'expiry_too_far_in_future', errorMessage: 'max offset is 300s', transaction: '' });
+  });
+
+  it('an unexpected error answers internal_error without its text', async () => {
+    h.chain.getAgentWallet = async () => {
+      throw new Error('relation "sponsored_tx" does not exist at pg.railway.internal');
+    };
+    const body = await payment(h);
+    expect(await verify(body)).toEqual({ isValid: false, invalidReason: 'internal_error', invalidMessage: 'internal error', payer: '' });
+    expect(await settle(body)).toMatchObject({ success: false, errorReason: 'internal_error', errorMessage: 'internal error' });
+  });
+
+  it('a ledger failure just before submission sends nothing and answers no database text', async () => {
+    h.ledger.sending = async () => {
+      throw new Error('duplicate key value violates unique constraint "sponsored_tx_tx_hash_key"');
+    };
+    const s = await settle(await payment(h));
+    expect(s).toMatchObject({ success: false, errorReason: 'internal_error', errorMessage: 'internal error', transaction: '' });
+    expect(JSON.stringify(s)).not.toContain('constraint');
+    expect(h.chain.sent).toHaveLength(0);
+    expect((await h.sql.query<{ status: string }>('SELECT status FROM sponsored_tx')).rows).toEqual([{ status: 'released' }]);
+  });
+
+  it('aliases of one payer share one queue lane (they share one nonce)', async () => {
+    const pipeline = h.facilitator.services.pipeline;
+    const raw = Uint8Array.from(accounts.buyer.raw);
+    raw[31] = (raw[31]! + 1) % 256;
+    const alias = accountAddressToBase58(raw);
+    let inside = 0;
+    let most = 0;
+    const task = async () => {
+      inside++;
+      most = Math.max(most, inside);
+      await new Promise((r) => setTimeout(r, 10));
+      inside--;
+    };
+    await Promise.all([pipeline.inLane(accounts.buyer.address, task), pipeline.inLane(alias, task)]);
+    expect(most).toBe(1);
   });
 });
