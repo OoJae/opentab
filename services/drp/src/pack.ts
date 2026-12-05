@@ -42,7 +42,10 @@ export const DefaultEntrySchema = z.strictObject({
   limit: u64String,
   settledTotal: u64String,
   reportedTotal: u64String,
-  /** `max(0, reportedTotal - settledTotal)`. */
+  /**
+   * `max(0, reportedTotal - settledTotal)` while the tab is Defaulted; 0 once the default no longer
+   * stands (resolved by the admin after review, or the tab closed), whatever is left unsettled.
+   */
   unpaid: u64String,
   openedAt: iso,
   cycleMs: u64String,

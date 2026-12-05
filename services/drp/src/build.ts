@@ -42,6 +42,11 @@ export interface BuildOptions {
   readonly now?: () => number;
   /** Distinct owner accounts that make a pattern; at least 2 (the default). */
   readonly patternMinAccounts?: number;
+  /**
+   * The pack's `purpose` statement; default {@link PURPOSE}, DRP-1's fixed wording. Only a
+   * synthetic test fixture states another one (it is not chain data, so PURPOSE would be false).
+   */
+  readonly purpose?: string;
 }
 
 export interface BuiltPack {
@@ -109,9 +114,18 @@ async function tabFacts(opts: BuildOptions, c: NormalizedCase): Promise<TabFacts
   return out.sort((a, b) => (a.tabId < b.tabId ? -1 : 1));
 }
 
+/**
+ * What is still owed under a standing default. Only a Defaulted tab owes anything: a default the
+ * admin resolved after review (`resolveDefault`) is Active again with its reported total unpaid,
+ * and a tab closed after that is Closed. Neither is a default any more, so both count 0.
+ */
+export function unpaidMicroCcd(tab: Pick<TabView, 'status' | 'reportedTotal' | 'settledTotal'>): bigint {
+  return tab.status === 'Defaulted' && tab.reportedTotal > tab.settledTotal ? tab.reportedTotal - tab.settledTotal : 0n;
+}
+
 function defaultEntry(f: TabFacts): DefaultEntry {
   const { tab, line } = f;
-  const unpaid = tab.reportedTotal > tab.settledTotal ? tab.reportedTotal - tab.settledTotal : 0n;
+  const unpaid = unpaidMicroCcd(tab);
   return {
     tabId: f.tabId.toString(),
     lineId: tab.lineId.toString(),
@@ -208,7 +222,7 @@ export async function buildPack(c: NormalizedCase, opts: BuildOptions): Promise<
   const legalBasis = legalChecklist({ defaults, subjects: subjectList, pattern: patternFacts, patternMinAccounts: minAccounts, builtAtMs });
   const body: PackBody = {
     format: DRP_FORMAT,
-    purpose: PURPOSE,
+    purpose: opts.purpose ?? PURPOSE,
     network: opts.network ?? TESTNET_CAIP2,
     bureau: formatContractAddress(opts.bureau),
     builtAt: iso(builtAtMs),

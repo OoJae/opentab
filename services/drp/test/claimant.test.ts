@@ -98,7 +98,7 @@ describe('requestDrpPack (the claimant seller’s side of the route)', () => {
   it('refuses an invalid case before signing anything', async () => {
     const seen: DrpRequestV1[] = [];
     const r = route();
-    const bad = { format: 'DRP-1/case', claimantSellerToken: '12', defaults: [] } as unknown as DrpCase;
+    const bad = { format: 'DRP-1/case', claimantSellerToken: SELLER_TOKEN.toString(), defaults: [] } as unknown as DrpCase;
     expect(await refusal(requestDrpPack({ url: URL_, case: bad, signer: signer(SELLER_SEED, seen), bureau: BUREAU, fetch: r.fetch, now: () => NOW }))).toEqual({ code: 'invalid_case', status: null });
     expect(seen).toEqual([]);
     expect(r.sent).toEqual([]);

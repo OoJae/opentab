@@ -1,4 +1,4 @@
-import { contractAddress, DOMAIN_TAGS, ed25519PublicKey, sha256, utf8 } from '@opentab/codec';
+import { DOMAIN_TAGS, ed25519PublicKey, sha256, utf8 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import {
   authorizeDrpRequest,
@@ -9,6 +9,7 @@ import {
   DrpError,
   encodeDrpRequestV1,
   MemoryNonceStore,
+  nonceExpiry,
   parseDrpAuthHeader,
 } from '../src/index.js';
 import { BUREAU, GENESIS, NOW, OTHER_SEED, SELLER_TOKEN, sellerKey, signedHeader } from './fixtures.js';
@@ -40,7 +41,7 @@ async function code(p: Promise<unknown>): Promise<string> {
 
 describe('DrpRequestV1', () => {
   it('round-trips its exact bytes', () => {
-    const r = { genesis: GENESIS, bureau: contractAddress(13064n, 0n), sellerToken: 12n, bodyHash: sha256(body), nonce: new Uint8Array(16).fill(7), issuedAt: 1_700_000_000_000n };
+    const r = { genesis: GENESIS, bureau: BUREAU, sellerToken: SELLER_TOKEN, bodyHash: sha256(body), nonce: new Uint8Array(16).fill(7), issuedAt: 1_700_000_000_000n };
     const bytes = encodeDrpRequestV1(r);
     expect(bytes).toHaveLength(DRP_REQUEST_SIZE);
     expect(DRP_REQUEST_SIZE).toBe(126);
@@ -71,12 +72,12 @@ describe('DrpRequestV1', () => {
 
 describe('authorizeDrpRequest', () => {
   it('returns the claimant token for a fresh request signed by its pinned key', async () => {
-    expect(await authorizeDrpRequest(input(signedHeader(body)))).toBe(12n);
+    expect(await authorizeDrpRequest(input(signedHeader(body)))).toBe(SELLER_TOKEN);
   });
 
   it('accepts a request within 60 s either way', async () => {
-    expect(await authorizeDrpRequest(input(signedHeader(body, { issuedAt: NOW - 60_000 })))).toBe(12n);
-    expect(await authorizeDrpRequest(input(signedHeader(body, { issuedAt: NOW + 60_000 })))).toBe(12n);
+    expect(await authorizeDrpRequest(input(signedHeader(body, { issuedAt: NOW - 60_000 })))).toBe(SELLER_TOKEN);
+    expect(await authorizeDrpRequest(input(signedHeader(body, { issuedAt: NOW + 60_000 })))).toBe(SELLER_TOKEN);
   });
 
   it('refuses an expired or future-dated request', async () => {
@@ -112,8 +113,27 @@ describe('authorizeDrpRequest', () => {
     const nonce = new Uint8Array(16).fill(9);
     expect(await code(authorizeDrpRequest(input(signedHeader(body, { nonce, seed: OTHER_SEED }), { nonces })))).toBe('unauthorized');
     const h = signedHeader(body, { nonce });
-    expect(await authorizeDrpRequest(input(h, { nonces }))).toBe(12n);
+    expect(await authorizeDrpRequest(input(h, { nonces }))).toBe(SELLER_TOKEN);
     expect(await code(authorizeDrpRequest(input(h, { nonces })))).toBe('replayed');
+  });
+
+  it('still refuses a replay at the last instant a request dated 60 s ahead is fresh', async () => {
+    // Accepted at once (issued_at = now + 60 s), the request stays fresh until issued_at + 60 s,
+    // which is 120 s after acceptance: the nonce must still be held at that instant.
+    let now = NOW;
+    const nonces = new MemoryNonceStore({ now: () => now });
+    const h = signedHeader(body, { issuedAt: NOW + 60_000 });
+    expect(await authorizeDrpRequest(input(h, { nonces, now }))).toBe(SELLER_TOKEN);
+    now = NOW + 120_000;
+    expect(await code(authorizeDrpRequest(input(h, { nonces, now })))).toBe('replayed');
+    now = NOW + 120_001;
+    expect(await code(authorizeDrpRequest(input(h, { nonces, now })))).toBe('unauthorized');
+  });
+
+  it('keeps a nonce at least 120 s after acceptance and until its request is no longer fresh', () => {
+    expect(nonceExpiry(NOW, NOW)).toBe(NOW + 120_000);
+    expect(nonceExpiry(NOW - 60_000, NOW)).toBe(NOW + 120_000);
+    expect(nonceExpiry(NOW + 60_000, NOW)).toBe(NOW + 120_001);
   });
 
   it('checks the signature over the exact bytes, not a re-encoding', async () => {

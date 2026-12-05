@@ -4,7 +4,7 @@
  * grow (a round is about 1 KB, so about 1.5 MB a day at one round a minute) and are served as they
  * are (`GET /v1/samples/<day>.jsonl`), so anyone can recompute a report from them.
  */
-import { appendFile, mkdir, readdir, readFile, stat } from 'node:fs/promises';
+import { appendFile, mkdir, open, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -71,6 +71,17 @@ export function parseSample(line: string): Sample | null {
   return parsed.success ? (parsed.data as Sample) : null;
 }
 
+/** A day file's size and modification time: it only grows, so the two say whether it changed. */
+export interface DayStamp {
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+const missing = <T>(e: unknown, value: T): T => {
+  if ((e as NodeJS.ErrnoException).code === 'ENOENT') return value;
+  throw e;
+};
+
 export interface ReadResult {
   /** Sorted by `at`. */
   readonly samples: Sample[];
@@ -100,7 +111,10 @@ export class SampleStore {
     const samples: Sample[] = [];
     let malformed = 0;
     for (const day of daysBetween(from, to)) {
-      const text = await readFile(this.file(day)!, 'utf8').catch((e: unknown) => {
+      // A day outside the years 0000 to 9999 (`+012345-…`) names no file: nothing is stored for it.
+      const file = this.file(day);
+      if (file === null) continue;
+      const text = await readFile(file, 'utf8').catch((e: unknown) => {
         if ((e as NodeJS.ErrnoException).code === 'ENOENT') return '';
         throw e;
       });
@@ -117,6 +131,40 @@ export class SampleStore {
     }
     samples.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     return { samples, malformed };
+  }
+
+  /** The stamp of a day's file, or null when nothing is stored for it. */
+  async stamp(day: string): Promise<DayStamp | null> {
+    const file = this.file(day);
+    if (file === null) return null;
+    const st = await stat(file).catch((e: unknown) => missing(e, null));
+    return st === null ? null : { size: st.size, mtimeMs: st.mtimeMs };
+  }
+
+  /** A day's file as bytes, with its stamp taken before the read; null when nothing is stored for it. */
+  async readDay(day: string): Promise<{ readonly bytes: Buffer; readonly stamp: DayStamp } | null> {
+    const file = this.file(day);
+    if (file === null) return null;
+    const before = await stat(file).catch((e: unknown) => missing(e, null));
+    if (before === null) return null;
+    const bytes = await readFile(file).catch((e: unknown) => missing(e, null));
+    // The size is what was read: a line appended after the stat makes the next stamp differ.
+    return bytes === null ? null : { bytes, stamp: { size: bytes.length, mtimeMs: before.mtimeMs } };
+  }
+
+  /** `length` bytes of a day's file from `offset` (a stored line), or null when they are not there. */
+  async readRange(day: string, offset: number, length: number): Promise<Buffer | null> {
+    const file = this.file(day);
+    if (file === null) return null;
+    const handle = await open(file, 'r').catch((e: unknown) => missing(e, null));
+    if (handle === null) return null;
+    try {
+      const out = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(out, 0, length, offset);
+      return bytesRead === length ? out : null;
+    } finally {
+      await handle.close();
+    }
   }
 
   /** The stored days, oldest first, with their sizes. */

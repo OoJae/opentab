@@ -129,10 +129,21 @@ export async function authorizeDrpRequest(input: AuthorizeInput): Promise<bigint
   if (!bytesEqual(request.bodyHash, sha256(input.body))) throw new DrpError('unauthorized', 'the request is not bound to this body');
   const key = await input.sellerKey(request.sellerToken);
   if (key === null || !ed25519Verify(sig, bytes, key)) throw new DrpError('unauthorized', 'the signature does not verify against the claimant seller key');
-  if (!input.nonces.remember(toHex(request.nonce), input.now + 2 * DRP_REQUEST_MAX_SKEW_MS)) {
+  if (!input.nonces.remember(toHex(request.nonce), nonceExpiry(Number(request.issuedAt), input.now))) {
     throw new DrpError('replayed', 'this request was already used');
   }
   return request.sellerToken;
+}
+
+/**
+ * When an accepted nonce may be forgotten: after the last instant its request is fresh
+ * (`issued_at + 60 s`, so the store, which drops a nonce once `expires_at <= now`, still holds it
+ * then), and never sooner than 120 s after acceptance. Counting only from acceptance left one
+ * instant open: a request dated 60 s ahead and accepted at once was forgotten exactly when it was
+ * last fresh.
+ */
+export function nonceExpiry(issuedAtMs: number, acceptedAtMs: number): number {
+  return Math.max(acceptedAtMs + 2 * DRP_REQUEST_MAX_SKEW_MS, issuedAtMs + DRP_REQUEST_MAX_SKEW_MS + 1);
 }
 
 /** An in-memory {@link NonceStore} with expiry and a size cap (it refuses new nonces when full). */

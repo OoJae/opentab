@@ -125,27 +125,67 @@ class EndpointTally {
   }
 }
 
+/** One endpoint in one round, as the report reads it. */
+export interface EndpointState {
+  readonly up: boolean;
+  readonly problems: readonly string[];
+}
+
+/**
+ * Rounds in the order they started, read by index: parsed samples ({@link roundsOf}), or the compact
+ * form of stored days that the HTTP API keeps between reports (rounds.ts).
+ */
+export interface Rounds {
+  readonly length: number;
+  /** When round `i` started (ms). */
+  atMs(i: number): number;
+  /** The state of `role` in round `i`, or undefined when that round did not check it. */
+  endpoint(i: number, role: string): EndpointState | undefined;
+}
+
+/** `sorted` (by `at`) as {@link Rounds}. */
+export function roundsOf(sorted: readonly Sample[]): Rounds {
+  const at = sorted.map((s) => Date.parse(s.at));
+  return {
+    length: sorted.length,
+    atMs: (i) => at[i]!,
+    endpoint: (i, role) => sorted[i]!.endpoints.find((x) => x.role === role),
+  };
+}
+
+/** The window's end: `to`, cut at `now` (never before `from`). */
+export const reportEnd = (o: Pick<ReportOptions, 'from' | 'to' | 'now'>): number => Math.max(o.from, Math.min(o.to, o.now));
+
 /**
  * The report of `[from, to)` (cut at `now`) from `samples`: pass the rounds that started in
  * `[from - 2 × intervalMs, to)`, so the round that was holding at `from` counts.
  */
 export function uptimeReport(samples: readonly Sample[], o: ReportOptions): UptimeReport {
-  const holdMs = 2 * o.intervalMs;
-  const end = Math.max(o.from, Math.min(o.to, o.now));
   const sorted = [...samples].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const end = reportEnd(o);
+  return reportOfRounds(roundsOf(sorted), sorted.findLast((s) => Date.parse(s.at) < end) ?? null, o);
+}
+
+/**
+ * {@link uptimeReport} over `rounds` (in start order, those that started in
+ * `[from - 2 × intervalMs, to)`), with `latest` the newest of them that started before the window's end.
+ */
+export function reportOfRounds(rounds: Rounds, latest: Sample | null, o: ReportOptions): UptimeReport {
+  const holdMs = 2 * o.intervalMs;
+  const end = reportEnd(o);
   const tallies = new Map(o.roles.map((r) => [r, new EndpointTally()]));
   let knownMs = 0;
   let allUpMs = 0;
   const gaps: Interval[] = [];
   let cursor = o.from;
-  let rounds = 0;
-  for (const [i, s] of sorted.entries()) {
-    const at = Date.parse(s.at);
-    const next = i + 1 < sorted.length ? Date.parse(sorted[i + 1]!.at) : Number.POSITIVE_INFINITY;
+  let counted = 0;
+  for (let i = 0; i < rounds.length; i++) {
+    const at = rounds.atMs(i);
+    const next = i + 1 < rounds.length ? rounds.atMs(i + 1) : Number.POSITIVE_INFINITY;
     const from = Math.max(at, o.from);
     const to = Math.min(next, at + holdMs, end);
     if (to <= from) continue;
-    rounds++;
+    counted++;
     if (from > cursor) {
       gaps.push(interval(cursor, from));
       for (const t of tallies.values()) t.unknown();
@@ -154,7 +194,7 @@ export function uptimeReport(samples: readonly Sample[], o: ReportOptions): Upti
     knownMs += to - from;
     let allUp = true;
     for (const [role, t] of tallies) {
-      const e = s.endpoints.find((x) => x.role === role);
+      const e = rounds.endpoint(i, role);
       // A round that did not check a role (one added since) leaves it unknown; "all up" means
       // every endpoint the round checked.
       if (e === undefined) {
@@ -168,7 +208,6 @@ export function uptimeReport(samples: readonly Sample[], o: ReportOptions): Upti
   }
   if (end > cursor) gaps.push(interval(cursor, end));
   for (const t of tallies.values()) t.close();
-  const latest = sorted.findLast((s) => Date.parse(s.at) < end) ?? null;
   return {
     format: REPORT_FORMAT,
     generatedAt: iso(o.now),
@@ -176,7 +215,7 @@ export function uptimeReport(samples: readonly Sample[], o: ReportOptions): Upti
     window: interval(o.from, end),
     intervalMs: o.intervalMs,
     holdMs,
-    rounds,
+    rounds: counted,
     malformedLines: o.malformedLines ?? 0,
     coverage: ratio(knownMs, end - o.from),
     allUp: { knownMs, upMs: allUpMs, downMs: knownMs - allUpMs, availability: ratio(allUpMs, knownMs) },

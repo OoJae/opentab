@@ -38,6 +38,7 @@ export {
   encodeDrpAuthHeader,
   encodeDrpRequestV1,
   MemoryNonceStore,
+  nonceExpiry,
   type NonceStore,
   parseDrpAuthHeader,
 } from './request.js';

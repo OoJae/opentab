@@ -28,6 +28,12 @@ only), `terms_signed` (all required, computed); `identity_backed`, `credential_p
 `no_ci_lines` (informational, computed); `authority_route`, `good_faith` (required,
 `claimant_to_confirm`).
 
+Only a tab that is still `Defaulted` on chain counts as unpaid. A default the admin resolved after
+review (`resolveDefault`: the tab is Active again with its reported total unsettled), a tab settled
+up to its reported total, and a tab closed after either have `unpaid` 0. They stay out of `pattern`,
+and `still_unpaid` is `not_met` with each one named (settled, resolved without payment, or closed),
+so the pack is not ready for an Authority until the case drops them.
+
 `no_ci_lines` is `not_met` when any default is on a CI line, with the count in its detail: such a
 pack is a CI exercise between test identities, not a case for an Authority. It is informational so
 that the CI exercise still produces a pack; the `ci` flag of each default is part of the root.
@@ -61,8 +67,9 @@ DrpRequestV1 ::= "CCD-TAB/v1/drp" ‖ genesis: Hash ‖ bureau: ContractAddress 
 The signature must verify against the `ccdtab:session-v1` key `sellerOf(seller_token)` pins;
 `|now - issued_at| <= 60 s`; each nonce is accepted once. A server keeps nonces in a
 `SqliteNonceStore` (`node:sqlite`, one file, WAL with `synchronous = FULL`, created owner-only): each
-accepted nonce is on disk before the pack is built and stays until 120 s after acceptance, so a
-request accepted just before a restart is still `409 replayed` just after it. `createDrpHandler`
+accepted nonce is on disk before the pack is built and stays until its request can no longer be
+fresh (`issued_at + 60 s`), and at least 120 s after acceptance, so a request accepted just before a
+restart is still `409 replayed` just after it. `createDrpHandler`
 defaults to `MemoryNonceStore`, which a restart forgets; it is for tests and one-off use only. The case must name the signing seller and
 only its own tabs. Answers: `200 { pack, key, anchored }` (`cache-control: no-store`); `401
 unauthorized` (missing, malformed, expired, wrong key, unknown seller); `409 replayed`; `403
@@ -140,17 +147,18 @@ exactly the payload), 1 otherwise, 2 for usage errors.
 ## Run
 
 ```sh
-rtk proxy pnpm --dir services/drp exec vitest run
+pnpm --dir services/drp test
 pnpm --dir services/drp typecheck
 ```
 
 ## Mocked vs live
 
-Tests use a fake chain (TEST ONLY accounts and keys derived from public labels), fake web-sdk
+Tests use a fake chain (TEST ONLY: accounts and keys derived from public labels, and a bureau index
+and agent token ids above 9 × 10^18 that no real contract or agent can have), fake web-sdk
 responses for the gRPC adapters and a temp directory for the CLI and the SQLite nonce store (a
 restart is simulated by closing and reopening the file). Live use needs only testnet reads.
 
-## Live on testnet (CI)
+## Proven on testnet (CI)
 
 The golden path's `drp` leg (`e2e/testnet`, run
 [`2026-11-20-golden-path-extended-082242Z`](../../e2e/runs/2026-11-20-golden-path-extended-082242Z.md))
@@ -162,6 +170,10 @@ CI_OWNER2) and their `getAccountInfo` evidence, and anchored root `18331bee…25
 ([`487719b4…36fc`](https://ccdexplorer.io/testnet/transaction/487719b482271ade03f92cddd6b1ba3baf5b33014278ccd7d32a9a3dc66436fc));
 `drp verify --check-anchor --anchor-sender <ANCHOR>` passed. Both defaults were cured in the same run.
 
-## Needs testnet
+## Hosted
 
-- A deployed Bureau's anchor: the Railway topology does not pass `DRP_ANCHOR_KEY_FILE` yet.
+The Railway topology runs the route in the Bureau agent (`agents/bureau`) with a durable
+`SqliteNonceStore` (`DRP_NONCE_DB=/data/drp-nonces.sqlite`) and anchors each pack root from its own
+account, ANCHOR_DRP (`DRP_ANCHOR_ACCOUNT`, key file `SECRET_FILE__DRP_ANCHOR_KEY_FILE`; see
+`infra/railway/README.md`). The only anchored pack recorded in `e2e/runs/` is the CI run above,
+which used a local Bureau.
