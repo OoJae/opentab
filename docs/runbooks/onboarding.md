@@ -28,14 +28,19 @@ again resumes it.
 Accounts are in `docs/provenance.md`; key exports in `~/opentab-keys/<NAME>.export` (never copied
 anywhere).
 
-| Agent | Owner | Wallet | Role | Session key (keyd) |
-|---|---|---|---|---|
-| Scout | O2 | W_scout | buyer | `scout` |
-| Meter | O1 | W_meter | seller: max tab 500 CCD, T0, k 0, 20 new tabs/day | `meter` |
-| Notary | O1 | W_notary | seller: max tab 200 CCD, admit badge-invalid | `notary` |
-| Bureau | O4 | W_bureau | operator | `bureau-attestor` (must exist; must be the allow-listed attestor) |
-| Lapse-1 (STAGED) | O3 | W_lapse1 | buyer | `lapse1` |
-| Lapse-2 (STAGED) | O3p | W_lapse2 | buyer | `lapse2` |
+| Agent | Token | Owner | Wallet | Role | Session key (keyd) |
+|---|---|---|---|---|---|
+| Scout | 1492 | O2 | W_scout | buyer | `scout` |
+| Meter | 1494 | O1 | W_meter | seller: max tab 500 CCD, T0, k 0, cycles 1 min to 24 h, 20 new tabs/day | `meter` |
+| Notary | 1495 | O1 | W_notary | seller: max tab 200 CCD, T0, k 0, cycles 1 min to 24 h, 20 new tabs/day, admits badge-invalid buyers | `notary` |
+| Bureau | 1496 | O4 | W_bureau | operator | `bureau-attestor` (must exist; must be the allow-listed attestor) |
+| Lapse-1 (STAGED) | 1497 | O3 | W_lapse1 | buyer | `lapse1` |
+| Lapse-2 (STAGED) | 1498 | O3p | W_lapse2 | buyer | `lapse2` |
+| Lapse-3 (STAGED) | 1513 | O3 | W_lapse3 | buyer: the defaulted Lapse-1's owner's second agent, for the refusal drill | `lapse3` |
+
+The seller policies are `sellerPolicy` in `scripts/testnet/register-agents.ts` (`minCycleMs` is one
+minute so the staged Lapse tab can run its two-minute cycle). Tokens are in
+`docs/deployments/testnet.json`.
 
 ```sh
 # 1. Dry run: prints each plan and the first card URL; loads no key and sends nothing.
@@ -46,7 +51,7 @@ pnpm exec tsx scripts/testnet/register-agents.ts --domain <domain> --execute [--
 
 # 3. Serve each agent's cards, then run step 2 again to finish the badge and the role step.
 #    Cards are written to ~/.opentab/onboard/cards/<agent>/<sha256>.json. Copy them into the repo at
-#    infra/cards/<role>/ (both Lapse agents into infra/cards/lapse/), set the service's CARD_SHA256
+#    infra/cards/<role>/ (all three Lapse agents into infra/cards/lapse/), set the service's CARD_SHA256
 #    to the pinned card and deploy: each agent serves them at https://<role>.<domain>/cards/<sha256>.json
 #    (override per agent with --agent-url meter=https://meter.<domain>).
 ```
@@ -64,7 +69,8 @@ is the allow-listed one; it is never generated. A plan saved under another sessi
 refused, so check the chain and move that plan aside first.
 
 Agents live on their Railway subdomains (`infra/railway/topology.ts`): `scout`, `meter`, `notary`,
-`bureau`, and `lapse` for both Lapse agents; the consent page is on `app.<domain>`. Plans are kept in
+`bureau`, and `lapse` for the Lapse agents (the `lapse` service serves the cards of all three; Lapse-3
+runs in the private `lapse-3` service); the consent page is on `app.<domain>`. Plans are kept in
 `~/.opentab/onboard/plans/<agent>.plan.json`. Meter and Notary share owner O1, so the script
 onboards one agent at a time. After the buyers finish, their owners open the consent URL the script
 prints (`https://app.<domain>/line/<token>#p=…`).
@@ -73,7 +79,10 @@ Seller price schedules (hashed into the policy as `price_schedule_hash` = SHA-25
 map) come from the sellers' exported tables, `METER_PRICES` (agents/meter/src/prices.ts) and
 `NOTARY_PRICES` (agents/notary/src/prices.ts). The deployment gives each tab-gate the same table as
 `PRICES` (`infra/railway/topology.ts`), so the two cannot drift: Meter
-`{"GET /v1/*":"1000000","POST /v1/ask":"3000000"}`, Notary `{"POST /v1/lint/bulk":"2000000"}`.
+`{"GET /v1/*":"5000","POST /v1/ask":"3000000"}` (0.005 CCD a data call since 25 Nov 2026; it was
+1 CCD, and Meter's policy was registered again with the new table), Notary
+`{"POST /v1/lint/bulk":"2000000"}`. A price change needs a new `registerSeller`, because the
+policy's hash covers the table.
 
 ## External teams: `opentab init`
 
@@ -88,8 +97,8 @@ opentab init --role seller --name "Acme Data" --owner <owner> --wallet <agent wa
   `--owner-key` it then asks before it sends anything. `--yes` skips both prompts, so an unfunded
   owner stops the run (`unfunded`).
 - Without `--owner-key` nothing is sent from the CLI: for each owner call it prints a link to the
-  web app's onboarding companion (`<web>/init#p=…`, `<web>` being `PUBLIC_BASE_URL`, else
-  `https://app.useopentab.com`), which shows the call and sends it from Browser Wallet, and the raw
+  web app's onboarding companion (`<web>/init#p=…`, `<web>` being `OPENTAB_PUBLIC_BASE_URL` from
+  CLI 0.1.4, `PUBLIC_BASE_URL` in 0.1.1 to 0.1.3, else `https://app.useopentab.com`), which shows the call and sends it from Browser Wallet, and the raw
   payload. Run again with `--step <step> --tx <hash>`; the CLI follows that transaction and checks
   it (sent by the owner, finalized, with the step's events; `tx_unexpected` otherwise). CLI 0.1.0
   on npm printed only the bare payload and checked the hash for `register` alone; the companion
@@ -100,7 +109,12 @@ opentab init --role seller --name "Acme Data" --owner <owner> --wallet <agent wa
 - Exit code 3 means "run again": the report says `WAIT` for the owner's signature, the wallet's
   proof or the card's hosting, and shows what the last hosting check saw.
 - A seller's `--base-url` is a bare origin, the one tab-gate answers on. When it finishes, init
-  prints the `gate up` line to run next, with `FACILITATOR_URL` and the registered price table.
+  prints the `gate up` line to run next, with the facilitator's URL (`OPENTAB_FACILITATOR_URL` from
+  CLI 0.1.4, `FACILITATOR_URL` before) and the registered price table.
+- From CLI 0.1.4 only `OPENTAB_` variables configure the CLI. keyd itself still reads `KEYD_SOCKET`
+  and `KEYD_KEY_DIR`: where a shell exports those for keyd, export `OPENTAB_KEYD_SOCKET` and
+  `OPENTAB_KEYD_KEY_DIR` with the same values, or `init`, `gate up` and `tab settle` refuse to run
+  rather than use another keyd than the shell names.
 
 ## When something fails
 

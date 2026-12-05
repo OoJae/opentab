@@ -79,12 +79,22 @@ Then, in a browser:
 - `/` renders, and the footer and labels are present;
 - `/dashboard` shows measurements or "not measured yet" (never placeholder numbers);
 - `/verify` (the hosted record `latest.json`): every transaction "✓ on chain"; the lines pass on the
-  node ("✓ All N lines pass on the node", or "✓ The line passes on the node" for one); and the
-  notice "! This record carries no receipt log, so no voucher or receipt signature is checked here",
-  which is expected, because hosted records publish no receipt log; the "Not checked on this page"
-  line names what is left to `opentab verify demo`;
+  node ("✓ All N lines pass on the node", or "✓ The line passes on the node" for one); the record's
+  one verdict above the details is ✓; the voucher and receipt signatures of its receipt log verify
+  in the browser (the hosted records from 28 Nov 2026 on carry the 400-call burst's log; those of
+  25 and 26 Nov 2026 carry none, and then the page says "! This record carries no receipt log"); and
+  the "Not checked on this page" line names what is left to `opentab verify demo`;
 - `/verify/<id>` of a golden-path record from the run list: "✓ All N voucher and receipt signatures
-  verify in this browser", and its CI line passes on the node;
+  verify in this browser", and its CI line passes on the node; a contract-operations record
+  (`<date>-contract-ops-<time>Z`) opens there too, as kind `ops`;
+- an unknown path such as `/no-such-page` answers 404 with the app's not-found page, and any path
+  with a segment that starts with a dot (`/.env`, `/.git/config`) answers 404:
+
+  ```sh
+  curl -s -o /dev/null -w '%{http_code}\n' https://app.<domain>/no-such-page   # 404
+  curl -s -o /dev/null -w '%{http_code}\n' https://app.<domain>/.git/config    # 404
+  ```
+
 - `/line/<buyer token>` shows the terms and their hash, and the developer console shows no
   Content-Security-Policy violations.
 

@@ -39,10 +39,11 @@ Never copy anything from `~/opentab-keys/` into the repository, a chat, or an is
 |---|---|---|
 | 0 seller | 0 `O1`, 1 `W_meter`, 2 `W_notary` | owner of Meter and Notary; their agentWallets |
 | 1 buyer | 0 `O2`, 1 `W_scout` | owner of Scout; Scout's agentWallet |
-| 2 lapse | 0 `O3`, 1 `O3p`, 2 `W_lapse1`, 3 `W_lapse2` | the staged defaulter (labelled STAGED); `O3p` is the same person's fresh account |
-| 3 ops | 0 `O4`, 1 `SPONSOR`, 2 `SPONSOR2`, 3 `ANCHOR`, 4 `DEPLOYER`, 5 `CI_OWNER`, 6 `CI_WALLET`, 7 `W_bureau`, 8 `CI_SELLER_OWNER`, 9 `CI_SELLER1_WALLET`, 10 `CI_SELLER2_WALLET`, 11 `CI_OWNER2`, 12 `CI_PROBE2_WALLET`, 13 `CI_PROBE3_WALLET`, 14 `CI_SELLER3_WALLET` | Bureau owner; sponsor and spare; verifier anchor account; contract deployer and admin; nightly E2E owner and wallet; Bureau's agentWallet; the golden path's CI sellers and, for its optional legs, a second CI owner, two CI buyer wallets and a third CI seller wallet (`docs/provenance.md`) |
+| 2 lapse | 0 `O3`, 1 `O3p`, 2 `W_lapse1`, 3 `W_lapse2`, 4 `W_lapse3` | the staged defaulter and its owner's other agents (labelled STAGED); `O3p` is the same person's fresh account; `W_lapse3` is Lapse-3's agentWallet (created 25 Nov 2026) |
+| 3 ops | 0 `O4`, 1 `SPONSOR`, 2 `SPONSOR2`, 3 `ANCHOR`, 4 `DEPLOYER`, 5 `CI_OWNER`, 6 `CI_WALLET`, 7 `W_bureau`, 8 `CI_SELLER_OWNER`, 9 `CI_SELLER1_WALLET`, 10 `CI_SELLER2_WALLET`, 11 `CI_OWNER2`, 12 `CI_PROBE2_WALLET`, 13 `CI_PROBE3_WALLET`, 14 `CI_SELLER3_WALLET`, 15 `ANCHOR_INDEX`, 16 `ANCHOR_DRP` | Bureau owner; sponsor and spare; verifier anchor account; contract deployer and admin; nightly E2E owner and wallet; Bureau's agentWallet; the golden path's CI sellers and, for its optional legs, a second CI owner, two CI buyer wallets and a third CI seller wallet; the indexer's standing-root anchor account (opt in) and the Bureau's DRP-1 anchor account (both created 20 Nov 2026) |
 
-Addresses are recorded in `docs/provenance.md` so external usage can be counted separately.
+Addresses are recorded in `docs/provenance.md` (every account above, with its address) so external
+usage can be counted separately. Which service sends from which account is in `SECURITY.md`.
 
 ## Seeing the accounts in Concordium Wallet
 
@@ -61,4 +62,6 @@ Restoring replaces the wallet's current recovery phrase, so back up anything alr
 ## Optional: business identity (T2)
 
 "Global FinReg Testnet" (IdP 4) issues company identities on testnet. If it is available to
-hackathon teams, create a company identity in Concordium Wallet for the business tier.
+hackathon teams, create a company identity in Concordium Wallet for the business tier. The hosted
+attestor offers T0 only (`OFFERED_TIERS=0`, `services/verifier/README.md`): it refuses T1 and T2,
+which have never run on testnet, until that setting changes.

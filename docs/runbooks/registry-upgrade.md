@@ -82,8 +82,9 @@ Find the upgrade transaction: the indexer's halt message names the height. Open 
 
 If a layout OpenTab reads has changed, stop here: the contract's parsers (`src/registry.rs`), the
 codec and the services need changes, and a contract change goes through a verifiable build and
-`scripts/testnet/upgrade-bureau.ts`. That is a separate piece of work. New credit stays halted until
-it is done.
+`scripts/testnet/upgrade-bureau.ts`, in the order of [`bureau-upgrade.md`](bureau-upgrade.md)
+(verifiable build, state test, migrate probes, the upgrade, the follow-ups). That is a separate
+piece of work. New credit stays halted until it is done.
 
 ### 3. Move the repository pins (one pull request)
 
@@ -154,10 +155,10 @@ event layout the codec does not know. Fix the codec, then deploy again.
 ### 8. Re-run the live tests and record it
 
 ```sh
-LIVE=1 rtk proxy pnpm --dir packages/registry exec vitest run test/live.test.ts
-LIVE=1 rtk proxy pnpm --dir services/indexer exec vitest run test/live.test.ts
-LIVE=1 rtk proxy pnpm --dir packages/cli exec vitest run test/live.test.ts
-LIVE=1 rtk proxy pnpm --dir e2e/testnet exec vitest run test/rejections.live.test.ts
+LIVE=1 pnpm --dir packages/registry exec vitest run test/live.test.ts
+LIVE=1 pnpm --dir services/indexer exec vitest run test/live.test.ts
+LIVE=1 pnpm --dir packages/cli exec vitest run test/live.test.ts
+LIVE=1 pnpm --dir e2e/testnet exec vitest run test/rejections.live.test.ts
 node scripts/ops/uptime.ts
 ```
 

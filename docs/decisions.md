@@ -594,11 +594,11 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     (`services/tab-gate/scripts/preflight.ts`) found every hosted agent passing, so no card was
     re-pinned. Latency, p50/p95 in ms: live reads from a laptop, cold: badge 812/954, the line
     owner's credentials 165/242, the gate's own card 794/891, all three in parallel 815/1013;
-    cached, under 1 ms. Whole handshakes through tab-gate with fakes delayed to those live p50s
-    (150 ms a node read, 650 ms a card): the gate answers in 312/343 without P1 and 966/972 with P1
+    cached, under 1 ms. Whole handshakes through tab-gate, LOCAL SIMULATION with fakes delayed to
+    those live p50s (150 ms a node read, 650 ms a card), on one machine: the gate answers in 312/343 without P1 and 966/972 with P1
     cold, 311/318 warm; the buyer's whole handshake takes 628/695, 1785/1810 cold and 623/634 warm.
-    On e2e/local (real HTTP and keyd, no network delay) the buyer's handshake takes 32/35 without
-    P1 and 36/43 with P1 cold. Hosted figures come from each gate's `/metrics`
+    On e2e/local, a LOCAL SIMULATION (real HTTP and keyd, no network delay), the buyer's handshake
+    takes 32/35 without P1 and 36/43 with P1 cold. Hosted figures come from each gate's `/metrics`
     (`tabgate_handshake_duration_seconds`). Limits: a cold P1 handshake adds up to three node reads,
     and a 429 from the public node fails closed (503 `chain_unavailable`); the nightly golden path
     does not exercise P1, because the CI buyer 1307's card is a placeholder.
@@ -852,7 +852,7 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   command as unreleased, and every documented MCP host config pins `@useopentab/cli@0.1.1`, which
   closes threat-model finding 17 apart from npm provenance.
 - 26 Nov 2026: wave 5 merged and deployed (`49a73f2`; lapse, lapse-3, indexer, web): what the
-  judge-material fact checks found in the repo, fixed.
+  fact checks of the user-facing material found in the repo, fixed.
   - **`verify demo` and `verify agents` get a hard deadline** (CLI 0.1.2, unreleased). The 13:02 UTC
     runs that took about 1,060 s were this laptop sleeping with its lid closed (the power log shows
     a 1,054 s sleep from 13:02:10 UTC), not the node: Node's timers count time asleep, so every read
@@ -1032,3 +1032,95 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   0.1.2's. The web app, the README, the verify kit, the threat model and the documented MCP host
   configs now name 0.1.3. The owner's second `npm publish` was refused with "cannot publish over"
   0.1.3, which showed that the first one had gone through.
+- 29 Nov 2026: **hardening round after an adversarial review of 28 Nov.** The review read the
+  code, the docs and the live services (read-only) and found three kinds of problem. First, the
+  buyer side of the money path: in several ways an honest buyer could end up reported in default,
+  the one outcome OpenTab must never cause. Second, cheap anonymous ways to use up shared budgets
+  and limits. Third, docs that claimed more than the code did. This round fixed in code and docs
+  what needed no transaction, no Railway change and no new `tab_bureau` module; the contract's
+  source stays byte-identical to the deployed module `1d75944d…`. Nothing here is deployed yet: the
+  hosted services get it when they are redeployed, followed by `opentab verify demo` and
+  `opentab verify agents`. The threat model (a new §5.16 on the buyer SDK, §6 findings 19 to 36),
+  the DPIA, the trust notes, the path to production and the specs (ccd-tab/v1 draft 0.7, the
+  batch-settlement binding draft 0.3, the CIS-8 namespace draft 0.3) describe the result.
+  - **Honest buyers.** `Tab.settle()` treats any bad, missing or slow close answer as "no ack" and
+    settles anyway, and every seller exchange has a deadline over its whole body. A `settleTab` the
+    facilitator refuses is sent self-paid from the buyer wallet with the same nonce (on by default).
+    After a keyd restore, a lane moves only on a seller receipt sent with the buyer-signed voucher
+    it answers, keyd and the client refuse any close above `settled_total + limit`, and a restarted
+    buyer rebuilds a cycle's end from `GET /tab/:id?cycle=n`. keyd treats a missing state as a
+    restore unless started with `--init`, applies `KEYD_RESTORED` once, and exits when it cannot
+    persist; its clients wait 60 s. Scout keeps a held tab through transient errors and cures a
+    Defaulted one; the MCP proxy records every tab per seller, buyer and line under a lock and
+    settles all of them; the buyer SDK also survives a seller's key rotation, a lost `openTab`
+    answer and a broken call between voucher and receipt. A golden-path run that stops after its
+    default now cures it in `finally`.
+  - **Shared budgets and limits.** The relay sends only prunes that can prune now, under a cap of
+    their own, and checks a report's seller signature before it queues. `/redeem` keeps €8 of the
+    sponsor's €20 a day, budgets count every alias of an account as one, and sender signatures are
+    checked before a request takes a lane or budget. The verifier, tab-gate, the facilitator, the
+    indexer, Notary and the Bureau key their per-client limits on the client address Railway's edge
+    sets (`X-Real-IP`, then the leftmost `X-Forwarded-For` entry; IPv6 by /64); the verifier adds
+    per-terms and per-owner quotas. tab-gate refuses tab limits under 1 CCD and a fourth new tab per
+    line owner per day, bounds the charges no voucher acknowledges yet (6.08 CCD on Meter), counts
+    refused requests per client before any chain read, and refuses tab ids far above the highest it
+    knows. The agents' A2A route reads a body within 10 s before it takes one of 4 slots per client.
+    Notary reserves a payer's nonce and limits unsettled model calls; Meter's MCP edge counts the
+    ask API's refusals; the indexer checks the client before the key on review requests and gives
+    a live lookup a budget of its own.
+  - **Protocol and verification.** Vouchers are taken at most 120 s behind and 15 s ahead of the
+    seller's clock and never at or after a close request or the line's expiry, and `issued_at`
+    strictly increases per lane. The buyer names its own price ceiling and cycle budget
+    (`price_above_cap`) and a grace floor. `opentab verify tx` checks `reportDefault` by the
+    contract's rules and every bureau transaction against the three modules the instance has run;
+    the codec verifies ed25519 strictly by default; `spec/vectors/rules.json` pins the contract's
+    rules, and the Rust vector test now fails on drift instead of rewriting the files.
+  - **Operations.** `/healthz` of the verifier, the indexer and Scout reports a failing dependency
+    as `degraded`; the uptime monitor can push alerts; every service declares restart policy
+    `ALWAYS`, and Scout's and Lapse's live variables are declared in the topology; images are pinned
+    by digest on Node 26.13.1; the nightly runs its tests in a job without secrets and skips its
+    scheduled runs on 8–11 Dec; `scripts/ops/backup.ts` exists; `upgrade-bureau.ts` probes the live
+    state before an upgrade (`docs/runbooks/bureau-upgrade.md`), and `deploy-bureau.ts` is a dry run
+    by default.
+  - **Privacy.** The hosted attestor offers T0 only; the verifier deletes with `secure_delete`; the
+    review form says what the contact is for; Scout's output lives outside the repository by
+    default; Meter's question cache is swept at expiry; the DRP-1 fixtures name only synthetic ids;
+    the secret scan's rules now cover every path.
+  - **Deferred: needs a new `tab_bureau` module and a live upgrade** (a decision for the owner, then
+    transactions, following `docs/runbooks/bureau-upgrade.md`): evidence for a cycle only before its
+    end; reports dated before a cure counted as the same default, and refused after a resolve;
+    restoring the ladder on `resolveDefault`; reading the seller key's registration wherever the
+    seller side signs; version tags with a migration entrypoint; a mechanism for which sellers can
+    step the cap ladder; a refusal that lasts while a default is open (spec §3.12, threat model §8).
+  - **Deferred: needs a transaction.** Raising Meter's and Notary's `maxNewTabsPerDay`. Resolving
+    tab 50: the 29 Nov nightly (run 46260863001) stopped at "tab D: cure" on a keyd read timeout and
+    left it Defaulted under CI_OWNER, so the next nightlies fail at cleanup until the admin resolves
+    it after review (`scripts/ops/review.ts resolve-default`). Renewing CI line 0 before it runs out
+    on 19 Dec 2026 (`golden-path.ts --execute --renew-line`), which refuses while tab 50 is open.
+    Funding CI-only sponsor and relay accounts. One buyer onboarding through `/init` in a real
+    Browser Wallet, to lift the "untested" note on `/build`. Running Scout's paid report again, so
+    the published report drops the false `recent_changes` warnings, and the 400-call burst, to
+    measure Meter's fallbacks. Publishing CLI 0.1.4 with its shrinkwrap.
+  - **Deferred: needs the owner's decision.** A bound on Notary's unproven lints; the per-owner
+    new-tab cap on days with planned reruns; whether `opentab mcp --settle-on-exit` becomes the
+    default (settling the current cycle stops the tab taking vouchers until it ends); owner-signed
+    verification requests against the per-owner quota; anchoring the production standing roots
+    (one `RegisterData` fee a day); hosting the batch-settlement scheme on the facilitator; a stated
+    response time for reviews; whether the 26 Nov nightly record stays without a companion.
+  - **Deferred: needs a Railway or GitHub change.** Redeploying every changed service; setting
+    restart policy `ALWAYS` per service; `ALERT_WEBHOOK` and a monitor outside Railway;
+    `REVIEW_WEBHOOK_URL`; a Claude API key of Scout's own; running `check-edge-keying` after the
+    indexer deploy, since the keying above assumes Railway's edge replaces a client's `X-Real-IP`; a
+    first backup and a rehearsed restore; a required reviewer on `testnet-nightly` and Dependabot
+    alerts; starting `images.yml` once.
+  - **Still open in code at the time of writing:** the root `packageManager` is pnpm 11.1.2, whose
+    `allowBuilds` can be bypassed (the nightly's key-holding job installs with `--ignore-scripts`);
+    the A2A relay does not pass `X-Real-IP` to the gate; the x402 binding package's client drops
+    the vouchers of a corrective (`correctiveOf`), which the binding now requires for a resync;
+    `railway-secrets.ts` has no dry run by default;
+    `e2e/testnet/canary.ts` does not exist, so `canary.yml` stops before it starts.
+  - **Closed later the same day, in the integration pass:** `packageManager` is pnpm 11.29.0, pinned
+    by its SHA-512 (the lockfile is unchanged); the A2A relay passes `X-Real-IP` on; `correctiveOf`
+    keeps each lane's voucher and the x402 client resyncs only on it; `railway-secrets.ts` is a dry
+    run unless given `--execute`, and in production needs `--service`. `e2e/testnet/canary.ts` is
+    still missing.
