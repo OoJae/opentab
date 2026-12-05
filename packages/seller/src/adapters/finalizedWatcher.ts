@@ -77,6 +77,22 @@ export function eventsFromSummary(summary: Upward<BlockItemSummary>, contracts: 
   return out;
 }
 
+/**
+ * A signal that follows `parent`, for one gRPC call or stream. The gRPC transport adds an abort
+ * listener to the signal of every call and never removes it, so one long-lived signal passed to
+ * every per-block read kept each read reachable: about 10 KB a block on testnet, until the heap ran
+ * out (both hosted tab-gates crashed with "JavaScript heap out of memory" every ~4.4 days).
+ * `release()` drops the link to `parent`, so the child, and whatever the transport hung on it, can
+ * be collected once the call is done.
+ */
+function linkedSignal(parent: AbortSignal): { readonly signal: AbortSignal; release(): void } {
+  const child = new AbortController();
+  const forward = (): void => child.abort(parent.reason);
+  if (parent.aborted) child.abort(parent.reason);
+  else parent.addEventListener('abort', forward, { once: true });
+  return { signal: child.signal, release: () => parent.removeEventListener('abort', forward) };
+}
+
 export interface FinalizedWatcherOptions {
   /** First reconnect delay; it doubles up to `maxRetryDelayMs`. Default 1 000 ms. */
   readonly retryDelayMs?: number;
@@ -112,24 +128,34 @@ export class FinalizedBlockWatcher implements ChainEventSource {
     while (!signal.aborted) {
       // Blocks finalized while disconnected were not seen: start every stream with a resync.
       handler({ source: 'resync', reason: 'finalized-block stream started' });
+      const stream = linkedSignal(signal);
       try {
-        for await (const block of this.#client.getFinalizedBlocks(signal)) {
-          for await (const summary of this.#client.getBlockTransactionEvents(block.hash, signal)) {
-            for (const event of eventsFromSummary(summary, this.#contracts)) handler(event);
+        for await (const block of this.#client.getFinalizedBlocks(stream.signal)) {
+          const read = linkedSignal(signal);
+          try {
+            for await (const summary of this.#client.getBlockTransactionEvents(block.hash, read.signal)) {
+              for (const event of eventsFromSummary(summary, this.#contracts)) handler(event);
+            }
+          } finally {
+            read.release();
           }
           delay = this.#retry;
         }
       } catch (e) {
         if (signal.aborted) return;
         this.#onError(e);
+      } finally {
+        stream.release();
       }
       if (signal.aborted) return;
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, delay);
-        signal.addEventListener('abort', () => {
+        const done = (): void => {
           clearTimeout(timer);
+          signal.removeEventListener('abort', done);
           resolve();
-        }, { once: true });
+        };
+        const timer = setTimeout(done, delay);
+        signal.addEventListener('abort', done, { once: true });
       });
       delay = Math.min(delay * 2, this.#maxRetry);
     }

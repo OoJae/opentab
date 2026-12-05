@@ -203,6 +203,34 @@ describe('FinalizedBlockWatcher', () => {
     expect(seen.map((e) => (e.source === 'resync' ? 'resync' : e.event.type))).toEqual(['resync', 'TabClosed', 'resync', 'TabClosed']);
     expect(errors).toHaveLength(1);
   });
+
+  it('reads each block under a signal of its own, linked to the stream only while that block is read', async () => {
+    // Like the gRPC transport, the fake adds an abort listener to every call's signal and never
+    // removes it. With one shared signal that kept every read reachable (the tab-gate heap leak).
+    const reads: AbortSignal[] = [];
+    const BLOCKS = 200;
+    const client: WatcherGrpcClient = {
+      async *getFinalizedBlocks() {
+        for (let i = 0; i < BLOCKS; i++) yield { hash: BlockHash.fromHexString(i.toString(16).padStart(64, '0')), height: BigInt(i) };
+        await new Promise(() => {});
+      },
+      async *getBlockTransactionEvents(_hash: unknown, signal: AbortSignal) {
+        signal.addEventListener('abort', () => {});
+        reads.push(signal);
+        if (reads.length === BLOCKS) await new Promise(() => {}); // the last block is still being read
+        yield updateSummary([]);
+      },
+    } as unknown as WatcherGrpcClient;
+    const stop = new FinalizedBlockWatcher(client, CONTRACTS).subscribe(() => {});
+    for (let i = 0; i < 100 && reads.length < BLOCKS; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(reads).toHaveLength(BLOCKS);
+    expect(new Set(reads).size).toBe(BLOCKS);
+    stop();
+    // Finished blocks were unlinked from the stream, so stopping does not reach them; the block in
+    // flight is cancelled.
+    expect(reads.slice(0, BLOCKS - 1).some((s) => s.aborted)).toBe(false);
+    expect(reads[BLOCKS - 1]!.aborted).toBe(true);
+  });
 });
 
 describe('HttpRelayClient', () => {
