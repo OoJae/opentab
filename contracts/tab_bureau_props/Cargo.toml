@@ -25,6 +25,11 @@ concordium-smart-contract-testing = "=5.0.0"
 ed25519-dalek = "2.2"
 sha2 = "0.10"
 hex = "0.4"
+secp256k1 = { version = "=0.22.2", features = ["recovery"] }
+sha3 = "=0.10.9"
+# tests/evm_props.rs implements the host functions as
+# concordium-smart-contract-engine 7.0.0 does (its ed25519 verifier).
+ed25519-zebra = "=4.2.0"
 
 # The tests spend their time in the testing library's Wasm interpreter, in
 # ed25519 and SHA-256 and in (de)serialization. Optimizing those crates (not
@@ -45,6 +50,10 @@ opt-level = 2
 [profile.dev.package.curve25519-dalek]
 opt-level = 2
 [profile.dev.package.sha2]
+opt-level = 2
+[profile.dev.package.sha3]
+opt-level = 2
+[profile.dev.package.secp256k1-sys]
 opt-level = 2
 [profile.dev.package.tab_bureau]
 opt-level = 2

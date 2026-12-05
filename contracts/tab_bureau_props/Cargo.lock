@@ -2278,8 +2278,11 @@ dependencies = [
  "concordium-smart-contract-testing",
  "concordium-std",
  "ed25519-dalek",
+ "ed25519-zebra",
  "hex",
+ "secp256k1",
  "sha2",
+ "sha3",
  "tab_bureau",
 ]
 
