@@ -70,6 +70,7 @@ export const INITIATOR_ERROR_CODES = Object.freeze([
   'seller_badge_invalid',
   'seller_card_signature_invalid',
   'pay_to_mismatch',
+  'price_above_cap',
   'transport_error',
   'seller_rejected',
   'invalid_accept',

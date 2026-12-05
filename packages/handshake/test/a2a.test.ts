@@ -347,17 +347,19 @@ describe('A2A binding: the seller side', () => {
     expect(a2aHandshakeReply(res(302, '')).metadata[URI]).toEqual({ handshake: 'error', status: 502 });
   });
 
-  it('forwards to the gate\'s handshake route with X-Forwarded-For, and answers 502 when it is down', async () => {
+  it('forwards to the gate\'s handshake route with X-Real-IP and X-Forwarded-For, and answers 502 when it is down', async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     const gate = (async (url: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(url), init: init ?? {} });
       return new Response('{"error":"rate_limited","message":"x"}', { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '6' } });
     }) as typeof fetch;
     const forward = gateForward({ gateUrl: 'http://gate.internal:8403/', fetch: gate });
-    const res = await forward(utf8('{"hello":1}'), new Headers({ 'x-forwarded-for': '198.51.100.4', cookie: 'secret' }));
+    const res = await forward(utf8('{"hello":1}'), new Headers({ 'x-forwarded-for': '198.51.100.4', 'x-real-ip': '203.0.113.9', cookie: 'secret' }));
     expect(calls[0]?.url).toBe(`http://gate.internal:8403${HANDSHAKE_PATH}`);
     const sent = new Headers(calls[0]?.init.headers);
     expect(sent.get('x-forwarded-for')).toBe('198.51.100.4');
+    // The edge's client address, which the gate keys on first behind Railway.
+    expect(sent.get('x-real-ip')).toBe('203.0.113.9');
     expect(sent.get('cookie')).toBeNull();
     expect(sent.get('content-type')).toBe('application/json');
     expect(res).toMatchObject({ status: 429, headers: { 'retry-after': '6' }, body: '{"error":"rate_limited","message":"x"}' });

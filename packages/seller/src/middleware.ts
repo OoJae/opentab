@@ -5,11 +5,12 @@
  * A tab call: the middleware decodes PAYMENT-SIGNATURE, reads the request body (bounded), asks the
  * engine to admit the voucher, runs the route, buffers its response (bounded) to hash it, signs the
  * receipt and returns the response with PAYMENT-RESPONSE. Every admitted call gets a receipt, also
- * when the route fails (then it is charged by `charge`, 0 by default), so the buyer's lane moves on.
+ * when the route fails (then it is charged by `charge`, 0 by default), and when its body is too large
+ * or fails part way (a 502 charged 0), so the buyer's lane moves on.
  * A route that answers but should not cost its full price (a partial or degraded answer) states
  * its charge in {@link CHARGE_HEADER}; the header never reaches the buyer.
  */
-import { caip2FromGenesis, toHex } from '@opentab/codec';
+import { caip2FromGenesis, type ReceiptV1, toHex } from '@opentab/codec';
 import { TAB_AUTH_HEADER } from '@opentab/keyd';
 import type { PaymentRequirements, ResourceInfo } from '@x402/core/types';
 import type { Context, Handler, MiddlewareHandler } from 'hono';
@@ -100,12 +101,21 @@ export interface TabPaymentOptions {
   readonly maxResponseBytes?: number;
   /** Responses up to this size are kept for voucher replays. Default 256 KiB. */
   readonly maxRetainedResponseBytes?: number;
+  /**
+   * Called once for each receipt this middleware signs and stores (never for a replayed voucher),
+   * e.g. to count charged calls. A callback that throws is ignored.
+   */
+  readonly onReceipt?: (receipt: ReceiptV1, c: Context) => void;
 }
 
 const defaultCharge = ({ status, price, stated }: ChargeInput): bigint => (status < 400 ? (stated ?? price) : 0n);
 
 const TOO_LARGE_BODY = new TextEncoder().encode(
   JSON.stringify({ error: 'response_too_large', message: 'the response exceeded the seller limit' }),
+);
+
+const FAILED_BODY = new TextEncoder().encode(
+  JSON.stringify({ error: 'upstream_failed', message: 'the response failed before it was complete; nothing was charged' }),
 );
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -210,27 +220,44 @@ export function tabPayment(opts: TabPaymentOptions): MiddlewareHandler<TabPaymen
     await next();
 
     // The receipt (in a header) hashes the whole body, so a paid body is read before anything is
-    // sent: chunk by chunk, hashed as it arrives, and cut off (stream cancelled) past the bound.
+    // sent: chunk by chunk, hashed as it arrives, and cut off (stream cancelled) past the bound. A
+    // body that fails part way (the upstream reset, or its timeout fired while it streamed) is a
+    // 502 charged 0, receipted like any other answer, so the lane moves on at once.
     const routed = c.res;
-    const read = await readHashed(routed.body, maxResponse);
+    let read: Awaited<ReturnType<typeof readHashed>> | 'failed';
+    try {
+      read = await readHashed(routed.body, maxResponse);
+    } catch {
+      read = 'failed';
+    }
     const stored: StoredResponse =
       read === null
         ? { status: 502, contentType: 'application/json', body: TOO_LARGE_BODY }
-        : { status: routed.status, contentType: routed.headers.get('content-type'), body: read.body };
-    const charged = read === null ? 0n : charge({ status: stored.status, body: stored.body, price, stated: statedCharge(routed.headers) });
+        : read === 'failed'
+          ? { status: 502, contentType: 'application/json', body: FAILED_BODY }
+          : { status: routed.status, contentType: routed.headers.get('content-type'), body: read.body };
+    const whole = read !== null && read !== 'failed' ? read : null;
+    const charged = whole === null ? 0n : charge({ status: stored.status, body: stored.body, price, stated: statedCharge(routed.headers) });
     let done: CompletedCall;
     try {
       done = await engine.complete(ticket, {
         charge: charged,
         response: stored,
         retain: stored.body.byteLength <= maxRetained,
-        ...(read === null ? {} : { responseHash: read.hash }),
+        ...(whole === null ? {} : { responseHash: whole.hash }),
       });
     } catch (e) {
       replaceResponse(c, json(503, { error: 'receipt_unavailable', message: (e as Error).message }));
       return;
     }
-    const base = read === null ? undefined : routed.headers;
+    if (done.fresh && opts.onReceipt !== undefined) {
+      try {
+        opts.onReceipt(done.receipt.receipt, c);
+      } catch {
+        // Metrics never change an answer.
+      }
+    }
+    const base = whole === null ? undefined : routed.headers;
     replaceResponse(c, done.fresh ? responseFrom(stored, done.receipt, base) : replayResponse(done.receipt, done.response));
   };
 }
@@ -294,17 +321,28 @@ export function tabCloseHandler(engine: SellerEngine): Handler {
   };
 }
 
+/** Largest cycle `GET /tab/:id?cycle=` takes (a close names a u32 cycle). */
+const MAX_CYCLE = 0xffff_ffffn;
+
 /**
  * `GET /tab/:id`, for the tab's buyer only: receipted, settled and due amounts (decimal strings)
- * and the lane snapshot. It needs `CCD-TAB-AUTH: <hex(TabStatusRequestV1)>.<hex(sig)>` signed by the
- * line's session key ({@link SellerEngine.authorizeStatus}); anyone else gets `401 unauthorized`.
+ * and the lane snapshot (each lane's last receipt with the buyer-signed voucher it answers). It
+ * needs `CCD-TAB-AUTH: <hex(TabStatusRequestV1)>.<hex(sig)>` signed by the line's session key
+ * ({@link SellerEngine.authorizeStatus}); anyone else gets `401 unauthorized`.
+ *
+ * `?cycle=<n>` asks for the snapshot as of the end of cycle n instead: `lanes` then holds each
+ * lane's last receipt whose voucher was issued before that cycle ended (what a close of cycle n
+ * states), and the body echoes `cycle`. A buyer that restarted reads it to close a finished cycle.
  */
 export function tabStatusHandler(engine: SellerEngine): Handler {
   return async (c) => {
     try {
       const tabId = parseU64Param(c.req.param('id'), 'tab id');
+      const query = c.req.query('cycle');
+      const cycle = query === undefined ? undefined : parseU64Param(query, 'cycle');
+      if (cycle !== undefined && cycle > MAX_CYCLE) throw new SellerError(400, 'malformed_request', 'cycle must be a u32 decimal');
       await engine.authorizeStatus(tabId, c.req.header(TAB_AUTH_HEADER));
-      const s = await engine.tabStatus(tabId);
+      const s = await engine.tabStatus(tabId, cycle === undefined ? {} : { cycle });
       if (s === null) return json(404, { error: 'unknown_tab', message: `tab ${tabId} is not a tab of this seller` });
       const due = (d: typeof s.pastDue) =>
         d === null ? null : { cycle: d.cycle.toString(), amount: d.amount.toString(), graceEndsAt: d.graceEndsAt.toString() };
@@ -318,7 +356,7 @@ export function tabStatusHandler(engine: SellerEngine): Handler {
         outstanding: s.outstanding.toString(),
         settlementDue: due(s.settlementDue),
         pastDue: due(s.pastDue),
-        lanes: s.lanes.map(laneReceiptJSON),
+        ...(s.endOf === undefined ? { lanes: s.lanes.map(laneReceiptJSON) } : { cycle: s.endOf.cycle.toString(), lanes: s.endOf.lanes.map(laneReceiptJSON) }),
       });
     } catch (e) {
       if (e instanceof SellerError) return json(e.status, e.toJSON());

@@ -44,10 +44,11 @@ describe('a call belongs to the cycle of its voucher', () => {
   });
 
   it('leaves a cycle-1 call out of cycle 0 even when the seller clock dates its receipt in cycle 0', async () => {
-    const f = setup({ now: END0 - 30_000n });
+    const f = setup({ now: END0 - 10_000n });
     await serve(f, { charge: CCD });
     const tail = f.buyer.lanes.get(0)!;
-    // The buyer's clock is a little ahead: its voucher is dated in cycle 1, the receipt in cycle 0.
+    // The buyer's clock is a little ahead (within the 15 s the seller allows): its voucher is dated
+    // in cycle 1, the receipt in cycle 0.
     await serve(f, { charge: CCD, issuedAt: END0 + 500n });
     f.clock.now = END0 + 60_000n;
     const prefix = f.buyer.close(0, [{ lane: 0, seq: tail.seq, chargedCumulative: tail.cumulative, lastReceiptHash: tail.prev }], CCD, f.clock.now);

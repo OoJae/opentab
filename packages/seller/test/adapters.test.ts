@@ -25,7 +25,7 @@ import {
   TESTNET_CIS8,
   TESTNET_CIS8004,
 } from '@opentab/codec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BureauReadError,
   type ChainEvent,
@@ -230,6 +230,36 @@ describe('FinalizedBlockWatcher', () => {
     // flight is cancelled.
     expect(reads.slice(0, BLOCKS - 1).some((s) => s.aborted)).toBe(false);
     expect(reads[BLOCKS - 1]!.aborted).toBe(true);
+  });
+
+  it('counts streams, errors and blocks, and keeps going when its error callback throws', async () => {
+    let streams = 0;
+    const client: WatcherGrpcClient = {
+      async *getFinalizedBlocks() {
+        streams++;
+        yield { hash: BlockHash.fromHexString('11'.repeat(32)), height: 41n + BigInt(streams) };
+        if (streams <= 2) throw new Error('UNAVAILABLE: 429');
+        await new Promise(() => {});
+      },
+      async *getBlockTransactionEvents() {
+        yield updateSummary([]);
+      },
+    } as unknown as WatcherGrpcClient;
+    const watcher = new FinalizedBlockWatcher(client, CONTRACTS, {
+      retryDelayMs: 1,
+      now: () => 1_000,
+      onError: () => {
+        throw new Error('the log failed');
+      },
+    });
+    expect(watcher.stats).toEqual({ streams: 0, errors: 0, blocks: 0, lastBlockHeight: null, lastBlockAtMs: null });
+    const stop = watcher.subscribe(() => {});
+    // Waited for, not timed: under a parallel test run the 1 ms retries can take longer than any fixed pause.
+    try {
+      await vi.waitFor(() => expect(watcher.stats).toEqual({ streams: 3, errors: 2, blocks: 3, lastBlockHeight: 44n, lastBlockAtMs: 1_000 }), { timeout: 5_000, interval: 5 });
+    } finally {
+      stop();
+    }
   });
 });
 

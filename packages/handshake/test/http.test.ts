@@ -9,6 +9,7 @@ import {
   type HandshakeObservation,
   inProcessTransport,
   nodeSocketSource,
+  sourceKey,
 } from '../src/index.js';
 import {
   baseHello,
@@ -73,6 +74,49 @@ describe('createHandshakeHandler', () => {
     expect(limited.status).toBe(429);
     expect(limited.headers['retry-after']).toBe('1');
     expect((await handler.handle(request(helloBody(baseHello(world)), { source: 'b' }))).status).toBe(200);
+  });
+
+  it('counts an IPv6 client by its /64, and an IPv4-mapped address as its IPv4 address', async () => {
+    const world = makeWorld();
+    const handler = createHandshakeHandler(makeResponder(world), { perSourceLimit: { capacity: 1, refillPerSecond: 0.001 }, now: world.clock.now });
+    const send = (source: string) => handler.handle(request(helloBody(baseHello(world)), { source }));
+    expect((await send('2001:db8:1:2::1')).status).toBe(200);
+    // Every address of one /64 is one client: a host that rotates through it gets no fresh bucket.
+    for (const next of ['2001:db8:1:2::2', '2001:0db8:0001:0002:ffff:ffff:ffff:fffe', '[2001:db8:1:2::3]', '2001:db8:1:2::4%eth0']) {
+      expect((await handler.handle({ ...request(new Uint8Array(), { source: next }), body: untouchable() })).status).toBe(429);
+    }
+    expect((await send('2001:db8:1:3::1')).status).toBe(200);
+    expect((await send('::ffff:192.0.2.1')).status).toBe(200);
+    expect((await handler.handle({ ...request(new Uint8Array(), { source: '192.0.2.1' }), body: untouchable() })).status).toBe(429);
+  });
+
+  it('sourceKey: an IPv6 address as its /64, anything else unchanged', () => {
+    expect(sourceKey('2001:db8:1:2:3:4:5:6')).toBe('2001:db8:1:2::/64');
+    expect(sourceKey('2001:DB8:0:0::1')).toBe('2001:db8:0:0::/64');
+    expect(sourceKey('::1')).toBe('0:0:0:0::/64');
+    expect(sourceKey('[2001:db8::7]')).toBe('2001:db8:0:0::/64');
+    expect(sourceKey('2001:db8::7%en0')).toBe('2001:db8:0:0::/64');
+    expect(sourceKey('64:ff9b::192.0.2.1')).toBe('64:ff9b:0:0::/64');
+    expect(sourceKey('::ffff:192.0.2.1')).toBe('192.0.2.1');
+    expect(sourceKey('192.0.2.1')).toBe('192.0.2.1');
+    // A key a proxy-aware caller derived already (tab-gate's), and other non-addresses, stay as they are.
+    expect(sourceKey('2001:db8:1:2::/64')).toBe('2001:db8:1:2::/64');
+    expect(sourceKey('a2a')).toBe('a2a');
+    expect(sourceKey('unknown')).toBe('unknown');
+    expect(sourceKey('1:2:3')).toBe('1:2:3');
+    expect(sourceKey('1::2::3')).toBe('1::2::3');
+    expect(sourceKey('x'.repeat(100))).toBe('x'.repeat(64));
+  });
+
+  it('answers a used-up daily allowance 429 with Retry-After to 00:00 UTC', async () => {
+    const world = makeWorld();
+    world.clock.ms = NOW_MS + DAY - 90_000;
+    const handler = createHandshakeHandler(makeResponder(world, { localPolicy: { maxNewTabsPerOwnerPerDay: 1 } }));
+    expect((await handler.handle(request(helloBody(baseHello(world))))).status).toBe(200);
+    const res = await handler.handle(request(helloBody(baseHello(world))));
+    expect(res.status).toBe(429);
+    expect(res.headers['retry-after']).toBe('90');
+    expect(JSON.parse(res.body)).toMatchObject({ error: 'daily_budget_exhausted' });
   });
 
   it('sends Retry-After for a per-badge limit and the explanation link for a flagged owner', async () => {
@@ -211,6 +255,10 @@ describe('fetchTransport', () => {
       'https://u:p@seller.example/x',
     ]) {
       await expect(t.post(url, '{}', opts)).rejects.toThrow();
+    }
+    // A trailing dot names the same host (SEC-26).
+    for (const url of ['https://localhost./x', 'https://localhost../x', 'https://api.localhost./x', 'https://127.0.0.1./x']) {
+      await expect(t.post(url, '{}', opts), url).rejects.toThrow(/private or loopback/);
     }
     await expect(t.post('https://93.184.216.34/x', '{}', opts)).resolves.toMatchObject({ status: 200 });
   });

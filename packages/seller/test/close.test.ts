@@ -142,6 +142,14 @@ describe('close: corrective lane snapshot when it does not match', () => {
     expect(expectCorrective(await f.engine.close(f.tabId, old.bytes, old.sig)).mismatches).toContainEqual({ lane: null, field: 'cycle' });
   });
 
+  it('answers a close naming the largest u32 cycle with a corrective, not an error (its end is beyond the store)', async () => {
+    const f = await cycle0();
+    const far = f.buyer.closeFromMemory(0xffff_ffff, f.clock.now);
+    const r = expectCorrective(await f.engine.close(f.tabId, far.bytes, far.sig));
+    expect(r.mismatches).toContainEqual({ lane: null, field: 'cycle' });
+    expect(r.lanes.map((l) => l.receipt.lane)).toEqual([0, 1]);
+  });
+
   it('flags lanes out of order and beyond max_lanes', () => {
     const tab = makeTab({ maxLanes: 2 });
     const z = new Uint8Array(32);

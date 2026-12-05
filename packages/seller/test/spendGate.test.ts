@@ -232,6 +232,19 @@ describe('SpendGate: invalidation by finalized-block events', () => {
     expect(await f.gate.decision(1n, 0n)).toMatchObject({ go: false, reason: 'KeyRevokedOrDisplaced' });
   });
 
+  it('forgets that a tab id was missing once TabOpened names it, and raises the highest tab id', async () => {
+    const f = fixture();
+    // A probe of the next tab id, before the tab exists: cached as missing and TabNotActive.
+    expect(await f.gate.tab(9n)).toBeNull();
+    expect(await f.gate.decision(9n, 0n)).toMatchObject({ go: false, reason: 'TabNotActive' });
+    f.bureau.tabs.set(9n, makeTab({ lineId: 1n }));
+    expect(await f.gate.tab(9n)).toBeNull();
+    f.gate.apply({ source: 'bureau', event: { type: 'TabOpened', tabId: 9n, lineId: 1n, sellerToken: SELLER_TOKEN } });
+    expect(f.gate.highestTabId).toBe(9n);
+    expect((await f.gate.tab(9n))?.lineId).toBe(1n);
+    expect((await f.gate.decision(9n, 0n)).go).toBe(true);
+  });
+
   it('refreshes settled_total after TabSettled so OverLimit clears', async () => {
     const f = fixture();
     f.bureau.update(1n, { limit: CCD });

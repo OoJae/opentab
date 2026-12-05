@@ -8,14 +8,26 @@
  * Voucher checks, cheapest first:
  * 1. domain (genesis, bureau) and request binding (`request_hash`);
  * 2. idempotency: a known commitmentId replays its receipt (or 409 while it is in flight);
- * 3. freshness: |now - issued_at| <= maxClockSkewMs, and issued_at >= the tab's opened_at;
- * 4. the tab (tabOf): known, this seller's, lane < max_lanes;
+ * 3. freshness: issued_at at most maxClockSkewMs (120 s) before the seller clock and at most
+ *    maxFutureSkewMs (15 s) after it, and issued_at >= the tab's opened_at;
+ * 4. the tab id is not far above the highest tab id known (`maxTabIdAhead`; when it is, the bound is
+ *    raised from the chain at most once per {@link TAB_BOUND_REFRESH_MS}, reading ids derived from
+ *    the bound, never the one asked for), then the tab (tabOf): known, this seller's, lane < max_lanes;
  * 5. the signature against the line's pinned session key (lineOf);
- * 6. max_price covers the route price (dynamic pricing: the buyer authorizes its acked cumulative
+ * 6. issued_at before the tab's credit stops: before its close_requested_at (403 tab_not_active) and
+ *    before the line's valid_until (403 line_expired), as the contract's `buyer_close_at` counts it;
+ * 7. max_price covers the route price (dynamic pricing: the buyer authorizes its acked cumulative
  *    plus this call's maximum, and the seller charges at most that maximum);
- * 7. check_spend (cached, spec §3.9), then under a per-tab lock: the lane continues the seller's
- *    receipts (else a corrective snapshot), PastDue from receipts (spec §4), and the tab total after
- *    the call (receipts + live in-flight reservations on other lanes + this price) within the limit.
+ * 8. check_spend (cached, spec §3.9), then under a per-tab lock: the lane continues the seller's
+ *    receipts (else a corrective snapshot) with an issued_at later than the lane's previous voucher
+ *    (402 voucher_stale), PastDue from receipts (spec §4), the charges no voucher
+ *    acknowledges yet within `maxUnproven` (409 unproven_limit), and the tab total after the call
+ *    (receipts + live in-flight reservations on other lanes + this price) within the limit.
+ *
+ * Unproven charges: a voucher proves its lane's charges up to its acked_cumulative, and a default
+ * report proves nothing more (spec §2.4, §3.7). So the last receipt on each lane stays unproven
+ * until the next voucher on that lane arrives, and a buyer that stops calling leaves it unpaid.
+ * `maxUnproven` bounds that amount per tab, less what is already settled ({@link unprovenAfter}).
  *
  * Restarts: every claim carries the epoch of the process that made it. An engine opens a new epoch
  * in the store when it starts ({@link SellerEngine.recover}, or its first call), so the claims of an
@@ -50,7 +62,7 @@ import { parseTabAuthHeader } from '@opentab/keyd';
 import { closeMismatches, type CloseMismatch } from './close.js';
 import { type Clock, type SellerConfig, systemClock } from './config.js';
 import { cycleAt, cycleEndOf, graceEndOf, latestGraceExpiredCycle } from './cycles.js';
-import { noGoError, SellerError } from './errors.js';
+import { noGoError, SellerError, type SellerErrorStatus } from './errors.js';
 import {
   laneHeadOf,
   laneMismatch,
@@ -146,6 +158,12 @@ export interface TabStatusReport {
   /** The latest cycle whose grace has passed with unsettled receipts; calls are refused meanwhile. */
   readonly pastDue: CycleDue | null;
   readonly lanes: readonly SignedReceipt[];
+  /**
+   * When asked for (`tabStatus(tabId, { cycle })`): the lane snapshot as of the end of that cycle,
+   * the last receipt of each lane whose voucher was issued before the cycle ends, with the voucher.
+   * A buyer that lost a lane's cycle boundary (a restart) reads it to close that cycle.
+   */
+  readonly endOf?: { readonly cycle: bigint; readonly lanes: readonly SignedReceipt[] };
 }
 
 /** What {@link SellerEngine.recover} found at start. */
@@ -168,8 +186,45 @@ function abs(x: bigint): bigint {
   return x < 0n ? -x : x;
 }
 
+/**
+ * What a tab would owe in charges no held voucher acknowledges once a call on `lane` at `price` is
+ * admitted. That call's voucher acknowledges its lane's last receipt, so its lane counts the price.
+ * On every other lane a call in flight acknowledges the lane's last receipt, and counts its own
+ * reservation (unless a stopped process claimed it: that call is never charged); a lane with no call
+ * in flight counts its last receipt's charge.
+ *
+ * Settled charges are paid whether a voucher proves them or not, so the result is at most what the
+ * tab would owe beyond `settledTotal` (receipts, the same reservations and the price).
+ */
+export function unprovenAfter(
+  lane: number,
+  price: bigint,
+  receipts: readonly SignedReceipt[],
+  pending: readonly Pick<CallRecord, 'lane' | 'epoch' | 'reserved'>[],
+  epoch: bigint,
+  settledTotal = 0n,
+): bigint {
+  const held = new Set<number>();
+  let reserved = 0n;
+  for (const p of pending) {
+    if (p.lane === lane) continue;
+    held.add(p.lane);
+    if (p.epoch >= epoch) reserved += p.reserved;
+  }
+  let unproven = price + reserved;
+  for (const r of receipts) if (r.receipt.lane !== lane && !held.has(r.receipt.lane)) unproven += r.receipt.charged;
+  const owed = totalOf(receipts) + reserved + price - settledTotal;
+  if (owed <= 0n) return 0n;
+  return owed < unproven ? owed : unproven;
+}
+
 /** How far a status request's issued_at may be from the seller clock, either way. */
 export const STATUS_AUTH_WINDOW_MS = 60_000n;
+
+/** How often, at most, a tab id far above the known ones makes the engine raise the bound from the chain, ms. */
+export const TAB_BOUND_REFRESH_MS = 10_000n;
+/** The most chain reads one raise of the tab id bound makes. */
+export const TAB_BOUND_MAX_READS = 16;
 
 /** The raw ed25519 key of a pinned `ccdtab:session-v1` key, or null for any other key. */
 function sessionPublicKey(key: ExternalKeyId): Uint8Array | null {
@@ -186,6 +241,9 @@ export class SellerEngine {
   readonly #clock: Clock;
   readonly #lock = new KeyedMutex();
   #epoch: Promise<bigint> | undefined;
+  /** When the tab id bound was last raised from the chain (seller clock), and a raise under way. */
+  #boundProbedAt: bigint | null = null;
+  #boundProbe: Promise<void> | null = null;
 
   constructor(deps: SellerEngineDeps) {
     this.config = deps.config;
@@ -203,6 +261,8 @@ export class SellerEngine {
    */
   async recover(): Promise<SellerRecovery> {
     const epoch = await this.#currentEpoch();
+    // The store's tabs exist: the tab id bound starts from them, not from nothing.
+    for (const tabId of await this.#store.trackedTabs()) this.#gate.noteTabId(tabId);
     return { epoch, released: await this.#store.pendingBefore(epoch) };
   }
 
@@ -212,6 +272,68 @@ export class SellerEngine {
       throw e;
     });
     return this.#epoch;
+  }
+
+  /**
+   * Refuses a tab id more than `maxTabIdAhead` above the highest tab id known to exist: tab ids are
+   * the bureau's counter, so such a tab does not exist yet. Nothing is refused while no tab id is
+   * known. The bound rises with tabs read and `TabOpened` events; when the event stream lags (many
+   * tabs opened bureau-wide meanwhile), {@link #raiseTabBound} raises it from the chain first.
+   */
+  async #plausibleTab(tabId: bigint, status: SellerErrorStatus): Promise<void> {
+    if (await this.#tooFarAhead(tabId)) throw new SellerError(status, 'unknown_tab', `tab ${tabId} does not exist`);
+  }
+
+  async #tooFarAhead(tabId: bigint): Promise<boolean> {
+    const far = (): boolean => {
+      const top = this.#gate.highestTabId;
+      return top !== null && tabId > top + this.config.maxTabIdAhead;
+    };
+    if (!far()) return false;
+    await this.#raiseTabBound();
+    return far();
+  }
+
+  /**
+   * Raises the highest known tab id from the chain, at most once per {@link TAB_BOUND_REFRESH_MS}
+   * (one probe at a time): reads the tabs `maxTabIdAhead`, then twice, four times... that far above
+   * the bound while they exist, then halves the step down to the last tab that exists (at most
+   * {@link TAB_BOUND_MAX_READS} reads). The ids read come from the bound, never from a request, so
+   * made-up tab ids cost at most one probe per interval. A read that fails ends the probe.
+   */
+  #raiseTabBound(): Promise<void> {
+    if (this.#boundProbe !== null) return this.#boundProbe;
+    const now = this.#clock();
+    if (this.#boundProbedAt !== null && now - this.#boundProbedAt < TAB_BOUND_REFRESH_MS) return Promise.resolve();
+    this.#boundProbedAt = now;
+    this.#boundProbe = (async () => {
+      const top = this.#gate.highestTabId;
+      if (top === null) return;
+      let reads = 0;
+      const exists = async (id: bigint): Promise<boolean> => {
+        reads += 1;
+        return this.#gate.exists(id);
+      };
+      let step = this.config.maxTabIdAhead > 0n ? this.config.maxTabIdAhead : 1n;
+      let found = top;
+      try {
+        // Up: double the step while the tab that far above exists.
+        while (reads < TAB_BOUND_MAX_READS && (await exists(found + step))) {
+          found += step;
+          step *= 2n;
+        }
+        // Down: the last tab that exists lies in [found, found + step); halve until that is within the bound.
+        while (step > this.config.maxTabIdAhead && step > 1n && reads < TAB_BOUND_MAX_READS) {
+          step /= 2n;
+          if (await exists(found + step)) found += step;
+        }
+      } catch {
+        // The chain could not be read: the bound stays where the reads got it.
+      }
+    })().finally(() => {
+      this.#boundProbe = null;
+    });
+    return this.#boundProbe;
   }
 
   /**
@@ -250,10 +372,11 @@ export class SellerEngine {
       if (this.#live(existing, epoch, now)) {
         throw new SellerError(409, 'voucher_in_flight', 'this voucher is being served; retry shortly');
       }
-    } else if (abs(now - v.issuedAt) > cfg.maxClockSkewMs) {
+    } else if (now - v.issuedAt > cfg.maxClockSkewMs || v.issuedAt - now > cfg.maxFutureSkewMs) {
       throw new SellerError(402, 'voucher_stale', 'issued_at is too far from the seller clock', { now: now.toString() });
     }
 
+    await this.#plausibleTab(v.tabId, 402);
     const tab = await this.#read(() => this.#gate.tab(v.tabId));
     if (tab === null) throw new SellerError(402, 'unknown_tab', `tab ${v.tabId} does not exist`);
     if (tab.sellerToken !== cfg.sellerToken) throw new SellerError(402, 'wrong_seller', 'the tab is with another seller');
@@ -266,6 +389,10 @@ export class SellerEngine {
     if (!ed25519Verify(payment.sig, payment.voucherBytes, buyerKey)) {
       throw new SellerError(402, 'bad_signature', "the voucher is not signed by the line's session key");
     }
+    // Credit stops at the earlier of close_requested_at and valid_until (contract `buyer_close_at`):
+    // a call dated at or after it may fall in a cycle the seller cannot report before the close.
+    if (tab.closeRequestedAt !== null && v.issuedAt >= tab.closeRequestedAt) throw noGoError('TabNotActive');
+    if (v.issuedAt >= line.validUntil) throw noGoError('LineExpired');
     if (v.maxPrice < price) {
       throw new SellerError(402, 'max_price_too_low', 'max_price does not cover the price of this call', {
         price: price.toString(),
@@ -294,6 +421,12 @@ export class SellerEngine {
           lanes: receipts.map(laneReceiptJSON),
         });
       }
+      // issued_at strictly increases on a lane (spec §2.4): two vouchers of one lane dated end(c)
+      // could prove debt in a cycle the buyer settled in full.
+      const previousIssuedAt = head?.voucher === undefined ? null : decodeVoucherV1(head.voucher).issuedAt;
+      if (previousIssuedAt !== null && v.issuedAt <= previousIssuedAt) {
+        throw new SellerError(402, 'voucher_stale', "issued_at is not later than the lane's previous voucher", { previousIssuedAt: previousIssuedAt.toString() });
+      }
       const pastDue = await this.#pastDue(v.tabId, tab, receipts, now);
       if (pastDue !== null) {
         throw new SellerError(403, 'past_due', `cycle ${pastDue.cycle} has unsettled receipts past its grace period`, {
@@ -301,6 +434,17 @@ export class SellerEngine {
           amountDue: pastDue.amount.toString(),
           graceEndedAt: pastDue.graceEndsAt.toString(),
         });
+      }
+      if (cfg.maxUnproven !== null) {
+        const unproven = unprovenAfter(v.lane, price, receipts, pending, epoch, tab.settledTotal);
+        if (unproven > cfg.maxUnproven) {
+          throw new SellerError(
+            409,
+            'unproven_limit',
+            'this call would leave more of the tab unacknowledged than the seller allows; send it on a lane that holds a receipt, or after a call in flight ends',
+            { limit: cfg.maxUnproven.toString(), unproven: unproven.toString() },
+          );
+        }
       }
       // Live calls on other lanes reserve their price; a stale one, or one a stopped process left, does not.
       const inFlight = pending
@@ -371,6 +515,7 @@ export class SellerEngine {
     if (!bytesEqual(close.genesis, this.config.genesis) || !contractAddressEqual(close.bureau, this.config.bureau)) {
       throw new SellerError(400, 'wrong_domain', 'the close is for another chain or bureau');
     }
+    await this.#plausibleTab(tabId, 400);
     const tab = await this.#read(() => this.#gate.tab(tabId));
     if (tab === null) throw new SellerError(400, 'unknown_tab', `tab ${tabId} does not exist`);
     if (tab.sellerToken !== this.config.sellerToken) throw new SellerError(400, 'wrong_seller', 'the tab is with another seller');
@@ -380,7 +525,10 @@ export class SellerEngine {
       throw new SellerError(400, 'bad_signature', "the close is not signed by the line's session key");
     }
     const now = this.#clock();
-    const receipts = (await this.#store.lastReceipts(tabId, cycleEndOf(tab, BigInt(close.cycle)))).map(signedReceiptOf);
+    // A close naming a far cycle (any u32) is compared with the latest receipts: its end would be
+    // an instant the store cannot take.
+    const end = cycleEndOf(tab, BigInt(close.cycle));
+    const receipts = await this.laneSnapshot(tabId, end > now + this.config.maxClockSkewMs ? undefined : end);
     const mismatches = closeMismatches(close, tab, receipts, cycleAt(tab, now));
     if (mismatches.length > 0) return { kind: 'corrective', cycle: close.cycle, lanes: receipts, mismatches };
     const ack = closeAckFor(close);
@@ -410,6 +558,7 @@ export class SellerEngine {
       throw unauthorized('the request names another tab, network or bureau');
     }
     if (abs(this.#clock() - r.issuedAt) > STATUS_AUTH_WINDOW_MS) throw unauthorized('the request is not fresh');
+    await this.#plausibleTab(tabId, 404);
     const tab = await this.#read(() => this.#gate.tab(tabId));
     if (tab === null || tab.sellerToken !== this.config.sellerToken) {
       throw new SellerError(404, 'unknown_tab', `tab ${tabId} is not a tab of this seller`);
@@ -419,8 +568,12 @@ export class SellerEngine {
     if (key === null || !ed25519Verify(auth.sig, auth.bytes, key)) throw unauthorized("the request is not signed by the line's session key");
   }
 
-  /** Receipted, settled and due amounts of a tab, for a status endpoint or a "settlement due" signal. */
-  async tabStatus(tabId: bigint): Promise<TabStatusReport | null> {
+  /**
+   * Receipted, settled and due amounts of a tab, for a status endpoint or a "settlement due" signal.
+   * With `cycle`, also the lane snapshot as of that cycle's end ({@link TabStatusReport.endOf}).
+   */
+  async tabStatus(tabId: bigint, opts: { readonly cycle?: bigint } = {}): Promise<TabStatusReport | null> {
+    if (await this.#tooFarAhead(tabId)) return null;
     const tab = await this.#read(() => this.#gate.tab(tabId));
     if (tab === null || tab.sellerToken !== this.config.sellerToken) return null;
     const now = this.#clock();
@@ -443,7 +596,18 @@ export class SellerEngine {
       settlementDue,
       pastDue: await this.#pastDue(tabId, tab, lanes, now),
       lanes,
+      ...(opts.cycle === undefined ? {} : { endOf: { cycle: opts.cycle, lanes: await this.#lanesAtEndOf(tabId, tab, opts.cycle, now, lanes) } }),
     };
+  }
+
+  /**
+   * The lane snapshot as of the end of `cycle`. A cycle that ends after every voucher the seller can
+   * hold (each was dated at most the clock skew after it arrived) has the latest snapshot, `latest`;
+   * so a far cycle is never turned into an instant the store cannot take.
+   */
+  async #lanesAtEndOf(tabId: bigint, tab: TabView, cycle: bigint, now: bigint, latest: readonly SignedReceipt[]): Promise<readonly SignedReceipt[]> {
+    const end = cycleEndOf(tab, cycle);
+    return end > now + this.config.maxClockSkewMs ? latest : this.laneSnapshot(tabId, end);
   }
 
   /** PastDue (spec §4): the latest cycle whose grace has passed, if its receipts exceed settled_total. */

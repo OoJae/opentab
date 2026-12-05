@@ -53,6 +53,22 @@ describe('RateLimiter', () => {
     expect(limiter.take('a')).toEqual({ ok: false, retryAfterSec: 10 });
   });
 
+  it('takes a token given back again, never beyond the burst', () => {
+    const limiter = new RateLimiter({ capacity: 1, refillPerSecond: 0.001 }, () => 0);
+    expect(limiter.take('a')).toEqual({ ok: true });
+    limiter.give('a');
+    expect(limiter.take('a')).toEqual({ ok: true });
+    expect(limiter.take('a').ok).toBe(false);
+    limiter.give('a');
+    limiter.give('a');
+    expect(limiter.take('a')).toEqual({ ok: true });
+    expect(limiter.take('a').ok).toBe(false);
+    // A key never taken has nothing to give back.
+    limiter.give('b');
+    expect(limiter.take('b')).toEqual({ ok: true });
+    expect(limiter.take('b').ok).toBe(false);
+  });
+
   it('bounds the keys it tracks', () => {
     const limiter = new RateLimiter({ capacity: 1, refillPerSecond: 1, maxKeys: 2 }, () => 0);
     limiter.take('a');

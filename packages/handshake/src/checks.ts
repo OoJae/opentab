@@ -128,10 +128,24 @@ export interface ProposedTerms {
 export interface LocalPolicy {
   readonly minBuyerTier?: number;
   readonly minBuyerK?: number;
+  /**
+   * The smallest tab limit accepted, microCCD. The contract accepts any limit above 0, and every new
+   * tab takes one of the seller's `max_new_tabs_per_day` whatever its limit, so without a floor a
+   * line can spend that daily allowance on tabs of 1 microCCD. Default: 1 microCCD (no floor).
+   */
+  readonly minTabLimit?: bigint;
   readonly maxTabLimit?: bigint;
   readonly minCycleMs?: bigint;
   readonly maxCycleMs?: bigint;
   readonly maxLanes?: number;
+  /**
+   * Most new tabs a line owner (and, for a T1/T2 line, the line's identity) may open with this
+   * seller per UTC day, counted by the responder as it signs agreements (every accepted handshake
+   * counts, whether or not its tab is opened), in the responder's `ownerBudgetStore`
+   * (`DailyOwnerBudget`). {@link checkTerms} does not read it. Default: no cap beyond the seller's
+   * on-chain `max_new_tabs_per_day`.
+   */
+  readonly maxNewTabsPerOwnerPerDay?: number;
 }
 
 export interface TermsCheckInput {
@@ -201,10 +215,22 @@ export function checkTerms(input: TermsCheckInput): TermsProblem | null {
   }
   const headroom = line.lineLimit > line.openTotal ? line.lineLimit - line.openTotal : 0n;
   const maxLimit = minBig(policy.maxTabLimit, local?.maxTabLimit ?? policy.maxTabLimit, line.perSellerMax, headroom);
-  if (terms.limit <= 0n || terms.limit > maxLimit) {
-    return { code: 'limit_out_of_range', message: `limit must be 1..${maxLimit} microCCD` };
+  const minLimit = maxBig(1n, local?.minTabLimit ?? 1n);
+  if (terms.limit < minLimit || terms.limit > maxLimit) {
+    // A floor above what the line leaves: say both, not an empty range.
+    const message =
+      minLimit > 1n && minLimit > maxLimit
+        ? `limit must be at least ${minLimit} microCCD, and this line leaves at most ${maxLimit}`
+        : `limit must be ${minLimit}..${maxLimit} microCCD`;
+    return { code: 'limit_out_of_range', message };
   }
   return null;
+}
+
+/** Whole seconds from `nowMs` to the next 00:00 UTC, at least 1: when a daily allowance renews. */
+export function secondsToNextUtcDay(nowMs: bigint): number {
+  const left = DAY_MS - (((nowMs % DAY_MS) + DAY_MS) % DAY_MS);
+  return Math.max(1, Number((left + 999n) / 1000n));
 }
 
 export type HelloTimeProblem = 'invalid_window' | 'iat_in_future' | 'expired';

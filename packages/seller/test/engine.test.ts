@@ -1,6 +1,7 @@
 import {
   contractAddress,
   decodeReceiptV1,
+  decodeVoucherV1,
   ed25519KeyId,
   ed25519PublicKey,
   receiptHash,
@@ -12,8 +13,8 @@ import {
   zeroHash,
 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { SellerError } from '../src/index.js';
-import { BUYER_SEED, CCD, type Fixture, HOUR, makeLine, OTHER_SEED, SELLER_PUB, serve, setup, T0 } from './helpers.js';
+import { SellerEngine, SellerError, sellerConfig, SpendGate, SqliteSellerStore, TAB_BOUND_MAX_READS, unprovenAfter } from '../src/index.js';
+import { BUREAU, BUYER_SEED, CCD, FakeBureau, type Fixture, GENESIS, HOUR, makeLine, makeTab, MutableClock, OTHER_SEED, SeedSellerSigner, SELLER_PUB, SELLER_TOKEN, serve, setup, T0, TestBuyer } from './helpers.js';
 
 const REQ = { method: 'GET', pathAndQuery: '/data', body: new Uint8Array() };
 
@@ -124,6 +125,22 @@ describe('SellerEngine: admitting vouchers and issuing receipts', () => {
     const lost = f.buyer.voucher({ lane: 0, path: '/other', over: { seq: 1n, ackedCumulative: 0n, prevReceiptHash: zeroHash() } });
     const err2 = await refusal(f.engine.begin(lost.payment, { ...REQ, pathAndQuery: '/other' }, CCD));
     expect(err2.code).toBe('lane_out_of_sync');
+  });
+
+  it("refuses a voucher dated no later than the lane's previous voucher (spec §2.4, COR-22)", async () => {
+    const f = setup();
+    await serve(f, { lane: 0 });
+    const head = (await f.engine.laneSnapshot(f.tabId))[0]!;
+    const previous = decodeVoucherV1(head.voucher!).issuedAt;
+    for (const issuedAt of [previous, previous - 1n]) {
+      const { payment } = f.buyer.voucher({ lane: 0, issuedAt });
+      const err = await refusal(f.engine.begin(payment, REQ, CCD));
+      expect([err.status, err.code]).toEqual([402, 'voucher_stale']);
+    }
+    // One millisecond later continues the lane; another lane has its own clock.
+    expect((await serve(f, { lane: 1, issuedAt: previous })).seq).toBe(1n);
+    const { payment } = f.buyer.voucher({ lane: 0, issuedAt: previous + 1n });
+    expect((await f.engine.begin(payment, REQ, CCD)).kind).toBe('serve');
   });
 
   it('refuses a voucher whose acked cumulative decreases (or differs) and a wrong prev_receipt_hash', async () => {
@@ -263,16 +280,17 @@ describe('SellerEngine: admitting vouchers and issuing receipts', () => {
     expect((await f.engine.begin(f.buyer.voucher({ lane: 1 }).payment, REQ, CCD)).kind).toBe('serve');
   });
 
-  it('enforces freshness: within the clock skew on both sides, and not before the tab opened', async () => {
-    const f = setup({ now: T0 + HOUR });
-    const skew = 120_000n;
+  it('enforces freshness: at most 120 s old, at most 15 s ahead, and not before the tab opened', async () => {
+    const now = T0 + HOUR;
     for (const [issuedAt, ok] of [
-      [f.clock.now - skew, true],
-      [f.clock.now - skew - 1n, false],
-      [f.clock.now + skew, true],
-      [f.clock.now + skew + 1n, false],
+      [now - 120_000n, true],
+      [now - 120_001n, false],
+      [now + 15_000n, true],
+      [now + 15_001n, false],
+      // The old symmetric window let a voucher be dated two minutes ahead.
+      [now + 120_000n, false],
     ] as const) {
-      const g = setup({ now: T0 + HOUR });
+      const g = setup({ now });
       const p = g.engine.begin(g.buyer.voucher({ issuedAt }).payment, REQ, CCD);
       if (ok) expect((await p).kind).toBe('serve');
       else expect((await refusal(p)).code).toBe('voucher_stale');
@@ -280,6 +298,55 @@ describe('SellerEngine: admitting vouchers and issuing receipts', () => {
     const early = setup({ now: T0 + 1000n });
     const err = await refusal(early.engine.begin(early.buyer.voucher({ issuedAt: T0 - 1n }).payment, REQ, CCD));
     expect(err.code).toBe('voucher_stale');
+  });
+
+  it('never lets the future window exceed the past one', () => {
+    const f = setup();
+    expect(f.config.maxFutureSkewMs).toBe(15_000n);
+    const tight = sellerConfig({ genesis: f.config.genesis, bureau: f.config.bureau, sellerToken: f.config.sellerToken, maxClockSkewMs: 5_000 });
+    expect([tight.maxClockSkewMs, tight.maxFutureSkewMs]).toEqual([5_000n, 5_000n]);
+  });
+
+  it("refuses a voucher dated at or after the tab's close_requested_at, before check_spend is asked", async () => {
+    const now = T0 + HOUR;
+    const stop = now + 5_000n;
+    for (const [issuedAt, ok] of [
+      [stop - 1n, true],
+      [stop, false],
+      [stop + 1n, false],
+    ] as const) {
+      const g = setup({ now, tab: { closeRequestedAt: stop } });
+      const p = g.engine.begin(g.buyer.voucher({ issuedAt }).payment, REQ, CCD);
+      if (ok) {
+        // A voucher before the stop reaches check_spend, which answers for the closing tab.
+        expect((await refusal(p)).code).toBe('tab_not_active');
+        expect(g.bureau.calls.checkSpend).toBe(1);
+      } else {
+        const err = await refusal(p);
+        expect([err.status, err.code]).toEqual([403, 'tab_not_active']);
+        expect(g.bureau.calls.checkSpend).toBe(0);
+      }
+    }
+  });
+
+  it("refuses a voucher dated at or after the line's valid_until", async () => {
+    const now = T0 + HOUR;
+    const until = now + 10_000n;
+    for (const [issuedAt, ok] of [
+      [until - 1n, true],
+      [until, false],
+      [until + 1n, false],
+    ] as const) {
+      const g = setup({ now, line: { validUntil: until } });
+      const p = g.engine.begin(g.buyer.voucher({ issuedAt }).payment, REQ, CCD);
+      if (ok) {
+        expect((await p).kind).toBe('serve');
+      } else {
+        const err = await refusal(p);
+        expect([err.status, err.code]).toEqual([403, 'line_expired']);
+        expect(g.bureau.calls.checkSpend).toBe(0);
+      }
+    }
   });
 
   it('refuses a Defaulted or close-requested tab (check_spend TabNotActive)', async () => {
@@ -428,3 +495,161 @@ describe('SellerEngine: PastDue from receipts (spec §4)', () => {
 function makeLanes(n: number) {
   return Array.from({ length: n }, () => ({ seq: 0n, chargedCumulative: 0n }));
 }
+
+describe('SellerEngine: charges no voucher acknowledges yet (maxUnproven)', () => {
+  const ASK = 3n * CCD;
+  const DATA = 5_000n;
+
+  it("lets at most two 3 CCD asks stand unacknowledged at once, and refuses the third cleanly", async () => {
+    const f = setup({ tab: { maxLanes: 16 }, config: { maxUnproven: 2n * ASK } });
+    const a = await f.engine.begin(f.buyer.voucher({ lane: 0, maxPrice: ASK }).payment, REQ, ASK);
+    const b = await f.engine.begin(f.buyer.voucher({ lane: 1, maxPrice: ASK }).payment, REQ, ASK);
+    expect([a.kind, b.kind]).toEqual(['serve', 'serve']);
+    const err = await refusal(f.engine.begin(f.buyer.voucher({ lane: 2, maxPrice: ASK }).payment, REQ, ASK));
+    expect([err.status, err.code, err.details]).toEqual([409, 'unproven_limit', { limit: (2n * ASK).toString(), unproven: (3n * ASK).toString() }]);
+    // Nothing was claimed or charged for the refused call.
+    expect((await f.store.pendingCalls(f.tabId)).map((p) => p.lane).sort()).toEqual([0, 1]);
+    expect(f.signer.calls).toEqual([]);
+  });
+
+  it('keeps refusing a buyer that uses each lane once, until a voucher acknowledges a receipt', async () => {
+    const f = setup({ tab: { maxLanes: 16 }, config: { maxUnproven: 2n * ASK } });
+    await serve(f, { lane: 0, price: ASK, maxPrice: ASK });
+    await serve(f, { lane: 1, price: ASK, maxPrice: ASK });
+    const err = await refusal(f.engine.begin(f.buyer.voucher({ lane: 2, maxPrice: ASK }).payment, REQ, ASK));
+    expect(err.code).toBe('unproven_limit');
+    // The next voucher on lane 0 acknowledges its 3 CCD receipt: 3 (lane 1) + 3 (this call) = 6.
+    const r = await serve(f, { lane: 0, price: ASK, maxPrice: ASK });
+    expect(r).toMatchObject({ seq: 2n, chargedCumulative: 2n * ASK });
+    expect(await laneTotal(f)).toBe(3n * ASK);
+  });
+
+  it('serves 16-lane bursts of 0.005 CCD calls under the same bound, burst after burst', async () => {
+    const f = setup({ tab: { maxLanes: 16, limit: 100n * CCD }, config: { maxUnproven: 2n * ASK } });
+    for (let burst = 0; burst < 3; burst++) {
+      const begun = await Promise.all(Array.from({ length: 16 }, (_, lane) => f.engine.begin(f.buyer.voucher({ lane, maxPrice: DATA }).payment, REQ, DATA)));
+      for (const b of begun) {
+        if (b.kind !== 'serve') throw new Error('expected serve');
+        const done = await f.engine.complete(b.ticket, { charge: DATA, response: { status: 200, contentType: null, body: utf8('x') }, retain: true });
+        f.buyer.accept(done.receipt.bytes, done.receipt.sig);
+      }
+    }
+    expect(await laneTotal(f)).toBe(48n * DATA);
+  });
+
+  it('counts the last receipt on each lane, a call in flight instead of the receipt it acknowledges, and nothing for a stopped process', () => {
+    // Each lane's last receipt: its charge, on top of 1000 charged earlier on the lane.
+    const receipt = (lane: number, charged: bigint) =>
+      ({ receipt: { lane, charged, chargedCumulative: 1000n + charged } }) as unknown as Parameters<typeof unprovenAfter>[2][number];
+    const receipts = [receipt(0, 7n), receipt(1, 11n), receipt(2, 13n)];
+    // Lane 0 is the call's own lane: its voucher acknowledges the 7.
+    expect(unprovenAfter(0, 100n, receipts, [], 5n)).toBe(100n + 11n + 13n);
+    // A live call on lane 1 acknowledges the 11 and reserves 50.
+    expect(unprovenAfter(0, 100n, receipts, [{ lane: 1, epoch: 5n, reserved: 50n }], 5n)).toBe(100n + 50n + 13n);
+    // A call a stopped process left on lane 1 is never charged; its voucher still acknowledges the 11.
+    expect(unprovenAfter(0, 100n, receipts, [{ lane: 1, epoch: 4n, reserved: 50n }], 5n)).toBe(100n + 13n);
+  });
+
+  it('counts at most what is not settled yet', () => {
+    const receipt = (lane: number, charged: bigint, cumulative: bigint) =>
+      ({ receipt: { lane, charged, chargedCumulative: cumulative } }) as unknown as Parameters<typeof unprovenAfter>[2][number];
+    // Two lanes, each one 3 CCD receipt: 6 CCD receipted, 6 unproven once lane 2 asks for 3 more.
+    const receipts = [receipt(0, ASK, ASK), receipt(1, ASK, ASK)];
+    expect(unprovenAfter(2, ASK, receipts, [], 1n)).toBe(3n * ASK);
+    // The buyer settled 4 CCD: 5 CCD would be owed after the call, so 5 CCD is the most it can leave unpaid.
+    expect(unprovenAfter(2, ASK, receipts, [], 1n, 4n * CCD)).toBe(5n * CCD);
+    // Everything receipted is settled: only this call is at risk.
+    expect(unprovenAfter(2, ASK, receipts, [], 1n, 2n * ASK)).toBe(ASK);
+    expect(unprovenAfter(2, 0n, receipts, [], 1n, 9n * ASK)).toBe(0n);
+  });
+
+  it('admits another expensive call once the unacknowledged receipts are settled', async () => {
+    const f = setup({ tab: { maxLanes: 16 }, config: { maxUnproven: 2n * ASK } });
+    await serve(f, { lane: 0, price: ASK, maxPrice: ASK });
+    await serve(f, { lane: 1, price: ASK, maxPrice: ASK });
+    expect((await refusal(f.engine.begin(f.buyer.voucher({ lane: 2, maxPrice: ASK }).payment, REQ, ASK))).code).toBe('unproven_limit');
+    // The buyer settles both receipts; the seller sees the new settled_total.
+    f.bureau.update(f.tabId, { settledTotal: 2n * ASK });
+    f.gate.invalidateTab(f.tabId);
+    const r = await serve(f, { lane: 2, price: ASK, maxPrice: ASK });
+    expect(r).toMatchObject({ lane: 2, seq: 1n, charged: ASK });
+  });
+
+  it('sets no bound unless one is configured', async () => {
+    const f = setup({ tab: { maxLanes: 16 } });
+    expect(f.config.maxUnproven).toBeNull();
+    for (let lane = 0; lane < 16; lane++) await serve(f, { lane, price: ASK, maxPrice: ASK });
+    expect(await laneTotal(f)).toBe(16n * ASK);
+  });
+});
+
+describe('SellerEngine: tab ids far above any tab that exists', () => {
+  it('refuses them on the paid, close and status paths, with at most one probe of the chain per interval', async () => {
+    const f = setup();
+    await serve(f);
+    const top = f.gate.highestTabId;
+    expect(top).toBe(f.tabId);
+    const near = top! + 1000n;
+    const far = top! + 1001n;
+    const reads = () => f.bureau.calls.tabOf;
+
+    let before = reads();
+    expect((await refusal(f.engine.begin(f.buyer.voucher({ over: { tabId: near } }).payment, REQ, CCD))).code).toBe('unknown_tab');
+    expect(reads()).toBe(before + 1);
+    before = reads();
+    // The first far id probes the bound once (the tab 1000 above it does not exist), never the id asked for.
+    const err = await refusal(f.engine.begin(f.buyer.voucher({ over: { tabId: far } }).payment, REQ, CCD));
+    expect([err.status, err.code]).toEqual([402, 'unknown_tab']);
+    expect(reads()).toBe(before + 1);
+    before = reads();
+
+    const farBuyer = new TestBuyer(far, f.clock);
+    const c = farBuyer.close(0, [], 0n, f.clock.now);
+    const closeErr = await refusal(f.engine.close(far, c.bytes, c.sig));
+    expect([closeErr.status, closeErr.code]).toEqual([400, 'unknown_tab']);
+    expect(await f.engine.tabStatus(far)).toBeNull();
+    for (let i = 0; i < 20; i++) await refusal(f.engine.begin(f.buyer.voucher({ over: { tabId: far + BigInt(i) } }).payment, REQ, CCD));
+    expect(reads()).toBe(before);
+  });
+
+  it('admits a real tab far above the bound when the event stream missed the tabs opened meanwhile', async () => {
+    const f = setup();
+    await serve(f);
+    const top = f.gate.highestTabId!;
+    // 2 500 tabs opened bureau-wide while the finalized watcher was down; the buyer's tab is the last.
+    for (let id = top + 1n; id <= top + 2_500n; id++) f.bureau.tabs.set(id, f.bureau.tabs.get(f.tabId)!);
+    const honest = top + 2_500n;
+    const buyer = new TestBuyer(honest, f.clock);
+    const before = f.bureau.calls.tabOf;
+    // Before the fix every call on it was refused unknown_tab until the stream caught up.
+    expect((await f.engine.begin(buyer.voucher().payment, REQ, CCD)).kind).toBe('serve');
+    expect(f.gate.highestTabId! >= honest - f.config.maxTabIdAhead).toBe(true);
+    expect(f.bureau.calls.tabOf - before).toBeLessThanOrEqual(TAB_BOUND_MAX_READS + 2);
+  });
+
+  it('raises the bound on TabOpened events and starts it from the store at recovery', async () => {
+    const f = setup();
+    await serve(f);
+    f.gate.apply({ source: 'bureau', event: { type: 'TabOpened', tabId: 5_000n, lineId: 1n, sellerToken: 1n } });
+    expect(f.gate.highestTabId).toBe(5_000n);
+
+    const gate = new SpendGate(f.bureau, { now: () => Number(f.clock.now) });
+    expect(gate.highestTabId).toBeNull();
+    const engine = new SellerEngine({ config: f.config, gate, store: f.store, signer: f.signer, clock: f.clock.fn });
+    await engine.recover();
+    expect(gate.highestTabId).toBe(f.tabId);
+  });
+
+  it('refuses nothing while no tab id is known', async () => {
+    const config = sellerConfig({ genesis: GENESIS, bureau: BUREAU, sellerToken: SELLER_TOKEN });
+    const bureau = new FakeBureau();
+    const clock = new MutableClock(T0 + 1000n);
+    const huge = 1n << 40n;
+    bureau.tabs.set(huge, makeTab());
+    bureau.lines.set(1n, makeLine());
+    const store = new SqliteSellerStore(':memory:');
+    const engine = new SellerEngine({ config, gate: new SpendGate(bureau, { now: () => Number(clock.now) }), store, signer: new SeedSellerSigner(), clock: clock.fn });
+    const buyer = new TestBuyer(huge, clock);
+    expect((await engine.begin(buyer.voucher().payment, REQ, CCD)).kind).toBe('serve');
+  });
+});

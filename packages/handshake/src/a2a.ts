@@ -341,9 +341,9 @@ const GATE_UNAVAILABLE: HandshakeHttpResponse = Object.freeze({
 
 /**
  * A forward to the seller's tab-gate: POSTs the envelope to `<gateUrl>/.well-known/ccd-tab/handshake`
- * as the agent's edge forwards an HTTP hello, passing `X-Forwarded-For` on unchanged (the gate's
- * per-source limit reads it behind `TRUST_PROXY=1`). A gate that does not answer gives the edge's
- * own `502 gate_unavailable`.
+ * as the agent's edge forwards an HTTP hello, passing `X-Real-IP` and `X-Forwarded-For` on unchanged
+ * (the gate's per-source limit reads them behind `TRUST_PROXY`). A gate that does not answer gives
+ * the edge's own `502 gate_unavailable`.
  */
 export function gateForward(options: GateForwardOptions): HandshakeForward {
   const base = new URL(options.gateUrl);
@@ -357,6 +357,10 @@ export function gateForward(options: GateForwardOptions): HandshakeForward {
     const out: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json', 'accept-encoding': 'identity' };
     const forwardedFor = headers.get('x-forwarded-for');
     if (forwardedFor !== null) out['x-forwarded-for'] = forwardedFor;
+    // Behind Railway's edge, X-Real-IP is the client address it set (any copy the client sent is
+    // replaced): the gate keys its per-source limit on it first, as for an HTTP hello.
+    const realIp = headers.get('x-real-ip');
+    if (realIp !== null) out['x-real-ip'] = realIp;
     try {
       const res = await doFetch(target, { method: 'POST', headers: out, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
       const text = new TextDecoder().decode(await readCapped(res, maxBytes));
