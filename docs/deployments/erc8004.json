@@ -1,0 +1,19 @@
+{
+  "network": "base-sepolia",
+  "chainId": 84532,
+  "identityRegistry": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
+  "reputationRegistry": "0x8004B663056A597Dffe9eCcC1965A193B7388713",
+  "registryVersion": "2.0.0",
+  "agents": [
+    {
+      "slug": "scout",
+      "concordiumToken": "1492",
+      "agentId": "11072",
+      "owner": "0x9689250C32Ed7e66c5B3BabF922b27a020099899",
+      "registerTx": "0x4518c1be4fa7e0bd789dad77af14128ece76416eb545e0a717950b3058662212",
+      "setAgentUriTx": "0xebceaa502f30ec8f171c68a37a41c155ab412017b0f931485ac975bdd685744f",
+      "registrationKeccak256": "70cc424077d12905249bb907fccea48f165aae3d6471b2dbfd452ac515284a00",
+      "registeredAt": "2026-12-05T19:49:50.260Z"
+    }
+  ]
+}
