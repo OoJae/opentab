@@ -1,6 +1,7 @@
 {
   "name": "@opentab/codec",
   "version": "0.0.0",
+  "private": true,
   "description": "Byte-exact encoders, decoders and signing preimages for ccd-tab/v1",
   "type": "module",
   "license": "Apache-2.0",

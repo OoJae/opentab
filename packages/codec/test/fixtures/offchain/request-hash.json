@@ -1,0 +1,72 @@
+{
+  "message": "request_hash and response_hash",
+  "spec": "spec/ccd-tab-v1.md §2.4 (VoucherV1.request_hash = H(method ‖ \" \" ‖ path-and-query ‖ \"\\n\" ‖ body)), §2.5 (ReceiptV1.response_hash = H(response body)), §4.1 (the MCP request binding)",
+  "generated_by": "Python hashlib.sha256 over the preimage bytes, independent of @opentab/codec",
+  "request_hash": [
+    {
+      "name": "POST with a JSON body",
+      "method": "POST",
+      "path_and_query": "/v1/ask?lang=en",
+      "body_hex": "7b227175657374696f6e223a227768696368206167656e747320617265206163746976653f227d",
+      "preimage_hex": "504f5354202f76312f61736b3f6c616e673d656e0a7b227175657374696f6e223a227768696368206167656e747320617265206163746976653f227d",
+      "request_hash": "d1cf9ac0233aefe019ae0dd916b337ba2d657e9f7605ab9aef67c9ae7b3c7d9c"
+    },
+    {
+      "name": "GET without a body (the body is the empty byte string)",
+      "method": "GET",
+      "path_and_query": "/v1/agents/1004",
+      "body_hex": "",
+      "preimage_hex": "474554202f76312f6167656e74732f313030340a",
+      "request_hash": "99cb0e471888970cf961697040fa54e3fce91bab5e0234444e4574db50cdfcda"
+    },
+    {
+      "name": "an MCP tool call: POST /mcp/tools/<name> with JCS(arguments) (spec §4.1)",
+      "method": "POST",
+      "path_and_query": "/mcp/tools/agents.lookup",
+      "body_hex": "7b22746f6b656e223a2231303034222c22766572626f7365223a747275657d",
+      "preimage_hex": "504f5354202f6d63702f746f6f6c732f6167656e74732e6c6f6f6b75700a7b22746f6b656e223a2231303034222c22766572626f7365223a747275657d",
+      "request_hash": "947b959057cff40c9b8bb9e545de89909b98f2caa92adf805e4a6b8f835e3c74"
+    },
+    {
+      "name": "an MCP tool call without arguments: JCS({}) (spec §4.1)",
+      "method": "POST",
+      "path_and_query": "/mcp/tools/catalog",
+      "body_hex": "7b7d",
+      "preimage_hex": "504f5354202f6d63702f746f6f6c732f636174616c6f670a7b7d",
+      "request_hash": "e75f0c2f56cf4988cded72123eaddef834af86a0eaf18aab385b733768721055"
+    },
+    {
+      "name": "the method, path and query are hashed exactly as given: no case folding, no percent-decoding, UTF-8",
+      "method": "post",
+      "path_and_query": "/v1/lint/bulk?q=caf%C3%A9&name=café&q=",
+      "body_hex": "78",
+      "preimage_hex": "706f7374202f76312f6c696e742f62756c6b3f713d636166254333254139266e616d653d636166c3a926713d0a78",
+      "request_hash": "4c7524c0457e4d1a2312085714f290297f8bd1845a508bbbce991ad46be64bb5"
+    },
+    {
+      "name": "a binary body is hashed byte for byte",
+      "method": "PUT",
+      "path_and_query": "/v1/blob",
+      "body_hex": "00ff0a0d80",
+      "preimage_hex": "505554202f76312f626c6f620a00ff0a0d80",
+      "request_hash": "1e62abfbaf8672dc0f12602182f21c504795609fdca7c3090225f7883e476b0d"
+    }
+  ],
+  "response_hash": [
+    {
+      "name": "an empty body",
+      "body_hex": "",
+      "response_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "a JSON body",
+      "body_hex": "7b22737461747573223a22416374697665227d",
+      "response_hash": "e17bac1fe20436881c472e2313b8d5a80874145dd21c62a907448178783ecc78"
+    },
+    {
+      "name": "a UTF-8 body with a leading byte-order mark, kept",
+      "body_hex": "efbbbf6f6b",
+      "response_hash": "ab87a8ba25decd2a5e377cde16884c747c34c6d297e9c2a492b1b2762484a74a"
+    }
+  ]
+}

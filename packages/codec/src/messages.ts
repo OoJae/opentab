@@ -411,7 +411,10 @@ export function responseHash(body: Uint8Array | string): Uint8Array {
   return sha256(typeof body === 'string' ? utf8(body) : body);
 }
 
-/** `LineOpened.commitment = H(terms_hash ‖ attestation hash)`. */
+/**
+ * `LineOpened.commitment = H(terms_hash ‖ attestation hash)`. An unkeyed hash: anyone holding the
+ * `openLine` parameter (public on chain) recomputes it, so it hides nothing that transaction shows.
+ */
 export function lineCommitment(termsHashBytes: Uint8Array, attestationHashBytes: Uint8Array): Uint8Array {
   return sha256(concatBytes(termsHashBytes, attestationHashBytes));
 }
@@ -451,16 +454,15 @@ export function vouchersHash(vouchers: SignedVoucher[]): Uint8Array {
 // ---------------------------------------------------------------------------
 // Messages the contract rebuilds from a bare signature
 
-/** End of cycle `cycle` (0-based): `opened_at + (cycle + 1) * cycle_ms` (spec §3.6). */
+/** End of cycle `cycle` (0-based): `opened_at + (cycle + 1) * cycle_ms` (spec §2.8, §3.7). */
 export function cycleEnd(openedAt: bigint, cycle: number, cycleMs: bigint): bigint {
   return openedAt + BigInt(cycle + 1) * cycleMs;
 }
 
 /**
  * The CloseAckV1 a seller signs for `close`. `settleTab` carries only `ack_sig`, so the
- * contract rebuilds the ack from the close: same domain, tab and cycle,
- * `close_hash = H(CloseVoucherV1)` and `issued_at` = the close's `issued_at` (contract
- * draft convention; the spec does not say which `issued_at` the contract uses).
+ * contract rebuilds the ack from the close (spec §2.7): same domain, tab and cycle,
+ * `close_hash = H(CloseVoucherV1)` and `issued_at` = the close's `issued_at`.
  */
 export function closeAckFor(close: CloseVoucherV1): CloseAckV1 {
   return {
@@ -487,8 +489,7 @@ export interface ReportForInput {
 
 /**
  * The ReportV1 a seller signs so a relay can submit `reportDefault`. The contract rebuilds it
- * with `vouchers_hash` = H(serialized vouchers) and `issued_at` = the end of `cycle`
- * (contract draft convention; the spec does not say which `issued_at` the contract uses).
+ * (spec §2.8) with `vouchers_hash` = H(serialized vouchers) and `issued_at` = the end of `cycle`.
  */
 export function reportFor(input: ReportForInput): ReportV1 {
   return {

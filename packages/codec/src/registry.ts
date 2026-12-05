@@ -189,7 +189,7 @@ export const encodeOwnerOfKeyResult = (reg: Registration | null): Uint8Array =>
   encodeWith(option(registration), reg, 'ownerOfKey result');
 
 /**
- * The displacement check (spec §3.4): a key is valid for `owner` only if `ownerOfKey(key)`
+ * The displacement check (spec §3.5): a key is valid for `owner` only if `ownerOfKey(key)`
  * returned an Active registration owned by `owner` whose external key is byte-identical
  * to the pinned ExternalKeyId.
  */

@@ -1,8 +1,10 @@
 /**
- * `tab_bureau` events (spec §3.9) and error codes (spec §3.10).
+ * `tab_bureau` events (spec §3.10) and error codes (spec §3.11).
  *
- * Event tags avoid CIS-2 (251-255), CIS-8004 (240-245) and CIS-8 (231-233). Events carry
- * ids and keyed commitments only.
+ * Event tags avoid CIS-2 (251-255), CIS-8004 (240-245) and CIS-8 (231-233). Events carry ids,
+ * counters, flags and unkeyed hashes (`policy_hash`, `commitment`, `evidence_hash`) of the
+ * logging transaction's own parameters, never owner addresses or amounts. Anyone can recompute
+ * each hash from that public parameter, so the hashes hide nothing the transaction does not show.
  */
 import { CodecError } from './bytes.js';
 import { bool, decodeWith, encodeWith, type FieldCodec, hash, type StructFields, struct, u8, u32, u64 } from './codec.js';
@@ -125,7 +127,7 @@ const EVENT_DEFS = [
   def<ParamsChangedEvent>(11, 'ParamsChanged', [['what', u8]]),
 ] as const;
 
-/** `ParamsChanged.what` values: the admin entrypoint that changed the configuration (not in the spec). */
+/** `ParamsChanged.what` values: the admin entrypoint that changed the configuration (spec §3.10). */
 export const PARAMS_CHANGED_WHAT = Object.freeze({
   setParams: 1,
   setAllowLists: 2,
@@ -179,7 +181,7 @@ export function decodeBureauEvent(bytes: Uint8Array): BureauEvent {
 }
 
 // ---------------------------------------------------------------------------
-// §3.10 errors (-7300 to -7399)
+// §3.11 errors (-7300 to -7399)
 
 export const BUREAU_ERRORS = Object.freeze({
   [-7300]: 'ParseParams',
