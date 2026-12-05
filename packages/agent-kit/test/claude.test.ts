@@ -241,6 +241,23 @@ describe('createClaude: retries and timeouts', () => {
     expect(fake.requests).toHaveLength(2);
   });
 
+  it('times a stream by its silences: events keep it alive, a plain call gets no such grace', async () => {
+    const pace = (gaps: number) => async (_req: unknown, stream?: { event(): void }) => {
+      for (let i = 0; i < gaps; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+        stream?.event();
+      }
+      return fakeMessage.text('long answer');
+    };
+    // Six 15 ms gaps (90 ms in all) against a 40 ms timeout, in one attempt.
+    const { claude, fake } = setup({ [ANY_ROUTE]: [pace(6)] }, { timeoutMs: 40, maxRetries: 0 });
+    expect(await claude.text({ ...base, stream: true })).toMatchObject({ ok: true, value: 'long answer', usage: { attempts: 1 } });
+    expect(fake.requests).toHaveLength(1);
+    // The same pacing without a stream is one 90 ms call, cut at 40 ms.
+    const plain = setup({ [ANY_ROUTE]: [pace(6)] }, { timeoutMs: 40, maxRetries: 0 });
+    expect(await plain.claude.text({ ...base, stream: false })).toMatchObject({ ok: false, error: { kind: 'timeout' } });
+  });
+
   it('reports a timeout once retries are spent', async () => {
     const hang = () => new Promise<never>(() => {});
     const { claude } = setup({ [ANY_ROUTE]: [hang, hang] }, { timeoutMs: 10, maxRetries: 1 });

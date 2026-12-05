@@ -26,6 +26,7 @@ export {
   type ClaudeOptions,
   type ClaudeRequestOptions,
   type ClaudeResult,
+  type ClaudeStreamLike,
   type RefusalInfo,
   type StructuredRequest,
   type TextRequest,
@@ -103,7 +104,9 @@ export {
 } from './a2a/protocol.js';
 export {
   A2A_EXTENSIONS_HEADER,
+  a2aClientKey,
   a2aRoute,
+  clientAddressKey,
   activatedExtensions,
   versionSupported,
   type A2aExtension,
@@ -113,7 +116,19 @@ export {
   type A2aSkillRequest,
   type PartKind,
 } from './a2a/jsonrpc.js';
-export { createAgentApp, DEFAULT_BODY_LIMIT_BYTES, startServer, type AgentApp, type AgentAppOptions, type AgentEnv, type RunningServer } from './http/app.js';
+export {
+  createAgentApp,
+  DEFAULT_BODY_LIMIT_BYTES,
+  DEFAULT_HEADERS_TIMEOUT_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  startServer,
+  STRICT_TRANSPORT_SECURITY,
+  type AgentApp,
+  type AgentAppOptions,
+  type AgentEnv,
+  type RunningServer,
+  type StartServerOptions,
+} from './http/app.js';
 export { createLogger, silentLogger, type Logger, type LoggerOptions, type LogLevel } from './http/log.js';
-export { edgeForward, type EdgeOptions, isTabRoute, pricedRoutes } from './http/edge.js';
+export { DEFAULT_EDGE_TIMEOUT_MS, edgeForward, type EdgeOptions, isTabRoute, pricedRoutes } from './http/edge.js';
 export { EnvError, envFields, loadEnv } from './env.js';

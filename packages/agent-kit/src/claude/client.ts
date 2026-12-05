@@ -26,17 +26,26 @@ import { type ClaudeUsage, usageOf } from './usage.js';
 
 /** Request options the wrapper passes to the SDK on every attempt. */
 export interface ClaudeRequestOptions {
-  /** Per-attempt timeout in milliseconds. */
+  /** Per-attempt timeout in milliseconds (for a stream, the SDK's wait for the response headers). */
   timeout: number;
   /** Always 0: the wrapper owns retries. */
   maxRetries: number;
   signal: AbortSignal;
 }
 
+/**
+ * A stream as the wrapper reads it: the final message, and (optionally) the SDK's `connect` and
+ * `streamEvent` events, which re-arm the per-attempt idle deadline.
+ */
+export interface ClaudeStreamLike {
+  finalMessage(): Promise<BetaMessage>;
+  on?(event: 'connect' | 'streamEvent', listener: () => void): unknown;
+}
+
 /** The slice of the Anthropic client the wrapper uses. The real client and the fake both fit. */
 export interface ClaudeMessagesPort {
   create(params: MessageCreateParamsNonStreaming, options?: ClaudeRequestOptions): PromiseLike<BetaMessage>;
-  stream(params: BetaMessageStreamParams, options?: ClaudeRequestOptions): { finalMessage(): Promise<BetaMessage> };
+  stream(params: BetaMessageStreamParams, options?: ClaudeRequestOptions): ClaudeStreamLike;
 }
 
 export interface ClaudeClientLike {
@@ -76,7 +85,10 @@ export interface TextRequest {
   readonly maxTokens: number;
   /** Stream and use `finalMessage()`. Default: true when `maxTokens` exceeds 16000. */
   readonly stream?: boolean;
-  /** Per-attempt timeout override in milliseconds. */
+  /**
+   * Per-attempt timeout override in milliseconds. For a stream it is the longest silence: the time
+   * to the response headers, then between two stream events.
+   */
   readonly timeoutMs?: number;
   /** Cancels the call (never retried). */
   readonly signal?: AbortSignal;
@@ -109,7 +121,12 @@ export interface ClaudeOptions {
   readonly onUsage?: (usage: ClaudeUsage) => void;
   /** Retries after the first attempt for retryable API errors (default 2, at most 5). */
   readonly maxRetries?: number;
-  /** Per-attempt timeout in milliseconds (default 300000). */
+  /**
+   * Per-attempt timeout in milliseconds (default 300000). A plain call must finish within it; a
+   * stream must not go silent for longer (to its headers, or between two events), however long it runs.
+   * SSE pings do not count as events: SDK 1.10.0 drops them before `streamEvent`, so a stream that
+   * sends only pings for longer is cut and retried (the cut attempt is billed).
+   */
   readonly timeoutMs?: number;
   /** Delay function for retries (tests). */
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -211,16 +228,28 @@ export function createClaude(opts: ClaudeOptions & { readonly client?: ClaudeCli
     for (let attempt = 0; ; attempt++) {
       if (callerAborted()) return { ok: false, failure: { kind: 'aborted', retryable: false, message: 'aborted by the caller' } };
       const deadline = new AbortController();
-      const timer = setTimeout(() => deadline.abort(), attemptTimeoutMs);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const arm = (): void => {
+        clearTimeout(timer);
+        if (!deadline.signal.aborted) timer = setTimeout(() => deadline.abort(), attemptTimeoutMs);
+      };
+      arm();
       const options: ClaudeRequestOptions = {
         timeout: attemptTimeoutMs,
         maxRetries: 0,
         signal: signal === undefined ? deadline.signal : AbortSignal.any([signal, deadline.signal]),
       };
       try {
-        const message = await withRoute(route, () =>
-          stream ? client.beta.messages.stream(params, options).finalMessage() : client.beta.messages.create(params, options),
-        );
+        const message = await withRoute(route, () => {
+          if (!stream) return client.beta.messages.create(params, options);
+          // A stream's deadline is an idle gap: every event the SDK reads re-arms it, so a long but
+          // healthy stream is never cut, and a stalled one is cut after attemptTimeoutMs of silence.
+          // Pings never reach `streamEvent` (the SDK's SSE reader skips them), so they do not re-arm it.
+          const s = client.beta.messages.stream(params, options);
+          s.on?.('connect', arm);
+          s.on?.('streamEvent', arm);
+          return s.finalMessage();
+        });
         return { ok: true, message, attempts: attempt + 1 };
       } catch (err) {
         const failure = classifyError(err, { callerAborted: callerAborted(), deadlineHit: deadline.signal.aborted });

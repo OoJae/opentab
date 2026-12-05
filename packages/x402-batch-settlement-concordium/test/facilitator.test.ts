@@ -23,6 +23,7 @@ import {
   BUYER_SEED,
   BUYER_WALLET,
   GENESIS,
+  LINE_ID,
   makeWorld,
   NETWORK,
   PRICE,
@@ -99,6 +100,37 @@ describe('verify (vouchers, no seller receipts)', () => {
     for (const [payload, req, reason] of cases) {
       expect(await w.facilitator.verify(payload, req), reason).toMatchObject({ isValid: false, invalidReason: reason });
     }
+  });
+
+  it('accepts issued_at up to 120 s old and 15 s ahead of its clock, as the seller does', async () => {
+    // Late enough that two minutes back is still after the tab opened.
+    w.clock.ms += 600_000;
+    const now = w.clock.now();
+    for (const [issuedAt, ok] of [
+      [now - 120_000, true],
+      [now - 120_001, false],
+      [now + 15_000, true],
+      [now + 15_001, false],
+      [now + 120_000, false],
+    ] as const) {
+      const res = await w.facilitator.verify(voucherPayload({ issuedAt: BigInt(issuedAt) }), requirement());
+      expect(res, String(issuedAt - now)).toMatchObject(ok ? { isValid: true } : { isValid: false, invalidReason: 'voucher_stale' });
+    }
+  });
+
+  it("refuses a voucher dated at or after the tab's close request", async () => {
+    const now = w.clock.now();
+    // check_spend is asked last; these refusals come from the views alone.
+    w.bureau.tabs.set(TAB_ID, { ...w.bureau.tabs.get(TAB_ID)!, closeRequestedAt: BigInt(now + 5_000) });
+    expect(await w.facilitator.verify(voucherPayload({ issuedAt: BigInt(now + 5_000) }), requirement())).toMatchObject({ isValid: false, invalidReason: 'tab_not_active' });
+    expect((await w.facilitator.verify(voucherPayload({ issuedAt: BigInt(now + 4_999) }), requirement())).invalidMessage ?? '').not.toMatch(/close request/);
+  });
+
+  it("refuses a voucher dated at or after the line's valid_until", async () => {
+    const now = w.clock.now();
+    w.bureau.lines.set(LINE_ID, { ...w.bureau.lines.get(LINE_ID)!, validUntil: BigInt(now + 3_000) });
+    expect(await w.facilitator.verify(voucherPayload({ issuedAt: BigInt(now + 3_000) }), requirement())).toMatchObject({ isValid: false, invalidReason: 'line_expired' });
+    expect(await w.facilitator.verify(voucherPayload({ issuedAt: BigInt(now + 2_999) }), requirement())).toMatchObject({ isValid: true });
   });
 
   it('refuses a tab check_spend refuses', async () => {
@@ -191,6 +223,15 @@ describe('redemption', () => {
     const payload = redeemPayload(await redemption(2n * PRICE), req);
     expect(await bare.verify(payload, req)).toMatchObject({ isValid: false, invalidReason: 'not_sponsored' });
     expect(await bare.settle(payload, req)).toMatchObject({ success: false, errorReason: 'not_sponsored' });
+    expect(w.redeem.calls).toHaveLength(0);
+  });
+
+  it('refuses a redemption it cannot check against the tab: no bureau views (MIS-1)', async () => {
+    const blind = new BatchSettlementConcordiumFacilitatorScheme({ genesis: GENESIS, bureau: BUREAU, redeem: w.redeem, now: w.clock.now, signers: [SPONSOR.address] });
+    const req = redeemRequirements({ network: NETWORK, bureau: BUREAU, payTo: SELLER_WALLET.address, amount: 2n * PRICE });
+    const payload = redeemPayload(await redemption(2n * PRICE), req);
+    expect(await blind.verify(payload, req)).toMatchObject({ isValid: false, invalidReason: 'views_unavailable' });
+    expect(await blind.settle(payload, req)).toMatchObject({ success: false, errorReason: 'views_unavailable' });
     expect(w.redeem.calls).toHaveLength(0);
   });
 

@@ -1,4 +1,4 @@
-import { APIConnectionTimeoutError, APIUserAbortError } from '@anthropic-ai/sdk';
+import { APIConnectionTimeoutError, APIError, APIUserAbortError } from '@anthropic-ai/sdk';
 import { describe, expect, it } from 'vitest';
 import { classifyError, retryAfterMs, retryDelayMs } from '../src/claude/retry.js';
 import { tokenTotals } from '../src/claude/usage.js';
@@ -30,6 +30,23 @@ describe('retry policy', () => {
     expect(e).toMatchObject({ kind: 'status', status: 429, type: 'rate_limit_error', retryAfterMs: 1000 });
     expect(classifyError('weird', free)).toMatchObject({ kind: 'unknown', retryable: false, message: 'weird' });
     expect(classifyError(new Error('x'.repeat(500)), free).message.length).toBeLessThanOrEqual(301);
+  });
+
+  it('retries an overloaded or api error sent mid-stream (an SDK APIError with no status)', () => {
+    // What SDK 1.10.0's core/streaming.ts throws for an SSE `event: error`: no status, the stream's headers.
+    const midStream = (type: string, extra: Record<string, unknown> = {}) =>
+      new APIError(undefined, { type: 'error', error: { type, message: `${type} mid-stream`, ...extra } }, undefined, new Headers({ 'request-id': 'req_s' }), type as never);
+    for (const type of ['overloaded_error', 'api_error', 'rate_limit_error', 'timeout_error']) {
+      const f = classifyError(midStream(type), free);
+      expect(f, type).toMatchObject({ kind: 'status', retryable: true, type, requestId: 'req_s', message: `${type} mid-stream` });
+      expect(f.status).toBeUndefined();
+    }
+    for (const type of ['invalid_request_error', 'authentication_error', 'permission_error', 'billing_error']) {
+      expect(classifyError(midStream(type), free), type).toMatchObject({ kind: 'status', retryable: false, type });
+    }
+    expect(classifyError(midStream('rate_limit_error', { details: { error_code: 'enforced_spend_limit_reached' } }), free).retryable).toBe(false);
+    // Without a type there is nothing to go on.
+    expect(classifyError(new APIError(undefined, undefined, 'odd', undefined), free)).toMatchObject({ kind: 'unknown', retryable: false });
   });
 
   it('computes backoff with jitter and honours bounded retry-after', () => {

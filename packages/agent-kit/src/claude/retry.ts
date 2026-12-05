@@ -1,7 +1,9 @@
 /**
  * Which API failures are worth retrying, and how long to wait. Mirrors the SDK's own policy
  * (408/409/429/5xx and connection errors, honouring `x-should-retry` and `retry-after`), which is
- * switched off per request so the wrapper owns retries and fakes can exercise them.
+ * switched off per request so the wrapper owns retries and fakes can exercise them. An error the
+ * API sends inside a stream (an SSE `error` event, which the SDK throws as an `APIError` with no
+ * status) is retried by its `type`, like the status that type answers with.
  */
 import { APIConnectionError, APIConnectionTimeoutError, APIError, APIUserAbortError } from '@anthropic-ai/sdk';
 
@@ -40,6 +42,9 @@ export function retryAfterMs(headers: Headers | undefined, now: number = Date.no
   return Number.isNaN(at) ? undefined : Math.max(0, at - now);
 }
 
+/** Error types that, sent mid-stream, are retried: they answer 429, 500, 504 and 529 otherwise. */
+const RETRYABLE_STREAM_ERROR_TYPES: ReadonlySet<string> = new Set(['rate_limit_error', 'api_error', 'timeout_error', 'overloaded_error']);
+
 function statusRetryable(err: APIError): boolean {
   const should = err.headers?.get('x-should-retry');
   if (should === 'true') return true;
@@ -51,7 +56,8 @@ function statusRetryable(err: APIError): boolean {
 
 /**
  * Classifies an error thrown by one attempt. `callerAborted` wins (never retried); `deadlineHit`
- * (the per-attempt timeout fired) is a retryable timeout.
+ * (the per-attempt timeout fired) is a retryable timeout. An error sent mid-stream is a `status`
+ * failure without a `status`.
  */
 export function classifyError(err: unknown, state: { readonly callerAborted: boolean; readonly deadlineHit: boolean }): ApiFailure {
   if (state.callerAborted) return { kind: 'aborted', retryable: false, message: 'aborted by the caller' };
@@ -70,6 +76,16 @@ export function classifyError(err: unknown, state: { readonly callerAborted: boo
       ...(err.type === null ? {} : { type: err.type }),
       ...(typeof err.requestID === 'string' ? { requestId: err.requestID } : {}),
       ...(after === undefined ? {} : { retryAfterMs: after }),
+    };
+  }
+  if (err instanceof APIError && err.status === undefined && err.type !== null) {
+    // Sent inside a stream after its 200 answer: the headers are the stream's, so only `type` counts.
+    return {
+      kind: 'status',
+      retryable: RETRYABLE_STREAM_ERROR_TYPES.has(err.type) && err.errorCode !== 'enforced_spend_limit_reached',
+      message: short(err.apiMessage ?? err.message),
+      type: err.type,
+      ...(typeof err.requestID === 'string' ? { requestId: err.requestID } : {}),
     };
   }
   return { kind: 'unknown', retryable: false, message: short(err instanceof Error ? err.message : String(err)) };

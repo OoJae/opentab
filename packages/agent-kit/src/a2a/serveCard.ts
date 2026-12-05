@@ -1,10 +1,12 @@
 /**
  * Content-addressed Agent Card hosting. The exact card bytes are served at
- * `/cards/<sha256 hex>.json` (immutable: the hash is what the registry pins as `metadata_hash`), and
- * `/.well-known/agent-card.json` redirects to the current card.
+ * `/cards/<sha256 hex>.json` (immutable: the hash is what the registry pins as `metadata_hash`).
+ * `/.well-known/agent-card.json` answers 200 with the current card's bytes and names their
+ * content-addressed URL in `Content-Location`. It does not redirect, because some A2A card
+ * resolvers (a2a-python's, over httpx) refuse a redirect.
  */
 import { sha256, toHex } from '@opentab/codec';
-import type { Env, Hono } from 'hono';
+import type { Context, Env, Hono } from 'hono';
 import { AGENT_CARD_WELL_KNOWN_PATH, type AgentCard, parseAgentCard } from './card.js';
 
 export const CARD_PATH_PREFIX = '/cards/';
@@ -32,7 +34,7 @@ export interface ServeCardOptions {
    * `agent_uri` still gets exactly the bytes it pinned.
    */
   readonly previous?: readonly Uint8Array[];
-  /** Public origin (e.g. from `PUBLIC_BASE_URL`); makes the redirect and `url` absolute. */
+  /** Public origin (e.g. from `PUBLIC_BASE_URL`); makes `Content-Location` and `url` absolute. */
   readonly publicBaseUrl?: string;
 }
 
@@ -58,31 +60,32 @@ export function serveCard<E extends Env>(app: Hono<E>, cardBytes: Uint8Array, op
   const base = opts.publicBaseUrl?.replace(/\/+$/, '');
   const path = `${CARD_PATH_PREFIX}${current}.json`;
 
-  app.get(`${CARD_PATH_PREFIX}:file`, (c) => {
-    const m = CARD_FILE_RE.exec(c.req.param('file') ?? '');
-    const bytes = m === null ? undefined : cards.get(m[1] as string);
-    if (m === null || bytes === undefined) return c.json({ error: 'not_found', message: 'no card with this hash' }, 404);
-    const etag = `"${m[1]}"`;
+  /** The bytes of card `hash` with the `extra` headers, or 304 when the request already holds them. */
+  const answer = (c: Context<E>, hash: string, bytes: Uint8Array, extra: Readonly<Record<string, string>>): Response => {
+    const etag = `"${hash}"`;
     const headers = {
       'Content-Type': 'application/json',
-      'Cache-Control': 'public, max-age=31536000, immutable',
       ETag: etag,
       'Access-Control-Allow-Origin': '*',
       'X-Content-Type-Options': 'nosniff',
+      ...extra,
     };
     if (c.req.header('if-none-match')?.split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`) === true) {
       return c.body(null, 304, headers);
     }
     return c.body(Uint8Array.from(bytes), 200, headers);
+  };
+
+  app.get(`${CARD_PATH_PREFIX}:file`, (c) => {
+    const m = CARD_FILE_RE.exec(c.req.param('file') ?? '');
+    const bytes = m === null ? undefined : cards.get(m[1] as string);
+    if (m === null || bytes === undefined) return c.json({ error: 'not_found', message: 'no card with this hash' }, 404);
+    return answer(c, m[1] as string, bytes, { 'Cache-Control': 'public, max-age=31536000, immutable' });
   });
 
-  app.get(AGENT_CARD_WELL_KNOWN_PATH, (c) =>
-    c.body(null, 302, {
-      Location: `${base ?? ''}${path}`,
-      'Cache-Control': 'no-cache',
-      'Access-Control-Allow-Origin': '*',
-    }),
-  );
+  // The current card may change with a deploy, so this answer is revalidated (no-cache, same ETag).
+  const currentBytes = cards.get(current) as Uint8Array;
+  app.get(AGENT_CARD_WELL_KNOWN_PATH, (c) => answer(c, current, currentBytes, { 'Cache-Control': 'no-cache', 'Content-Location': `${base ?? ''}${path}` }));
 
   return { card, sha256: current, path, url: base === undefined ? undefined : `${base}${path}` };
 }

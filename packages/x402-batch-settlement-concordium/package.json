@@ -1,6 +1,7 @@
 {
   "name": "@opentab/x402-batch-settlement-concordium",
   "version": "0.0.0",
+  "private": true,
   "description": "x402 batch-settlement scheme on Concordium (ccd-tab/v1): client, resource server and facilitator schemes for @x402/core",
   "type": "module",
   "license": "Apache-2.0",

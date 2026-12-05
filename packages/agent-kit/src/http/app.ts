@@ -1,8 +1,9 @@
 /**
  * `createAgentApp`: the Hono app every OpenTab agent starts from. It carries request ids
- * (X-Request-Id), a JSON access log, a global body limit, JSON errors (`{ error, message }`),
- * `GET /healthz`, the content-addressed card routes and the A2A JSON-RPC endpoint. Agents add
- * their own routes (e.g. the paid API behind tab-gate) to the returned app.
+ * (X-Request-Id), a JSON access log, `X-Content-Type-Options: nosniff` and HSTS on every answer, a
+ * global body limit, JSON errors (`{ error, message }`), `GET /healthz` (with the build's commit
+ * when `OPENTAB_COMMIT` is set), the content-addressed card routes and the A2A JSON-RPC endpoint.
+ * Agents add their own routes (e.g. the paid API behind tab-gate) to the returned app.
  */
 import { randomUUID } from 'node:crypto';
 import { serve } from '@hono/node-server';
@@ -10,8 +11,7 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { requestId, type RequestIdVariables } from 'hono/request-id';
-import { A2A_JSONRPC_PATH } from '../a2a/card.js';
-import { type A2aRouteOptions, type A2aSkill, a2aRoute } from '../a2a/jsonrpc.js';
+import { type A2aRouteOptions, type A2aSkill, a2aPaths, a2aRoute } from '../a2a/jsonrpc.js';
 import { serveCard } from '../a2a/serveCard.js';
 import { createLogger, type Logger } from './log.js';
 
@@ -32,12 +32,23 @@ export interface AgentAppOptions {
   /** Request body cap in bytes for every route except the A2A endpoint (default 64 KiB). */
   readonly bodyLimitBytes?: number;
   /** A2A endpoint limits, and the A2A extensions it answers (each declared in the card). */
-  readonly a2a?: Pick<A2aRouteOptions, 'maxBodyBytes' | 'maxBatch' | 'maxInFlight' | 'timeoutMs' | 'maxReplyBytes' | 'extensions'>;
+  readonly a2a?: Pick<
+    A2aRouteOptions,
+    'maxBodyBytes' | 'maxBatch' | 'maxInFlight' | 'maxInFlightPerClient' | 'bodyTimeoutMs' | 'clientKey' | 'timeoutMs' | 'maxReplyBytes' | 'extensions'
+  >;
+  /**
+   * The commit this build runs, reported by `/healthz` as `commit` (default: `OPENTAB_COMMIT`, which
+   * the image sets from its build argument). Only 7 to 64 hex characters are reported; null reports none.
+   */
+  readonly commit?: string | null;
   /** Default: JSON lines on stdout. */
   readonly log?: Logger;
 }
 
 export const DEFAULT_BODY_LIMIT_BYTES = 65_536;
+/** HSTS for every answer: two years, subdomains included (browsers ignore it over plain HTTP). */
+export const STRICT_TRANSPORT_SECURITY = 'max-age=63072000; includeSubDomains';
+const COMMIT_RE = /^[0-9a-f]{7,64}$/i;
 
 const STATUS_CODES: Partial<Record<number, string>> = {
   400: 'bad_request',
@@ -57,12 +68,17 @@ export function createAgentApp(opts: AgentAppOptions): AgentApp {
   const limit = opts.bodyLimitBytes ?? DEFAULT_BODY_LIMIT_BYTES;
   if (!Number.isInteger(limit) || limit < 1) throw new TypeError('bodyLimitBytes must be a positive integer');
 
+  const rawCommit = opts.commit === undefined ? process.env['OPENTAB_COMMIT']?.trim() || null : opts.commit;
+  const commit = rawCommit !== null && COMMIT_RE.test(rawCommit) ? rawCommit.toLowerCase() : null;
+  if (rawCommit !== null && commit === null) log('warn', 'commit not reported: expected 7 to 64 hex characters', { length: rawCommit.length });
+
   const app = new Hono<AgentEnv>();
   app.use(requestId({ limitLength: 128, generator: () => randomUUID() }));
   app.use(async (c, next) => {
     const started = performance.now();
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
     log(c.req.path === '/healthz' ? 'debug' : 'info', 'request', {
       requestId: c.get('requestId'),
       method: c.req.method,
@@ -75,14 +91,15 @@ export function createAgentApp(opts: AgentAppOptions): AgentApp {
     maxSize: limit,
     onError: (c) => c.json({ error: 'payload_too_large', message: `bodies are limited to ${limit} bytes` }, 413),
   });
-  // The A2A endpoint applies its own limit and answers with a JSON-RPC error.
-  app.use((c, next) => (c.req.path === A2A_JSONRPC_PATH ? next() : globalLimit(c, next)));
+  // The A2A endpoint, at every path it answers (the card's own path too), applies its own limit and
+  // answers with a JSON-RPC error.
+  app.use((c, next) => (a2aPaths(app).has(c.req.path) ? next() : globalLimit(c, next)));
 
   const card = serveCard(app, opts.card, {
     ...(opts.previousCards === undefined ? {} : { previous: opts.previousCards }),
     ...(opts.publicBaseUrl === undefined ? {} : { publicBaseUrl: opts.publicBaseUrl }),
   });
-  app.get('/healthz', (c) => c.json({ status: 'ok', name: opts.name, card: card.sha256 }));
+  app.get('/healthz', (c) => c.json({ status: 'ok', name: opts.name, card: card.sha256, ...(commit === null ? {} : { commit }) }));
   a2aRoute(app, { ...opts.a2a, skills: opts.skills, card: card.card, log });
 
   app.notFound((c) => c.json({ error: 'not_found', message: 'no such route' }, 404));
@@ -102,14 +119,41 @@ export interface RunningServer {
   close(): Promise<void>;
 }
 
+export interface StartServerOptions {
+  readonly hostname?: string;
+  readonly log?: Logger;
+  /** Time to receive a request's headers, in milliseconds (default 20000); later ones answer 408. */
+  readonly headersTimeoutMs?: number;
+  /**
+   * Time to receive a whole request, headers and body, in milliseconds (default 30000); later ones
+   * answer 408. It ends once the request has arrived, so a slow answer is not cut.
+   */
+  readonly requestTimeoutMs?: number;
+}
+
+export const DEFAULT_HEADERS_TIMEOUT_MS = 20_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
 /**
  * Listens on `port` (0 picks a free port) on `hostname` (default `::`, which takes IPv4 and IPv6;
  * Railway's private network is IPv6). Resolves once listening; rejects if the port is taken.
+ * Requests must arrive within `headersTimeoutMs` and `requestTimeoutMs` (Node's own defaults allow
+ * 5 minutes), so a client cannot hold connections open by sending slowly.
  */
-export function startServer(app: { fetch: (req: Request) => Response | Promise<Response> }, port: number, opts: { readonly hostname?: string; readonly log?: Logger } = {}): Promise<RunningServer> {
+export function startServer(app: { fetch: (req: Request) => Response | Promise<Response> }, port: number, opts: StartServerOptions = {}): Promise<RunningServer> {
   if (!Number.isInteger(port) || port < 0 || port > 65_535) return Promise.reject(new TypeError('port must be an integer in [0, 65535]'));
+  const headersTimeout = opts.headersTimeoutMs ?? DEFAULT_HEADERS_TIMEOUT_MS;
+  const requestTimeout = opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  for (const [name, v] of [['headersTimeoutMs', headersTimeout], ['requestTimeoutMs', requestTimeout]] as const) {
+    if (!Number.isInteger(v) || v < 1 || v > 600_000) return Promise.reject(new TypeError(`${name} must be an integer in [1, 600000]`));
+  }
+  if (headersTimeout > requestTimeout) return Promise.reject(new TypeError('headersTimeoutMs must not exceed requestTimeoutMs'));
+  // Node checks the deadlines every `connectionsCheckingInterval` (30 s by default); check often
+  // enough that a deadline is enforced close to when it passes.
+  const connectionsCheckingInterval = Math.max(10, Math.min(5_000, Math.floor(headersTimeout / 4)));
   return new Promise((resolve, reject) => {
-    const server = serve({ fetch: app.fetch, port, hostname: opts.hostname ?? '::' }, (info) => {
+    const serverOptions = { headersTimeout, requestTimeout, connectionsCheckingInterval };
+    const server = serve({ fetch: app.fetch, port, hostname: opts.hostname ?? '::', serverOptions }, (info) => {
       server.off('error', reject);
       opts.log?.('info', 'listening', { port: info.port });
       resolve({

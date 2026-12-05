@@ -36,6 +36,8 @@ import {
   type ReviewAccepted,
   reviewAcceptedSchema,
   type ReviewRequest,
+  type ReviewStatus,
+  reviewStatusSchema,
   type SellerRecord,
   sellerRecordSchema,
   type Standing,
@@ -55,13 +57,38 @@ export class IndexerApiError extends Error {
   readonly status: number;
   /** The server's snake_case code, or `network_error` / `timeout` / `invalid_response`. */
   readonly code: string;
+  /** The server's `Retry-After` in milliseconds (a 429 or 503 carries it), else null. */
+  readonly retryAfterMs: number | null;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, retryAfterMs: number | null = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterMs = retryAfterMs;
   }
 }
+
+/** `Retry-After` as milliseconds: delay-seconds (an HTTP date is not used by the indexer). */
+function retryAfterOf(res: Response): number | null {
+  const v = res.headers.get('retry-after');
+  if (v === null || !/^\d{1,6}$/.test(v.trim())) return null;
+  return Number(v.trim()) * 1_000;
+}
+
+/**
+ * Per-request options for the calls a service makes on behalf of a client.
+ *
+ * `forwardedFor`: the client's IP address, sent as `X-Forwarded-For` so the indexer keys its
+ * per-client limits on the client rather than on the caller. The indexer believes it only on a
+ * call that did not pass Railway's public edge (no `X-Real-IP`, so over the private network, in
+ * `railway` mode, see `clientAddress`); from the public internet the edge's `X-Real-IP` wins.
+ */
+export interface CallOptions {
+  readonly forwardedFor?: string;
+}
+
+/** An IP address as it may appear in an X-Forwarded-For entry (no commas, spaces or controls). */
+const FORWARDABLE = /^[0-9A-Fa-f.:]{2,45}$/;
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -175,20 +202,26 @@ export class IndexerClient {
     return this.#get('/v1/bureau/events', bureauEventPageSchema, { since: q.since, kind: q.kind, limit: q.limit });
   }
 
-  standing(key: string): Promise<Standing> {
-    return this.#get(`/v1/standing/${seg(key)}`, standingSchema);
+  standing(key: string, opts: CallOptions = {}): Promise<Standing> {
+    return this.#get(`/v1/standing/${seg(key)}`, standingSchema, {}, opts);
   }
 
-  explain(key: string): Promise<Explain> {
-    return this.#get(`/v1/standing/${seg(key)}/explain`, explainSchema);
+  explain(key: string, opts: CallOptions = {}): Promise<Explain> {
+    return this.#get(`/v1/standing/${seg(key)}/explain`, explainSchema, {}, opts);
   }
 
-  requestReview(body: ReviewRequest): Promise<ReviewAccepted> {
+  /** 202 `{ reviewId }`, or 200 `{ reviewId, existing: true }` when the key's daily requests are used up. */
+  requestReview(body: ReviewRequest, opts: CallOptions = {}): Promise<ReviewAccepted> {
     return this.#request('/v1/review', reviewAcceptedSchema, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      headers: { 'content-type': 'application/json', accept: 'application/json', ...forwarded(opts) },
       body: JSON.stringify(body),
     });
+  }
+
+  /** A review request's status and decision transaction (`GET /v1/review/:id`). */
+  reviewStatus(reviewId: string, opts: CallOptions = {}): Promise<ReviewStatus> {
+    return this.#get(`/v1/review/${seg(reviewId)}`, reviewStatusSchema, {}, opts);
   }
 
   tx(hash: string): Promise<TxDetail> {
@@ -211,11 +244,11 @@ export class IndexerClient {
     return this.#request('/healthz', healthSchema, { method: 'GET', headers: { accept: 'application/json' } }, true);
   }
 
-  #get<S extends z.ZodType>(path: string, schema: S, query: Query = {}): Promise<z.infer<S>> {
+  #get<S extends z.ZodType>(path: string, schema: S, query: Query = {}, opts: CallOptions = {}): Promise<z.infer<S>> {
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(query)) if (v !== undefined) params.set(k, String(v));
     const qs = params.toString();
-    return this.#request(qs === '' ? path : `${path}?${qs}`, schema, { method: 'GET', headers: { accept: 'application/json' } });
+    return this.#request(qs === '' ? path : `${path}?${qs}`, schema, { method: 'GET', headers: { accept: 'application/json', ...forwarded(opts) } });
   }
 
   async #request<S extends z.ZodType>(path: string, schema: S, init: RequestInit, acceptAnyStatus = false): Promise<z.infer<S>> {
@@ -229,8 +262,9 @@ export class IndexerClient {
     const body = await readJson(res, this.#maxBytes);
     if (!res.ok && !acceptAnyStatus) {
       const err = apiErrorSchema.safeParse(body);
-      if (err.success) throw new IndexerApiError(res.status, err.data.error, err.data.message);
-      throw new IndexerApiError(res.status, 'http_error', `indexer answered HTTP ${res.status}`);
+      const retryAfter = retryAfterOf(res);
+      if (err.success) throw new IndexerApiError(res.status, err.data.error, err.data.message, retryAfter);
+      throw new IndexerApiError(res.status, 'http_error', `indexer answered HTTP ${res.status}`, retryAfter);
     }
     const parsed = schema.safeParse(body);
     if (!parsed.success) {
@@ -238,6 +272,13 @@ export class IndexerClient {
     }
     return parsed.data;
   }
+}
+
+/** The `X-Forwarded-For` header of `opts`, if any; refuses a value that is not an IP address. */
+function forwarded(opts: CallOptions): Record<string, string> {
+  if (opts.forwardedFor === undefined) return {};
+  if (!FORWARDABLE.test(opts.forwardedFor)) throw new TypeError('forwardedFor must be an IP address');
+  return { 'x-forwarded-for': opts.forwardedFor };
 }
 
 /** Encode one path segment; rejects empty segments and dot segments. */

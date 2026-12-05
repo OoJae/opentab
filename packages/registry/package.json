@@ -1,6 +1,7 @@
 {
   "name": "@opentab/registry",
   "version": "0.0.0",
+  "private": true,
   "description": "Concordium Agent Registry (CIS-8004) and External Key Registry (CIS-8) reads for OpenTab",
   "type": "module",
   "license": "Apache-2.0",

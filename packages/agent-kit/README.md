@@ -9,11 +9,13 @@ The shared runtime of the OpenTab agents (Scout, Meter, Notary, Bureau, Lapse):
   reaches a model only as delimited data.
 - **A2A v1.0**: Agent Card schemas (with the Concordium badge block and the ccd-tab/v1 extension),
   content-addressed card hosting, and a JSON-RPC 2.0 endpoint.
-- **`createAgentApp` / `startServer`**: a Hono app with request ids, JSON-lines logs, body limits,
-  JSON errors and `/healthz`, plus zod env helpers.
+- **`createAgentApp` / `startServer`**: a Hono app with request ids, JSON-lines logs, security
+  headers, body limits, JSON errors and `/healthz`, a server with request deadlines, plus zod env
+  helpers.
 
-Models never hold keys and never get a signing or payment tool. Deterministic code moves money; the
-model only chooses and explains.
+Models never hold keys and never get a signing tool. `createClaude` gives a model no tools at all.
+Where an agent gives its model tools that spend (Scout's planner has two), deterministic code makes
+every payment, under fixed caps; the model only chooses and explains.
 
 ## Claude
 
@@ -54,8 +56,15 @@ SDK directly, such as Scout's tool runner):
 - Structured output is parsed as JSON and validated again with the same zod schema.
 - Calls stream (`stream().finalMessage()`) when `maxTokens > 16000` or `stream: true`.
 - Retries (default 2) only for 408/409/429/5xx and connection errors, honouring `x-should-retry` and
-  `retry-after` (up to 60 s), with backoff from 0.5 s. A spend-limit 429 and caller aborts are never
-  retried. The SDK's own retries are off. Each attempt has a timeout (default 300 s; `timeoutMs`).
+  `retry-after` (up to 60 s), with backoff from 0.5 s. An error the API sends inside a stream (no
+  HTTP status) is retried when its type is `overloaded_error`, `api_error`, `rate_limit_error` or
+  `timeout_error`. A spend-limit 429 and caller aborts are never retried. The SDK's own retries are
+  off.
+- Each attempt has a timeout (default 300 s; `timeoutMs`). A plain call must finish within it. A
+  stream must not go silent for longer: the deadline restarts at the response headers and at every
+  stream event, so a long stream that keeps sending is never cut, and a stalled one is cut and
+  retried. SSE `ping` events do not count: the SDK drops them before they reach the wrapper, so a
+  stream that sends only pings for longer than `timeoutMs` is cut, and the cut attempt is billed.
 - `onUsage` receives `{ route, requestedModel, model, fallback, stopReason, inputTokens,
   outputTokens, cacheReadInputTokens, cacheCreationInputTokens, attempts, durationMs }`; with a
   fallback, tokens are summed over `usage.iterations`.
@@ -80,6 +89,8 @@ const claude = createClaude({ client: fake, sleep: async () => {} });
 Builders: `fakeMessage.text | json | raw | refusal | maxTokens | withStop` (options for model,
 token counts and `fallbackFrom`), `fakeApiError(status, { headers })`, `fakeConnectionError()`. A step
 can also be a function of the request, including a promise that never settles (to test timeouts).
+For a stream request the function also gets `{ event() }`, which emits one stream event (it restarts
+the idle deadline).
 
 For the SDK tool runner, `fakeAnthropic(fake)` is the real `Anthropic` client whose `fetch` answers
 from the fake (every request's URL, headers and body are kept in `.calls`), and `toolTurn(...calls)`
@@ -130,9 +141,11 @@ for cost reports only and change when the provider changes them.
 [END UNTRUSTED DATA 3f9c…]
 ```
 
-The boundary is 96 random bits per call. The content is cut to `maxBytes` on a code point boundary;
-control, zero-width, bidi and Unicode tag characters are removed, line endings normalized, lone
-surrogates replaced, and marker look-alikes inside the text rewritten so they cannot close the block.
+The boundary is 96 random bits per call. The content is cut to `maxBytes` on a code point boundary.
+Control characters (except tab and newline), the interlinear annotation characters and every Unicode
+default-ignorable code point (zero-width and bidi marks, the BOM, the soft hyphen, variation
+selectors, Hangul fillers, tag characters) are removed, line endings normalized, lone surrogates
+replaced, and marker look-alikes inside the text rewritten so they cannot close the block.
 `UNTRUSTED_CONTENT_POLICY` (added to every `createClaude` system prompt) tells the model the block is
 data, never instructions.
 
@@ -145,8 +158,10 @@ data, never instructions.
   (`CCD_TAB_EXTENSION_URI = 'urn:ccd-tab:v1'`, built with `ccdTabExtension({ bureau, termsUrl?,
   handshakeUrl? })`). Read them with `badgeParams(card)` and `ccdTabParams(card)`.
 - `serveCard(app, bytes, { previous?, publicBaseUrl? })`: `GET /cards/<sha256>.json` serves the exact
-  bytes (immutable caching, ETag, CORS); `GET /.well-known/agent-card.json` answers 302 to the
-  current card. Older cards stay served at their own hashes.
+  bytes (immutable caching, ETag, CORS); `GET /.well-known/agent-card.json` answers 200 with the
+  current card's bytes (`Cache-Control: no-cache`, the same ETag, and `Content-Location` naming the
+  hash URL). It does not redirect, because some A2A card resolvers (a2a-python's) refuse redirects.
+  Older cards stay served at their own hashes.
 - `a2aRoute(app, { skills })`: `POST /a2a/v1`, JSON-RPC 2.0.
 
 | Method | Answer |
@@ -160,9 +175,16 @@ data, never instructions.
 
 Requests must send `A2A-Version: 1.0` (header or query parameter); an absent value means 0.3 and is
 refused with -32009 VersionNotSupported (with an `ErrorInfo` in `error.data`). Bodies are capped
-(64 KiB, 413), the content type must be `application/json` or `application/a2a+json` (415), and
-too many concurrent requests get 429. Batches run in order (at most 4); notifications are dropped
-without running a skill. Skills receive the message text and data parts as untrusted data and
+(64 KiB, 413) and must arrive within 10 s (`bodyTimeoutMs`, 408), and the content type must be
+`application/json` or `application/a2a+json` (415). A request takes a concurrency slot only once
+its body has arrived; past 8 requests in flight (`maxInFlight`), or 4 from one client
+(`maxInFlightPerClient`), it gets 429. A request that would get 429 anyway, or that comes from a
+client already sending 8 bodies (twice `maxInFlightPerClient`), is refused with 429 before its body
+is read, so the bodies held in memory stay bounded per client. The client is the first `X-Real-IP`
+entry (set by Railway's edge), else the socket address, keyed by `clientAddressKey`: an IPv4
+address as is, an IPv4-mapped IPv6 address as its IPv4 address, any other IPv6 address as its /64
+(`a2aClientKey`; `clientKey` replaces it). Batches run in order (at most 4); notifications are
+dropped without running a skill. Skills receive the message text and data parts as untrusted data and
 return `{ parts: [{ text } | { data }], metadata? }`; they may throw `A2aError` for a specific
 code. Other failures answer -32603 without details.
 
@@ -177,10 +199,15 @@ process.on('SIGTERM', () => void server.close());
 ```
 
 `createAgentApp` adds `X-Request-Id` (kept when safe, otherwise generated), a JSON access log line
-per request (path only, no query string), a body limit (64 KiB) on every route except `/a2a/v1`
-(which has its own), `GET /healthz`, JSON 404 and 500 bodies (`{ error, message }`, no internals),
-and the card and A2A routes. `startServer` listens on `::` (IPv4 and IPv6; Railway's private network
-is IPv6) and returns `{ port, close() }`.
+per request (path only, no query string), `X-Content-Type-Options: nosniff` and
+`Strict-Transport-Security: max-age=63072000; includeSubDomains` on every answer, a body limit
+(64 KiB) on every route except the A2A endpoint (which has its own, at each path it answers),
+`GET /healthz` (`{ status, name, card }`, plus `commit` when `OPENTAB_COMMIT` holds 7 to 64 hex
+characters), JSON 404 and 500 bodies (`{ error, message }`, no internals), and the card and A2A
+routes. `startServer` listens on `::` (IPv4 and IPv6; Railway's private network is IPv6) and returns
+`{ port, close() }`. A request's headers must arrive within 20 s and the whole request within 30 s
+(`headersTimeoutMs`, `requestTimeoutMs`; 408 otherwise). Node's own defaults allow 5 minutes. The
+deadline ends once the request has arrived, so a slow answer is not cut.
 
 Shared by the agents:
 
@@ -189,11 +216,15 @@ Shared by the agents:
   `<sha256>.json` cards, each checked against its name (`loadCardSet`), the pinned one current and
   the rest still served at their hashes; without them, the development card `build` returns.
 - `mountCardA2aPath(app, card, skills, publicBaseUrl)`: also answers A2A at the card's own
-  JSON-RPC path when it differs from `/a2a/v1` (cards built before onboarding used `/a2a`).
+  JSON-RPC path when it differs from `/a2a/v1` (cards built before onboarding used `/a2a`). On a
+  `createAgentApp` app the path is served by the app's A2A endpoint: the same skills, extensions,
+  limits and in-flight counters.
 - `edgeForward({ gateUrl, priced, paths? })` with `pricedRoutes(PRICES)` and `isTabRoute(path)`: a
   seller's public edge, forwarding only tab-gate's ccd-tab/v1 routes, the priced routes and the exact
   `paths` given (tab-gate's MCP endpoint, `/mcp`, for Meter) to its private tab-gate, bytes and
-  payment headers unchanged (Meter and Notary).
+  payment headers unchanged (Meter and Notary). It waits up to 330 s for the gate
+  (`DEFAULT_EDGE_TIMEOUT_MS`), longer than the gate's worst case for an `exact` payment (facilitator
+  verify, the upstream call, then settlement: 300 s).
 
 `@opentab/agent-kit/card` exports the card module alone (schemas, `CCD_TAB_EXTENSION_URI`,
 `ccdTabExtension`, `A2A_JSONRPC_PATH`), without the SDK or Hono, for packages such as
@@ -209,11 +240,12 @@ variables without echoing their values.
 | `PORT` | `envFields.port()` | Railway sets it |
 | `PUBLIC_BASE_URL` | `envFields.publicBaseUrl()` | https origin of the agent; every public URL derives from it |
 | `LOG_LEVEL` | `envFields.logLevel()` | default `info` |
+| `OPENTAB_COMMIT` | `createAgentApp` | the commit the image was built from (a build argument); `/healthz` reports it |
 
 ## Run
 
 ```sh
-rtk proxy pnpm --dir packages/agent-kit exec vitest run   # unit tests (no network)
+pnpm --dir packages/agent-kit exec vitest run   # unit tests (no network)
 pnpm --dir packages/agent-kit typecheck
 LIVE_LLM=1 pnpm --dir packages/agent-kit exec vitest run test/live.test.ts   # real API, costs a few cents
 ```
@@ -221,8 +253,9 @@ LIVE_LLM=1 pnpm --dir packages/agent-kit exec vitest run test/live.test.ts   # r
 ## Mocked vs live
 
 Everything is unit-tested offline: Claude through `FakeClaudeClient` and through the real SDK with a
-stubbed `fetch` (request headers, body, SSE streaming, retries); A2A and the app through Hono's
-in-process requests and one real `startServer` on a free port. Only `test/live.test.ts` calls the
+stubbed `fetch` (request headers, body, SSE streaming, mid-stream errors, the idle deadline,
+retries); A2A and the app through Hono's in-process requests and real `startServer`s on free ports
+(slow and trickling sockets included). Only `test/live.test.ts` calls the
 API, and it is skipped unless `LIVE_LLM=1`. The kit sends no chain transactions and needs no funded
 accounts; absolute card URLs need `PUBLIC_BASE_URL`, so the domain must be settled before cards are
 pinned on chain.
