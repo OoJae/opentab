@@ -1,0 +1,31 @@
+{
+  "name": "@opentab/erc8004-export",
+  "version": "0.0.0",
+  "description": "Opt-in, positive-only export of OpenTab payment standing to the ERC-8004 Reputation Registry on Base Sepolia",
+  "type": "module",
+  "license": "Apache-2.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./core": "./src/core.ts",
+    "./ccd-grpc": "./src/ccdGrpc.ts"
+  },
+  "scripts": {
+    "export": "tsx src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@concordium/web-sdk": "12.0.2",
+    "@opentab/codec": "workspace:*",
+    "@opentab/indexer-client": "workspace:*",
+    "@opentab/registry": "workspace:*",
+    "canonicalize": "5.1.0",
+    "viem": "2.58.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}
