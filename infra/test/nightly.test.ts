@@ -4,7 +4,7 @@
  * entrypoint the same way, with the step's own variables (every secret replaced by a TEST-ONLY
  * value), so a change to the entrypoint that the workflow does not follow fails here, not at night.
  *
- * The eight secrets are environment secrets of `testnet-nightly`, which admits deployments from
+ * The seven secrets are environment secrets of `testnet-nightly`, which admits deployments from
  * main only; a job sees them only when it declares that environment. The gate job's shell check is
  * run here with the secrets present and absent (TEST-ONLY values).
  */
@@ -166,32 +166,59 @@ describe('the nightly secrets', () => {
     }
   });
 
-  it('are all eight checked by the gate, and the golden path runs only when the gate enabled it', async () => {
+  it('are all seven checked by the gate, and the golden path runs only when the gate enabled it', async () => {
     const yaml = await readFile(WORKFLOW, 'utf8');
     const all = secretsRead(yaml.split('\n'));
     const gate = secretsRead(jobs(yaml).get('gate') ?? []);
-    expect(all.size).toBe(8);
+    expect(all.size).toBe(7);
     expect([...gate].sort()).toEqual([...all].sort());
     const golden = jobs(yaml).get('golden-path') ?? [];
     expect(golden).toContain('    needs: gate');
     expect(golden).toContain("    if: needs.gate.outputs.enabled == 'true'");
   });
 
+  it("never reads CI_OWNER's export: a run on a set-up chain does not use it, so the job that holds the keys does not get it", async () => {
+    const yaml = await readFile(WORKFLOW, 'utf8');
+    expect(secretsRead(yaml.split('\n')).has('CI_OWNER_EXPORT_B64')).toBe(false);
+    expect(Object.keys(stepNamed(yaml, 'Golden path on testnet').env)).not.toContain('SECRET_FILE__CI_OWNER_KEY_FILE');
+  });
+
+  /** The gate's check's variables that hold secrets (it also reads the event name). */
+  const secretVars = (check: Step): string[] => Object.keys(check.env).filter((k) => k !== 'EVENT');
+
   /** Runs the gate's check with the given variables set (TEST-ONLY values); returns its outputs. */
-  async function gateCheck(set: readonly string[]): Promise<{ status: number | null; output: string; stdout: string }> {
+  async function gateCheck(set: readonly string[], extra: Record<string, string> = {}): Promise<{ status: number | null; output: string; stdout: string }> {
     const check = step(await readFile(WORKFLOW, 'utf8'), 'id: check');
     const out = path.join(await tempDir(), 'github-output');
-    const env: Record<string, string> = { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: out };
+    const env: Record<string, string> = { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: out, ...extra };
     for (const name of set) env[name] = Buffer.from(`TEST-ONLY ${name}`).toString('base64');
     const r = spawnSync('bash', ['-e', '-c', check.run], { env, encoding: 'utf8' });
     return { status: r.status, output: await readFile(out, 'utf8').catch(() => ''), stdout: r.stdout };
   }
 
-  it('enable the run only when all eight are set (the gate keeps working under the environment)', async () => {
+  it('pause the scheduled run from 8 to 11 Dec 2026, so it cannot race a drill for SPONSOR2, but not a run started by hand', async () => {
     const check = step(await readFile(WORKFLOW, 'utf8'), 'id: check');
-    const vars = Object.keys(check.env);
-    expect(vars).toHaveLength(8);
-    for (const value of Object.values(check.env)) expect(value).toMatch(/^\$\{\{ secrets\.[A-Z0-9_]+ \}\}$/);
+    expect(check.env.EVENT).toBe('${{ github.event_name }}');
+    const vars = secretVars(check);
+    for (const [today, event, enabled] of [
+      ['2026-12-07', 'schedule', true],
+      ['2026-12-08', 'schedule', false],
+      ['2026-12-09', 'schedule', false],
+      ['2026-12-11', 'schedule', false],
+      ['2026-12-12', 'schedule', true],
+      ['2026-12-09', 'workflow_dispatch', true],
+    ] as const) {
+      const r = await gateCheck(vars, { EVENT: event, NIGHTLY_TODAY: today });
+      expect([r.status, r.output], `${event} ${today}`).toEqual([0, `enabled=${enabled}\n`]);
+      if (!enabled) expect(r.stdout).toMatch(/^::notice::scheduled nightly testnet run paused from 8 to 11 Dec 2026/);
+    }
+  });
+
+  it('enable the run only when all seven are set (the gate keeps working under the environment)', async () => {
+    const check = step(await readFile(WORKFLOW, 'utf8'), 'id: check');
+    const vars = secretVars(check);
+    expect(vars).toHaveLength(7);
+    for (const name of vars) expect(check.env[name]).toMatch(/^\$\{\{ secrets\.[A-Z0-9_]+ \}\}$/);
 
     const all = await gateCheck(vars);
     expect(all.status).toBe(0);
@@ -206,6 +233,71 @@ describe('the nightly secrets', () => {
     const none = await gateCheck([]);
     expect(none.output).toBe('enabled=false\n');
     expect(none.stdout).toContain(ENVIRONMENT);
+  });
+});
+
+describe('the nightly jobs', () => {
+  /** The `- name:`/`- id:`/`- uses:` header of each step of a job, in order. */
+  const stepHeads = (body: readonly string[]): string[] => body.filter((l) => /^ {6}- /.test(l)).map((l) => l.trim().slice(2));
+
+  it('run the test suites in a job without the environment, and nothing but the install before the golden path in the job with the keys', async () => {
+    const yaml = await readFile(WORKFLOW, 'utf8');
+    const checks = jobs(yaml).get('checks') ?? [];
+    expect(checks.length).toBeGreaterThan(0);
+    expect(checks.some((l) => /^ {4}environment:/.test(l))).toBe(false);
+    expect(secretsRead(checks).size).toBe(0);
+    const runs = checks.filter((l) => l.trim().startsWith('run: ')).map((l) => l.trim());
+    for (const suite of [
+      'LIVE=1 pnpm --dir packages/registry exec vitest run test/live.test.ts',
+      'LIVE=1 pnpm --dir services/indexer exec vitest run test/live.test.ts',
+      'LIVE=1 pnpm --dir packages/cli exec vitest run test/live.test.ts',
+      'LIVE=1 pnpm --dir e2e/testnet exec vitest run test/rejections.live.test.ts',
+      'LIVE=1 pnpm --dir apps/web exec vitest run test/nodeChecks.live.test.ts',
+      'pnpm --dir e2e/agents test',
+      'node scripts/ci/ci-line-validity.ts',
+    ]) {
+      expect(runs, suite).toContain(`run: ${suite}`);
+    }
+    // Each suite runs whatever the others did (they do not stop at the first failure).
+    const conditions = checks.filter((l) => l.trim().startsWith('if: '));
+    expect(conditions.length).toBe(runs.length - 1);
+    for (const c of conditions) expect(c.trim()).toBe("if: ${{ !cancelled() && steps.install.outcome == 'success' }}");
+
+    const golden = jobs(yaml).get('golden-path') ?? [];
+    // The golden path waits for the gate only: the live suites never hold it back.
+    expect(golden.filter((l) => /^ {4}needs:/.test(l))).toEqual(['    needs: gate']);
+    const heads = stepHeads(golden);
+    expect(heads.slice(0, heads.indexOf('name: Golden path on testnet'))).toEqual([
+      'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      'uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1',
+      'uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0',
+      'name: Install (frozen lockfile only)',
+    ]);
+    // And that install runs no dependency's install script: nothing runs under the runner's uid
+    // before the step that writes the keys.
+    expect(golden).toContain('        run: pnpm install --frozen-lockfile --ignore-scripts');
+    expect(golden.filter((l) => /pnpm install/.test(l) && !l.trimStart().startsWith('#'))).toEqual(['        run: pnpm install --frozen-lockfile --ignore-scripts']);
+    expect(golden.some((l) => /vitest|pnpm( --dir \S+)? test\b/.test(l))).toBe(false);
+  });
+
+  it('keep the run state as an artifact when the golden path fails or is cancelled, without keys or sockets', async () => {
+    const yaml = await readFile(WORKFLOW, 'utf8');
+    expect(stepNamed(yaml, 'Golden path on testnet').env.GP_STATE_DIR).toBe('${{ runner.temp }}/golden-path');
+    const golden = (jobs(yaml).get('golden-path') ?? []).join('\n');
+    const keep = golden.slice(golden.indexOf('- name: Keep the run state'));
+    expect(keep).toMatch(/^- name: Keep the run state.*\n {8}if: failure\(\) \|\| cancelled\(\)\n/);
+    expect(keep).toContain('name: golden-path-state');
+    expect(keep).toContain('${{ runner.temp }}/golden-path/stores');
+    expect(keep).toContain('${{ runner.temp }}/keyd-state');
+    // Absolute: upload-artifact resolves a relative exclusion against the workspace, where it would
+    // exclude nothing of runner.temp.
+    const exclusions = [...keep.matchAll(/^ {12}(!.+)$/gm)].map((m) => m[1]);
+    expect(exclusions).toEqual(['!${{ runner.temp }}/**/*.sock', '!${{ runner.temp }}/**/*.key.json', '!${{ runner.temp }}/**/*.export']);
+    // Every included path is under runner.temp, so the exclusions cover all of it.
+    const included = [...keep.matchAll(/^ {12}([^!\s].*)$/gm)].map((m) => m[1]!);
+    expect(included.length).toBeGreaterThan(0);
+    for (const p of included) expect(p.startsWith('${{ runner.temp }}/'), p).toBe(true);
+    expect(keep).toContain('retention-days: 7');
   });
 });
 

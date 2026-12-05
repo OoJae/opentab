@@ -1,10 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { decodeBase64, EntrypointError, handedOverDir, keydEnv, keydMode, materialize, onTmpfs, planSecrets, prepareVolume, runIds } from '../entrypoint.mjs';
+import { commitFor, decodeBase64, EntrypointError, handedOverDir, isMountPoint, keydEnv, keydMode, materialize, onTmpfs, planSecrets, prepareVolume, runIds } from '../entrypoint.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const ENTRYPOINT = path.join(ROOT, 'infra', 'entrypoint.mjs');
@@ -196,6 +196,24 @@ describe('prepareVolume (root: keyd\'s lane state)', () => {
     expect(() => prepareVolume({ KEYD_STATE_DIR: state }, ids, true)).toThrow(/KEYD_STATE_DIR already exists and is not keyd/);
   });
 
+  it('refuses to start keyd when the volume is not mounted (COR-12), and only then', async () => {
+    const volume = await tempDir();
+    const state = path.join(volume, 'keyd-state');
+    const unmounted = `overlay / overlay rw 0 0\ntmpfs /dev/shm tmpfs rw 0 0\n`;
+    expect(() => prepareVolume({ OPENTAB_VOLUME: volume, KEYD_STATE_DIR: state }, ids, true, unmounted)).toThrow(/not a mounted volume/);
+    // Without keyd the service starts: nothing signs from the missing state.
+    expect(() => prepareVolume({ OPENTAB_VOLUME: path.join(volume, 'absent') }, ids, false, unmounted)).not.toThrow();
+  });
+
+  it('isMountPoint: the directory itself, not one inside a mount', () => {
+    const mounts = 'overlay / overlay rw 0 0\n/dev/vdb /data ext4 rw 0 0\n/dev/vdc /my\\040vol ext4 rw 0 0\n';
+    expect(isMountPoint('/data', mounts)).toBe(true);
+    expect(isMountPoint('/data/', mounts)).toBe(true);
+    expect(isMountPoint('/my vol', mounts)).toBe(true);
+    expect(isMountPoint('/data/keyd-state', mounts)).toBe(false);
+    expect(isMountPoint('/srv', mounts)).toBe(false);
+  });
+
   it('refuses a KEYD_STATE_DIR directory that belongs to another user than keyd (or root)', async () => {
     const volume = await tempDir();
     const state = path.join(volume, 'keyd-state');
@@ -222,7 +240,9 @@ describe('handedOverDir', () => {
   });
 });
 
-describe('the entrypoint process', () => {
+// Each test starts the entrypoint (and keyd) as processes: under a parallel test run that takes
+// longer than vitest's 5 s default, so the suite waits up to 30 s (a test that sets its own waits longer).
+describe('the entrypoint process', { timeout: 30_000 }, () => {
   const probe = (expr: string): string[] => ['node', '-e', `process.stdout.write(JSON.stringify(${expr}))`];
 
   it('refuses a parent that is not a tmpfs unless allowed, and starts nothing', async ({ skip }) => {
@@ -267,24 +287,43 @@ describe('the entrypoint process', () => {
     expect(await readdir(parent)).toEqual([]);
   });
 
+  it('gives the service the commit its image was built from, else the one git archive wrote into infra/commit.txt', async () => {
+    const dir = await tempDir();
+    const file = path.join(dir, 'commit.txt');
+    const SHA = 'c0ffee'.repeat(7).slice(0, 40);
+    // A checkout's file names no commit (git substitutes it only in an archive).
+    expect(await readFile(path.join(ROOT, 'infra', 'commit.txt'), 'utf8')).toBe('$Format:%H$\n');
+    expect(await readFile(path.join(ROOT, 'infra', '.gitattributes'), 'utf8')).toMatch(/^commit\.txt export-subst$/m);
+    expect(commitFor({}, path.join(ROOT, 'infra', 'commit.txt'))).toBeNull();
+    await writeFile(file, `${SHA}\n`);
+    expect(commitFor({}, file)).toBe(SHA);
+    expect(commitFor({ OPENTAB_COMMIT: '' }, file)).toBe(SHA);
+    expect(commitFor({ OPENTAB_COMMIT: 'abc1234' }, file)).toBe('abc1234');
+    expect(commitFor({}, path.join(dir, 'missing'))).toBeNull();
+    const r = await run(probe('{ commit: process.env.OPENTAB_COMMIT ?? null, file: process.env.OPENTAB_COMMIT_FILE ?? null }'), { OPENTAB_COMMIT: '', OPENTAB_COMMIT_FILE: file });
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({ commit: SHA, file: null });
+  });
+
   it("exits with the service's status", async () => {
     expect((await run(['node', '-e', 'process.exit(3)'], {})).code).toBe(3);
     expect((await run(['/nonexistent/command'], {})).code).toBe(127);
     expect((await run([], {})).code).toBe(1);
   });
 
-  it('on SIGTERM lets the service finish its own shutdown and exits with its status, even though keyd stops first', async () => {
-    // A normal stop (Railway redeploy, `docker stop`): keyd exits at once on SIGTERM, the service
-    // takes a moment to close its stores. That is not a keyd failure: the entrypoint must not
-    // exit 1 and take the container (and the service's shutdown) down with it.
+  it('on SIGTERM stops the service first and keeps keyd serving it until it has exited, then exits with its status', async () => {
+    // A normal stop (Railway redeploy, `docker stop` signal PID 1 only): the service takes a moment
+    // to finish the calls in flight, and a seller's tab-gate signs their receipts through keyd. So
+    // keyd must still answer on its socket during the service's shutdown, and stop only after it.
     const keyFile = await sellerKeyFile('meter');
     const parent = await tempDir();
     const state = await tempDir();
     const marker = path.join(state, 'service-shut-down-cleanly');
+    // On SIGTERM, 1.5 s later (a slow last request), the service dials keyd and records the outcome.
     const service = [
       'node',
       '-e',
-      "process.on('SIGTERM', () => setTimeout(() => { require('fs').writeFileSync(process.env.MARKER, 'ok'); process.exit(0); }, 1500)); setInterval(() => {}, 1000); process.stdout.write('ready\\n');",
+      "process.on('SIGTERM', () => setTimeout(() => { const s = require('net').connect(process.env.KEYD_SOCKET); const done = (what) => { require('fs').writeFileSync(process.env.MARKER, what); s.destroy(); process.exit(0); }; s.on('connect', () => done('keyd reachable')); s.on('error', (e) => done(`keyd unreachable: ${e.code}`)); }, 1500)); setInterval(() => {}, 1000); process.stdout.write('ready\\n');",
     ];
     const child = spawn(process.execPath, [ENTRYPOINT, ...service], {
       env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', OPENTAB_SECRETS_PARENT: parent, OPENTAB_SECRETS_ALLOW_DISK: '1', OPENTAB_KEYD_SHARED_UID: '1', KEYD_KEY__METER: keyFile, KEYD_STATE_DIR: path.join(state, 'keyd-state'), BUREAU: '<13064,0>', MARKER: marker },
@@ -301,6 +340,7 @@ describe('the entrypoint process', () => {
     const { code, markerAtExit } = await exited;
     clearTimeout(timer);
     expect(markerAtExit).toBe(true);
+    expect(await readFile(marker, 'utf8')).toBe('keyd reachable');
     expect(code).toBe(0);
     expect(stderr).not.toMatch(/"level":"error"/);
     expect(await readdir(parent)).toEqual([]);

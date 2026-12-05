@@ -9,9 +9,9 @@
 # arm64 builder runs it under emulation; the busybox must match the service binary's platform).
 # Build from the repository root:
 #   docker build -f infra/cvs/Dockerfile -t opentab-cvs .
-FROM --platform=linux/amd64 busybox:1.37.0-musl AS busybox
+FROM --platform=linux/amd64 busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478 AS busybox
 
-FROM --platform=linux/amd64 concordium/credential-verification-service:0.3.1
+FROM --platform=linux/amd64 concordium/credential-verification-service:0.3.1@sha256:c4d71f9bf5fbfbfcb38b79de4c2a48c413ea9a2a2c3a238f2decb8983abba5e6
 COPY --from=busybox /bin/busybox /busybox
 COPY infra/cvs/entrypoint.sh /entrypoint.sh
 EXPOSE 8001 8000

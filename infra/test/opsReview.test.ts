@@ -22,8 +22,10 @@ import {
   toHex,
   utf8,
 } from '../../packages/codec/src/index.js';
+import { reportingSends, reportingSigns, sendReported } from '../../scripts/ops/review/adapters.js';
 import { parseReviewArgs } from '../../scripts/ops/review/cli.js';
 import { DECISION_FORMAT, DecisionError, decisionTemplate, evidenceHash, parseDecision, PLACEHOLDER } from '../../scripts/ops/review/decision.js';
+import { LIST_LIMIT, listDatabaseUrl, listReviews, listSql, type ReviewQueryable } from '../../scripts/ops/review/list.js';
 import {
   type AdminSender,
   afterProblems,
@@ -31,9 +33,12 @@ import {
   decisionProblems,
   eventProblems,
   preconditionProblems,
+  recordProblems,
   type ReviewAction,
   type ReviewChain,
   runReview,
+  type SendProgress,
+  TransactionRejected,
 } from '../../scripts/ops/review/review.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -43,6 +48,7 @@ const OWNER = accountAddressToBase58(sha256(utf8('test account: owner')));
 const ADMIN = accountAddressToBase58(sha256(utf8('test account: admin')));
 const OWNER_KEY: StandingKey = { kind: 'account', account: accountAddressFromBase58(OWNER) };
 const NOW = 1_795_000_000_000n;
+const MODULE_REF = '1d'.repeat(32);
 const ZERO: Standing = { k: 0, openLimits: 0n, openDefaults: 0, flagUntil: 0n, defaultsTotal: 0, onTimeCycles: 0 };
 const FLAGGED: Standing = { ...ZERO, openLimits: 20_000_000n, openDefaults: 1, defaultsTotal: 1, flagUntil: NOW + 3_600_000n };
 
@@ -142,9 +148,92 @@ describe('the command line', () => {
       ['template', '--review', 'r-1', '--action', 'resolve_default', '--key', OWNER],
       ['raise', '--decision', 'd.json'],
       ['clear-flag', '--key', OWNER, '--decision', 'd.json', '--force'],
+      ['list', '--execute'],
+      ['list', '--key', OWNER],
+      ['clear-flag', '--key', OWNER, '--decision', 'd.json', '--all'],
     ]) {
       expect(parseReviewArgs(argv), argv.join(' ')).toHaveProperty('error');
     }
+  });
+
+  it('parses the read-only list', () => {
+    expect(parseReviewArgs(['list'])).toEqual({ command: 'list', all: false, reasons: false });
+    expect(parseReviewArgs(['list', '--all', '--reasons'])).toEqual({ command: 'list', all: true, reasons: true });
+  });
+});
+
+describe('review.ts list', () => {
+  const MOD = 'a'.repeat(64);
+  type Stored = { id: string; standing_key: string; created_at_ms: string; status: string; has_contact: boolean; tx_hash: string | null; reason: string };
+  const TWO: readonly Stored[] = [
+    { id: 'r-1', standing_key: OWNER, created_at_ms: String(Number(NOW) - 30 * 3_600_000), status: 'open', has_contact: true, tx_hash: null, reason: 'The default is wrong.' },
+    { id: 'r-2', standing_key: 'cd'.repeat(32), created_at_ms: String(Number(NOW) - 90 * 60_000), status: 'resolved', has_contact: false, tx_hash: MOD, reason: 'Paid.' },
+  ];
+  /** A database holding `stored` (two requests, one of them decided); honours the order and LIMIT; records every query. */
+  function db(columns: readonly string[], stored: readonly Stored[] = TWO): ReviewQueryable & { readonly queries: string[] } {
+    const queries: string[] = [];
+    return {
+      queries,
+      async query<T>(text: string, params?: readonly unknown[]): Promise<T[]> {
+        queries.push(text);
+        if (text.includes('information_schema.columns')) return columns.map((column_name) => ({ column_name })) as T[];
+        const rows = (text.includes("WHERE status = 'open'") ? stored.filter((r) => r.status === 'open') : [...stored]).sort((a, b) => Number(a.created_at_ms) - Number(b.created_at_ms));
+        if (text.includes('created_at_ms DESC')) rows.reverse();
+        return rows.slice(0, Number(params?.[0])) as T[];
+      },
+    };
+  }
+
+  it('lists the open requests by id, age and key, never the contact, and reasons only when asked', async () => {
+    const d = db(['id', 'standing_key', 'reason', 'contact', 'created_at_ms', 'status', 'tx_hash']);
+    const open = await listReviews(d, { all: false, reasons: false, nowMs: Number(NOW) });
+    expect(open).toEqual({
+      requests: [{ id: 'r-1', received: new Date(Number(NOW) - 30 * 3_600_000).toISOString(), ageHours: 30, status: 'open', standingKey: OWNER, txHash: null, contactGiven: true }],
+      order: 'oldest first',
+      truncated: false,
+    });
+    // Every status, newest first.
+    const all = await listReviews(d, { all: true, reasons: true, nowMs: Number(NOW) });
+    expect(all.order).toBe('newest first');
+    expect(all.requests.map((r) => [r.id, r.ageHours, r.txHash, r.reason])).toEqual([
+      ['r-2', 1.5, MOD, 'Paid.'],
+      ['r-1', 30, null, 'The default is wrong.'],
+    ]);
+    // Every query only reads, and none selects the contact itself.
+    for (const q of d.queries) {
+      expect(q).toMatch(/^SELECT /);
+      expect(q.replace("(contact IS NOT NULL AND contact <> '') AS has_contact", '')).not.toMatch(/contact/);
+    }
+  });
+
+  it("reads a database without migration 004's tx_hash column", async () => {
+    const d = db(['id', 'standing_key', 'reason', 'contact', 'created_at_ms', 'status']);
+    expect((await listReviews(d, { all: false, reasons: false, nowMs: Number(NOW) })).requests[0]?.txHash).toBeNull();
+    expect(d.queries.at(-1)).not.toContain('tx_hash');
+    expect(listSql({ all: false, reasons: false, txHash: true })).toContain('tx_hash');
+  });
+
+  it('--all past the limit keeps the newest requests and says that the rest were left out', async () => {
+    const stored: Stored[] = Array.from({ length: LIST_LIMIT + 2 }, (_, i) => ({ ...TWO[1]!, id: `r-${i}`, created_at_ms: String(Number(NOW) - (LIST_LIMIT + 2 - i) * 60_000) }));
+    const all = await listReviews(db(['id', 'tx_hash'], stored), { all: true, reasons: false, nowMs: Number(NOW) });
+    expect(all.truncated).toBe(true);
+    expect(all.requests).toHaveLength(LIST_LIMIT);
+    // The newest request is listed; the two oldest are the ones left out.
+    expect(all.requests[0]?.id).toBe(`r-${LIST_LIMIT + 1}`);
+    expect(all.requests.map((r) => r.id)).not.toContain('r-0');
+    expect(all.requests.map((r) => r.id)).not.toContain('r-1');
+    const exact = await listReviews(db(['id'], stored.slice(2)), { all: true, reasons: false, nowMs: Number(NOW) });
+    expect([exact.requests.length, exact.truncated]).toEqual([LIST_LIMIT, false]);
+  });
+
+  it("connects to the public URL under `railway run`, which also sets the private one a laptop cannot reach", () => {
+    const PRIVATE = 'postgresql://u:TEST-ONLY@postgres.railway.internal:5432/railway';
+    const PUBLIC = 'postgresql://u:TEST-ONLY@proxy.example.test:40000/railway';
+    expect(listDatabaseUrl({ DATABASE_URL: PRIVATE, DATABASE_PUBLIC_URL: PUBLIC })).toBe(PUBLIC);
+    expect(listDatabaseUrl({ DATABASE_URL: PRIVATE })).toBe(PRIVATE);
+    expect(listDatabaseUrl({ DATABASE_URL: PRIVATE, DATABASE_PUBLIC_URL: '' })).toBe(PRIVATE);
+    expect(listDatabaseUrl({ DATABASE_URL: '' })).toBeNull();
+    expect(listDatabaseUrl({})).toBeNull();
   });
 });
 
@@ -212,6 +301,11 @@ class FakeChain implements ReviewChain {
     this.reads++;
     return ADMIN;
   }
+  moduleRefValue = MODULE_REF;
+  async moduleRef() {
+    this.reads++;
+    return this.moduleRefValue;
+  }
   async standingOf() {
     this.reads++;
     return this.standing;
@@ -236,11 +330,22 @@ class FakeSender implements AdminSender {
   closed = false;
   events: BureauEvent[] = [];
   onSend: () => void = () => undefined;
+  /**
+   * Fails the send before it is signed (`'before'`), after signing but before the node answered
+   * (`'signed'`: a lost gRPC answer), or after the node accepted it (`'after'`: a finalization
+   * timeout, or a TransactionRejected).
+   */
+  failure: { readonly when: 'before' | 'signed' | 'after'; readonly error: Error } | null = null;
   constructor(address = ADMIN) {
     this.address = address;
   }
-  async send(u: BureauUpdate) {
+  async send(u: BureauUpdate, progress?: SendProgress) {
     this.sent.push(u);
+    if (this.failure?.when === 'before') throw this.failure.error;
+    progress?.signed?.('ef'.repeat(32));
+    if (this.failure?.when === 'signed') throw this.failure.error;
+    progress?.accepted?.('ef'.repeat(32));
+    if (this.failure?.when === 'after') throw this.failure.error;
     this.onSend();
     return { txHash: 'ef'.repeat(32), events: this.events };
   }
@@ -249,7 +354,15 @@ class FakeSender implements AdminSender {
   }
 }
 
-function run(o: { action?: ReviewAction; bytes?: Uint8Array; execute?: boolean; chain?: FakeChain; sender?: FakeSender }) {
+function run(o: {
+  action?: ReviewAction;
+  bytes?: Uint8Array;
+  execute?: boolean;
+  chain?: FakeChain;
+  sender?: FakeSender;
+  expected?: { moduleRef: string; admin: string };
+  logs?: { msg: string; fields?: Record<string, unknown> }[];
+}) {
   const chain = o.chain ?? new FakeChain();
   let opened = 0;
   const sender = o.sender ?? new FakeSender();
@@ -265,6 +378,8 @@ function run(o: { action?: ReviewAction; bytes?: Uint8Array; execute?: boolean; 
       bureauText: BUREAU_TEXT,
       chain,
       now: () => Number(NOW),
+      expected: o.expected ?? { moduleRef: MODULE_REF, admin: ADMIN },
+      log: (msg, fields) => o.logs?.push({ msg, ...(fields === undefined ? {} : { fields }) }),
       openSender: async () => {
         opened++;
         return sender;
@@ -332,6 +447,128 @@ describe('runReview', () => {
     expect(failed.problems).toHaveLength(2);
   });
 
+  it('stops before the dry run when the node disagrees with docs/deployments/testnet.json', async () => {
+    expect(recordProblems({ moduleRef: MODULE_REF, admin: ADMIN }, { moduleRef: MODULE_REF, admin: ADMIN })).toEqual([]);
+    const chain = new FakeChain();
+    chain.moduleRefValue = '2e'.repeat(32);
+    const moved = await run({ chain }).result;
+    expect(moved.ok).toBe(false);
+    expect(moved.problems).toEqual([`the bureau runs module ${'2e'.repeat(32)}, docs/deployments/testnet.json records ${MODULE_REF}`]);
+    expect(chain.dryRuns).toHaveLength(0);
+    const other = await run({ expected: { moduleRef: MODULE_REF, admin: OWNER } }).result;
+    expect(other.problems).toEqual([`the bureau's admin is ${ADMIN}, docs/deployments/testnet.json records ${OWNER}`]);
+  });
+
+  it('execute: logs the hash once the node has the transaction, and returns it when the wait then fails', async () => {
+    const sender = new FakeSender();
+    sender.failure = { when: 'after', error: new Error('timed out waiting for finalization') };
+    const logs: { msg: string; fields?: Record<string, unknown> }[] = [];
+    const result = await run({ execute: true, sender, logs }).result;
+    expect(logs.map((l) => l.msg)).toEqual(['dry run passed', 'signed, sending', 'sent']);
+    expect(logs.find((l) => l.msg === 'sent')?.fields).toEqual({ action: 'clearFlag', txHash: 'ef'.repeat(32) });
+    expect(result).toMatchObject({ ok: false, mode: 'execute', txHash: 'ef'.repeat(32) });
+    expect(result.problems[0]).toMatch(new RegExp(`^transaction ${'ef'.repeat(32)} was sent, but its outcome is not known: timed out .*opentab verify tx ${'ef'.repeat(32)}.*a second clearFlag`));
+    expect(sender.closed).toBe(true);
+
+    const refused = new FakeSender();
+    refused.failure = { when: 'before', error: new Error('dry run rejected') };
+    const notSent = await run({ execute: true, sender: refused }).result;
+    expect(notSent).toMatchObject({ ok: false, txHash: null });
+    expect(notSent.problems[0]).toBe('the call was not sent: dry run rejected');
+  });
+
+  it('execute: a send whose answer was lost after signing may have landed, and says to check its hash', async () => {
+    const sender = new FakeSender();
+    sender.failure = { when: 'signed', error: new Error('DEADLINE_EXCEEDED') };
+    const result = await run({ execute: true, sender }).result;
+    expect(result).toMatchObject({ ok: false, txHash: 'ef'.repeat(32) });
+    expect(result.problems[0]).toMatch(new RegExp(`^transaction ${'ef'.repeat(32)} may not have been sent: DEADLINE_EXCEEDED\\. Check it \\(opentab verify tx ${'ef'.repeat(32)}\\)`));
+    expect(result.problems[0]).not.toMatch(/was not sent/);
+  });
+
+  it('execute: a transaction that finalized rejected is reported as rejected, not as unknown', async () => {
+    const sender = new FakeSender();
+    sender.failure = { when: 'after', error: new TransactionRejected('ef'.repeat(32), 'RejectedReceive code -12') };
+    const result = await run({ execute: true, sender }).result;
+    expect(result).toMatchObject({ ok: false, txHash: 'ef'.repeat(32) });
+    expect(result.problems).toEqual([`transaction ${'ef'.repeat(32)} was rejected on chain: RejectedReceive code -12. It changed nothing; a second run sends a new transaction`]);
+  });
+
+  it('sendReported: reports the hash when signed and when accepted, and turns a finalized rejection into TransactionRejected', async () => {
+    const HASH = 'cd'.repeat(32);
+    const update: BureauUpdate = { sender: ADMIN, contract: BUREAU, receiveName: 'tab_bureau.clearFlag', parameter: new Uint8Array([1]), amount: 0n };
+    const order: string[] = [];
+    function chainWith(finalize: () => Promise<Record<string, unknown>>) {
+      return {
+        dryRun: async () => ({ ok: true, usedEnergy: 1_000n }),
+        nextNonce: async () => 7n,
+        send: async (hex: string) => {
+          order.push(`send ${hex}`);
+          return HASH;
+        },
+        waitForFinalization: async () => {
+          order.push('wait');
+          return finalize();
+        },
+      } as unknown as Parameters<typeof sendReported>[1];
+    }
+    const signer = {
+      address: ADMIN,
+      signUpdate: async () => {
+        order.push('sign');
+        return { txHash: HASH, blockItemHex: 'beef' };
+      },
+    };
+    const progress: SendProgress = { signed: (h) => order.push(`signed ${h}`), accepted: (h) => order.push(`accepted ${h}`) };
+    const outcome = { txHash: HASH, blockHash: 'aa'.repeat(32), ok: true, sender: ADMIN, rejectReason: null, rejectCode: null, contractEvents: [] };
+    expect(await sendReported(update, chainWith(async () => outcome), signer, progress)).toEqual(outcome);
+    expect(order).toEqual(['sign', `signed ${HASH}`, 'send beef', `accepted ${HASH}`, 'wait']);
+
+    const rejected = sendReported(update, chainWith(async () => ({ ...outcome, ok: false, rejectReason: 'RejectedReceive', rejectCode: -12 })), signer, progress);
+    await expect(rejected).rejects.toBeInstanceOf(TransactionRejected);
+    await expect(rejected).rejects.toMatchObject({ txHash: HASH, reason: 'RejectedReceive code -12' });
+
+    // A finalization timeout stays an unknown outcome: the error as it came.
+    const lost = sendReported(update, chainWith(async () => Promise.reject(new Error('timed out waiting for finalization'))), signer, progress);
+    await expect(lost).rejects.toThrow('timed out waiting for finalization');
+    await expect(lost).rejects.not.toBeInstanceOf(TransactionRejected);
+  });
+
+  it('reportingSigns reports each signed hash and leaves the signer its own `this`', async () => {
+    class Signer {
+      readonly #address = ADMIN;
+      get address() {
+        return this.#address;
+      }
+      async signUpdate() {
+        return { txHash: `${this.#address.length}`.padStart(64, '0'), blockItemHex: '00' };
+      }
+    }
+    const seen: string[] = [];
+    const watched = reportingSigns(new Signer() as unknown as Parameters<typeof reportingSigns>[0], (h) => seen.push(h));
+    expect(watched.address).toBe(ADMIN);
+    const signed = await watched.signUpdate({} as never, { energy: 1n, nonce: 1n, expiry: 1n });
+    expect(seen).toEqual([signed.txHash]);
+  });
+
+  it('reportingSends reports the hash the node returns and leaves every other call to the chain', async () => {
+    class Chain {
+      readonly #hash = 'ab'.repeat(32);
+      async send(_hex: string) {
+        return this.#hash;
+      }
+      async nextNonce(_a: string) {
+        return this.#hash.length;
+      }
+    }
+    const seen: string[] = [];
+    const watched = reportingSends(new Chain() as unknown as Parameters<typeof reportingSends>[0], (h) => seen.push(h));
+    expect(await watched.send('00')).toBe('ab'.repeat(32));
+    expect(seen).toEqual(['ab'.repeat(32)]);
+    // Methods keep their own `this` (private fields included).
+    expect(await watched.nextNonce('x')).toBe(64);
+  });
+
   it('execute: resolveDefault returns the Defaulted tab to Active', async () => {
     const bytes = decisionBytes({ action: 'resolve_default', tabId: '7' });
     const chain = new FakeChain();
@@ -370,6 +607,13 @@ describe('scripts/ops/review.ts', () => {
     const r = await script(['clear-flag']);
     expect(r.code).toBe(2);
     expect(r.stderr).toMatch(/usage:/);
+  });
+
+  it('list needs the indexer database and says so, printing nothing else', async () => {
+    const r = await script(['list']);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/list reads the indexer database: set DATABASE_URL/);
   });
 
   it('prints a decision template for the deployed bureau without a node or a key', async () => {

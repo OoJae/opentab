@@ -8,3 +8,8 @@ packages:
 allowBuilds:
   esbuild: true
   protobufjs: true
+# Test-only dependencies close a cycle between workspace packages (@opentab/client's tests use
+# tab-gate, tab-gate serves MCP through @opentab/mcp, which builds on @opentab/client). Recursive runs
+# (typecheck, test) take the packages in any order instead of refusing the cycle; no build step
+# depends on the order.
+ignoreWorkspaceCycles: true

@@ -1,0 +1,75 @@
+# Hosted money-path canary, labelled CI: one paid call to the hosted Meter
+# (https://meter.useopentab.com) on the CI line (agent 1307, its wallet CI_WALLET, the CI keyd
+# session key) and a sponsored settleTab of it through the hosted facilitator
+# (https://pay.useopentab.com), by e2e/testnet/canary.ts --execute. It exercises what the uptime
+# checks cannot: the handshake with a production seller, a voucher, a receipt and a settlement on
+# chain. Its record is labelled CI, and the CI line's attestor is the flagged CI attestor, so it is
+# never counted as the hosted agents' own activity.
+#
+# It spends testnet CCD (Meter's price for one call from CI_WALLET, and the settlement's fee from
+# SPONSOR, the hosted facilitator's sponsor), so it has no schedule: start it by hand (Actions >
+# canary > Run workflow). It shares the nightly's concurrency group, so it never runs at the same
+# time as the golden path, which uses the same CI line and key. The two secrets are environment
+# secrets of testnet-nightly (main only); the job stops with an error, before anything is
+# installed, when either is missing or e2e/testnet/canary.ts is not in the commit.
+#
+#   CI_WALLET_EXPORT_B64   CI_WALLET's Browser Wallet export, base64 (pays the call, signs the settle)
+#   CI_KEYD_KEY_B64        the CI line's keyd session key file (ci-probe.key.json), base64
+name: canary
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-testnet
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    environment: testnet-nightly
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Secrets and runner present
+        env:
+          WALLET: ${{ secrets.CI_WALLET_EXPORT_B64 }}
+          KEY: ${{ secrets.CI_KEYD_KEY_B64 }}
+        run: |
+          if [ -z "$WALLET" ] || [ -z "$KEY" ]; then
+            echo "::error::CI_WALLET_EXPORT_B64 and CI_KEYD_KEY_B64 must both be set in the testnet-nightly environment"
+            exit 1
+          fi
+          if [ ! -f e2e/testnet/canary.ts ]; then
+            echo "::error::e2e/testnet/canary.ts is not in this commit: the canary has nothing to run"
+            exit 1
+          fi
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+      # No lifecycle script runs before the keys are written (as in nightly-testnet.yml).
+      - name: Install (frozen lockfile only)
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: One paid call to the hosted Meter and a sponsored settle (CI)
+        env:
+          SECRET_FILE__CI_WALLET_KEY_FILE: ${{ secrets.CI_WALLET_EXPORT_B64 }}
+          KEYD_KEY__CI: ${{ secrets.CI_KEYD_KEY_B64 }}
+          KEYD_BUREAU: '<13064,0>'
+          KEYD_STATE_DIR: ${{ runner.temp }}/keyd-state
+          GP_STATE_DIR: ${{ runner.temp }}/canary
+          # As in the nightly: the runner is not root, so keyd shares its uid (infra/entrypoint.mjs).
+          OPENTAB_KEYD_SHARED_UID: '1'
+        run: node infra/entrypoint.mjs pnpm exec tsx e2e/testnet/canary.ts --execute
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: canary-run
+          path: |
+            e2e/runs/*-canary-*.json
+            e2e/runs/*-canary-*.md
+          if-no-files-found: ignore

@@ -3,9 +3,9 @@
 # public, when Actions minutes are free). GitHub delays or drops scheduled runs: it started this one
 # about three times a day on 26-28 Nov (runs 5.8 to 10.2 hours apart), so its runs are spot checks
 # from outside Railway. The uptime monitor on Railway (services/uptime) runs the same checks once a
-# minute and serves the measured availability. For app, index, pay, verify, meter, notary, scout, bureau and lapse on
-# useopentab.com, /healthz must answer 200 with no degraded or down status (a low sponsor or relay
-# float, a halted indexer). Then:
+# minute and serves the measured availability. For app, index, pay, verify, meter, notary, scout,
+# bureau and lapse on useopentab.com, /healthz must answer 200 with no degraded or down status (a
+# low sponsor or relay float, a halted indexer). Then:
 # - each agent serves the card its /healthz names, hashing to its name, committed in
 #   infra/cards/<role>/ and carrying exactly one signature whose kid starts with urn:ccd-tab:cis8:
 #   (the shape only: `opentab verify agents` verifies the signature against CIS-8 on chain);
@@ -13,11 +13,15 @@
 #   agent relays an empty ccd-tab/v1 A2A hello to its gate, which answers it in-band with
 #   invalid_hello (400) before any chain read, with A2A-Extensions: urn:ccd-tab:v1 echoed;
 # - Meter's POST /mcp tools/list (free) lists its meter_* tools;
-# - the web app answers /build and /guides/agent-wallet with HTML.
-# Requests are GETs plus those two read-only POSTs, 15 s each; an endpoint's checks after /healthz
-# run at once, and a failing endpoint is tried once more after 5 s, so a run stays well inside its
-# 5 minutes. A failure fails the run, with an annotation per problem and a table in the job summary;
-# GitHub notifies about failed scheduled runs. No secrets, no install, no chain.
+# - the web app answers /build and /guides/agent-wallet with HTML, /config.json and /agents.json
+#   with JSON (no error), a HEAD of /evidence/latest.json (the record `opentab verify demo` checks)
+#   with JSON, and a HEAD of every /assets/ file its page names with 200.
+# Requests are GETs and HEADs plus those two read-only POSTs, 15 s each; an endpoint's checks after
+# /healthz run at once, and a failing endpoint is tried once more after 5 s, so a run stays well
+# inside its 5 minutes. The monitor on Railway pushes its own alerts (ALERT_WEBHOOK); this workflow
+# is the second source, from outside Railway. A failure fails the run, with an annotation per
+# problem and a table in the job summary; GitHub notifies about failed scheduled runs. No secrets,
+# no install, no chain.
 # GitHub may start a scheduled run some minutes late, and runs schedules from main only.
 name: uptime
 
@@ -45,6 +49,6 @@ jobs:
             infra/cards
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26.0.0
+          node-version: 26.13.1
       - name: Public endpoints and agent cards
         run: node scripts/ops/uptime.ts --domain useopentab.com

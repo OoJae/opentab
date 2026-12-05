@@ -10,12 +10,14 @@ export const USAGE = [
   '  review.ts clear-flag --key <owner account | subject key hex> --decision <file> [--execute] [--admin-key <file>]',
   '  review.ts resolve-default --tab <id> --decision <file> [--execute] [--admin-key <file>]',
   '  review.ts template --review <id> --action clear_flag|resolve_default --key <standing key> [--tab <id>]',
+  '  review.ts list [--all] [--reasons]   (read-only; the indexer database from DATABASE_PUBLIC_URL, else DATABASE_URL)',
   'Without --execute it only checks and dry-runs (InvokeInstance as the admin); nothing is signed or sent.',
 ].join('\n');
 
 export type ReviewRequest =
   | { readonly command: 'call'; readonly action: ReviewAction; readonly decisionFile: string; readonly execute: boolean; readonly adminKey: string | undefined }
-  | { readonly command: 'template'; readonly reviewId: string; readonly decisionAction: DecisionAction; readonly key: string; readonly tabId: string | undefined };
+  | { readonly command: 'template'; readonly reviewId: string; readonly decisionAction: DecisionAction; readonly key: string; readonly tabId: string | undefined }
+  | { readonly command: 'list'; readonly all: boolean; readonly reasons: boolean };
 
 const U64 = /^(0|[1-9][0-9]{0,19})$/;
 
@@ -35,6 +37,8 @@ export function parseReviewArgs(argv: readonly string[]): ReviewRequest | { read
         'admin-key': { type: 'string' },
         review: { type: 'string' },
         action: { type: 'string' },
+        all: { type: 'boolean', default: false },
+        reasons: { type: 'boolean', default: false },
       },
     });
   } catch (e) {
@@ -45,6 +49,12 @@ export function parseReviewArgs(argv: readonly string[]): ReviewRequest | { read
   const tab = values.tab;
   if (tab !== undefined && !(U64.test(tab) && BigInt(tab) < 1n << 64n)) return { error: '--tab must be a tab id' };
   const command = positionals[0];
+  if (command === 'list') {
+    const extra = (['key', 'tab', 'decision', 'admin-key', 'review', 'action'] as const).filter((k) => values[k] !== undefined);
+    if (extra.length > 0 || values.execute === true) return { error: `list takes only --all and --reasons${extra.length > 0 ? ` (not --${extra[0]})` : ' (it sends nothing)'}` };
+    return { command: 'list', all: values.all === true, reasons: values.reasons === true };
+  }
+  if (values.all === true || values.reasons === true) return { error: '--all and --reasons belong to list' };
   if (command === 'template') {
     if (values.review === undefined || !/^[A-Za-z0-9-]{1,64}$/.test(values.review)) return { error: '--review must be the review request id' };
     const action = values.action;

@@ -1,13 +1,12 @@
 # Nightly testnet run of the P0 golden path. The CI secrets below are environment secrets in
 # testnet-nightly, deployable from main only (Settings > Environments). Only the two jobs that
 # declare `environment: testnet-nightly` see them, and GitHub starts those jobs only for main; a
-# run from another branch is refused at the gate job. Unless all eight are set, the gate job
-# reports "disabled" and nothing else starts. Secrets reach the steps as base64 variables that
-# infra/entrypoint.mjs turns into 0600 files on /dev/shm (and keyd's key), never as files in the
-# workspace, and never in logs.
+# run from another branch is refused at the gate job. Unless all seven are set, the gate job
+# reports "disabled" and the golden path does not start. Secrets reach the golden-path step as
+# base64 variables that infra/entrypoint.mjs turns into 0600 files on /dev/shm (and keyd's key),
+# never as files in the workspace, and never in logs.
 #
-#   CI_OWNER_EXPORT_B64            CI_OWNER's Browser Wallet export (docs/provenance.md), base64
-#   CI_WALLET_EXPORT_B64           CI_WALLET's Browser Wallet export, base64
+#   CI_WALLET_EXPORT_B64           CI_WALLET's Browser Wallet export (docs/provenance.md), base64
 #   CI_KEYD_KEY_B64                the CI line's keyd session key file (ci-probe.key.json), base64
 #   SPONSOR_EXPORT_B64             SPONSOR's export: the golden path's local facilitator sponsor
 #   RELAY_EXPORT_B64               SPONSOR2's export: the local facilitator's relay (reportDefault)
@@ -15,26 +14,45 @@
 #   CI_SELLER1_KEYD_KEY_B64        keyd key file ci-seller-1.key.json (seller 1's session key)
 #   CI_SELLER2_KEYD_KEY_B64        keyd key file ci-seller-2.key.json (seller 2's session key)
 #
-# The CI sellers and the CI line (valid 180 days) are set up by a local run of the golden path
-# (e2e/testnet/README.md) and recorded in docs/deployments/testnet-ci.json; CI re-checks them on
-# chain and never sets them up, so CI_OWNER's export is not used by a run on a set-up chain.
+# The CI sellers and the CI line are set up by a local run of the golden path (e2e/testnet/README.md)
+# and recorded in docs/deployments/testnet-ci.json; CI re-checks them on chain and never sets them
+# up. So CI_OWNER's export is not needed here and is not read (the runner refuses to open a line in
+# CI): a CI_OWNER_EXPORT_B64 left in the environment can be deleted. A new CI line is valid 180
+# days; line 0, opened on 19 Nov 2026 with 30 days, expires on 19 Dec 2026, and the checks job
+# warns from 14 days before a recorded line expires (scripts/ci/ci-line-validity.ts).
 #
-# What it runs: the live read-only suites against the public testnet node (registry, indexer, CLI),
-# the local agents run, the golden-path runner (e2e/testnet/golden-path.ts --execute; it writes
-# e2e/runs/<UTC date>-golden-path-<HHMMSS>Z.json and a .md companion), `opentab verify demo` on the
-# newest default-path run record, and the online link check of every CCDExplorer URL in
-# e2e/runs/*.json. The runner's default path includes tab B: the handshake over its A2A binding
-# through a local seller agent, and paid MCP tool calls through @opentab/mcp's buyer proxy, with
-# no secret beyond the eight below (e2e/testnet/README.md, "A2A and MCP on the default path").
+# Four jobs:
+# - gate (environment): whether the secrets are set, and whether a scheduled run is paused (below);
+# - checks (no environment, no secret): installs from the lockfile and runs the test suites that
+#   need no key: the CI line's validity, the live read-only suites against the public testnet node
+#   (registry, indexer, CLI, tab_bureau's rejections as dry runs, the web page's node checks) and
+#   the local agents run. Each runs whatever the others did, and none of them gates the golden path;
+# - props (no environment, no secret): the contract's property tests with the UTC date as the seed;
+# - golden-path (environment): installs from the frozen lockfile with no install scripts (so no
+#   dependency's code runs, or leaves a process behind, before the keys are written) and runs
+#   nothing else before the golden-path runner (e2e/testnet/golden-path.ts --execute; it writes
+#   e2e/runs/<UTC date>-golden-path-<HHMMSS>Z.json and a .md companion), then `opentab verify demo`
+#   on the newest default-path run record and the online check of every CCDExplorer link in
+#   e2e/runs. So the test suites, and the test tooling they load, never run in the job that holds
+#   the keys. If the run fails or is cancelled, its state (the local sellers' receipt stores, keyd's
+#   lane state, the onboarding plans; no key) is kept as the artifact golden-path-state for 7 days,
+#   to cure a tab it left Defaulted (e2e/testnet/README.md).
+# The runner's default path includes tab B: the handshake over its A2A binding through a local
+# seller agent, and paid MCP tool calls through @opentab/mcp's buyer proxy, with no secret beyond the
+# seven above (e2e/testnet/README.md, "A2A and MCP on the default path").
 #
 # The runner's optional legs (--legs, --extended: rejected openLine, cap step, DRP-1) are not run
 # here. They need owner, keyd and anchor keys this environment does not hold, the runner refuses
-# them in CI, and they add no secret to the eight above. Their committed records
+# them in CI, and they add no secret to the seven above. Their committed records
 # (e2e/runs/*-golden-path-extended-*Z.json) are covered by the link check only.
 name: nightly-testnet
 
 on:
   schedule:
+    # Written as 03:17 UTC, but GitHub delays scheduled runs under load: it started this one between
+    # about 11:20 and 14:00 UTC on 22-28 Nov 2026. Its local facilitator relays through SPONSOR2, as
+    # a drill does: before one, check `gh run list --workflow nightly-testnet.yml --status in_progress`.
+    # Scheduled runs are paused from 8 to 11 Dec 2026 (the gate job); start one by hand if needed.
     - cron: '17 3 * * *'
   workflow_dispatch:
 
@@ -54,7 +72,6 @@ jobs:
     steps:
       - id: check
         env:
-          OWNER: ${{ secrets.CI_OWNER_EXPORT_B64 }}
           WALLET: ${{ secrets.CI_WALLET_EXPORT_B64 }}
           KEY: ${{ secrets.CI_KEYD_KEY_B64 }}
           SPONSOR: ${{ secrets.SPONSOR_EXPORT_B64 }}
@@ -62,14 +79,79 @@ jobs:
           SELLER_WALLET: ${{ secrets.CI_SELLER1_WALLET_EXPORT_B64 }}
           SELLER1_KEY: ${{ secrets.CI_SELLER1_KEYD_KEY_B64 }}
           SELLER2_KEY: ${{ secrets.CI_SELLER2_KEYD_KEY_B64 }}
+          EVENT: ${{ github.event_name }}
         run: |
-          if [ -n "$OWNER" ] && [ -n "$WALLET" ] && [ -n "$KEY" ] && [ -n "$SPONSOR" ] && [ -n "$RELAY" ] \
+          # No scheduled run from 8 to 11 Dec 2026 (UTC dates), so none can race a drill for
+          # SPONSOR2's nonce. A run started by hand still goes.
+          today="${NIGHTLY_TODAY:-$(date -u +%F)}"
+          if [ "${EVENT:-}" = schedule ] && [[ ! "$today" < 2026-12-08 ]] && [[ ! "$today" > 2026-12-11 ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::scheduled nightly testnet run paused from 8 to 11 Dec 2026 (UTC; today $today), so it cannot race a drill for SPONSOR2's nonce; start it by hand if it is needed"
+            exit 0
+          fi
+          if [ -n "$WALLET" ] && [ -n "$KEY" ] && [ -n "$SPONSOR" ] && [ -n "$RELAY" ] \
              && [ -n "$SELLER_WALLET" ] && [ -n "$SELLER1_KEY" ] && [ -n "$SELLER2_KEY" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::nightly testnet run disabled: CI_OWNER_EXPORT_B64, CI_WALLET_EXPORT_B64, CI_KEYD_KEY_B64, SPONSOR_EXPORT_B64, RELAY_EXPORT_B64, CI_SELLER1_WALLET_EXPORT_B64, CI_SELLER1_KEYD_KEY_B64 and CI_SELLER2_KEYD_KEY_B64 are not all set in the testnet-nightly environment"
+            echo "::notice::nightly testnet run disabled: CI_WALLET_EXPORT_B64, CI_KEYD_KEY_B64, SPONSOR_EXPORT_B64, RELAY_EXPORT_B64, CI_SELLER1_WALLET_EXPORT_B64, CI_SELLER1_KEYD_KEY_B64 and CI_SELLER2_KEYD_KEY_B64 are not all set in the testnet-nightly environment"
           fi
+
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+      - id: install
+        run: pnpm install --frozen-lockfile
+      - name: The CI line's validity
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node scripts/ci/ci-line-validity.ts
+      - name: 'Live read-only suite: registry'
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: LIVE=1 pnpm --dir packages/registry exec vitest run test/live.test.ts
+      - name: 'Live read-only suite: indexer'
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: LIVE=1 pnpm --dir services/indexer exec vitest run test/live.test.ts
+      - name: 'Live read-only suite: CLI'
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: LIVE=1 pnpm --dir packages/cli exec vitest run test/live.test.ts
+      - name: "Live read-only suite: tab_bureau's rejections (dry runs)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: LIVE=1 pnpm --dir e2e/testnet exec vitest run test/rejections.live.test.ts
+      - name: "Live read-only suite: the web page's node checks"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: LIVE=1 pnpm --dir apps/web exec vitest run test/nodeChecks.live.test.ts
+      - name: Agents on the local world
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm --dir e2e/agents test
+
+  # The contract's property tests with a new seed each day (ci.yml runs the default seed). With a
+  # seed other than the default, the rare outcomes (cure, resolveDefault, raised caps) are counted,
+  # not asserted. A failure prints the PROPS_SEED and PROPS_CASE that replay it.
+  props:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.96.0
+          # The tests build tab_bureau.wasm with overflow checks on.
+          targets: wasm32v1-none
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            contracts/tab_bureau_props -> target
+      - name: cargo test --test props with the date as the seed
+        working-directory: contracts/tab_bureau_props
+        run: PROPS_SEED="$(date -u +%Y%m%d)" cargo test --locked --test props
 
   golden-path:
     needs: gate
@@ -82,20 +164,17 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26.0.0
+          node-version: 26.13.1
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Live read-only suites (public testnet node)
-        run: |
-          LIVE=1 pnpm --dir packages/registry exec vitest run test/live.test.ts
-          LIVE=1 pnpm --dir services/indexer exec vitest run test/live.test.ts
-          LIVE=1 pnpm --dir packages/cli exec vitest run test/live.test.ts
-      - name: Agents on the local world
-        run: pnpm --dir e2e/agents test
+      # No lifecycle script runs: the two the workspace allows (pnpm-workspace.yaml) are not needed to
+      # run TypeScript with tsx (esbuild's checks its binary, which esbuild finds without it;
+      # protobufjs's prints a version warning), and in this job any code they ran would share the
+      # runner's uid with the step that later holds the keys.
+      - name: Install (frozen lockfile only)
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Golden path on testnet
         if: hashFiles('e2e/testnet/golden-path.ts') != ''
         env:
-          SECRET_FILE__CI_OWNER_KEY_FILE: ${{ secrets.CI_OWNER_EXPORT_B64 }}
           SECRET_FILE__CI_WALLET_KEY_FILE: ${{ secrets.CI_WALLET_EXPORT_B64 }}
           SECRET_FILE__SPONSOR_KEY_FILE: ${{ secrets.SPONSOR_EXPORT_B64 }}
           SECRET_FILE__RELAY_KEY_FILE: ${{ secrets.RELAY_EXPORT_B64 }}
@@ -105,6 +184,8 @@ jobs:
           KEYD_KEY__CI_SELLER2: ${{ secrets.CI_SELLER2_KEYD_KEY_B64 }}
           KEYD_BUREAU: '<13064,0>'
           KEYD_STATE_DIR: ${{ runner.temp }}/keyd-state
+          # The runner's state (receipt stores, keyd lane state, plans), kept on failure below.
+          GP_STATE_DIR: ${{ runner.temp }}/golden-path
           # The runner is not root, so the entrypoint cannot give keyd a user of its own; this
           # allows keyd under the runner's uid (as before). On a disposable runner whose user has
           # passwordless sudo and whose step already holds every CI export, a separate uid would
@@ -126,4 +207,23 @@ jobs:
           path: |
             e2e/runs/*.json
             e2e/runs/*.md
+          if-no-files-found: ignore
+      # A run stopped between a tab's reportDefault and its cure leaves CI_OWNER defaulted; the next
+      # run can cure it only from this state. No key is in it (keys are on /dev/shm, removed on exit).
+      # The exclusions are absolute: upload-artifact resolves a relative pattern against the
+      # workspace, so `!**/*.sock` would exclude nothing under runner.temp.
+      - name: Keep the run state (failed or cancelled runs only)
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golden-path-state
+          path: |
+            ${{ runner.temp }}/golden-path/stores
+            ${{ runner.temp }}/golden-path/keyd-state-*
+            ${{ runner.temp }}/golden-path/plans
+            ${{ runner.temp }}/keyd-state
+            !${{ runner.temp }}/**/*.sock
+            !${{ runner.temp }}/**/*.key.json
+            !${{ runner.temp }}/**/*.export
+          retention-days: 7
           if-no-files-found: ignore

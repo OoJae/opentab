@@ -54,15 +54,55 @@ describe('explorer links', () => {
     ]);
   });
 
-  it('online: every link answers 200 and every transaction is finalized', async () => {
+  it('scans the .md companions: well-formed links, the same transactions as their record, never without one', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'otruns-'));
+    dirs.push(dir);
+    const tx = (h: string): string => `https://ccdexplorer.io/testnet/transaction/${h}`;
+    const B = 'b'.repeat(64);
+    const C = 'c'.repeat(64);
+    // A record without a companion is fine; a companion that matches its record is fine.
+    await writeFile(path.join(dir, '2026-11-19-golden-path-000001Z.json'), JSON.stringify({ a: tx(TX), b: tx(B) }));
+    await writeFile(path.join(dir, '2026-11-19-golden-path-000002Z.json'), JSON.stringify({ a: tx(TX), b: tx(B) }));
+    await writeFile(path.join(dir, '2026-11-19-golden-path-000002Z.md'), `| a | [tx](${tx(TX)}) |\n| b | [tx](${tx(B)}) |\n[bureau](https://ccdexplorer.io/testnet/instance/13064/0)\n`);
+    // Edited by hand: one transaction dropped, another added, and a mainnet link.
+    await writeFile(path.join(dir, '2026-11-20-golden-path-000003Z.json'), JSON.stringify({ a: tx(TX), b: tx(B) }));
+    await writeFile(path.join(dir, '2026-11-20-golden-path-000003Z.md'), `[a](${tx(TX)}) [c](${tx(C)}) [m](https://ccdexplorer.io/mainnet/transaction/${TX})\n`);
+    // A companion whose record is gone.
+    await writeFile(path.join(dir, '2026-11-21-golden-path-000004Z.md'), `[a](${tx(TX)})\n`);
+    const r = await scanRuns(dir);
+    expect(r.links.filter((l) => l.file.endsWith('.md')).length).toBe(7);
+    expect(r.problems.map((p) => [path.basename(p.file), p.problem])).toEqual([
+      ['2026-11-20-golden-path-000003Z.md', 'a mainnet link in a testnet run'],
+      ['2026-11-20-golden-path-000003Z.md', `does not link 1 transaction(s) of 2026-11-20-golden-path-000003Z.json: ${B}`],
+      ['2026-11-20-golden-path-000003Z.md', `links 1 transaction(s) 2026-11-20-golden-path-000003Z.json does not: ${C}`],
+      ['2026-11-21-golden-path-000004Z.md', 'links transactions but has no record 2026-11-21-golden-path-000004Z.json'],
+    ]);
+  });
+
+  it('online: every transaction is finalized, asked once each, and the explorer itself is never fetched', async () => {
     const links = [
       { file: 'r.json', url: `https://ccdexplorer.io/testnet/transaction/${TX}` },
+      { file: 'r.md', url: `https://ccdexplorer.io/testnet/transaction/${TX}` },
       { file: 'r.json', url: `https://ccdexplorer.io/testnet/transaction/${'b'.repeat(64)}` },
       { file: 'r.json', url: 'https://ccdexplorer.io/testnet/instance/13064/0' },
     ];
-    const ok = (async () => new Response('ok')) as typeof fetch;
-    expect(await checkOnline(links, async (h) => h === TX, ok)).toEqual([{ ...links[1], problem: 'transaction not finalized on testnet' }]);
-    const down = (async () => new Response('', { status: 503 })) as typeof fetch;
-    expect((await checkOnline(links.slice(2), async () => true, down)).map((p) => p.problem)).toEqual(['HTTP 503']);
+    const asked: string[] = [];
+    const fetched: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      fetched.push(String(input));
+      return new Response('ok');
+    }) as typeof fetch;
+    try {
+      const problems = await checkOnline(links, async (h) => (asked.push(h), h === TX));
+      expect(problems).toEqual([{ ...links[2], problem: 'transaction not finalized on testnet' }]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(asked).toEqual([TX, 'b'.repeat(64)]);
+    // A single-page app answers 200 for any path: a GET would catch nothing and fail when it is slow.
+    expect(fetched).toEqual([]);
+    // A failed read counts as not finalized.
+    expect((await checkOnline(links.slice(0, 1), async () => Promise.reject(new Error('UNAVAILABLE')))).map((p) => p.problem)).toEqual(['transaction not finalized on testnet']);
   });
 });

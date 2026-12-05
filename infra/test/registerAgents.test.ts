@@ -196,6 +196,39 @@ describe('refreshCard', () => {
     expect(back.plan.spec).not.toHaveProperty('handshakeBindings');
   });
 
+  it('keeps a re-pin pending, and gated on the served card, across a run that saved the rebuilt plan and stopped', async () => {
+    const { refreshCard, fresh, stored } = await plans();
+    const { repinPending } = await import('../../scripts/testnet/register-agents.js');
+    // The pinned agent's card changed: the first run rebuilds it and must check it is served.
+    const first = refreshCard(stored, fresh);
+    if (!first.ok) throw new Error(first.reason);
+    expect(first.changed).toEqual(['skills']);
+    expect(repinPending(first.plan)).toBe(true);
+    // That run saved the plan, then stopped before setAgentURI (an unfunded owner, say). The next
+    // run finds no field changed, and the re-pin is still pending: it is gated again.
+    const rerun = refreshCard(first.plan, fresh);
+    if (!rerun.ok) throw new Error(rerun.reason);
+    expect(rerun.changed).toEqual([]);
+    expect(repinPending(rerun.plan)).toBe(true);
+    // A failed badge step that sent nothing is still a pending re-pin.
+    expect(repinPending({ ...first.plan, steps: { ...first.plan.steps, badge: { ...first.plan.steps.badge, status: 'failed' } } })).toBe(true);
+    // A plan an earlier version saved, with refreshCard's note only, counts too.
+    const legacy = { ...first.plan, steps: { ...first.plan.steps, badge: { ...first.plan.steps.badge, data: {} } } };
+    expect(repinPending(legacy)).toBe(true);
+    // Once setAgentURI is in flight or sent, nothing is gated: the pin has moved.
+    for (const status of ['submitted', 'pending_hosting', 'done'] as const) {
+      expect(repinPending({ ...first.plan, steps: { ...first.plan.steps, badge: { ...first.plan.steps.badge, status } } }), status).toBe(false);
+    }
+    // A first badge (no pin yet) is not a re-pin: the onboarder pins, then waits for hosting.
+    expect(repinPending(fresh)).toBe(false);
+    const unpinned = { ...stored, steps: { ...stored.steps, badge: { ...stored.steps.badge, status: 'pending' as const, txHash: null } } };
+    const firstBadge = refreshCard(unpinned, fresh);
+    if (!firstBadge.ok) throw new Error(firstBadge.reason);
+    expect(firstBadge.plan.steps.badge.data).toEqual({ repin: 'false' });
+    expect(repinPending(firstBadge.plan)).toBe(false);
+    expect(first.plan.steps.badge.data).toEqual({ repin: 'true' });
+  });
+
   it('refuses while a badge transaction is in flight', async () => {
     const { refreshCard, fresh, stored } = await plans();
     const inFlight = { ...stored, steps: { ...stored.steps, badge: { ...stored.steps.badge, status: 'submitted' as const } } };

@@ -20,10 +20,12 @@
  *    the key files (keyd holds the keys in memory) and sets KEYD_SOCKET for the service;
  * 4. starts the service, forwards SIGTERM/SIGINT, and when either process exits stops the other,
  *    deletes the directory and exits with the service's status, so Railway restarts the container
- *    and every secret is materialized afresh. On SIGTERM/SIGINT keyd stopping first is expected:
- *    the entrypoint waits (at most OPENTAB_STOP_GRACE_MS, default 8000) for the service to finish
- *    its own shutdown and exits with its status. keyd exiting on its own is a failure: the service
- *    is stopped and the entrypoint exits 1.
+ *    and every secret is materialized afresh. SIGTERM/SIGINT goes to the service first; keyd keeps
+ *    signing (a tab-gate's receipts for the calls in flight) until the service has exited, then
+ *    gets SIGTERM, and the entrypoint waits (at most OPENTAB_STOP_GRACE_MS, default 8000) for it
+ *    and exits with the service's status. A signal sent to the whole process group (a terminal's
+ *    Ctrl-C) reaches keyd at once too; keyd stopping is then expected. keyd exiting on its own is a
+ *    failure: the service is stopped and the entrypoint exits 1.
  *
  * Started as root (the image's default, so a Railway volume is writable), it runs the service as
  * OPENTAB_RUN_UID/GID (default 1000, the image's `node` user) and keyd as OPENTAB_KEYD_UID/GID
@@ -68,7 +70,13 @@ const REPO_ROOT = path.resolve(path.dirname(ENTRYPOINT), '..');
 /** keyd's own settings, which the service does not get (it gets KEYD_SOCKET and its key name). */
 const KEYD_ONLY = /^KEYD_(BUREAU|GENESIS|STATE_DIR|MARKER_PATH|AUDIT_LOG|KEY_DIR|RESTORED|GRPC_HOST|GRPC_PORT|CI_OWNERS|MAX_TAB_LIMIT|MAX_PRICE|MAX_SKEW_MS|READY_TIMEOUT_MS)$/;
 /** The entrypoint's own settings, which neither child gets. */
-const ENTRYPOINT_ONLY = /^OPENTAB_(SECRETS_DIR|SECRETS_PARENT|SECRETS_ALLOW_DISK|KEYD_SHARED_UID|RUN_UID|RUN_GID|KEYD_UID|KEYD_GID|STOP_GRACE_MS)$/;
+const ENTRYPOINT_ONLY = /^OPENTAB_(SECRETS_DIR|SECRETS_PARENT|SECRETS_ALLOW_DISK|KEYD_SHARED_UID|RUN_UID|RUN_GID|KEYD_UID|KEYD_GID|STOP_GRACE_MS|COMMIT_FILE)$/;
+/**
+ * Where `git archive` writes the commit it archives (infra/.gitattributes marks the file
+ * export-subst): a deployment uploaded with `railway up` of a `git archive` knows its commit.
+ */
+const COMMIT_FILE = path.join(REPO_ROOT, 'infra', 'commit.txt');
+const COMMIT_RE = /^[0-9a-f]{40}$/;
 
 /** A configuration problem: reported by name only, and the container stops. */
 export class EntrypointError extends Error {
@@ -118,6 +126,20 @@ export function onTmpfs(dir, mounts = readFileSync('/proc/mounts', 'utf8')) {
     if (inside && p.length > best.point.length) best = { point: p, type };
   }
   return best.type === 'tmpfs' || best.type === 'ramfs';
+}
+
+/**
+ * Whether `dir` is itself a mount point in /proc/mounts (not merely inside one).
+ * @param {string} dir
+ * @param {string} [mounts]
+ */
+export function isMountPoint(dir, mounts = readFileSync('/proc/mounts', 'utf8')) {
+  const want = path.resolve(dir);
+  for (const line of mounts.split('\n')) {
+    const point = line.split(' ')[1];
+    if (point !== undefined && path.resolve(point.replace(/\\040/g, ' ')) === want) return true;
+  }
+  return false;
 }
 
 /**
@@ -331,15 +353,22 @@ function guardedPath(p) {
  * what is not its own (keyd's state directory). A KEYD_STATE_DIR that already exists must be keyd's
  * own directory (or root's): a link, or a directory another user made (the service could have put
  * one there under a new KEYD_STATE_DIR name, with lane state it wrote), is never handed to keyd.
+ * With keyd, the image's volume (OPENTAB_VOLUME) must be mounted: keyd started on the image's own
+ * empty directory would sign from lane state it does not have, and a later boot with the volume
+ * back would not notice (COR-12). keyd is never started with --init here.
  * Exported for tests.
  * @param {Env} env
  * @param {RunIds} ids
  * @param {boolean} withKeyd
+ * @param {string} [mounts] /proc/mounts (read when needed)
  */
-export function prepareVolume(env, ids, withKeyd) {
+export function prepareVolume(env, ids, withKeyd, mounts) {
   const volume = env.OPENTAB_VOLUME === undefined ? null : path.resolve(env.OPENTAB_VOLUME);
   const state = env.KEYD_STATE_DIR;
   if (withKeyd && (state === undefined || !path.isAbsolute(state))) throw new EntrypointError('KEYD_STATE_DIR must be an absolute path (keyd’s lane state, on the volume)');
+  if (withKeyd && volume !== null && !isMountPoint(volume, mounts)) {
+    throw new EntrypointError(`OPENTAB_VOLUME (${volume}) is not a mounted volume: keyd’s lane state must live on the service’s volume; attach it and deploy again`);
+  }
   const stateInVolume = withKeyd && volume !== null && path.dirname(path.resolve(/** @type {string} */ (state))) === volume;
   if (volume !== null && existsSync(volume)) {
     if (stateInVolume) {
@@ -359,6 +388,26 @@ export function prepareVolume(env, ids, withKeyd) {
   mkdirSync(state, { recursive: true, mode: 0o700 });
   chownTree(state, ids.keyd);
   chmodSync(state, 0o700);
+}
+
+/**
+ * The commit the service reports in /healthz (OPENTAB_COMMIT): the one the image was built with
+ * (`--build-arg OPENTAB_COMMIT=…`), else the one `git archive` substituted into `file`. Null when
+ * neither names one (a checkout's file still reads `$Format:%H$`).
+ * @param {Env} env
+ * @param {string} file
+ * @returns {string | null}
+ */
+export function commitFor(env, file) {
+  const built = env.OPENTAB_COMMIT?.trim() ?? '';
+  if (built !== '') return built;
+  let text;
+  try {
+    text = readFileSync(file, 'utf8').trim();
+  } catch {
+    return null;
+  }
+  return COMMIT_RE.test(text) ? text : null;
 }
 
 /**
@@ -432,12 +481,16 @@ async function main(argv) {
   /** @type {Env} */
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (ENTRYPOINT_ONLY.test(k)) delete env[k];
+  const commit = commitFor(process.env, process.env.OPENTAB_COMMIT_FILE ?? COMMIT_FILE);
+  if (commit !== null) env.OPENTAB_COMMIT = commit;
 
   if (ids !== null) prepareVolume(process.env, ids, withKeyd);
 
   const service = ids === null ? {} : ids.service;
   /** @type {import('node:child_process').ChildProcess[]} */
   const children = [];
+  /** The service, once started (keyd, when there is one, starts first). */
+  let serviceChild = /** @type {import('node:child_process').ChildProcess | null} */ (null);
   let exiting = false;
   /** A stop was requested (SIGTERM/SIGINT): keyd exiting is then expected, not a failure. */
   let stopping = false;
@@ -446,9 +499,11 @@ async function main(argv) {
   const cleanup = () => {
     if (dir !== null) rmSync(dir, { recursive: true, force: true });
   };
+  /** @param {import('node:child_process').ChildProcess} c */
+  const running = (c) => c.exitCode === null && c.signalCode === null;
   /** @param {NodeJS.Signals} signal */
   const stopAll = (signal) => {
-    for (const c of children) if (c.exitCode === null && c.signalCode === null) c.kill(signal);
+    for (const c of children) if (running(c)) c.kill(signal);
   };
   /**
    * Stops whatever still runs, waits (at most graceMs) for every child to exit, so the service
@@ -460,7 +515,7 @@ async function main(argv) {
     exiting = true;
     stopAll('SIGTERM');
     const deadline = Date.now() + graceMs;
-    while (Date.now() < deadline && children.some((c) => c.exitCode === null && c.signalCode === null)) {
+    while (Date.now() < deadline && children.some(running)) {
       await new Promise((r) => setTimeout(r, 50));
     }
     cleanup();
@@ -473,7 +528,11 @@ async function main(argv) {
         process.exit(0);
       }
       stopping = true;
-      stopAll(signal);
+      // The service first: it finishes the requests in flight, and a seller's tab-gate signs their
+      // receipts through keyd, so keyd keeps running until the service has exited (`finish` stops
+      // it then). Before the service has started there is only keyd to stop.
+      if (serviceChild !== null && running(serviceChild)) serviceChild.kill(signal);
+      else stopAll(signal);
     });
   }
 
@@ -522,6 +581,7 @@ async function main(argv) {
 
   const child = spawn(command, argv.slice(1), { env, stdio: 'inherit', ...service });
   children.push(child);
+  serviceChild = child;
   child.on('error', (e) => {
     log('error', 'the service could not start', { command, error: /** @type {NodeJS.ErrnoException} */ (e).code ?? e.name });
     exiting = true;

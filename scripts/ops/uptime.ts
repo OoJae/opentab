@@ -2,7 +2,7 @@
  * Uptime check of OpenTab's public endpoints. `.github/workflows/uptime.yml` runs it (scheduled
  * every 30 minutes), and the uptime monitor on Railway (`services/uptime`) runs `checkEndpoint` on
  * every endpoint once a minute. It needs no secret, installs nothing, reads no chain and sends HTTPS
- * GETs plus two read-only POSTs (an MCP `tools/list` and an empty A2A hello):
+ * GETs and HEADs, plus two read-only POSTs (an MCP `tools/list` and an empty A2A hello):
  *
  *   node scripts/ops/uptime.ts [--domain useopentab.com] [--cards-dir infra/cards]
  *
@@ -25,14 +25,19 @@
  *   `meter_*` tools;
  * - the web app: the builder pages `/build` and `/guides/agent-wallet` answer 200 with HTML. The
  *   server answers its single-page app for any path without an extension, so this shows the app is
- *   served at those paths; the pages render in the browser.
+ *   served at those paths; the pages render in the browser. `/config.json` and `/agents.json` (the
+ *   runtime configuration and the server's reads of the agents) answer 200 with a JSON object, and
+ *   one that carries an `error` must have it null; a HEAD of `/evidence/latest.json` (the record
+ *   `opentab verify demo` checks; HEAD, because it is about 500 KB) answers 200 with JSON; and every
+ *   `/assets/…` script and stylesheet the page `/` names answers a HEAD with 200, so a deployment
+ *   whose page names assets it does not serve is caught.
  *
  * A failing endpoint is checked once more after 5 s before it counts, so one dropped connection
  * does not fail the run. Every failure is printed, written as a GitHub `::error` annotation and a
  * row of the job summary, and makes the exit code 1. Each request has 15 s, and an endpoint's checks
- * after its health run at once, so one endpoint takes at most about 65 s (two attempts and the
- * pause). Plain Node (24 or later) runs this file as it is: it imports Node built-ins only and uses
- * erasable TypeScript syntax only.
+ * after its health run at once (the assets after the page that names them), so one endpoint takes
+ * at most about 95 s (two attempts and the pause). Plain Node (24 or later) runs this file as it is:
+ * it imports Node built-ins only and uses erasable TypeScript syntax only.
  */
 import { createHash } from 'node:crypto';
 import { appendFile, readdir } from 'node:fs/promises';
@@ -54,17 +59,29 @@ export interface Endpoint {
   readonly mcpTools: readonly string[];
   /** Pages of the web app that must answer 200. */
   readonly pages: readonly string[];
+  /** Routes that must answer a GET with 200 and a JSON object (whose `error`, if any, is null). */
+  readonly json: readonly string[];
+  /** Routes that must answer a HEAD with 200 and a JSON content type (large records). */
+  readonly heads: readonly string[];
+  /** Every `/assets/…` script and stylesheet the page `/` names must answer a HEAD with 200. */
+  readonly assets: boolean;
 }
 
 /** Meter's paid tools (`meterMcpToolsJson()` in agents/meter/src/mcp.ts; infra/test/uptime.test.ts keeps them in step). */
 export const METER_TOOLS: readonly string[] = ['meter_list_agents', 'meter_agent', 'meter_wallet_history', 'meter_badge', 'meter_list_keys', 'meter_key', 'meter_check', 'meter_ask'];
 /** The web app's builder pages (apps/web/src/router.tsx). */
 export const BUILDER_PAGES: readonly string[] = ['/build', '/guides/agent-wallet'];
+/** The web app's runtime configuration and its reads of the agents (apps/web/server/app.ts). */
+export const WEB_JSON: readonly string[] = ['/config.json', '/agents.json'];
+/** The evidence record `opentab verify demo` checks (the web app's `EVIDENCE_URL`). */
+export const WEB_HEADS: readonly string[] = ['/evidence/latest.json'];
+/** At most this many assets of the page are checked. */
+const MAX_ASSETS = 20;
 
-const none = { a2a: false, mcpTools: [], pages: [] } as const;
+const none = { a2a: false, mcpTools: [], pages: [], json: [], heads: [], assets: false } as const;
 
 export const ENDPOINTS: readonly Endpoint[] = [
-  { role: 'app', service: 'web', health: '/healthz', agent: false, gate: false, ...none, pages: BUILDER_PAGES },
+  { role: 'app', service: 'web', health: '/healthz', agent: false, gate: false, ...none, pages: BUILDER_PAGES, json: WEB_JSON, heads: WEB_HEADS, assets: true },
   { role: 'index', service: 'indexer', health: '/healthz', agent: false, gate: false, ...none },
   { role: 'pay', service: 'facilitator', health: '/healthz', agent: false, gate: false, ...none },
   { role: 'verify', service: 'verifier', health: '/healthz', agent: false, gate: false, ...none },
@@ -235,6 +252,20 @@ async function request(f: typeof fetch, url: string, post?: { readonly body: str
   return { status: res.status, headers: res.headers, bytes: new Uint8Array(await res.arrayBuffer()) };
 }
 
+/** A HEAD: the status and headers only. */
+async function head(f: typeof fetch, url: string): Promise<{ readonly status: number; readonly headers: Headers }> {
+  const res = await f(url, { method: 'HEAD', redirect: 'manual', headers: { 'user-agent': 'opentab-uptime' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  await res.body?.cancel().catch(() => undefined);
+  return { status: res.status, headers: res.headers };
+}
+
+/** The `/assets/…` scripts and stylesheets an HTML page names (`src` and `href`), once each. */
+export function pageAssets(html: string): string[] {
+  const out = new Set<string>();
+  for (const m of html.matchAll(/\b(?:src|href)="(\/assets\/[A-Za-z0-9._/-]+)"/g)) out.add(m[1] as string);
+  return [...out];
+}
+
 const text = (a: Answer): string => new TextDecoder().decode(a.bytes);
 const errorText = (e: unknown): string => (e instanceof Error ? (e.name === 'TimeoutError' ? `no answer within ${TIMEOUT_MS / 1000} s` : e.message) : String(e));
 
@@ -256,8 +287,69 @@ async function attempt(e: Endpoint, base: string, o: CheckOptions): Promise<stri
     e.a2a ? a2aProblems(f, base) : [],
     e.mcpTools.length > 0 ? mcpProblems(f, base, e.mcpTools) : [],
     pageProblems(f, base, e.pages),
+    jsonProblems(f, base, e.json),
+    headProblems(f, base, e.heads),
+    e.assets ? assetProblems(f, base) : [],
   ]);
   return [...(verdict === null ? [] : [verdict]), ...checks.flat()];
+}
+
+/** Routes that answer a JSON object; one with an `error` must have it null. */
+async function jsonProblems(f: typeof fetch, base: string, paths: readonly string[]): Promise<string[]> {
+  const out = await Promise.all(
+    paths.map(async (p) => {
+      try {
+        const res = await request(f, `${base}${p}`);
+        if (res.status !== 200) return [`${p} answered HTTP ${res.status}`];
+        const body = parseJson(text(res));
+        if (!isObject(body)) return [`${p} is not a JSON object`];
+        return body.error === undefined || body.error === null ? [] : [`${p} reports error ${quote(body.error)}`];
+      } catch (err) {
+        return [`${p} unreachable: ${errorText(err)}`];
+      }
+    }),
+  );
+  return out.flat();
+}
+
+/** Large records, by HEAD: 200 with a JSON content type. */
+async function headProblems(f: typeof fetch, base: string, paths: readonly string[]): Promise<string[]> {
+  const out = await Promise.all(
+    paths.map(async (p) => {
+      try {
+        const res = await head(f, `${base}${p}`);
+        if (res.status !== 200) return [`HEAD ${p} answered HTTP ${res.status}`];
+        return (res.headers.get('content-type') ?? '').startsWith('application/json') ? [] : [`HEAD ${p} is not JSON`];
+      } catch (err) {
+        return [`HEAD ${p} unreachable: ${errorText(err)}`];
+      }
+    }),
+  );
+  return out.flat();
+}
+
+/** The page `/` and every `/assets/…` file it names (HEAD, 200). */
+async function assetProblems(f: typeof fetch, base: string): Promise<string[]> {
+  let names: string[];
+  try {
+    const page = await request(f, `${base}/`);
+    if (page.status !== 200) return [`/ answered HTTP ${page.status}`];
+    names = pageAssets(text(page));
+  } catch (err) {
+    return [`/ unreachable: ${errorText(err)}`];
+  }
+  if (names.length === 0) return ['/ names no /assets/ script or stylesheet'];
+  const out = await Promise.all(
+    names.slice(0, MAX_ASSETS).map(async (a) => {
+      try {
+        const res = await head(f, `${base}${a}`);
+        return res.status === 200 ? [] : [`${a} answered HTTP ${res.status}`];
+      } catch (err) {
+        return [`${a} unreachable: ${errorText(err)}`];
+      }
+    }),
+  );
+  return out.flat();
 }
 
 /** The card an agent's `/healthz` names: served, hashing to its name, a JSON object with one OpenTab signature, committed. */

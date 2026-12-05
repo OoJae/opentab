@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { METER_EXACT_PRICE_MICROCCD, METER_PRICES, meterPricesJson } from '../../agents/meter/src/prices.js';
 import { NOTARY_PRICES, notaryPricesJson } from '../../agents/notary/src/prices.js';
-import { DOCKERIGNORE, renderAll, servicesJson } from '../railway/render.js';
+import { BUSYBOX_IMAGE, CVS_IMAGE, DOCKERIGNORE, NODE_IMAGE, packageManagerPnpm, PNPM_VERSION, renderAll, servicesJson } from '../railway/render.js';
 import {
   ACCOUNTS,
   AFTER_LINE,
@@ -12,10 +12,12 @@ import {
   type AgentSlug,
   agentBaseUrl,
   agentRole,
+  BUREAU_LLM_DRAFTS,
   FIRST_TIER,
   PUBLIC_ROLES,
   type RailwayService,
   type Registration,
+  RESTART_POLICY,
   resolveRegistrations,
   SERVICES,
   UNASSIGNED_ROLES,
@@ -25,6 +27,24 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const byName = new Map(SERVICES.map((s) => [s.name, s]));
 /** Every non-secret variable a service gets, at its first deployment or once the agents exist. */
 const allEnv = (s: RailwayService): Record<string, string> => ({ ...s.env, ...s.envAfterAgents });
+/** Test registrations: agent i gets token 2000 + i. */
+const TEST_REGISTRATIONS = new Map<AgentSlug, Registration>(AGENT_SLUGS.map((slug, i) => [slug, { tokenId: String(2000 + i), cardSha256: String(i).repeat(64) }]));
+/**
+ * A service's variables as Railway renders them on a test project: registrations filled, references
+ * replaced (`${{shared.PUBLIC_DOMAIN}}` by opentab.example, `${{shared.BUREAU}}` by <13064,0>, a
+ * private domain by `<service>.railway.internal`), and `extra` (what a person sets) added.
+ */
+function rendered(name: string, extra: Record<string, string> = {}): Record<string, string> {
+  const { env } = resolveRegistrations(byName.get(name)?.env ?? {}, TEST_REGISTRATIONS);
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries({ ...env, ...extra })) {
+    out[k] = v
+      .replaceAll('${{shared.PUBLIC_DOMAIN}}', 'opentab.example')
+      .replaceAll('${{shared.BUREAU}}', '<13064,0>')
+      .replace(/\$\{\{([a-z0-9-]+)\.RAILWAY_PRIVATE_DOMAIN\}\}/g, '$1.railway.internal');
+  }
+  return out;
+}
 
 describe('topology', () => {
   it("gives each tab-gate the seller's exported price table", () => {
@@ -45,7 +65,7 @@ describe('topology', () => {
       const env = allEnv(byName.get(gate)!);
       // Private behind the agent's edge: the socket address is always the edge's.
       expect(byName.get(gate)?.publicRole, gate).toBeNull();
-      expect(env.TRUST_PROXY, gate).toBe('1');
+      expect(env.TRUST_PROXY, gate).toBe('railway');
       // Every P1 check and limit stays at its default (on): nothing here turns one off.
       for (const name of ['HANDSHAKE_BADGE_CHECK', 'HANDSHAKE_CREDENTIAL_CHECK', 'HANDSHAKE_CARD_CHECK']) expect(env[name] ?? 'on', `${gate} ${name}`).toBe('on');
       for (const name of ['HANDSHAKE_BADGE_BURST', 'HANDSHAKE_SOURCE_BURST']) expect(env[name] ?? 'default', `${gate} ${name}`).not.toBe('0');
@@ -149,14 +169,91 @@ describe('topology', () => {
     const uptime = byName.get('uptime')!;
     expect(uptime.env.DOMAIN).toBe('${{shared.PUBLIC_DOMAIN}}');
     expect(uptime.env.DATA_DIR?.startsWith(`${uptime.volume}/`)).toBe(true);
-    expect([uptime.keyd, uptime.secrets.length]).toEqual([false, 0]);
+    // No key: its one secret is the optional alert webhook, which a person sets.
+    expect(uptime.keyd).toBe(false);
+    expect(uptime.secrets.map((v) => [v.name, v.source.kind, v.required])).toEqual([['ALERT_WEBHOOK', 'manual', false]]);
     const json = JSON.parse(servicesJson()) as { services: { name: string; publicDomain: string | null }[] };
     expect(json.services.find((s) => s.name === 'uptime')?.publicDomain).toBe('railway-generated');
   });
 
   it('keeps volumes and in-process state on one replica', () => {
     for (const s of SERVICES) if (s.volume !== null) expect(s.singleReplica, s.name).toBe(true);
-    for (const n of ['indexer', 'facilitator', 'notary', 'tab-gate-meter', 'tab-gate-notary']) expect(byName.get(n)?.singleReplica, n).toBe(true);
+    // Meter: its per-buyer ask limit and cache are in process memory.
+    for (const n of ['indexer', 'facilitator', 'notary', 'meter', 'tab-gate-meter', 'tab-gate-notary']) expect(byName.get(n)?.singleReplica, n).toBe(true);
+    const json = JSON.parse(servicesJson()) as { services: { name: string; replicas: number | string }[] };
+    expect(json.services.find((s) => s.name === 'meter')?.replicas).toBe(1);
+  });
+
+  it('restarts every service whenever it exits (ALWAYS), not at most 10 times (ON_FAILURE)', () => {
+    // Railway probes the health check only while a deployment goes live; ON_FAILURE stops after its
+    // retry limit and leaves the service down.
+    expect(RESTART_POLICY).toBe('ALWAYS');
+    const json = JSON.parse(servicesJson()) as { services: { name: string; restartPolicyType: string }[] };
+    expect(json.services).toHaveLength(SERVICES.length);
+    for (const s of json.services) expect(s.restartPolicyType, s.name).toBe('ALWAYS');
+  });
+
+  it("declares Scout's production settings, so a Scout rebuilt from the topology settles and runs as the live one", async () => {
+    // The live variables on 29 Nov 2026 (names and non-secret values). Without RUN_EVERY_MS and
+    // TAB_LIMIT_MICROCCD a rebuilt Scout would not run on schedule and would ask for 500 CCD tabs.
+    expect(byName.get('scout')?.env).toMatchObject({
+      ANCHOR_REPORTS: '1',
+      MAX_AGENTS: '5000',
+      MAX_PAID_CALLS: '4000',
+      PLANNER_MAX_TURNS: '60',
+      RUN_EVERY_MS: '604800000',
+      TAB_CYCLE_MS: '1800000',
+      TAB_LIMIT_MICROCCD: '20000000',
+      SETTLE_EVERY_MS: '15000',
+      RUN_ON_START: 'off',
+      HANDSHAKE_BINDING: 'auto',
+      OUTPUT_DIR: '/data/scout',
+      KEYD_STATE_DIR: '/data/keyd-state',
+      LINE_ID: AFTER_LINE,
+    });
+    // Scout's own configuration accepts them (the line id is what a person sets: 3 in production).
+    const { loadRunEnv, loadServiceEnv } = await import('../../agents/scout/src/config.js');
+    const env = rendered('scout', { LINE_ID: '3' });
+    const run = loadRunEnv(env);
+    expect([run.MAX_AGENTS, run.MAX_PAID_CALLS, run.PLANNER_MAX_TURNS, run.TAB_CYCLE_MS, run.TAB_LIMIT_MICROCCD, run.ANCHOR_REPORTS]).toEqual([5000, 4000, 60, 1_800_000, 20_000_000n, '1']);
+    expect(run.SELLERS.map((s) => [s.id, s.token])).toEqual([
+      ['meter', 2001n],
+      ['notary', 2002n],
+    ]);
+    const service = loadServiceEnv(env);
+    expect([service.RUN_EVERY_MS, service.RUN_ON_START, service.SETTLE_EVERY_MS, service.LINE_ID]).toEqual([604_800_000, 'off', 15_000, 3n]);
+  });
+
+  it("declares Lapse-1's and Lapse-3's drill settings, so a Lapse rebuilt from the topology proposes the tabs the live one does", async () => {
+    // Without TAB_LIMIT_MICROCCD a rebuilt Lapse-1 would propose the code's 200 CCD default.
+    expect(byName.get('lapse')?.env).toMatchObject({ TAB_LIMIT_MICROCCD: '10000000', SWITCH_AFTER_CALLS: '6', RUN_ON_START: 'off' });
+    expect(byName.get('lapse-3')?.env).toMatchObject({ TAB_LIMIT_MICROCCD: '1000000', RUN_ON_START: 'off' });
+    // DRILL_ID changes with every drill: a person sets it (lapse-drill.md), the topology only names it.
+    expect(Object.keys(byName.get('lapse')?.operatorEnv ?? {})).toEqual(['DRILL_ID']);
+    expect(allEnv(byName.get('lapse')!).DRILL_ID).toBeUndefined();
+    const json = JSON.parse(servicesJson()) as { services: { name: string; operatorVariables: { name: string }[] }[] };
+    expect(json.services.find((s) => s.name === 'lapse')?.operatorVariables.map((v) => v.name)).toEqual(['DRILL_ID']);
+    // Lapse's own drill configuration accepts them, with what the entrypoint and a person add.
+    const { loadDrillConfig } = await import('../../agents/lapse/src/config.js');
+    const person = { KEYD_SOCKET: '/run/opentab-keyd/keyd.sock', WALLET_KEY_FILE: '/run/secrets/WALLET_KEY_FILE', METER_SELLER_TOKEN: '1494', ANTHROPIC_API_KEY: 'TEST-ONLY' };
+    const run = loadDrillConfig(rendered('lapse', { ...person, LINE_ID: '4', DRILL_ID: '2026-12-01' }), 'run');
+    expect([run.tabLimit, run.switchAfterCalls, run.drillId]).toEqual([10_000_000n, 6, '2026-12-01']);
+    const probe = loadDrillConfig(rendered('lapse-3', { ...person, LINE_ID: '5' }), 'probe');
+    expect(probe.tabLimit).toBe(1_000_000n);
+  });
+
+  it('gives the Bureau the Claude API key only while its drafts are on, and matches production (on, 10 an hour)', async () => {
+    const bureau = byName.get('bureau')!;
+    expect(BUREAU_LLM_DRAFTS).toBe('on');
+    expect(bureau.env).toMatchObject({ LLM_DRAFTS: 'on', DRAFTS_PER_HOUR: '10' });
+    const key = bureau.secrets.filter((v) => v.name === 'ANTHROPIC_API_KEY');
+    expect(key.length).toBe(bureau.env.LLM_DRAFTS === 'on' ? 1 : 0);
+    // On, the Bureau refuses to start without it, so the key is required.
+    expect(key[0]?.required).toBe(true);
+    const { loadBureauConfig } = await import('../../agents/bureau/src/config.js');
+    expect(() => loadBureauConfig(rendered('bureau'))).toThrow(/ANTHROPIC_API_KEY/);
+    const config = loadBureauConfig(rendered('bureau', { ANTHROPIC_API_KEY: 'TEST-ONLY' }));
+    expect([config.anthropicApiKey, config.draftsPerHour]).toEqual(['TEST-ONLY', 10]);
   });
 
   it('never puts a secret value in the topology, only where it comes from', () => {
@@ -379,8 +476,49 @@ describe('generated files', () => {
       expect(content, rel).toContain('ENTRYPOINT ["node", "/repo/infra/entrypoint.mjs"]');
       expect(content, rel).toContain('pnpm install --frozen-lockfile');
       expect(content, rel).not.toMatch(/^USER /m);
-      expect(content, rel).not.toMatch(/^ARG /m);
+      // One build argument only, the commit (no secret is ever a build argument).
+      expect(content.match(/^ARG .*$/gm), rel).toEqual(['ARG OPENTAB_COMMIT=']);
     }
+  });
+
+  it('bake the commit they are built from into OPENTAB_COMMIT, after the install so it does not bust its cache', () => {
+    for (const [rel, content] of renderAll()) {
+      if (!rel.endsWith('Dockerfile') || rel.startsWith('infra/cvs')) continue;
+      const lines = content.split('\n');
+      const arg = lines.indexOf('ARG OPENTAB_COMMIT=');
+      expect(lines[arg + 1], rel).toBe('ENV OPENTAB_COMMIT=$OPENTAB_COMMIT');
+      expect(arg, rel).toBeGreaterThan(lines.findIndex((l) => l.startsWith('RUN pnpm install')));
+    }
+  });
+
+  it('pin every base image by tag and sha256 digest, Node at the 26.13.1 LTS security release', () => {
+    // A tag can move: busybox 1.37.0-musl, which decodes the ANCHOR export, was re-pushed on 30 Oct 2026.
+    const pinned = /^[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/;
+    for (const image of [NODE_IMAGE, CVS_IMAGE, BUSYBOX_IMAGE]) expect(image).toMatch(pinned);
+    expect(NODE_IMAGE.startsWith('node:26.13.1-bookworm-slim@')).toBe(true);
+    let froms = 0;
+    for (const [rel, content] of renderAll()) {
+      for (const line of content.split('\n').filter((l) => l.startsWith('FROM '))) {
+        froms++;
+        const image = line.replace(/^FROM (--platform=\S+ )?/, '').replace(/ AS \S+$/, '');
+        expect(image, rel).toMatch(pinned);
+        expect([NODE_IMAGE, CVS_IMAGE, BUSYBOX_IMAGE], rel).toContain(image);
+      }
+    }
+    // One FROM per Dockerfile, and the cvs image's busybox stage.
+    expect(froms).toBe(new Set(SERVICES.map((s) => s.dockerfile)).size + 1);
+  });
+
+  it("install the pnpm the root package.json's packageManager names", async () => {
+    const pkg = await readFile(path.join(ROOT, 'package.json'), 'utf8');
+    expect(PNPM_VERSION).toBe(packageManagerPnpm(pkg));
+    for (const [rel, content] of renderAll()) {
+      if (rel.endsWith('Dockerfile') && !rel.startsWith('infra/cvs')) expect(content, rel).toContain(`RUN npm install --global pnpm@${PNPM_VERSION}\n`);
+    }
+    expect(packageManagerPnpm('{"packageManager":"pnpm@11.29.0"}')).toBe('11.29.0');
+    expect(packageManagerPnpm(`{"packageManager":"pnpm@11.29.0+sha512.${'ab'.repeat(64)}"}`)).toBe('11.29.0');
+    expect(() => packageManagerPnpm('{"packageManager":"npm@11.1.0"}')).toThrow(/packageManager/);
+    expect(() => packageManagerPnpm('{}')).toThrow(/packageManager/);
   });
 
   it('keep every Rust target directory out of the build context, not only the workspace one', () => {

@@ -423,7 +423,9 @@ export function refreshCard(
           pending: null,
           unsigned: null,
           error: null,
-          data: {},
+          // A live agent's pin is being replaced: the mark survives a run that saves this plan and
+          // then stops, so the next run still checks the new card is served before pinning it.
+          data: { [REPIN]: hasPin(stored) || isRepin(stored) ? 'true' : 'false' },
           notes: [`card rebuilt at ${at}: ${changed.join(', ')} changed`],
           updatedAt: at,
         },
@@ -434,6 +436,31 @@ export function refreshCard(
 
 /** Whether the plan's badge step already pinned a card on chain (setAgentURI sent and finalized). */
 export const hasPin = (plan: Plan): boolean => plan.steps.badge.status === 'done' || plan.steps.badge.status === 'pending_hosting';
+
+/** The badge step's mark (in its public `data`) that it replaces the pin of an agent already badged. */
+const REPIN = 'repin';
+/**
+ * Whether the badge step re-pins an agent that already had a pin. A plan an earlier version rebuilt
+ * carries no mark, only refreshCard's note; every agent was badged before any card was rebuilt, so
+ * there the note means the same.
+ */
+const isRepin = (plan: Plan): boolean => {
+  const { data, notes } = plan.steps.badge;
+  return data[REPIN] === 'true' || (data[REPIN] === undefined && notes.some((n) => n.startsWith('card rebuilt at ')));
+};
+
+/**
+ * Whether the next badge step will pin a new card for an agent that is already pinned on chain
+ * (setAgentURI not yet sent: the step is pending, or failed before sending). Then the new card must
+ * be served first, on every run until the pin is sent: not only on the run that rebuilt the card,
+ * since that run may have saved the plan and stopped (an unfunded owner, a missing key file)
+ * before sending anything.
+ */
+export const repinPending = (plan: Plan): boolean => {
+  const badge = plan.steps.badge;
+  // A setAgentURI already in flight is resumed, not gated: the pin changes whatever this run does.
+  return (badge.status === 'pending' || badge.status === 'failed') && badge.pending === null && isRepin(plan);
+};
 
 /** Null when the card `plan` will pin (signed unless --unsigned) is served at its URL; otherwise why not. */
 async function servedProblem(plan: Plan, keys: KeydSessionKeys, fetcher: SafeCardFetcher): Promise<string | null> {
@@ -545,19 +572,21 @@ async function main(): Promise<number> {
       }
       if (refreshed.changed.length > 0) {
         console.log(`[${a.slug}:card] the card's ${refreshed.changed.join(', ')} changed since the plan was saved: it is rebuilt and pinned again (setAgentURI) for the same token`);
-        // A live agent's new card must be served before it is pinned: until then its pin would point
-        // at a missing file, and buyers' handshakes would find no card. The agent has a pin once its
-        // badge step sent setAgentURI: done, or waiting on hosting (also after --unsigned).
-        if (hasPin(stored)) {
-          const problem = await servedProblem(refreshed.plan, keys, cardFetcher).catch((e: unknown) => `its new card could not be built (${e instanceof Error ? e.message : String(e)})`);
-          if (problem !== null) {
-            const serve = values.unsigned
-              ? 'an unsigned card is served only if it is committed under infra/cards (the one pinned before signing is); use a manual setAgentURI to an older served card otherwise'
-              : 'render it (scripts/testnet/render-cards.ts), commit infra/cards and deploy, then run again';
-            console.error(`${a.slug}: ${problem}; ${serve}`);
-            failures++;
-            continue;
-          }
+      }
+      // A live agent's new card must be served before it is pinned: until then its pin would point
+      // at a missing file, and buyers' handshakes would find no card. The agent has a pin once its
+      // badge step sent setAgentURI (done, or waiting on hosting, also after --unsigned); the check
+      // runs on every run until the new pin is sent, including a rerun after a run that saved the
+      // rebuilt plan and then stopped.
+      if (repinPending(refreshed.plan)) {
+        const problem = await servedProblem(refreshed.plan, keys, cardFetcher).catch((e: unknown) => `its new card could not be built (${e instanceof Error ? e.message : String(e)})`);
+        if (problem !== null) {
+          const serve = values.unsigned
+            ? 'an unsigned card is served only if it is committed under infra/cards (the one pinned before signing is); use a manual setAgentURI to an older served card otherwise'
+            : 'render it (scripts/testnet/render-cards.ts), commit infra/cards and deploy, then run again';
+          console.error(`${a.slug}: ${problem}; ${serve}`);
+          failures++;
+          continue;
         }
       }
       plan = refreshed.plan;

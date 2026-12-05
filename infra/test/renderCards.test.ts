@@ -22,7 +22,7 @@ import { generateKeyFile } from '../../packages/keyd/src/index.js';
 import { KeydSessionKeys } from '../../packages/onboard/src/index.js';
 import { checkCardSignatures } from '../../packages/registry/src/index.js';
 import { AGENTS, agentPlan, BUREAU, expectedBadgedCard, hasPin, refreshCard } from '../../scripts/testnet/register-agents.js';
-import { cardShaVariables, planLines, renderAgentCard, unsignedAgentCard, writeCard } from '../../scripts/testnet/render-cards.js';
+import { cardShaVariables, changedAgents, planLines, renderAgentCard, repinCommand, unsignedAgentCard, writeCard } from '../../scripts/testnet/render-cards.js';
 import { agentRole } from '../railway/topology.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -119,6 +119,29 @@ describe('render-cards.ts', () => {
     expect(lines).toContain(`  re-pin  setAgentURI(token 1492, ${scout.signed.url}, ${scout.signed.sha256}) from O2`);
     expect(planLines(scout, null, 'f', false).some((l) => l.startsWith('  pinned'))).toBe(false);
     expect(cardShaVariables([scout, lapse1, lapse2])).toEqual([`scout: CARD_SHA256=${scout.signed.sha256}`, `lapse: CARD_SHA256=${lapse1.signed.sha256}`]);
+  });
+
+  it('names only the changed agents in the register-agents command, never all of them', async () => {
+    const { keys } = await keydWithAgentKeys();
+    const scout = await renderAgentCard('scout', DOMAIN, keys);
+    const lapse1 = await renderAgentCard('lapse-1', DOMAIN, keys);
+    const lapse2 = await renderAgentCard('lapse-2', DOMAIN, keys);
+    const live = (pinnedSha: string | null) => ({ pinnedUri: null, pinnedSha, blockers: [], served: 'served' });
+    // Scout is pinned to an older card, Lapse-1 already to this signed card, Lapse-2's pin was not read.
+    const changed = changedAgents([
+      { r: scout, live: live(scout.unsigned.sha256) },
+      { r: lapse1, live: live(lapse1.signed.sha256) },
+      { r: lapse2, live: null },
+    ]);
+    expect(changed).toEqual(['scout', 'lapse-2']);
+    expect(repinCommand(DOMAIN, changed)).toBe(`pnpm exec tsx scripts/testnet/register-agents.ts --domain ${DOMAIN} --execute --only scout,lapse-2`);
+    // Nothing changed: no command at all, rather than one without --only.
+    expect(repinCommand(DOMAIN, changedAgents([{ r: lapse1, live: live(lapse1.signed.sha256) }]))).toBeNull();
+    // The script prints no register-agents --execute line without --only.
+    const source = await readFile(path.join(ROOT, 'scripts', 'testnet', 'render-cards.ts'), 'utf8');
+    const printed = source.split('\n').filter((l) => l.includes('console.log(') && l.includes('register-agents.ts') && l.includes('--execute'));
+    expect(printed.length).toBeGreaterThan(0);
+    for (const l of printed) expect(l).toMatch(/--only/);
   });
 });
 

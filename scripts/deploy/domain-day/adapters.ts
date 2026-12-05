@@ -212,7 +212,7 @@ export class RailwaySecretsScript implements Secrets {
   }
 
   async set(service: string): Promise<void> {
-    const code = await runScript(this.repoRoot, 'scripts/deploy/railway-secrets.ts', ['--service', service, '--keys-dir', this.dirs.keysDir, '--keyd-dir', this.dirs.keydDir]);
+    const code = await runScript(this.repoRoot, 'scripts/deploy/railway-secrets.ts', ['--execute', '--service', service, '--keys-dir', this.dirs.keysDir, '--keyd-dir', this.dirs.keydDir]);
     if (code !== 0) throw new Error(`railway-secrets.ts --service ${service} exited ${code}`);
   }
 }

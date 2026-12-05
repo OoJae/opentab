@@ -86,6 +86,12 @@ export interface RailwayService {
    * they would break the first deployment.
    */
   readonly envAfterAgents?: Readonly<Record<string, string>>;
+  /**
+   * Variables a person sets on Railway by hand for one drill (a docs/runbooks step) and keeps set
+   * afterwards, name → what it is for. Their value changes from drill to drill, so nothing here sets
+   * them; they are declared so scripts/ops/railway-drift.ts knows them (listed when set, never drift).
+   */
+  readonly operatorEnv?: Readonly<Record<string, string>>;
   readonly secrets: readonly SecretVar[];
 }
 
@@ -94,6 +100,16 @@ export interface RailwayService {
  * register-agents. Their `env` references only each other and Postgres.
  */
 export const FIRST_TIER: readonly string[] = ['facilitator', 'cvs', 'verifier', 'indexer', 'web'];
+
+/** Railway's restart policies (`restartPolicyType` of a service instance). */
+export type RestartPolicy = 'ALWAYS' | 'ON_FAILURE' | 'NEVER';
+/**
+ * The restart policy of every service. Railway's health check only gates a deployment going live
+ * (it is not probed afterwards), and ON_FAILURE gives up after `restartPolicyMaxRetries` (10 by
+ * default): a crash loop longer than that, for example while the public node is down, would leave
+ * a service down until someone redeploys it. ALWAYS restarts on every exit, with no retry limit.
+ */
+export const RESTART_POLICY: RestartPolicy = 'ALWAYS';
 
 /** The tab_bureau instance on testnet (docs/deployments/testnet.json). */
 export const BUREAU = '<13064,0>';
@@ -137,6 +153,7 @@ export const ACCOUNTS = {
   O2: '4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X',
   W_notary: '3hC6uLjLrh2SZ95XrjykJWdxAKpnAnbEGka8vbAgPcwbuCZDo1',
   W_meter: '3Wpy6RiSnkqdFnQxwNQKGa4gxwP7Yy5QsYnnChYzYN3ggHirsE',
+  O1: '3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG',
 } as const;
 
 const ANTHROPIC: SecretVar = {
@@ -145,6 +162,14 @@ const ANTHROPIC: SecretVar = {
   required: false,
   purpose: 'Claude calls (claude-opus-5-5); without it the agent runs its deterministic paths only',
 };
+
+/**
+ * The Bureau's model drafts of standing explanations (`?draft=1`), on in production since they were
+ * turned on by hand (docs/decisions.md), at most 10 drafts an hour. The Bureau gets the Claude API
+ * key only while drafts are on: with them off it makes no model call, so it holds no key.
+ */
+export const BUREAU_LLM_DRAFTS: 'on' | 'off' = 'on';
+const BUREAU_DRAFTS_PER_HOUR = '10';
 
 /**
  * The keyd name of the attestor key allow-listed in the bureau (`attestors[0]` in
@@ -263,10 +288,10 @@ function tabGate(seller: 'meter' | 'notary', prices: Readonly<Record<string, str
       STORE_PATH: '/data/tab-gate.sqlite',
       KEYD_STATE_DIR: '/data/keyd-state',
       // The handshake's P1 checks (badge, owner credentials, own card) and its rate limits are on by
-      // default. Behind the agent's edge every request comes from the edge, so the per-client limit
-      // counts the last X-Forwarded-For entry: the client address Railway's proxy appended, which
-      // the edge forwards.
-      TRUST_PROXY: '1',
+      // default. Behind the agent's edge every request comes from the edge, which forwards the
+      // headers Railway's edge set: per-client limits key on X-Real-IP, then the leftmost
+      // X-Forwarded-For entry, an IPv6 client by its /64 ('1' meant the same on Railway).
+      TRUST_PROXY: 'railway',
       // The handshake's A2A binding (spec §5.1): the agent's A2A endpoint, as its card declares it,
       // relays hellos here; they name that endpoint in aud.url.
       HANDSHAKE_A2A_URL: `${publicUrl(seller)}/a2a/v1`,
@@ -309,6 +334,11 @@ export const SERVICES: readonly RailwayService[] = [
       // Scout's first two attempts at one settlement (tab 33's first, 263abb10…), which then
       // landed 11 s late (docs/decisions.md).
       OWNER_DAILY_BUDGET_EUR: '5',
+      // O1 owns Meter and Notary: their reports keep RELAY_RESERVED_DAILY_EUR (€2) of the report
+      // cap, which no other seller owner can reach, and every other seller owner's reports stop at
+      // RELAY_OWNER_DAILY_EUR (€0.50 by default), so no one seller can use up the reports that
+      // guard the agents' tabs.
+      RELAY_RESERVED_OWNERS: ACCOUNTS.O1,
       // About three days of SPONSOR's spend (about 530 CCD a day since 18 Nov): below it /healthz
       // is degraded with `sponsor_low_float` or `relay_low_float`, and the uptime check fails
       // (docs/runbooks/freeze.md).
@@ -383,7 +413,17 @@ export const SERVICES: readonly RailwayService[] = [
       KEYD_ATTESTOR_KEY: ATTESTOR_KEY,
       KEYD_STATE_DIR: '/data/keyd-state',
       CORS_ORIGINS: publicUrl('app'),
-      TRUST_PROXY: '1',
+      // Per-client limits key on X-Real-IP, then the leftmost X-Forwarded-For entry ('1' meant the
+      // same on Railway).
+      TRUST_PROXY: 'railway',
+      // The consent page offers exactly the tiers /config lists: T0 only (docs/runbooks/verifier.md).
+      OFFERED_TIERS: '0',
+      // cvs answers GET /health on its monitoring port only; without this, /healthz takes any HTTP
+      // answer from the API port as up.
+      CVS_HEALTH_URL: `${privateUrl('cvs', CVS_MONITORING_PORT)}/health`,
+      // keyd signs no attestation valid longer than the verifier asks for (ATTESTATION_TTL_MINUTES,
+      // 60 by default); keyd's own default is its 7-day maximum.
+      KEYD_MAX_ATTESTATION_TTL_MS: '3600000',
     },
     secrets: [
       {
@@ -394,7 +434,6 @@ export const SERVICES: readonly RailwayService[] = [
       },
       { name: 'SECRET_FILE__SUBJECT_HMAC_KEY_FILE', source: { kind: 'keys-file', path: 'verifier/subject-hmac.key' }, required: true, purpose: 'k_bureau for T1/T2 subject keys (back it up; rotating it unlinks standing)' },
       { name: 'SECRET_FILE__AUDIT_KEY_FILE', source: { kind: 'keys-file', path: 'verifier/audit.key' }, required: true, purpose: 'AES-256-GCM key of the audit records' },
-      { name: 'REOWN_PROJECT_ID', source: { kind: 'manual', how: 'WalletConnect (Reown) project id, if mobile wallets are offered' }, required: false, purpose: 'WalletConnect for the consent page' },
     ],
   },
   {
@@ -414,7 +453,8 @@ export const SERVICES: readonly RailwayService[] = [
       HOST: '::',
       PORT: '8080',
       DATABASE_URL,
-      TRUST_PROXY: 'true',
+      // X-Real-IP, then the leftmost X-Forwarded-For entry ('true' meant the same on Railway).
+      TRUST_PROXY: 'railway',
       CORS_ORIGINS: publicUrl('app'),
       FACILITATOR_URL: privateUrl('facilitator', 8402),
       NOTARY_WALLET: ACCOUNTS.W_notary,
@@ -459,7 +499,9 @@ export const SERVICES: readonly RailwayService[] = [
     privatePorts: [AGENT_API_PORT],
     keyd: false,
     volume: null,
-    singleReplica: false,
+    // The per-buyer `ask` limit (askLimit.ts) and its cache live in process memory: N replicas
+    // would give each buyer N times the model-call budget.
+    singleReplica: true,
     env: {
       PORT: String(AGENT_PORT),
       API_PORT: String(AGENT_API_PORT),
@@ -528,6 +570,8 @@ export const SERVICES: readonly RailwayService[] = [
       SCOUT_TOKEN: afterRegistration('scout', 'tokenId'),
       SCOUT_OWNER: ACCOUNTS.O2,
       SCOUT_WALLET: ACCOUNTS.W_scout,
+      // Line 3 in production (29 Nov 2026). Set, it also starts the settlement check, with or
+      // without scheduled runs.
       LINE_ID: AFTER_LINE,
       INDEXER_URL: privateUrl('indexer', 8080),
       NOTARY_URL: publicUrl('notary'),
@@ -538,7 +582,21 @@ export const SERVICES: readonly RailwayService[] = [
         { id: 'meter', origin: publicUrl('meter'), token: afterRegistration('meter', 'tokenId'), probePath: '/v1/agents?limit=1' },
         { id: 'notary', origin: publicUrl('notary'), token: afterRegistration('notary', 'tokenId'), api: 'notary', maxPricePerCallMicroCcd: notaryLintPrice() },
       ]),
-      SETTLE_EVERY_MS: '60000',
+      // The production settings (29 Nov 2026), so a service rebuilt from this file settles and runs
+      // as the live one does. A report run every 7 days, none at start; each tab 20 CCD (the
+      // code's 500 CCD default is over the line's limit) in 30-minute cycles; the settlement check
+      // every 15 s. Scope and spend per run: at most 5,000 agents, 4,000 paid calls, 60 planner
+      // turns; each report's hash anchored on chain from W_scout.
+      RUN_EVERY_MS: '604800000',
+      RUN_ON_START: 'off',
+      TAB_LIMIT_MICROCCD: '20000000',
+      TAB_CYCLE_MS: '1800000',
+      SETTLE_EVERY_MS: '15000',
+      MAX_AGENTS: '5000',
+      MAX_PAID_CALLS: '4000',
+      PLANNER_MAX_TURNS: '60',
+      ANCHOR_REPORTS: '1',
+      HANDSHAKE_BINDING: 'auto',
       CARDS_DIR: cardsDir('scout'),
       CARD_SHA256: afterRegistration('scout', 'cardSha256'),
     },
@@ -568,7 +626,8 @@ export const SERVICES: readonly RailwayService[] = [
       DRP_NONCE_DB: '/data/drp-nonces.sqlite',
       INDEXER_URL: privateUrl('indexer', 8080),
       BUREAU: shared('BUREAU'),
-      LLM_DRAFTS: 'off',
+      LLM_DRAFTS: BUREAU_LLM_DRAFTS,
+      DRAFTS_PER_HOUR: BUREAU_DRAFTS_PER_HOUR,
       CARDS_DIR: cardsDir('bureau'),
       CARD_SHA256: afterRegistration('bureau', 'cardSha256'),
       // The account its DRP-1 anchor key file must be for (the code default is ANCHOR, which cvs sends from).
@@ -581,7 +640,8 @@ export const SERVICES: readonly RailwayService[] = [
         required: true,
         purpose: `ANCHOR_DRP (${ACCOUNTS.ANCHOR_DRP}, DRP_ANCHOR_ACCOUNT) anchors each DRP-1 pack root ("OTDRP1" ‖ root, RegisterData); without it packs are issued unanchored`,
       },
-      ANTHROPIC,
+      // Mounted only while drafts are on; LLM_DRAFTS=on refuses to start without it.
+      ...(BUREAU_LLM_DRAFTS === 'on' ? [{ ...ANTHROPIC, required: true, purpose: 'Claude drafts of standing explanations (LLM_DRAFTS=on; the Bureau refuses to start without it)' }] : []),
       { name: 'OPERATOR_TOKEN', source: { kind: 'manual', how: 'a random 32+ character token (openssl rand -hex 32)' }, required: false, purpose: 'the operator-only review memo route' },
     ],
   },
@@ -613,9 +673,18 @@ export const SERVICES: readonly RailwayService[] = [
       LINE_ID: AFTER_LINE,
       FACILITATOR_URL: privateUrl('facilitator', 8402),
       KEYD_BUYER_KEY: 'lapse1',
+      // The drill settings the runbook keeps set between drills (docs/runbooks/lapse-drill.md, and
+      // the preflight's defaults): a 10 CCD tab (the code's 200 CCD default is more than line 4
+      // leaves for Meter) and 6 paid calls before the switch (at least 2: one call proves nothing).
+      TAB_LIMIT_MICROCCD: '10000000',
+      SWITCH_AFTER_CALLS: '6',
       CARDS_DIR: cardsDir('lapse'),
       // Lapse-1's card; Lapse-2's (also in infra/cards/lapse/) is served at its own hash path.
       CARD_SHA256: afterRegistration('lapse-1', 'cardSha256'),
+    },
+    operatorEnv: {
+      DRILL_ID:
+        'names the drill (docs/runbooks/lapse-drill.md, step 1): a value new to the state file starts a new drill; kept after the drill, so a RUN_ON_START=run set by mistake re-attaches to the cured tab and pays nothing',
     },
     secrets: [
       { name: 'KEYD_KEY__LAPSE1', source: { kind: 'keyd-key', name: 'lapse1' }, required: true, purpose: "Lapse-1's line session key (STAGED)" },
@@ -651,6 +720,8 @@ export const SERVICES: readonly RailwayService[] = [
       LINE_ID: AFTER_LINE,
       FACILITATOR_URL: privateUrl('facilitator', 8402),
       KEYD_BUYER_KEY: 'lapse3',
+      // 1 CCD, the preflight's default for Lapse-3 and the most a probe proposes whatever this says.
+      TAB_LIMIT_MICROCCD: '1000000',
       CARDS_DIR: cardsDir('lapse'),
       // Lapse-3's card (in infra/cards/lapse/); the public copy is served by lapse at its hash path.
       CARD_SHA256: afterRegistration('lapse-3', 'cardSha256'),
@@ -708,7 +779,14 @@ export const SERVICES: readonly RailwayService[] = [
       INTERVAL_MS: '60000',
       DATA_DIR: '/data/uptime',
     },
-    secrets: [],
+    secrets: [
+      {
+        name: 'ALERT_WEBHOOK',
+        source: { kind: 'manual', how: 'an ntfy topic URL (https://ntfy.sh/<long random topic>) or a Discord or Slack incoming-webhook URL; the URL is the credential, so keep it out of logs and the repository' },
+        required: false,
+        purpose: 'push alerts: an endpoint down (after its retry) or up again, and rounds that cannot be stored (services/uptime/README.md)',
+      },
+    ],
   },
 ];
 

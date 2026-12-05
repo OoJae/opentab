@@ -5,6 +5,8 @@
  *
  * Every run checks, before anything is signed:
  * - the node is testnet, and the bureau's `config` names an admin;
+ * - the instance runs the module docs/deployments/testnet.json records (`moduleRef`), and its admin
+ *   is the one recorded there (`admin`): a record that disagrees with the node is fixed first;
  * - the decision record (decision.ts) is for this bureau, this action and this key or tab; its
  *   SHA-256 becomes the on-chain `evidence_hash`;
  * - clearFlag: the key has a record and is flagged now (clearing an unflagged key changes nothing
@@ -16,7 +18,11 @@
  * that is not the admin's, sends the call (onboard's `submitUpdate`: a second dry run, energy +20 %,
  * sign, send, wait for finalization), and checks the events (`FlagCleared` with the evidence hash,
  * after `DefaultCured` for resolveDefault) and the state after (the key no longer flagged; the tab
- * Active). Nothing here prints or logs key material.
+ * Active). The transaction hash is logged once it is signed (before it goes to the node) and again
+ * once the node accepts it. A send that fails after signing returns the hash with the error rather
+ * than throwing: a rejection on chain says so (nothing changed); any other failure says the
+ * transaction may have landed, so the operator checks that hash instead of sending a second one.
+ * Nothing here prints or logs key material.
  */
 import {
   accountAddressFromBase58,
@@ -142,6 +148,8 @@ export interface ReviewChain {
   assertTestnet(): Promise<void>;
   /** The bureau's admin (`config` view), base58. */
   admin(): Promise<string>;
+  /** The module the bureau instance runs (`sourceModule`), 64 lowercase hex. */
+  moduleRef(): Promise<string>;
   standingOf(key: StandingKey): Promise<Standing>;
   tabOf(tabId: bigint): Promise<TabView | null>;
   lineOf(lineId: bigint): Promise<LineView | null>;
@@ -149,10 +157,31 @@ export interface ReviewChain {
   dryRun(update: BureauUpdate): Promise<{ readonly ok: true; readonly usedEnergy: bigint } | { readonly ok: false; readonly rejectCode: number | null; readonly reason: string }>;
 }
 
+/** What a send reports as it goes, each with the transaction hash. */
+export interface SendProgress {
+  /** Signed and about to go to the node: from here on the transaction may land on chain. */
+  readonly signed?: (txHash: string) => void;
+  /** The node accepted it (before the wait for finalization, which may time out). */
+  readonly accepted?: (txHash: string) => void;
+}
+
+/** The transaction finalized and was rejected: it changed nothing on chain. */
+export class TransactionRejected extends Error {
+  readonly txHash: string;
+  readonly reason: string;
+  constructor(txHash: string, reason: string) {
+    super(`transaction ${txHash} was rejected: ${reason}`);
+    this.name = 'TransactionRejected';
+    this.txHash = txHash;
+    this.reason = reason;
+  }
+}
+
 /** The admin's account, from its key file: sends one update and waits for finalization. */
 export interface AdminSender {
   readonly address: string;
-  send(update: BureauUpdate): Promise<{ readonly txHash: string; readonly events: readonly BureauEvent[] }>;
+  /** Throws {@link TransactionRejected} when the transaction finalized rejected. */
+  send(update: BureauUpdate, progress?: SendProgress): Promise<{ readonly txHash: string; readonly events: readonly BureauEvent[] }>;
   /** Wipes the key from memory. */
   close(): void;
 }
@@ -167,6 +196,8 @@ export interface ReviewOptions {
   readonly chain: ReviewChain;
   /** Loads the admin key; called only with `execute`. */
   readonly openSender: () => Promise<AdminSender>;
+  /** What docs/deployments/testnet.json records for the instance; a node that disagrees stops the run. */
+  readonly expected?: { readonly moduleRef: string; readonly admin: string };
   readonly now?: () => number;
   readonly log?: (msg: string, fields?: Record<string, unknown>) => void;
 }
@@ -192,7 +223,17 @@ async function readState(chain: ReviewChain, action: ReviewAction, nowMs: bigint
   return { nowMs, tab, line: tab === null ? null : await chain.lineOf(tab.lineId) };
 }
 
-/** Checks, dry-runs and (with `execute`) sends one review call. Never throws for a refused precondition. */
+/** Why the node disagrees with the deployment record; empty when it agrees. */
+export function recordProblems(expected: { readonly moduleRef: string; readonly admin: string }, live: { readonly moduleRef: string; readonly admin: string }): string[] {
+  const problems: string[] = [];
+  if (live.moduleRef !== expected.moduleRef) problems.push(`the bureau runs module ${live.moduleRef}, docs/deployments/testnet.json records ${expected.moduleRef}`);
+  if (live.admin !== expected.admin) problems.push(`the bureau's admin is ${live.admin}, docs/deployments/testnet.json records ${expected.admin}`);
+  return problems;
+}
+
+const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** Checks, dry-runs and (with `execute`) sends one review call. Never throws for a refused precondition, nor once a transaction is sent. */
 export async function runReview(o: ReviewOptions): Promise<ReviewResult> {
   const log = o.log ?? (() => undefined);
   const now = o.now ?? Date.now;
@@ -221,6 +262,10 @@ export async function runReview(o: ReviewOptions): Promise<ReviewResult> {
 
   await o.chain.assertTestnet();
   const admin = await o.chain.admin();
+  if (o.expected !== undefined) {
+    const record = recordProblems(o.expected, { moduleRef: await o.chain.moduleRef(), admin });
+    if (record.length > 0) return fail(record, { reviewId, admin });
+  }
   const before = await readState(o.chain, o.action, BigInt(now()));
   const pre = preconditionProblems(o.action, before, decision);
   if (pre.length > 0) return fail(pre, { reviewId, admin });
@@ -236,13 +281,37 @@ export async function runReview(o: ReviewOptions): Promise<ReviewResult> {
 
   const sender = await o.openSender();
   let sent: { readonly txHash: string; readonly events: readonly BureauEvent[] };
+  // Set by the sender's callbacks: once signed (the hash is known), once the node has it.
+  const progress: { signed: string | null; accepted: string | null } = { signed: null, accepted: null };
   try {
     if (sender.address !== admin) return fail([`the key file is ${sender.address}, the bureau's admin is ${admin}`], { reviewId, admin, dryRunEnergy: dry.usedEnergy });
-    sent = await sender.send(update);
+    sent = await sender.send(update, {
+      signed: (txHash) => {
+        progress.signed = txHash;
+        log('signed, sending', { action: o.action.kind, txHash });
+      },
+      accepted: (txHash) => {
+        progress.accepted = txHash;
+        log('sent', { action: o.action.kind, txHash });
+      },
+    });
+  } catch (e) {
+    const extra = { reviewId, admin, dryRunEnergy: dry.usedEnergy };
+    if (e instanceof TransactionRejected) {
+      return fail([`transaction ${e.txHash} was rejected on chain: ${e.reason}. It changed nothing; a second run sends a new transaction`], { ...extra, txHash: e.txHash });
+    }
+    const check = (hash: string): string => `Check it (opentab verify tx ${hash}) before running again; a second run could send a second ${o.action.kind}`;
+    if (progress.accepted !== null) {
+      return fail([`transaction ${progress.accepted} was sent, but its outcome is not known: ${errorText(e)}. ${check(progress.accepted)}`], { ...extra, txHash: progress.accepted });
+    }
+    if (progress.signed !== null) {
+      // The node may have taken it even though its answer was lost (a gRPC deadline, say).
+      return fail([`transaction ${progress.signed} may not have been sent: ${errorText(e)}. ${check(progress.signed)}`], { ...extra, txHash: progress.signed });
+    }
+    return fail([`the call was not sent: ${errorText(e)}`], { ...extra, txHash: null });
   } finally {
     sender.close();
   }
-  log('sent', { action: o.action.kind, txHash: sent.txHash });
   const after = await readState(o.chain, o.action, BigInt(now()));
   const problems = [...eventProblems(o.action, evidence, sent.events), ...afterProblems(o.action, after)];
   return { ok: problems.length === 0, ...base, reviewId, admin, dryRunEnergy: dry.usedEnergy, txHash: sent.txHash, problems };

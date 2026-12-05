@@ -23,8 +23,11 @@ import {
   judgeHealth,
   listedTools,
   METER_TOOLS,
+  pageAssets,
   summary,
   TOOLS_LIST,
+  WEB_HEADS,
+  WEB_JSON,
 } from '../../scripts/ops/uptime.js';
 import { SERVICES } from '../railway/topology.js';
 
@@ -34,11 +37,12 @@ const KID = `${CARD_KID_PREFIX}ccd:4221332d34e1694168c2a0c0b3fd0f27:12801.0:${'1
 const SIGNATURE = { protected: b64url({ alg: 'EdDSA', kid: KID, typ: 'JOSE' }), signature: 'A'.repeat(86) };
 const CARD = new TextEncoder().encode(JSON.stringify({ name: 'Meter', signatures: [SIGNATURE] }));
 const SHA = createHash('sha256').update(CARD).digest('hex');
-const SELLER_BASE = { health: '/healthz', agent: true, gate: true, a2a: true, pages: [] } as const;
+const SELLER_BASE = { health: '/healthz', agent: true, gate: true, a2a: true, pages: [], json: [], heads: [], assets: false } as const;
 const METER: Endpoint = { role: 'meter', service: 'meter', ...SELLER_BASE, mcpTools: ['meter_agent', 'meter_ask'] };
 const NOTARY: Endpoint = { role: 'notary', service: 'notary', ...SELLER_BASE, mcpTools: [] };
-const PAY: Endpoint = { role: 'pay', service: 'facilitator', health: '/healthz', agent: false, gate: false, a2a: false, mcpTools: [], pages: [] };
-const APP: Endpoint = { role: 'app', service: 'web', health: '/healthz', agent: false, gate: false, a2a: false, mcpTools: [], pages: ['/build', '/guides/agent-wallet'] };
+const NO_WEB = { json: [], heads: [], assets: false } as const;
+const PAY: Endpoint = { role: 'pay', service: 'facilitator', health: '/healthz', agent: false, gate: false, a2a: false, mcpTools: [], pages: [], ...NO_WEB };
+const APP: Endpoint = { role: 'app', service: 'web', health: '/healthz', agent: false, gate: false, a2a: false, mcpTools: [], pages: ['/build', '/guides/agent-wallet'], ...NO_WEB };
 const TERMS = new Response('{"version":"ccd-tab/v1"}', { headers: { 'content-type': 'application/json' } });
 const HTML = new Response('<!doctype html><div id="root"></div>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
 
@@ -200,6 +204,53 @@ describe('checkEndpoint', () => {
     expect((await checkEndpoint(APP, opts(plain))).problems).toEqual(['/build is not HTML']);
   });
 
+  it("checks the web app's configuration, agent reads, evidence record (HEAD) and every asset its page names", async () => {
+    const WEB: Endpoint = { ...APP, pages: [], json: WEB_JSON, heads: WEB_HEADS, assets: true };
+    const a = (p: string): string => `https://app.example.test${p}`;
+    const INDEX = '<!doctype html><script type="module" crossorigin src="/assets/index-Bu.js"></script><link rel="modulepreload" href="/assets/rt-X.js"><link rel="stylesheet" href="/assets/index-Bg.css"><link rel="icon" href="/favicon.svg">';
+    const routes: Record<string, (() => Response) | Response> = {
+      [a('/healthz')]: json({ status: 'ok' }),
+      [a('/config.json')]: json({ network: 'testnet', evidenceUrl: '/evidence/latest.json' }),
+      [a('/agents.json')]: json({ format: 'opentab-agent-reads/v1', error: null, agents: [] }),
+      [a('/evidence/latest.json')]: () => new Response(null, { headers: { 'content-type': 'application/json; charset=utf-8' } }),
+      [a('/')]: () => new Response(INDEX, { headers: { 'content-type': 'text/html' } }),
+      [a('/assets/index-Bu.js')]: () => new Response(null),
+      [a('/assets/rt-X.js')]: () => new Response(null),
+      [a('/assets/index-Bg.css')]: () => new Response(null),
+    };
+    const seen: string[] = [];
+    const f = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push(`${init?.method ?? 'GET'} ${String(input).slice('https://app.example.test'.length)}`);
+      const r = routes[String(input)];
+      if (r === undefined) throw new TypeError('fetch failed');
+      return typeof r === 'function' ? r() : r.clone();
+    }) as typeof fetch;
+    expect((await checkEndpoint(WEB, opts(f))).problems).toEqual([]);
+    // The ~500 KB record and the hashed assets by HEAD only.
+    expect(seen.sort()).toEqual(['GET /', 'GET /agents.json', 'GET /config.json', 'GET /healthz', 'HEAD /assets/index-Bg.css', 'HEAD /assets/index-Bu.js', 'HEAD /assets/rt-X.js', 'HEAD /evidence/latest.json']);
+
+    const broken = { ...routes };
+    broken[a('/agents.json')] = json({ format: 'opentab-agent-reads/v1', error: 'the node could not be read: timeout', agents: [] });
+    broken[a('/evidence/latest.json')] = () => new Response('Not Found', { status: 404 });
+    delete broken[a('/assets/index-Bg.css')];
+    broken[a('/assets/rt-X.js')] = () => new Response(null, { status: 404 });
+    broken[a('/config.json')] = new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } });
+    const g = (async (input: string | URL | Request) => {
+      const r = broken[String(input)];
+      if (r === undefined) throw new TypeError('fetch failed');
+      return typeof r === 'function' ? r() : r.clone();
+    }) as typeof fetch;
+    expect([...(await checkEndpoint(WEB, opts(g))).problems].sort()).toEqual([
+      '/agents.json reports error "the node could not be read: timeout"',
+      '/assets/index-Bg.css unreachable: fetch failed',
+      '/assets/rt-X.js answered HTTP 404',
+      '/config.json is not a JSON object',
+      'HEAD /evidence/latest.json answered HTTP 404',
+    ]);
+    expect(pageAssets(INDEX)).toEqual(['/assets/index-Bu.js', '/assets/rt-X.js', '/assets/index-Bg.css']);
+    expect(pageAssets('<html></html>')).toEqual([]);
+  });
+
   it('fails an agent whose /healthz names no card, and an unreachable endpoint', async () => {
     // The other checks run whatever the card check finds.
     expect((await checkEndpoint(METER, opts(fakeFetch({ [health]: json({ status: 'ok' }) })))).problems).toEqual([
@@ -229,7 +280,7 @@ describe('checkEndpoint', () => {
   });
 });
 
-describe('the answers it judges', () => {
+describe('the answers it checks', () => {
   it('a card signature: exactly one entry whose kid is an OpenTab CIS-8 key id', () => {
     expect(cardSignatureProblem({ signatures: [SIGNATURE] })).toBeNull();
     expect(cardSignatureProblem({})).toBe('carries no signature');
@@ -311,12 +362,17 @@ describe('the endpoint list and the workflow', () => {
         a2a: a2aUrl !== undefined,
         mcpTools,
         pages: s.name === 'web' ? BUILDER_PAGES : [],
+        json: s.name === 'web' ? WEB_JSON : [],
+        heads: s.name === 'web' ? WEB_HEADS : [],
+        assets: s.name === 'web',
       });
       // The gate answers hellos at the agent's A2A endpoint, which is where the check sends one.
       if (a2aUrl !== undefined) expect(a2aUrl.endsWith(A2A_PATH), s.name).toBe(true);
     }
     // Meter's listing is the tools its gate serves.
     expect(ENDPOINTS.find((x) => x.role === 'meter')?.mcpTools).toEqual(METER_TOOLS);
+    // The evidence record checked is the one the web app points `opentab verify demo` at.
+    expect(WEB_HEADS).toContain(SERVICES.find((s) => s.name === 'web')?.env.EVIDENCE_URL);
   });
 
   it('checks pages the web app routes (not its not-found page)', async () => {
