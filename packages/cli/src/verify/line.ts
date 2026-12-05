@@ -9,8 +9,10 @@
  * - its CCDVRA and CCDVAA anchors are finalized RegisterData transactions from the verifier's
  *   anchor account, decode as those anchor types, and came before the line; a line attested by the
  *   flagged CI attestor that names no anchors (both hashes zero) is reported as having no anchored
- *   identity proof instead;
- * - the stored line (lineOf) matches the terms and the attestation.
+ *   identity proof instead. The report names both anchors (`verify demo` refuses two lines that share
+ *   one) and says that their binding to the line is attested ({@link IDENTITY_BINDING});
+ * - the stored line (lineOf) matches the terms and the attestation;
+ * - with pinned bureau modules in the context, the bureau ran one of them in the line's block.
  */
 import {
   accountAddressToBase58,
@@ -29,7 +31,18 @@ import {
 import { VerificationAuditRecordV1, VerificationRequestV1 } from '@concordium/web-sdk';
 import { type Report, ReportBuilder } from '../report.js';
 import type { TxRecord } from './chain.js';
-import { attempt, bureauCall, bureauConfig, bureauEvents, ccd, finalizedTx, lineOf, type VerifyContext } from './common.js';
+import { attempt, bureauCall, bureauConfig, bureauEvents, ccd, finalizedTx, lineOf, verifyBureauModule, type VerifyContext } from './common.js';
+
+/** The facts naming a line's CCDVRA and CCDVAA transactions (`verify demo` flags two lines that share one). */
+export const ANCHOR_FACTS = ['CCDVRA anchor', 'CCDVAA anchor'] as const;
+
+/**
+ * What the kit can and cannot show about the proof: the anchors exist, come from the anchor account
+ * and precede the line, but the proof's context (the hex terms hash the verifier asked for) is not on
+ * chain, so that the proof is about this line's terms rests on the attestor's signature.
+ */
+export const IDENTITY_BINDING =
+  'attested, not re-derived: the attestor signed that the anchored proof is for these terms; the anchors hold only hashes, so the kit cannot recompute that the proof names this line';
 
 async function checkAnchor(ctx: VerifyContext, rb: ReportBuilder, kind: 'CCDVRA' | 'CCDVAA', hash: string, line: TxRecord): Promise<void> {
   const anchor = await finalizedTx(ctx, hash, rb, kind);
@@ -53,6 +66,7 @@ export async function verifyLine(ctx: VerifyContext, lineId: bigint, openTx: str
   if (tx === null) return rb.build();
   const call = bureauCall(ctx, tx, 'openLine');
   if (!rb.check('calls tab_bureau.openLine on this bureau', call !== undefined) || call === undefined) return rb.build();
+  await verifyBureauModule(ctx, tx, rb);
   const params = attempt(rb, 'openLine parameter decodes', () => decodeOpenLineParams(call.parameter));
   if (params === null) return rb.build();
   const { terms, attestation } = params;
@@ -92,6 +106,9 @@ export async function verifyLine(ctx: VerifyContext, lineId: bigint, openTx: str
   } else {
     await checkAnchor(ctx, rb, 'CCDVRA', toHex(attestation.vraTx), tx);
     await checkAnchor(ctx, rb, 'CCDVAA', toHex(attestation.vaaTx), tx);
+    rb.fact(ANCHOR_FACTS[0], toHex(attestation.vraTx));
+    rb.fact(ANCHOR_FACTS[1], toHex(attestation.vaaTx));
+    rb.fact('identity proof binding', IDENTITY_BINDING);
   }
 
   const line = await lineOf(ctx, lineId, tx.blockHash);

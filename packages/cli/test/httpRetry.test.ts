@@ -61,7 +61,7 @@ describe('retryHttp', () => {
   it('gives up after the attempt limit with the last error', async () => {
     const clock = fakeClock();
     const r = await retryHttp(async () => transient('NETWORK: socket hang up'), { attempts: 3, now: clock.now, sleep: clock.sleep, random: () => 0 });
-    expect(r).toEqual({ ok: false, attempts: 3, error: 'NETWORK: socket hang up; gave up after 3 attempts in 1.5 s' });
+    expect(r).toEqual({ ok: false, attempts: 3, error: 'NETWORK: socket hang up; gave up after 3 attempts in 1.5 s', unavailable: true });
   });
 
   it("waits out the server's Retry-After, and stops at one longer than it waits out", async () => {
@@ -70,7 +70,7 @@ describe('retryHttp', () => {
     expect(await retryHttp(async () => answers.shift()!, { now: clock.now, sleep: clock.sleep })).toMatchObject({ ok: true, attempts: 2 });
     expect(clock.slept).toEqual([3_000]);
     const long = await retryHttp(async () => transient('HTTP 429', 60_000), { now: clock.now, sleep: clock.sleep });
-    expect(long).toEqual({ ok: false, attempts: 1, error: 'HTTP 429; the server asks to wait 60 s: run again then' });
+    expect(long).toEqual({ ok: false, attempts: 1, error: 'HTTP 429; the server asks to wait 60 s: run again then', unavailable: true });
     expect(clock.slept).toEqual([3_000]);
   });
 
@@ -91,13 +91,13 @@ describe('retryHttp', () => {
     expect(clock.slept).toEqual([500]);
     expect(clock.t).toBe(deadlineAt);
     // Not answered in time, rather than answered with a failure: its item is "not checked".
-    expect(r).toEqual({ ok: false, attempts: 2, error: 'TIMEOUT: no complete response within 4500 ms; out of time after 2 attempts in 20.0 s', outOfTime: true });
+    expect(r).toEqual({ ok: false, attempts: 2, error: 'TIMEOUT: no complete response within 4500 ms; out of time after 2 attempts in 20.0 s', outOfTime: true, unavailable: true });
   });
 
   it('does not wait out a Retry-After that ends past the deadline', async () => {
     const clock = fakeClock();
     const r = await retryHttp(async () => transient('HTTP 429', 8_000), { deadlineAt: clock.t + 5_000, now: clock.now, sleep: clock.sleep });
-    expect(r).toEqual({ ok: false, attempts: 1, error: 'HTTP 429; out of time after 1 attempt in 0.0 s', outOfTime: true });
+    expect(r).toEqual({ ok: false, attempts: 1, error: 'HTTP 429; out of time after 1 attempt in 0.0 s', outOfTime: true, unavailable: true });
     expect(clock.slept).toEqual([]);
   });
 
@@ -105,7 +105,7 @@ describe('retryHttp', () => {
     const clock = fakeClock();
     let calls = 0;
     const late = await retryHttp(async () => (calls++, { ok: true, value: 'x' }), { deadlineAt: clock.t, now: clock.now });
-    expect(late).toEqual({ ok: false, attempts: 0, error: 'not attempted: no time left before the deadline', outOfTime: true });
+    expect(late).toEqual({ ok: false, attempts: 0, error: 'not attempted: no time left before the deadline', outOfTime: true, unavailable: true });
     expect(calls).toBe(0);
     const start = clock.t;
     const own = await retryHttp(
@@ -119,6 +119,7 @@ describe('retryHttp', () => {
     // Its own budget, not a deadline, ended it: a host that did not answer for that long fails.
     expect(own).toMatchObject({ ok: false, error: expect.stringMatching(/out of time after/) });
     expect(own).not.toHaveProperty('outOfTime');
+    expect(own).toHaveProperty('unavailable', true);
   });
 
   it('says out of time only when the deadline, not its own budget, ended the retries', async () => {
@@ -133,9 +134,18 @@ describe('retryHttp', () => {
     // Neither does the attempt limit, nor an answer.
     const c = fakeClock();
     const gaveUp = await retryHttp(async () => transient('HTTP 502', 0), { attempts: 2, deadlineAt: c.t + 20_000, now: c.now, sleep: c.sleep });
-    expect(gaveUp).toEqual({ ok: false, attempts: 2, error: 'HTTP 502; gave up after 2 attempts in 0.0 s' });
+    expect(gaveUp).toEqual({ ok: false, attempts: 2, error: 'HTTP 502; gave up after 2 attempts in 0.0 s', unavailable: true });
     const answered = await retryHttp(async () => ({ ok: false, transient: false, error: 'HTTP 404' }), { deadlineAt: c.t + 20_000, now: c.now });
     expect(answered).toEqual({ ok: false, attempts: 1, error: 'HTTP 404' });
+  });
+
+  it('says the service never answered (unavailable) only when the retries ended on failures in transit, 429 or 5xx', async () => {
+    const clock = fakeClock();
+    // An answer, at once or after a transient failure, is not unavailability: it fails its check.
+    expect(await retryHttp(async () => ({ ok: false, transient: false, error: 'HTTP 404' }), { now: clock.now })).not.toHaveProperty('unavailable');
+    const answers: HttpAttempt<string>[] = [transient('HTTP 503'), { ok: false, transient: false, error: 'not a verdict' }];
+    expect(await retryHttp(async () => answers.shift()!, { now: clock.now, sleep: clock.sleep, random: () => 0 })).not.toHaveProperty('unavailable');
+    expect(await retryHttp(async () => transient('HTTP 503'), { attempts: 2, now: clock.now, sleep: clock.sleep, random: () => 0 })).toMatchObject({ ok: false, unavailable: true });
   });
 
   it('reports an attempt that throws as a final failure', async () => {

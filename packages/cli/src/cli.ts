@@ -14,7 +14,7 @@ import type { SettleRequest } from './commands/tab.js';
 import type { CliConfig } from './config.js';
 import { CliError } from './errors.js';
 import type { CliIo } from './io.js';
-import { type Report, renderReport, reportJson } from './report.js';
+import { printable, type Report, renderReport, reportJson } from './report.js';
 import { NAME, VERSION } from './version.js';
 
 export { VERSION };
@@ -44,18 +44,26 @@ export const USAGE = `usage: opentab <command> [options] [--json]
   tab status <id>
   tab settle <id> --url <seller origin> --wallet-key <export> --key <keyd buyer key> [--max-price <microCCD>] [--through auto|previous|current]
   notary repair <badge> [--host-at <url>] [--out <file>]
+                                         a probe: asks the Notary API, re-checks a repair it answers;
+                                         it cannot pay, so a paid Notary answers with its price
   gate up --seller-token <id> --upstream <url> [--public-url <https>] [--key <keyd seller key>] [--prices <json>]
           [--mode full|passthrough] [--exact-price <microCCD>]
   mcp --seller <https origin> [options]  a local MCP server (stdio) for an MCP host: the seller's paid tools,
                                          each call paid from your tab (\`opentab mcp --help\`)
+  mcp tab list [--state <file>] [--seller <origin>] [--buyer-token <id>] [--line <id>] [--json]
+                                         the tabs the MCP proxy recorded, per seller, agent and line
 
   --help                                 this text
   --version                              the version of this CLI
 
-Environment: OPENTAB_EVIDENCE_URL (the bundle of \`verify demo\` without --bundle; when unset,
-<PUBLIC_BASE_URL>/evidence/latest.json, else https://app.useopentab.com/evidence/latest.json),
-OPENTAB_GRPC_HOST, OPENTAB_GRPC_PORT, OPENTAB_BUREAU, OPENTAB_ANCHOR_ACCOUNT, OPENTAB_DRP_ANCHOR_ACCOUNTS, INDEXER_URL,
-PUBLIC_BASE_URL, NOTARY_URL, FACILITATOR_URL, KEYD_SOCKET, KEYD_KEY_DIR (see the README of @useopentab/cli).
+Every verify command ends by --timeout (default 60 s) from its start.
+
+Environment (only OPENTAB_ variables): OPENTAB_EVIDENCE_URL (the bundle of \`verify demo\` without
+--bundle; when unset, <OPENTAB_PUBLIC_BASE_URL>/evidence/latest.json, else
+https://app.useopentab.com/evidence/latest.json), OPENTAB_GRPC_HOST, OPENTAB_GRPC_PORT, OPENTAB_BUREAU,
+OPENTAB_ANCHOR_ACCOUNT, OPENTAB_DRP_ANCHOR_ACCOUNTS, OPENTAB_INDEXER_URL, OPENTAB_PUBLIC_BASE_URL,
+OPENTAB_NOTARY_URL, OPENTAB_FACILITATOR_URL, OPENTAB_KEYD_SOCKET, OPENTAB_KEYD_KEY_DIR (see the README
+of @useopentab/cli).
 `;
 
 const OPTIONS = {
@@ -278,7 +286,8 @@ export async function runCli(argv: readonly string[], io: CliIo, makeEnv: (io: C
   } catch (err) {
     const code = await errorCode(err);
     const message = err instanceof Error ? err.message : String(err);
-    io.stderr(json ? `${JSON.stringify({ error: code, message })}\n` : `opentab: ${code}: ${message}\n`);
+    // A message can quote a remote answer: printed on one line, controls escaped (report.ts).
+    io.stderr(json ? `${JSON.stringify({ error: code, message })}\n` : `opentab: ${code}: ${printable(message)}\n`);
     if (code === 'usage' && !json) io.stderr('run `opentab --help` for usage\n');
     return code === 'usage' ? 2 : 1;
   } finally {

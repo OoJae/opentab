@@ -9,7 +9,10 @@
  *    of it): the wallet receives payments, the owner keeps the identity;
  * 4. the card served at its on-chain agent_uri hashes (SHA-256) to its on-chain metadata_hash, so the
  *    card anyone reads is the one the owner pinned;
- * 5. the hosted check-badge of the Concordium Agent Registry answers `badge_valid: true`;
+ * 5. the hosted check-badge of the Concordium Agent Registry answers `badge_valid: true`. When that
+ *    third-party service never answers (failures in transit, 429 or 5xx until the retries end), the
+ *    check is "not checked", said in the agent's report and counted in the summary, and the agent
+ *    passes or fails on the other five;
  * 6. the card's signature, when it carries one (spec §2.12), verifies: a JWS over the card by an
  *    ed25519 key that CIS-8 `<12801,0>` binds, Active, to the agent's owner, with the same key bytes
  *    the kid names. An unsigned card, or one signed only by keys outside CIS-8 (not checked), is
@@ -29,7 +32,7 @@ import { type AgentView, agentBadge, describeForeignEntry, type ForeignCardEntry
 import { type Report, ReportBuilder } from '../report.js';
 import type { ListedAgent } from './agentList.js';
 import { OutOfTimeError, ranOutOfTime } from './deadline.js';
-import type { HostedBadgeVerdict } from './hostedVerdict.js';
+import { type HostedBadgeVerdict, hostedUnavailable } from './hostedVerdict.js';
 import { NOT_CHECKED_FACT, runPool, timeDetail } from './pool.js';
 
 /** The registry reads `verify agents` makes (agentReads.ts from a node; tests use a fake). */
@@ -79,6 +82,8 @@ export const CHECK_WALLET = 'agentWallet is set and is not the owner';
 export const CHECK_CARD = 'card at agent_uri hashes to the on-chain metadata_hash';
 export const CHECK_BADGE = 'hosted check-badge answers badge_valid true';
 export const CHECK_SIGNATURE = 'card signature, when present, verifies with a CIS-8 key its owner bound';
+/** The fact an agent's report carries instead of check 5 when the hosted check-badge never answered. */
+export const BADGE_NOT_CHECKED = 'hosted check-badge';
 
 const subjectOf = (a: ListedAgent): string => `agent ${a.tokenId}${a.name === '' ? '' : ` ${a.name}`}${a.role === null ? '' : ` (${a.role})`}`;
 const short = (hex: string): string => `${hex.slice(0, 8)}…${hex.slice(-4)}`;
@@ -170,7 +175,11 @@ async function signatureCheck(rb: ReportBuilder, ports: AgentCheckPorts, view: A
   if (verdict.foreign.length > 0) rb.fact('card signatures by keys outside CIS-8 (not checked)', foreignList(verdict.foreign));
 }
 
-/** Check 5; throws when the deadline ended the request (the agent is not checked). */
+/**
+ * Check 5; throws when the deadline ended the request (the agent is not checked). When the hosted
+ * service never answered ({@link hostedUnavailable}), the check is left out and the agent's report
+ * says so ({@link BADGE_NOT_CHECKED}): its other checks still decide it.
+ */
 async function badgeCheck(rb: ReportBuilder, ports: AgentCheckPorts, tokenId: bigint): Promise<void> {
   let verdict: HostedBadgeVerdict;
   try {
@@ -178,6 +187,10 @@ async function badgeCheck(rb: ReportBuilder, ports: AgentCheckPorts, tokenId: bi
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (ranOutOfTime(err)) throw new OutOfTimeError(`hosted check-badge: ${message}`);
+    if (hostedUnavailable(err)) {
+      rb.fact(BADGE_NOT_CHECKED, `not checked: the hosted service did not answer (${message})`);
+      return;
+    }
     rb.check(CHECK_BADGE, false, message);
     return;
   }
@@ -229,6 +242,13 @@ export async function verifyAgents(ports: AgentCheckPorts, agents: readonly List
   rb.check(`checked in under ${deadlineMs / 1000} s`, timedOut === 0 && elapsed < deadlineMs, timeDetail(elapsed, timedOut, 'agent', deadlineMs));
   rb.fact('passed', `${results.filter((r) => r.ok).length} of ${results.length}`);
   if (timedOut > 0) rb.fact(NOT_CHECKED_FACT, `${timedOut} of ${results.length}`);
+  const badgeless = results.filter((r) => r.facts[BADGE_NOT_CHECKED]?.startsWith('not checked') === true).length;
+  if (badgeless > 0) {
+    rb.fact(
+      'hosted check-badge not checked',
+      `${badgeless} of ${results.length}: the Concordium Agent Registry's hosted service did not answer; those agents passed or failed on the other checks, from the chain and their cards. Run it again for the hosted verdict`,
+    );
+  }
   const retries = ports.registry.retries?.() ?? 0;
   if (retries > 0) rb.fact('node reads retried', retries);
   return rb.build();

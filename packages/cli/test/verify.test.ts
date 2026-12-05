@@ -1,18 +1,25 @@
 import {
+  accountAddressFromBase58,
   attestationHash,
   type ConsentAttestationV1,
+  decodeOpenLineParams,
+  decodeOpenTabParams,
   decodeSettleTabParams,
   ed25519PublicKey,
   ed25519Sign,
   encodeBureauEvent,
+  encodeCis8004Event,
   encodeConsentAttestationV1,
   encodeInitParams,
   encodeLineOfParams,
   encodeLineOfResult,
   encodeOpenLineParams,
+  encodeOpenTabParams,
   encodeSettleTabParams,
+  encodeTabAgreementV1,
   encodeTabOfParams,
   encodeTabOfResult,
+  fromHex,
   lineCommitment,
   termsHash,
   TESTNET_CIS8,
@@ -21,16 +28,16 @@ import {
   utf8,
 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { parseEvidenceBundle } from '../src/bundle.js';
+import { type EvidenceBundle, parseEvidenceBundle } from '../src/bundle.js';
 import { renderReport, type Report } from '../src/report.js';
 import { verifyDemo } from '../src/verify/demo.js';
-import { verifyLine } from '../src/verify/line.js';
+import { ANCHOR_FACTS, IDENTITY_BINDING, verifyLine } from '../src/verify/line.js';
 import { verifyReceipts } from '../src/verify/receipts.js';
 import { verifySettlement } from '../src/verify/settlement.js';
 import { verifyTab } from '../src/verify/tab.js';
 import { inferKind, verifyTx } from '../src/verify/tx.js';
 import type { ContractCall } from '../src/verify/chain.js';
-import { account, ATTESTOR_SEED, BUYER_WALLET, blockHash, cborAnchor, CI_ATTESTOR_SEED, GENESIS, makeWorld, SELLER_SEED, SELLER_WALLET, seed, txHash } from './world.js';
+import { account, ATTESTOR_SEED, BUYER_SEED, BUYER_WALLET, blockHash, cborAnchor, CI_ATTESTOR_SEED, GENESIS, makeWorld, SELLER_OWNER, SELLER_SEED, SELLER_WALLET, seed, txHash } from './world.js';
 
 function failed(r: Report): string[] {
   return [...r.checks.filter((c) => !c.ok).map((c) => c.name), ...r.children.flatMap(failed)];
@@ -52,7 +59,6 @@ describe('verify settlement', () => {
     ['CCD left in the bureau', (w: ReturnType<typeof makeWorld>) => w.chain.balances.set(`13064:${blockHash(40)}`, 1n), 'bureau holds 0 CCD after the block'],
     ['no TabSettled event', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.settle, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, events: [] })) })), 'logged TabSettled for the tab and cycle'],
     ['an unacked TabSettled although the ack verifies', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.settle, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, events: [Uint8Array.of(4, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0)] })) })), 'TabSettled.acked matches the seller’s CloseAck signature'],
-    ['a sender that is neither buyer wallet nor owner', (w: ReturnType<typeof makeWorld>) => w.patchTx(w.hashes.settle, (tx) => ({ ...tx, sender: account('stranger') })), 'sent by the buyer wallet or the line owner'],
     ['a settled total that does not move', (w: ReturnType<typeof makeWorld>) => w.chain.setView('tabOf', encodeTabOfParams(7n), encodeTabOfResult(w.tabBefore), blockHash(40)), 'settled total after = close total'],
   ])('fails %s', async (_name, tamper, check) => {
     const w = makeWorld();
@@ -60,6 +66,16 @@ describe('verify settlement', () => {
     const r = await verifySettlement(w.ctx, w.hashes.settle);
     expect(r.ok).toBe(false);
     expect(failed(r)).toContain(check);
+  });
+
+  it('reports who sent it without failing another sender: the contract accepts a settleTab from any account', async () => {
+    const w = makeWorld();
+    expect((await verifySettlement(w.ctx, w.hashes.settle)).facts['sent by']).toBe('the buyer wallet');
+    w.patchTx(w.hashes.settle, (tx) => ({ ...tx, sender: account('stranger') }));
+    const r = await verifySettlement(w.ctx, w.hashes.settle);
+    expect(failed(r)).toEqual([]);
+    expect(r.facts['sent by']).toBe('another account (the contract accepts a settleTab from any sender)');
+    expect(r.facts.sender).toBe(account('stranger'));
   });
 
   it('fails a close not signed by the line key', async () => {
@@ -241,8 +257,10 @@ describe('verify tx', () => {
     expect(r.facts.token).toBe('77');
     expect(r.facts['event 1']).toMatch(/^CIS-8004 \{"type":"Registered","tokenId":"77"/);
     const report = await verifyTx(w.ctx, w.hashes.report);
-    expect(report.facts['proven by the buyer’s own vouchers']).toBe('4.000000 CCD');
+    expect(report.facts['proven by the buyer’s own vouchers']).toBe('11.000000 CCD');
+    expect(report.facts['tab status before']).toBe('Active');
     expect(report.facts['tab status after']).toBe('Defaulted');
+    expect(report.facts['reported by']).toBe('the seller owner');
   });
 
   it('fails a wallet set to the owner, a mismatched kind, and expectations not met', async () => {
@@ -294,7 +312,8 @@ describe('verify tx', () => {
       return { ...tx, calls: [{ ...tx.calls[0]!, parameter: p }] };
     });
     const r = await verifyTx(w2.ctx, w2.hashes.report);
-    expect(failed(r)).toEqual(expect.arrayContaining(['voucher 2 (lane 1, seq 2) signed by the line’s session key']));
+    // The evidence hash covers the signatures too, so it no longer matches either.
+    expect(failed(r)).toEqual(['DefaultReported.evidence_hash = H(the reported vouchers)', 'voucher 2 (lane 1, seq 4) signed by the line’s session key']);
   });
 
   it('infers other for unknown transactions', () => {
@@ -459,5 +478,155 @@ describe('verify demo', () => {
     expect(r.checks.find((c) => c.name === 'run finished (not a partial record)')?.detail).toBe('partial record: the run stopped in raise-limit: raiseLimit dry run rejected');
     expect(r.children.every((c) => c.ok)).toBe(true);
     expect(renderReport(r)).toContain('partial record: the run stopped in raise-limit');
+  });
+});
+
+describe('verify line: signatures and domain binding (tampered)', () => {
+  type Params = ReturnType<typeof decodeOpenLineParams>;
+  /** Re-encodes the world's openLine parameter (its event is left as it was). */
+  const tamper = (patch: (p: Params) => Params) => (w: ReturnType<typeof makeWorld>) =>
+    w.patchTx(w.hashes.openLine, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, parameter: encodeOpenLineParams(patch(decodeOpenLineParams(c.parameter))) })) }));
+  const attested = (p: Params, a: ConsentAttestationV1): Params => ({ ...p, attestation: a, attestationSig: ed25519Sign(encodeConsentAttestationV1(a), ATTESTOR_SEED) });
+  const OTHER_BUREAU: ContractAddress = { index: 9n, subindex: 0n };
+
+  it.each([
+    ['terms for another bureau', tamper((p) => ({ ...p, terms: { ...p.terms, bureau: OTHER_BUREAU } })), 'terms name this network and bureau'],
+    ['terms for another network', tamper((p) => ({ ...p, terms: { ...p.terms, genesis: new Uint8Array(32).fill(7) } })), 'terms name this network and bureau'],
+    ['terms that pin another session key', tamper((p) => ({ ...p, sessionKey: { ...p.sessionKey, publicKey: ed25519PublicKey(seed('other session')) } })), 'terms pin this session key'],
+    ['an attestation signed by another key than the attestor it names', tamper((p) => ({ ...p, attestationSig: ed25519Sign(encodeConsentAttestationV1(p.attestation), seed('other attestor')) })), 'attestation signature verifies'],
+    ['an attestation for another owner', tamper((p) => attested(p, { ...p.attestation, owner: new Uint8Array(32).fill(5) })), 'attestation is for this owner, network, bureau and terms'],
+    ['an attestation for other terms', tamper((p) => attested(p, { ...p.attestation, termsHash: new Uint8Array(32).fill(6) })), 'attestation is for this owner, network, bureau and terms'],
+    ['an attestation for another bureau', tamper((p) => attested(p, { ...p.attestation, bureau: OTHER_BUREAU })), 'attestation is for this owner, network, bureau and terms'],
+    ['an attestation for another network', tamper((p) => attested(p, { ...p.attestation, genesis: new Uint8Array(32).fill(7) })), 'attestation is for this owner, network, bureau and terms'],
+  ])('fails %s', async (_name, change, check) => {
+    const w = makeWorld();
+    change(w);
+    const r = await verifyLine(w.ctx, w.lineId, w.hashes.openLine);
+    expect(r.ok).toBe(false);
+    expect(failed(r)).toContain(check);
+  });
+});
+
+describe('verify tab: signatures and domain binding (tampered)', () => {
+  type Params = ReturnType<typeof decodeOpenTabParams>;
+  type Agreement = Params['agreement'];
+  const tamper = (patch: (p: Params) => Params) => (w: ReturnType<typeof makeWorld>) =>
+    w.patchTx(w.hashes.openTab, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, parameter: encodeOpenTabParams(patch(decodeOpenTabParams(c.parameter))) })) }));
+  /** The agreement changed and signed again by both sides, as a forger holding both keys would. */
+  const resigned = (a: Agreement): Params => {
+    const bytes = encodeTabAgreementV1(a);
+    return { agreement: a, buyerSig: ed25519Sign(bytes, BUYER_SEED), sellerSig: ed25519Sign(bytes, SELLER_SEED) };
+  };
+
+  it.each([
+    ['a buyer signature by another key', tamper((p) => ({ ...p, buyerSig: ed25519Sign(encodeTabAgreementV1(p.agreement), seed('other buyer')) })), 'buyer signed with the line’s pinned session key'],
+    ['a buyer signature over another agreement', tamper((p) => ({ ...p, buyerSig: ed25519Sign(encodeTabAgreementV1({ ...p.agreement, limit: 1n }), BUYER_SEED) })), 'buyer signed with the line’s pinned session key'],
+    ['a seller signature by another key', tamper((p) => ({ ...p, sellerSig: ed25519Sign(encodeTabAgreementV1(p.agreement), seed('other seller')) })), 'seller signed with the key the tab snapshotted'],
+    ['an agreement for another bureau', tamper((p) => resigned({ ...p.agreement, bureau: { index: 9n, subindex: 0n } })), 'agreement names this network and bureau'],
+    ['an agreement for another network', tamper((p) => resigned({ ...p.agreement, genesis: new Uint8Array(32).fill(7) })), 'agreement names this network and bureau'],
+    ['an agreement the tab’s agreement_hash does not match', tamper((p) => resigned({ ...p.agreement, nonce: p.agreement.nonce + 1n })), 'agreement hash = the tab’s agreement_hash'],
+  ])('fails %s', async (_name, change, check) => {
+    const w = makeWorld();
+    change(w);
+    const r = await verifyTab(w.ctx, w.tabId, w.hashes.openTab);
+    expect(r.ok).toBe(false);
+    expect(failed(r)).toContain(check);
+  });
+});
+
+describe('verify line and demo: identity-proof anchors', () => {
+  it('names the line’s anchors and says that their binding to the line is attested, not re-derived', async () => {
+    const w = makeWorld();
+    const r = await verifyLine(w.ctx, w.lineId, w.hashes.openLine);
+    expect(r.ok).toBe(true);
+    expect(r.facts[ANCHOR_FACTS[0]]).toBe(w.hashes.vra);
+    expect(r.facts[ANCHOR_FACTS[1]]).toBe(w.hashes.vaa);
+    expect(r.facts['identity proof binding']).toBe(IDENTITY_BINDING);
+    expect(IDENTITY_BINDING).toMatch(/^attested, not re-derived: /);
+  });
+
+  /** A second line (4) whose attestation names the same CCDVRA and CCDVAA as line 3. */
+  function reusedAnchors(w: ReturnType<typeof makeWorld>): EvidenceBundle {
+    const found = w.chain.txs.get(w.hashes.openLine);
+    if (found?.status !== 'finalized') throw new Error('no openLine');
+    const event = encodeBureauEvent({ type: 'LineOpened', lineId: 4n, commitment: lineCommitment(termsHash(w.terms), attestationHash(w.attestation)) });
+    w.chain.setTx({ ...found.tx, hash: txHash('openLine 4'), calls: found.tx.calls.map((c) => ({ ...c, events: [event] })) });
+    w.chain.setView('lineOf', encodeLineOfParams(4n), encodeLineOfResult(w.line));
+    const bundle = w.bundle();
+    return { ...bundle, lines: [...bundle.lines, { lineId: '4', openTx: txHash('openLine 4') }] };
+  }
+
+  it('fails a bundle whose two lines name the same anchors, though each line passes alone', async () => {
+    const w = makeWorld();
+    const bundle = reusedAnchors(w);
+    expect((await verifyLine(w.ctx, 4n, txHash('openLine 4'))).ok).toBe(true);
+    const r = await verifyDemo(w.ctx, bundle);
+    expect(failed(r)).toEqual(['each line names identity-proof anchors of its own']);
+    expect(r.checks.find((c) => !c.ok)?.detail).toBe(`line 4 and line 3 both name CCDVRA ${w.hashes.vra.slice(0, 12)}…; line 4 and line 3 both name CCDVAA ${w.hashes.vaa.slice(0, 12)}…`);
+  });
+
+  it('finds anchors shared with the line of an openLine transaction in the bundle, and counts a line checked twice once', async () => {
+    const w = makeWorld();
+    const reused = reusedAnchors(w);
+    // Line 4 only as an openLine transaction; line 3 as its openLine transaction and a lines entry.
+    const bundle: EvidenceBundle = {
+      ...reused,
+      transactions: [...reused.transactions, { hash: txHash('openLine 4'), kind: 'openLine', expect: { lineId: '4' } }],
+      lines: reused.lines.filter((l) => l.lineId !== '4'),
+    };
+    const r = await verifyDemo(w.ctx, bundle);
+    expect(failed(r)).toEqual(['each line names identity-proof anchors of its own']);
+    expect(r.checks.find((c) => !c.ok)?.detail).toBe(`line 4 and line 3 both name CCDVRA ${w.hashes.vra.slice(0, 12)}…; line 4 and line 3 both name CCDVAA ${w.hashes.vaa.slice(0, 12)}…`);
+  });
+
+  it('passes lines with anchors of their own, and leaves a bundle of one line unchecked for reuse', async () => {
+    const w = makeWorld();
+    const one = await verifyDemo(w.ctx, w.bundle());
+    expect(one.checks.map((c) => c.name)).not.toContain('each line names identity-proof anchors of its own');
+    const bundle = reusedAnchors(w);
+    // Line 4 with anchors of its own.
+    const vra = txHash('vra 4');
+    const vaa = txHash('vaa 4');
+    for (const [hash, from] of [
+      [vra, w.hashes.vra],
+      [vaa, w.hashes.vaa],
+    ] as const) {
+      const anchor = w.chain.txs.get(from);
+      if (anchor?.status === 'finalized') w.chain.setTx({ ...anchor.tx, hash });
+    }
+    const attestation: ConsentAttestationV1 = { ...w.attestation, vraTx: fromHex(vra, 32), vaaTx: fromHex(vaa, 32) };
+    const parameter = encodeOpenLineParams({ terms: w.terms, sessionKey: w.line.sessionKey, attestation, attestorKey: ed25519PublicKey(ATTESTOR_SEED), attestationSig: ed25519Sign(encodeConsentAttestationV1(attestation), ATTESTOR_SEED) });
+    const event = encodeBureauEvent({ type: 'LineOpened', lineId: 4n, commitment: lineCommitment(termsHash(w.terms), attestationHash(attestation)) });
+    w.patchTx(txHash('openLine 4'), (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, parameter, events: [event] })) }));
+    const r = await verifyDemo(w.ctx, bundle);
+    expect(failed(r)).toEqual([]);
+    expect(r.checks.find((c) => c.name === 'each line names identity-proof anchors of its own')?.detail).toBe('2 lines');
+  });
+});
+
+describe('verify tx: an agent wallet that is an alias of its owner', () => {
+  it('fails a setAgentWallet to an alias of the sender, as verify agents does', async () => {
+    const w = makeWorld();
+    const alias = accountAddressFromBase58(SELLER_OWNER).slice();
+    alias[31] = alias[31]! ^ 0x01;
+    w.patchTx(w.hashes.setWallet, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, events: [encodeCis8004Event({ type: 'AgentWalletSet', tokenId: 77n, newWallet: alias, updatedAt: 2n })] })) }));
+    const r = await verifyTx(w.ctx, w.hashes.setWallet);
+    expect(failed(r)).toEqual(['agent wallet differs from the owner (sender)']);
+    expect(r.checks.find((c) => !c.ok)?.detail).toBe('it is an alias of the owner');
+  });
+});
+
+describe('verify tx and demo: what the record claims', () => {
+  it('shows a label and the run’s notes as claims, and says that the other kind runs no check', async () => {
+    const w = makeWorld();
+    const tx = await verifyTx(w.ctx, w.hashes.exact, { kind: 'exactPayment', label: '1,273 Active agents' });
+    expect(tx.subject).toBe(`tx ${w.hashes.exact} (claimed: 1,273 Active agents)`);
+    const other = await verifyTx(w.ctx, w.hashes.vra, { kind: 'other', label: 'report anchor' });
+    expect(other.ok).toBe(true);
+    expect(other.facts['kind checks']).toBe('none: an "other" transaction is only checked to be finalized and successful, so what its label says is a claim');
+    const demo = await verifyDemo(w.ctx, w.bundle());
+    expect(demo.subject).toBe('evidence bundle run-1 (claimed: golden path)');
+    expect(demo.facts['generated (claimed)']).toBe('2026-11-19T12:00:00.000Z');
+    expect(renderReport(demo)).toContain(`tx ${w.hashes.report} (claimed: STAGED default)`);
   });
 });

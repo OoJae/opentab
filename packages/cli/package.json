@@ -33,6 +33,7 @@
   },
   "files": [
     "dist",
+    "npm-shrinkwrap.json",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -45,7 +46,8 @@
   },
   "scripts": {
     "build": "tsx build/run.ts",
-    "prepack": "tsx build/run.ts",
+    "prepack": "tsx build/run.ts --pack",
+    "postpack": "tsx build/run.ts --unpack",
     "prepublishOnly": "tsx build/run.ts --publish && vitest run",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",

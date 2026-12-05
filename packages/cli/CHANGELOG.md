@@ -3,6 +3,128 @@
 All notable changes to `@useopentab/cli` (command `opentab`). Versions follow semver; the CLI
 reads Concordium testnet only.
 
+## 0.1.4 (unreleased)
+
+### Changed
+
+- Only `OPENTAB_` variables configure the CLI (and `HOME`, for the default paths). 0.1.3 also read
+  `PUBLIC_BASE_URL`, `INDEXER_URL`, `NOTARY_URL`, `FACILITATOR_URL`, `KEYD_SOCKET` and `KEYD_KEY_DIR`,
+  so one of them set by another project in the same shell redirected the CLI, or stopped every
+  command with `bad_config` (for example `PUBLIC_BASE_URL=http://192.168.1.5:3000`). Set
+  `OPENTAB_PUBLIC_BASE_URL`, `OPENTAB_INDEXER_URL`, `OPENTAB_NOTARY_URL`, `OPENTAB_FACILITATOR_URL`,
+  `OPENTAB_KEYD_SOCKET` and `OPENTAB_KEYD_KEY_DIR` instead. A command that needs one and finds only
+  the old name set says so. keyd itself reads `KEYD_SOCKET` and `KEYD_KEY_DIR`, so while one of them
+  names another path than the CLI would use, and its `OPENTAB_` name is unset, `tab settle`, `gate
+  up` and `init` refuse to run instead of using another keyd than the shell names. Each variable is
+  read and checked when a command first uses it, so a malformed `OPENTAB_NOTARY_URL` stops `notary
+  repair` and no longer `verify demo`. `opentab mcp` keeps its own options and variables
+  (`packages/mcp/README.md`).
+- `--timeout` (default 60 s) bounds `verify tx`, `verify settlement`, `verify line`, `verify tab` and
+  `verify receipts` too, as it did `verify demo` and `verify agents`: every node read, the indexer
+  lookup (within 15 s or the time left, whichever is shorter) and a download end by the deadline,
+  and the command ends by `--timeout` plus one second with `opentab: timeout: no result within the
+  60 s limit while checking the transaction`. 0.1.3 accepted the option there and ignored it.
+- `verify settlement` reports who sent a settleTab (`sent by: the buyer wallet`, `the line owner` or
+  `another account`) instead of failing any other sender. The contract accepts a settleTab from any
+  account: the buyer's signed close and the exact amount are what bind it.
+- `verify agents` reports the hosted check-badge as `not checked` when that third-party service never
+  answers (failures in transit, or HTTP 429 or 5xx until its retries end). The agent then passes or
+  fails on its other checks, and the summary counts those agents. 0.1.3 failed every agent while
+  the service was down. A verdict the service does give, `badge_valid: false` included, still
+  decides the check.
+- A bundle's free text is shown as a claim: the run's label as `evidence bundle <id> (claimed: …)`,
+  its time as `generated (claimed)`, and each transaction's label as `tx <hash> (claimed: …)`.
+  Nothing checks them, nor the counts, timings or nonces they state. A transaction of kind `other`
+  (for example a report anchor) says so in a `kind checks` fact: it is only checked to be finalized
+  and successful.
+- `notary repair` is a probe. The repair is a paid x402 `exact` call and the command cannot pay, so
+  against a paid Notary it stops at the 402 and says so. When it does get a repair, it decodes the
+  setAgentURI parameter and requires it to pin exactly this agent, the hosting URI (the one
+  `--host-at` asked for, when given) and the hash of the card it checked. Only then does it print
+  the parameter for the owner to sign, and write the card with `--out`. 0.1.3 printed whatever
+  parameter the Notary sent.
+
+### Added
+
+- The verify kit checks which module the bureau ran. For each bureau transaction it reads, from the
+  node, the module `<13064,0>` held at the end of the block before and at the end of the
+  transaction's block, and fails the transaction unless both are among the three the instance has
+  run (`docs/deployments/testnet.json`): `1d75944d…0ab0` since 26 Nov 2026, `0e9c4127…1229` from 20
+  to 26 Nov 2026, and `cca64e76…a93d` (a host build with no build info) from 18 to 20 Nov 2026. So
+  records of every day still check. The report names the module. With `OPENTAB_BUREAU` set to
+  another instance the check is left out. Two more node reads per block.
+- `verify demo` fails a bundle in which two lines name the same CCDVRA or CCDVAA anchor, counting the
+  bundle's `lines` entries and the lines its openLine transactions open. `verify line` names both
+  anchors and says that their binding to the line is attested, not re-derived: the anchors hold
+  only hashes, so the kit cannot recompute that the identity proof is about the line's terms.
+- `opentab mcp` (the MCP proxy): it records every tab it opens or attaches per seller, agent and
+  line, settles the finished cycles of every recorded tab that no other running proxy holds (at
+  start in the background, on a timer and at exit), shares idle tabs between hosts, and warns with
+  the command that settles a tab by hand, giving both the `OPENTAB_` and the bare variable names
+  (COR-4, COR-17, DOC-7). The host is served at once and told to list the tools again once the
+  seller answers (OPS-24); priced tools are marked neither read-only nor idempotent (SEC-14); keyd
+  gets 60 s per request (COR-11). `opentab mcp tab list [--state <file>] [--seller <origin>]
+  [--buyer-token <id>] [--line <id>] [--json]` prints the records. The proxy announces this CLI's
+  version over MCP (0.1.3 announced 0.0.0).
+- `tab settle` reads the seller's current key, so receipts and acks verify after a seller key
+  rotation, and reports a settlement the facilitator did not sponsor (`fee: paid by the agent
+  wallet`) and why a seller ack is missing.
+- `init` prints each step's `parameter SHA-256` beside its companion link: the `/init` page shows
+  the same value as "Parameter SHA-256", so the owner can check the page signs what `init` built.
+
+### Fixed
+
+- `verify tx` and `verify demo` re-derive a reportDefault with the contract's rules. A voucher counts
+  for every cycle from the tab's opening to the end of the reported cycle, both ends included, so a
+  later cycle's report may carry an earlier cycle's voucher; 0.1.3 accepted only vouchers issued in
+  the reported cycle, end excluded, and failed honest later-cycle reports. What is proven is the sum,
+  over the tab's lanes, of the larger of the recorded total and the voucher's acked total, capped at
+  the settled total plus the limit; 0.1.3 summed the vouchers alone. The kit now also checks that the
+  tab was not Closed before the block, that the vouchers name this bureau and are on strictly
+  increasing lanes below the tab's lane count, that the proof exceeds the settled total and earlier
+  reports before the block, that the tab is Defaulted with that reported total after it, that the
+  block came no earlier than the cycle's report window opened, and that a report sent by anyone but
+  the seller's owner or wallet carries the seller's signed report, verified with the key the
+  contract uses (the seller's current session key while the seller record still belongs to the
+  tab's seller owner, else the key the tab snapshotted). 0.1.3 said only whether one was attached.
+- `verify tx` of a setAgentWallet fails a wallet that is an alias of the owner, as `verify agents`
+  does. 0.1.3 compared the exact address only.
+- Control and bidirectional characters cannot change what a report shows. A bundle with one in its
+  free text (a label, the run's id, time or notes, an expected agent URI, a receipt's request) is
+  refused (`bad_bundle`), and every report and error prints such characters escaped (ESC as
+  `\u001b`). Each check and fact prints on one line; only `gate up`'s env file and docker line keep
+  their line breaks, and `gate up` refuses a URL, option or variable with a line break (or, in a
+  URL, a space) that it would print there. In 0.1.3 a forged label could move the cursor and print
+  PASS over a FAIL.
+- A bundle download follows at most five redirects, by hand, and an https URL may redirect only to
+  https, and not to this machine (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`) unless it is on
+  this machine itself. The body is read as it streams and refused once it passes 16 MiB, whatever
+  size it declared. 0.1.3 let fetch follow redirects and read the whole body before checking its
+  size.
+- `tab settle` waits up to 60 s for keyd, past keyd's worst case (the first voucher on a tab waits
+  for its terms, up to about 45 s on a slow node, and about 55 s when a refusal over the on-chain
+  bound is read again). 0.1.3 used the keyd client's 10 s default, so a slow request could be
+  signed after the CLI gave up, and its retry refused.
+
+### Package
+
+- The tarball ships `npm-shrinkwrap.json`, generated from the repository's `pnpm-lock.yaml`: from
+  the registry (`npx @useopentab/cli`, `npm install @useopentab/cli`), npm installs every package the
+  CLI needs, transitive ones included (184 on 29 Nov 2026), at the version and integrity the tests
+  ran with. 0.1.3 pinned only its eleven direct dependencies, and on
+  28 Nov 2026 a fresh install resolved ten packages to other versions than the tests ran (for
+  example `@concordium/rust-bindings` 4.1.0 for 4.0.1).
+- The tarball's package.json no longer lists devDependencies or scripts. 0.1.3 listed the bundled
+  workspace packages as `@opentab/*` `0.0.0` devDependencies, names this project does not publish.
+
+### Documentation
+
+- Corrected earlier entries: the 0.1.3 entry's hosted record has a tab with 8 settlements, not 9; the
+  0.1.1 entry listed the "left out of the usage metrics" wording, which shipped in 0.1.2 (whose entry
+  records it), and counted five checks for `verify agents --token` where there are six. The README
+  names OpenTab's seven agents as four production agents and three STAGED demo agents, and says how
+  a report reads: `PASS` or `FAIL` for each subject, `ok` or `FAIL` for each check.
+
 ## 0.1.3 (28 Nov 2026)
 
 ### Changed
@@ -13,7 +135,7 @@ reads Concordium testnet only.
   the last finalized block, of a transaction not finalized yet, and reads that failed are made
   again. A tab's settlements are verified four at a time instead of one after another. The items
   with the most settlements start first, and the report keeps the bundle's order. On the
-  28 Nov hosted record (36 items, a tab with 9 settlements), `verify demo` took 19.7 to 20.9 s
+  28 Nov hosted record (36 items, a tab with 8 settlements), `verify demo` took 19.7 to 20.9 s
   where 0.1.2 took 37.9 to 45.1 s against the same public node minutes apart. No check changed.
 
 ## 0.1.2 (27 Nov 2026)
@@ -101,7 +223,7 @@ reads Concordium testnet only.
   service could not read the chain itself ("on-chain lookup failed"): up to 4 requests of up to
   15 s each.
 - `CHANGELOG.md` is in the package.
-- `verify agents --token <id>`: the same five checks for any team's agent, not only OpenTab's.
+- `verify agents --token <id>`: the same six checks for any team's agent, not only OpenTab's.
 - `init` without `--owner-key` prints, for each call the owner signs, a link to the web app's
   onboarding companion (`<web>/init#p=<InitRequestV1>`; `<web>` is `PUBLIC_BASE_URL`, else
   `https://app.useopentab.com`), where Browser Wallet sends it, and the exact `--step <step> --tx
@@ -151,10 +273,6 @@ reads Concordium testnet only.
 - A bundle URL follows the rule of every other URL: https, or http to this machine (`localhost`,
   `127.0.0.1`). 0.1.0 accepted `OPENTAB_EVIDENCE_URL=http://localhost:…` in its configuration and
   then refused to download it.
-- `verify demo` and `verify line` report a CI run or a CI line as left out of the usage metrics,
-  not "excluded from metrics": the indexer leaves CI lines out of its line, tab and settlement
-  figures but counts their sponsored transactions.
-
 ### Fixed
 
 - `gate up` writes `PRICES` in `tab-gate.env` without quotes. 0.1.0 wrote `PRICES='<json>'`, and

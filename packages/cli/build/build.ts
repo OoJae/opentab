@@ -16,13 +16,18 @@
  * notary and gate commands, the buyer SDK, onboarding, keyd's client and the MCP client
  * (build.test.ts records the files Node loads). The bundle carries only the `name` and `version`
  * of package.json (src/version.ts), inlined here from the manifest it is built for.
+ *
+ * A tarball (`prepack`, {@link preparePack}) also ships npm-shrinkwrap.json, generated from
+ * pnpm-lock.yaml (shrinkwrap.ts), so npm installs every transitive dependency at the version the
+ * tests ran too, and its package.json leaves out the devDependencies and the scripts.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { build, type Metafile, type OnResolveArgs, type OnResolveResult, type Plugin } from 'esbuild';
+import { cliShrinkwrap, type RootManifest, type Shrinkwrap } from './shrinkwrap.js';
 
 /** packages/cli */
 export const PACKAGE_DIR = path.resolve(import.meta.dirname, '..');
@@ -232,6 +237,54 @@ export function changelogRefusal(changelog: string, version: string): string | n
   const when = heading[1] ?? '';
   if (new RegExp(`^([1-9]|[12][0-9]|3[01]) (${MONTHS}) 20[0-9]{2}$`).test(when)) return null;
   return `CHANGELOG.md's heading for ${version} says "(${when})"; give it the release date, as "## 0.1.0 (25 Nov 2026)", before publishing`;
+}
+
+/** The development package.json, kept here while the packed one is in its place (prepack to postpack). */
+export const DEV_MANIFEST_BACKUP = 'package.json.dev';
+/** The lockfile the tarball ships (shrinkwrap.ts). */
+export const SHRINKWRAP_FILE = 'npm-shrinkwrap.json';
+
+/**
+ * The manifest a tarball carries: package.json without `devDependencies` and `scripts`. pnpm would
+ * publish the devDependencies, the workspace packages bundled into dist, as `@opentab/*` ranges
+ * (`0.0.0`) naming packages this project does not publish on npm, and the scripts build and test
+ * from source the tarball does not hold. pnpm still swaps `exports` for `publishConfig.exports`.
+ */
+export function packedManifest(manifest: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const { devDependencies: _dev, scripts: _scripts, ...rest } = manifest;
+  return rest;
+}
+
+/**
+ * `prepack`: writes npm-shrinkwrap.json and puts the packed manifest ({@link packedManifest}) in
+ * place of package.json, keeping the development one as {@link DEV_MANIFEST_BACKUP}. pnpm reads
+ * package.json again after `prepack`, so the tarball gets the packed manifest and the shrinkwrap;
+ * `postpack` ({@link restorePack}) puts the development manifest back. `dir` is where the files are
+ * written: the package directory, or a test's copy of its package.json.
+ */
+export function preparePack(dir: string = PACKAGE_DIR): { readonly shrinkwrap: Shrinkwrap; readonly manifest: Record<string, unknown> } {
+  restorePack(dir);
+  const raw = readFileSync(path.join(dir, 'package.json'), 'utf8');
+  const manifest = JSON.parse(raw) as Record<string, unknown>;
+  const shrinkwrap = cliShrinkwrap({ repoRoot: REPO_ROOT, packageDir: PACKAGE_DIR, manifest: manifest as unknown as RootManifest });
+  const packed = packedManifest(manifest);
+  writeFileSync(path.join(dir, SHRINKWRAP_FILE), `${JSON.stringify(shrinkwrap, null, 2)}\n`);
+  writeFileSync(path.join(dir, DEV_MANIFEST_BACKUP), raw, { flag: 'wx' });
+  writeFileSync(path.join(dir, 'package.json'), `${JSON.stringify(packed, null, 2)}\n`);
+  return { shrinkwrap, manifest: packed };
+}
+
+/**
+ * `postpack`, and the start of every build: the development package.json back from
+ * {@link DEV_MANIFEST_BACKUP} (a pack that stopped half-way left it there). Returns whether a
+ * manifest was restored. The shrinkwrap stays (gitignored, rewritten by every pack): pnpm reads
+ * the size of each packed file after `postpack`.
+ */
+export function restorePack(dir: string = PACKAGE_DIR): boolean {
+  const backup = path.join(dir, DEV_MANIFEST_BACKUP);
+  if (!existsSync(backup)) return false;
+  renameSync(backup, path.join(dir, 'package.json'));
+  return true;
 }
 
 export interface OutputFile {

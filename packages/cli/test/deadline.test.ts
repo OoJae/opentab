@@ -147,7 +147,7 @@ describe('retryHttp, the card fetch and the check-badge: the hard cut', () => {
     expect(signals.map((s) => s.aborted)).toEqual([true]);
     await vi.advanceTimersByTimeAsync(20_000);
     // 4.25 s, a wait of 0.5 s, 4.25 s; the next wait would reach the deadline.
-    expect(outcome).toEqual({ ok: false, attempts: 2, error: 'no answer within 4.0 s; out of time after 2 attempts in 9.0 s', outOfTime: true });
+    expect(outcome).toEqual({ ok: false, attempts: 2, error: 'no answer within 4.0 s; out of time after 2 attempts in 9.0 s', outOfTime: true, unavailable: true });
     expect(limits).toEqual([4_000, 4_000]);
     expect(signals.every((s) => s.aborted)).toBe(true);
   });

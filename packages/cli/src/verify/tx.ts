@@ -13,20 +13,23 @@
  * (`expect.drpRoot`).
  */
 import {
-  accountAddressFromBase58,
   accountAddressToBase58,
   bytesEqual,
+  contractAddressEqual,
   decodeCis8004Event,
   decodeCis8Event,
   decodeReportDefaultParams,
+  decodeSellerOfResult,
   ed25519Verify,
+  encodeReportV1,
+  encodeSellerOfParams,
   encodeVoucherV1,
   TESTNET_CIS8,
   TESTNET_CIS8004,
   toHex,
   vouchersHash,
 } from '@opentab/codec';
-import { agentBadge } from '@opentab/registry';
+import { agentBadge, isAccountAlias } from '@opentab/registry';
 import { VerificationAuditRecordV1, VerificationRequestV1 } from '@concordium/web-sdk';
 import type { BundleTx, TxKind } from '../bundle.js';
 import type { Report, ReportBuilder } from '../report.js';
@@ -71,6 +74,29 @@ export function inferKind(tx: TxRecord): TxKind {
   return 'other';
 }
 
+/** A time in ms as ISO 8601, or the bare number past what a Date holds (a huge cycle number). */
+const iso = (ms: bigint): string => (ms >= -8_640_000_000_000_000n && ms <= 8_640_000_000_000_000n ? new Date(Number(ms)).toISOString() : `${ms} ms`);
+
+/**
+ * A reportDefault, re-derived with the contract's rules (contract.rs `report_default`, rules.rs
+ * `proven_total`) from the tab as it was before the block:
+ *
+ * - the tab was not Closed, and the block came no earlier than the cycle's report window opens
+ *   (the end of the cycle, plus the tab's grace and settle window);
+ * - the seller's owner or wallet sent it, or the seller signed the report (ReportV1 over the
+ *   vouchers' hash, issued at the end of the cycle) with the key the contract checks: its current
+ *   pinned key while the seller record still belongs to the tab's seller owner, else the tab's
+ *   snapshot key;
+ * - each voucher names this network, bureau and tab, is signed by the line's session key, and was
+ *   issued between the tab's opening and the end of the reported cycle, both included (a voucher
+ *   counts for every cycle from the opening on, so a later cycle's report may carry an earlier
+ *   cycle's lane heads);
+ * - the vouchers are on increasing lanes below the tab's lane count;
+ * - proven = Σ over the tab's lanes of max(recorded charged_cumulative, the voucher's
+ *   acked_cumulative), capped at settled total + limit, and it exceeds both the settled total and
+ *   what earlier reports proved;
+ * - after the block the tab is Defaulted and its reported total is that amount.
+ */
 async function verifyDefault(ctx: VerifyContext, tx: TxRecord, rb: ReportBuilder): Promise<void> {
   const call = bureauCall(ctx, tx, 'reportDefault');
   const params = call === undefined ? null : attempt(rb, 'reportDefault parameter decodes', () => decodeReportDefaultParams(call.parameter));
@@ -81,24 +107,57 @@ async function verifyDefault(ctx: VerifyContext, tx: TxRecord, rb: ReportBuilder
     'DefaultReported.evidence_hash = H(the reported vouchers)',
     reported?.type === 'DefaultReported' && bytesEqual(reported.evidenceHash, vouchersHash(params.vouchers)),
   );
-  const tab = await tabOf(ctx, params.tabId, tx.blockHash);
-  const line = tab === null ? null : await lineOf(ctx, tab.lineId, tx.blockHash);
-  if (!rb.check('the tab and its line exist', tab !== null && line !== null) || tab === null || line === null) return;
-  const start = tab.openedAt + BigInt(params.cycle) * tab.cycleMs;
-  const end = start + tab.cycleMs;
-  let proven = 0n;
+  const [before, after] = await Promise.all([tabOf(ctx, params.tabId, tx.parentBlock), tabOf(ctx, params.tabId, tx.blockHash)]);
+  const line = before === null ? null : await lineOf(ctx, before.lineId, tx.parentBlock);
+  if (!rb.check('the tab and its line exist before and after', before !== null && after !== null && line !== null) || before === null || after === null || line === null) return;
+  rb.check('the tab was not Closed before the block', before.status !== 'Closed', before.status);
+  const end = before.openedAt + (BigInt(params.cycle) + 1n) * before.cycleMs;
+  const opensAt = end + before.graceMs + before.settleWindowMs;
+  rb.check(`the report window of cycle ${params.cycle} had opened by the block`, tx.blockTime >= opensAt, `block ${iso(tx.blockTime)}; opened ${iso(opensAt)}`);
+  const perLane = before.lanes.map((l) => l.chargedCumulative);
+  let previousLane = -1;
+  let lanesInOrder = true;
   params.vouchers.forEach(({ voucher, sig }, i) => {
+    const which = `voucher ${i + 1} (lane ${voucher.lane}, seq ${voucher.seq})`;
+    rb.check(`${which} names this network, bureau and tab`, voucher.tabId === params.tabId && bytesEqual(voucher.genesis, ctx.genesis) && contractAddressEqual(voucher.bureau, ctx.bureau));
+    rb.check(`${which} signed by the line’s session key`, ed25519Verify(sig, encodeVoucherV1(voucher), line.sessionKey.publicKey));
     rb.check(
-      `voucher ${i + 1} (lane ${voucher.lane}, seq ${voucher.seq}) signed by the line’s session key`,
-      voucher.tabId === params.tabId && bytesEqual(voucher.genesis, ctx.genesis) && ed25519Verify(sig, encodeVoucherV1(voucher), line.sessionKey.publicKey),
+      `${which} issued between the tab’s opening and the end of cycle ${params.cycle}`,
+      voucher.issuedAt >= before.openedAt && voucher.issuedAt <= end,
+      `issued ${iso(voucher.issuedAt)}; window ${iso(before.openedAt)} to ${iso(end)}`,
     );
-    rb.check(`voucher ${i + 1} belongs to the reported cycle`, voucher.issuedAt >= start && voucher.issuedAt < end);
-    proven += voucher.ackedCumulative;
+    if (voucher.lane <= previousLane || voucher.lane >= before.maxLanes || voucher.lane >= perLane.length) lanesInOrder = false;
+    else perLane[voucher.lane] = voucher.ackedCumulative > perLane[voucher.lane]! ? voucher.ackedCumulative : perLane[voucher.lane]!;
+    previousLane = voucher.lane;
   });
+  rb.check('vouchers are on increasing lanes below the tab’s lane count', lanesInOrder, params.vouchers.map((v) => v.voucher.lane).join(', ') || 'no voucher');
+  const total = perLane.reduce((a, b) => a + b, 0n);
+  const cap = before.settledTotal + before.limit;
+  const proven = total < cap ? total : cap;
+  rb.check(
+    'proves more than the settled total and than earlier reports, before the block',
+    proven > before.settledTotal && proven > before.reportedTotal,
+    `proven ${ccd(proven)}${total > cap ? ' (capped at settled total + limit)' : ''}; settled ${ccd(before.settledTotal)}, reported before ${ccd(before.reportedTotal)}`,
+  );
+  rb.check('the tab is Defaulted after the block, its reported total = proven', after.status === 'Defaulted' && after.reportedTotal === proven, `${after.status}, reported total ${ccd(after.reportedTotal)}`);
+  const sender = tx.sender === accountAddressToBase58(before.sellerOwner) ? 'the seller owner' : tx.sender === accountAddressToBase58(before.sellerWallet) ? 'the seller wallet' : null;
+  if (sender === null) {
+    // Anyone else needs the seller's signed report, checked as the contract does.
+    const seller = decodeSellerOfResult(await ctx.chain.bureauView('sellerOf', encodeSellerOfParams(before.sellerToken), tx.parentBlock));
+    const sellerKey = seller !== null && bytesEqual(seller.owner, before.sellerOwner) ? seller.sessionKey.publicKey : before.sellerKey;
+    const signed = encodeReportV1({ genesis: ctx.genesis, bureau: ctx.bureau, tabId: params.tabId, cycle: params.cycle, vouchersHash: vouchersHash(params.vouchers), issuedAt: end });
+    rb.check(
+      'sent by the seller side, or carries the seller’s signed report',
+      params.reportSig !== null && ed25519Verify(params.reportSig, signed, sellerKey),
+      params.reportSig === null ? `sent by ${tx.sender}, with no report signature` : `sent by ${tx.sender}`,
+    );
+  }
   rb.fact('tab', params.tabId);
   rb.fact('cycle', params.cycle);
+  rb.fact('reported by', sender ?? `another account, ${tx.sender} (on the seller’s signed report)`);
   rb.fact('proven by the buyer’s own vouchers', ccd(proven));
-  rb.fact('tab status after', tab.status);
+  rb.fact('tab status before', before.status);
+  rb.fact('tab status after', after.status);
 }
 
 async function verifyKind(ctx: VerifyContext, tx: TxRecord, kind: TxKind, rb: ReportBuilder): Promise<void> {
@@ -131,8 +190,12 @@ async function verifyKind(ctx: VerifyContext, tx: TxRecord, kind: TxKind, rb: Re
       const ev = events.find((e) => e?.type === 'AgentWalletSet');
       rb.check('logged AgentWalletSet', ev?.type === 'AgentWalletSet' && ev.newWallet !== null);
       if (ev?.type === 'AgentWalletSet' && ev.newWallet !== null) {
-        rb.check('agent wallet differs from the owner (sender)', !bytesEqual(ev.newWallet, accountAddressFromBase58(tx.sender)));
-        rb.fact('agent wallet', accountAddressToBase58(ev.newWallet));
+        // Aliases share an account's first 29 bytes: an alias of the owner is the owner's account,
+        // as `verify agents` counts it.
+        const wallet = accountAddressToBase58(ev.newWallet);
+        const same = wallet === tx.sender ? 'it is the owner' : isAccountAlias(wallet, tx.sender) ? 'it is an alias of the owner' : null;
+        rb.check('agent wallet differs from the owner (sender)', same === null, same ?? `wallet ${wallet}, owner ${tx.sender}`);
+        rb.fact('agent wallet', wallet);
       }
     } else {
       const ev = events.find((e) => e?.type === 'URIUpdated');
@@ -183,6 +246,7 @@ async function verifyKind(ctx: VerifyContext, tx: TxRecord, kind: TxKind, rb: Re
     return;
   }
   if (kind === 'deployModule' || kind === 'initContract') rb.check(`is a ${kind}`, tx.type === kind, tx.type);
+  if (kind === 'other') rb.fact('kind checks', 'none: an "other" transaction is only checked to be finalized and successful, so what its label says is a claim');
 }
 
 /**

@@ -4,6 +4,7 @@
  * one sponsored settleTab through the facilitator).
  */
 import { accountAddressToBase58, cycleEnd, fromHex, TESTNET_GENESIS_HEX } from '@opentab/codec';
+import { keydPath, setVariable } from '../config.js';
 import { CliError } from '../errors.js';
 import { type Report, ReportBuilder } from '../report.js';
 import { ccd, tabOf, type VerifyContext } from '../verify/common.js';
@@ -27,6 +28,10 @@ export interface SettleOutcome {
   readonly amount: bigint;
   readonly acked: boolean;
   readonly txHash: string;
+  /** Why the seller's ack is missing, when `acked` is false. */
+  readonly noAck?: string;
+  /** True when the facilitator would not sponsor the settleTab and the agent wallet paid its fee. */
+  readonly selfPaid?: boolean;
 }
 
 /** Settles a tab; null when nothing is due. */
@@ -57,7 +62,9 @@ export async function tabStatus(env: CommandEnv, tabId: bigint): Promise<Report>
 }
 
 export async function tabSettle(env: CommandEnv, req: SettleRequest): Promise<Report> {
-  if (env.config.facilitatorUrl === null) throw new CliError('usage', 'set FACILITATOR_URL (the facilitator sponsors settleTab)');
+  if (env.config.facilitatorUrl === null) throw new CliError('usage', `${setVariable(env.io.env, 'OPENTAB_FACILITATOR_URL')}: the facilitator sponsors settleTab`);
+  // keyd signs the close: never another keyd than the shell names (config.ts keydPath).
+  keydPath(env.io.env, 'OPENTAB_KEYD_SOCKET', env.config.keydSocket);
   const rb = new ReportBuilder(`settle tab ${req.tabId}`);
   const s = await env.settler().settle(req);
   if (s === null) {
@@ -69,6 +76,8 @@ export async function tabSettle(env: CommandEnv, req: SettleRequest): Promise<Re
   rb.fact('total', ccd(s.total));
   rb.fact('paid to the seller wallet', ccd(s.amount));
   rb.fact('seller acked', s.acked);
+  if (s.noAck !== undefined) rb.fact('why no ack', s.noAck);
+  if (s.selfPaid === true) rb.fact('fee', 'paid by the agent wallet (the facilitator did not sponsor this settlement)');
   rb.fact('verify', `opentab verify settlement ${s.txHash}`);
   return rb.build();
 }

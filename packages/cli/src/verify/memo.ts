@@ -1,6 +1,6 @@
 /**
  * A per-run cache of the node reads that cannot change: a finalized transaction, and a view,
- * balance or registry agent at a named block. One `verify demo` reads the same ones many times: a
+ * balance, instance module or registry agent at a named block. One `verify demo` reads the same ones many times: a
  * bundle's openTab item runs the tab's checks, each settleTab item runs its settlement's, and each
  * tab item runs every settlement of the tab again. Concurrent asks for one read share it.
  *
@@ -48,6 +48,10 @@ export function memoizeChain(chain: VerifyChain): VerifyChain {
     bureauView: (entrypoint, parameter, blockHash) =>
       blockHash === undefined ? chain.bureauView(entrypoint, parameter) : at(`view:${entrypoint}:${toHex(parameter)}:${blockHash}`, () => chain.bureauView(entrypoint, parameter, blockHash)),
   };
+  const instanceModule = chain.instanceModule?.bind(chain);
+  if (instanceModule !== undefined) {
+    memo.instanceModule = (c: ContractAddress, blockHash: string): Promise<string> => at(`module:${contract(c)}:${blockHash}`, () => instanceModule(c, blockHash));
+  }
   const registryAgent = chain.registryAgent?.bind(chain);
   if (registryAgent !== undefined) {
     memo.registryAgent = (tokenId: bigint, blockHash: string): Promise<AgentView | null> => at(`agent:${tokenId}:${blockHash}`, () => registryAgent(tokenId, blockHash));

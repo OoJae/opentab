@@ -7,7 +7,8 @@
  *   this tab, its line and its seller;
  * - the TabAgreementV1 names this network and bureau, its hash is the tab's `agreement_hash`, and
  *   it is signed by the line's pinned session key and by the seller's key the tab snapshotted;
- * - the stored tab (tabOf) has the agreed seller wallet, limit, cycle, grace and lanes.
+ * - the stored tab (tabOf) has the agreed seller wallet, limit, cycle, grace and lanes;
+ * - with pinned bureau modules in the context, the bureau ran one of them in the openTab's block.
  */
 import {
   accountAddressToBase58,
@@ -20,7 +21,7 @@ import {
   toHex,
 } from '@opentab/codec';
 import { type Report, ReportBuilder } from '../report.js';
-import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, lineOf, tabOf, type VerifyContext } from './common.js';
+import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, lineOf, tabOf, verifyBureauModule, type VerifyContext } from './common.js';
 import { verifySettlement } from './settlement.js';
 
 /** Settlements of one tab verified at once. */
@@ -44,6 +45,7 @@ export async function verifyTab(ctx: VerifyContext, tabId: bigint, openTx: strin
     const call = bureauCall(ctx, tx, 'openTab');
     const params = call === undefined ? null : attempt(rb, 'openTab parameter decodes', () => decodeOpenTabParams(call.parameter));
     rb.check('calls tab_bureau.openTab on this bureau', call !== undefined);
+    if (call !== undefined) await verifyBureauModule(ctx, tx, rb);
     if (params !== null) {
       const a = params.agreement;
       const events = attempt(rb, 'bureau events decode', () => bureauEvents(ctx, tx));

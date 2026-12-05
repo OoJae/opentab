@@ -24,6 +24,7 @@
  */
 export * from './expectRules.js';
 export { verifyLine } from './line.js';
+export { memoizeChain } from './memo.js';
 export { NodeVerifyChain, type ReadFn, txRecordOf, type VerifyGrpc } from './nodeReads.js';
 export {
   attempt,
@@ -36,8 +37,10 @@ export {
   type PinnedBadgeCheck,
   type PinnedBadgeVerdict,
   type PinnedCard,
+  type PinnedModule,
   standingOf,
   tabOf,
+  verifyBureauModule,
   type VerifyContext,
 } from './common.js';
 export type { ContractCall, TransferOut, TxLookup, TxRecord, VerifyChain } from './chain.js';
@@ -51,8 +54,9 @@ export {
   CHECK_WALLET,
   type AgentCheckPorts,
   type AgentRegistryReader,
+  BADGE_NOT_CHECKED,
   type CardResult,
   verifyAgent,
 } from './agents.js';
 export { type ListedAgent, listedAgents } from './agentList.js';
-export type { HostedBadgeVerdict } from './hostedVerdict.js';
+export { type HostedBadgeVerdict, HostedUnavailableError, hostedUnavailable } from './hostedVerdict.js';

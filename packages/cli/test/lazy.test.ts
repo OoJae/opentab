@@ -149,7 +149,7 @@ describe('lazy command loading', () => {
     expect(await runCli(['tab', 'status', '7'], io().io, liveEnv)).toBe(1);
     expect(loaded.has('commands/tab')).toBe(true);
     expect(loaded.has('@opentab/client')).toBe(false);
-    const gate = io({ FACILITATOR_URL: 'https://facilitator.opentab.example' });
+    const gate = io({ OPENTAB_FACILITATOR_URL: 'https://facilitator.opentab.example' });
     expect(await runCli(['gate', 'up', '--seller-token', '7', '--upstream', 'http://upstream:8080', '--public-url', 'https://meter.opentab.example'], gate.io, liveEnv)).toBe(0);
     expect(loaded.has('commands/gate')).toBe(true);
     expect(await runCli(['line', 'open', '--token', 'x'], io().io, liveEnv)).toBe(2);

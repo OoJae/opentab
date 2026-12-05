@@ -86,6 +86,10 @@ export class GrpcVerifyChain implements VerifyChain {
     return this.#node.instanceBalance(contract, blockHash);
   }
 
+  instanceModule(contract: ContractAddress, blockHash: string): Promise<string> {
+    return this.#node.instanceModule(contract, blockHash);
+  }
+
   bureauView(entrypoint: string, parameter: Uint8Array, blockHash?: string): Promise<Uint8Array> {
     return this.#node.bureauView(entrypoint, parameter, blockHash);
   }

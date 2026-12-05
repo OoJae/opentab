@@ -2,16 +2,17 @@
  * `opentab verify tx|tab|line|settlement|receipts|demo|agents`: the verify kit. Every check is
  * re-derived from public chain data and signed bytes; the indexer (when configured) only locates
  * transactions. `verify agents` also asks the hosted Agent Registry's check-badge, and reports its
- * verdict next to the chain's.
+ * verdict next to the chain's. Every subcommand ends by `--timeout` (default 60 s) plus a second.
  */
-import { fromHex, TESTNET_GENESIS_HEX } from '@opentab/codec';
+import { contractAddressEqual, fromHex, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { type EvidenceBundle, MAX_BUNDLE_BYTES, parseEvidenceBundle, parseReceiptLog } from '../bundle.js';
-import { allowedUrl } from '../config.js';
+import { allowedUrl, setVariable, TESTNET_BUREAU } from '../config.js';
 import { CliError } from '../errors.js';
 import type { Report } from '../report.js';
 import { HASH_RE, type VerifyContext } from '../verify/common.js';
 import { DEADLINE_GRACE_MS, ranOutOfTime, settleBy } from '../verify/deadline.js';
 import { verifyDemo } from '../verify/demo.js';
+import { TESTNET_BUREAU_MODULES } from '../verify/expectRules.js';
 import { fetchErrorText } from '../verify/httpRetry.js';
 import { verifyLine } from '../verify/line.js';
 import { nodePinnedBadge } from '../verify/pinnedBadge.js';
@@ -39,7 +40,17 @@ async function context(env: CommandEnv, opts: VerifyChainOptions = {}): Promise<
   const chain = await env.verifyChain(opts);
   const genesis = await chain.genesis();
   if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
-  const ctx = { chain, bureau: env.config.bureau, anchorAccount: env.config.anchorAccount, drpAnchorAccounts: env.config.drpAnchorAccounts, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
+  const bureau = env.config.bureau;
+  const ctx: VerifyContext = {
+    chain,
+    bureau,
+    anchorAccount: env.config.anchorAccount,
+    drpAnchorAccounts: env.config.drpAnchorAccounts,
+    genesis: fromHex(TESTNET_GENESIS_HEX, 32),
+    // Each bureau transaction's block must run a module pinned for the testnet bureau. Another
+    // bureau (OPENTAB_BUREAU) has none pinned here, and the check is left out.
+    ...(contractAddressEqual(bureau, TESTNET_BUREAU) ? { bureauModules: TESTNET_BUREAU_MODULES } : {}),
+  };
   // A pinned badge's card is fetched with the command's deadline too (without one, verifyTx's own
   // check fetches it with the card fetch's 60 s budget).
   const { deadlineAt } = opts;
@@ -50,8 +61,9 @@ async function context(env: CommandEnv, opts: VerifyChainOptions = {}): Promise<
 
 /**
  * A step of `verify demo` or `verify agents` before their items (the bundle download, the genesis
- * check, loading the checks): it ends by itself at the deadline, and is abandoned
- * {@link DEADLINE_GRACE_MS} after it if not, so the command fails then, whatever the step waits on.
+ * check, loading the checks), or the whole of a one-subject verify command: it ends by itself at the
+ * deadline, and is abandoned {@link DEADLINE_GRACE_MS} after it if not, so the command fails then,
+ * whatever the step waits on.
  */
 function beforeItems<T>(p: Promise<T>, deadlineAt: number, env: CommandEnv, timeoutS: number, what: string): Promise<T> {
   return settleBy(p, deadlineAt + DEADLINE_GRACE_MS, () => env.io.now(), () => new CliError('timeout', `no result within the ${timeoutS} s limit while ${what}; run it again (or allow more time with --timeout)`));
@@ -99,41 +111,124 @@ interface LoadOptions {
   readonly hint?: string;
 }
 
+/** Most redirects a bundle download follows. */
+export const MAX_BUNDLE_REDIRECTS = 5;
+
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+/** Reads `res`'s body, refusing it as soon as it passes `max` bytes (a chunked body declares no size). */
+async function readCapped(res: Response, max: number, what: string): Promise<Uint8Array> {
+  const reader = res.body?.getReader();
+  if (reader === undefined) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new CliError('bad_bundle', `${what} is larger than ${max} bytes`);
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    body.set(c, at);
+    at += c.length;
+  }
+  return body;
+}
+
+/**
+ * Whether `u` names this machine: `localhost` (and names under it), the IPv4 loopback 127.0.0.0/8,
+ * 0.0.0.0, or the IPv6 loopback, unspecified or IPv4-mapped loopback address. Only the name is
+ * read; nothing is resolved.
+ */
+export function onThisMachine(u: URL): boolean {
+  // A trailing dot names the same host (`localhost.`).
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    host === '0.0.0.0' ||
+    host === '[::1]' ||
+    host === '[::]' ||
+    /^\[::ffff:(7f[0-9a-f]{2}:[0-9a-f]{1,4}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0:0)\]$/.test(host)
+  );
+}
+
+/**
+ * Whether a bundle download at `from` may follow a redirect to `to`. From https: only to https, and
+ * not to this machine ({@link onThisMachine}) unless `from` is on it too, so a remote server cannot
+ * point the CLI at a local service. From local http: by the rule of the first URL
+ * ({@link allowedUrl}).
+ */
+export function redirectAllowed(from: URL, to: URL): boolean {
+  if (from.protocol === 'https:') return to.protocol === 'https:' && (!onThisMachine(to) || onThisMachine(from));
+  return allowedUrl(to);
+}
+
 /**
  * Reads a local path or a URL (bundles), at most MAX_BUNDLE_BYTES. A URL follows the rule of every
  * URL the CLI is given ({@link allowedUrl}: https, or http to this machine), so a bundle URL from the
- * environment that passed the configuration check is also fetched.
+ * environment that passed the configuration check is also fetched. Redirects are followed by hand,
+ * at most {@link MAX_BUNDLE_REDIRECTS}, and every hop is checked ({@link redirectAllowed}): an https
+ * URL may redirect only to https, and not to this machine unless it is there itself; a local http
+ * URL by the same rule as the first. The body is read as it streams and refused once it passes the
+ * limit, whatever size it declared.
  */
 async function load(env: CommandEnv, source: string, opts: LoadOptions = {}): Promise<Uint8Array> {
   if (/^https?:\/\//.test(source)) {
-    const u = new URL(source);
+    let u = new URL(source);
     if (!allowedUrl(u)) throw new CliError('usage', 'bundle URLs must be https (http only for localhost)');
     const timeoutMs = Math.max(1, Math.min(BUNDLE_TIMEOUT_MS, (opts.deadlineAt ?? Number.POSITIVE_INFINITY) - env.io.now()));
-    let res: Response;
-    let body: Uint8Array;
+    // One signal for every hop and the body: the download as a whole has `timeoutMs`.
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
-      // The signal also bounds reading the body.
-      res = await env.io.fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
-      if (!res.ok) throw new CliError('bad_bundle', `${source}: HTTP ${res.status}`);
-      const declared = Number(res.headers.get('content-length') ?? '0');
-      if (declared > MAX_BUNDLE_BYTES) throw new CliError('bad_bundle', `${source} is larger than ${MAX_BUNDLE_BYTES} bytes`);
-      body = new Uint8Array(await res.arrayBuffer());
+      for (let hops = 0; ; hops++) {
+        const res = await env.io.fetch(u, { redirect: 'manual', signal });
+        if (REDIRECT_STATUSES.has(res.status)) {
+          await res.body?.cancel().catch(() => undefined);
+          const location = res.headers.get('location');
+          if (location === null) throw new CliError('bad_bundle', `${u.href}: HTTP ${res.status} without a Location`);
+          if (hops >= MAX_BUNDLE_REDIRECTS) throw new CliError('bad_bundle', `${source}: more than ${MAX_BUNDLE_REDIRECTS} redirects`);
+          let next: URL;
+          try {
+            next = new URL(location, u);
+          } catch {
+            throw new CliError('bad_bundle', `${u.href}: redirects to ${location}, which is not a URL`);
+          }
+          if (!redirectAllowed(u, next)) {
+            throw new CliError('bad_bundle', `${u.href} redirects to ${next.href}: a bundle download stays on https, and reaches this machine only from it`);
+          }
+          u = next;
+          continue;
+        }
+        if (!res.ok) throw new CliError('bad_bundle', `${source}: HTTP ${res.status}`);
+        const declared = Number(res.headers.get('content-length') ?? '0');
+        if (declared > MAX_BUNDLE_BYTES) {
+          await res.body?.cancel().catch(() => undefined);
+          throw new CliError('bad_bundle', `${source} is larger than ${MAX_BUNDLE_BYTES} bytes`);
+        }
+        return await readCapped(res, MAX_BUNDLE_BYTES, source);
+      }
     } catch (err) {
       if (err instanceof CliError) throw err;
       // Node's fetch says only `fetch failed`; the cause (getaddrinfo ENOTFOUND …) is what helps.
       throw new CliError('bundle_unavailable', `cannot download ${source}: ${fetchErrorText(err, timeoutMs)}; ${opts.hint ?? 'check the network connection and the URL'}`, { cause: err });
     }
-    if (body.length > MAX_BUNDLE_BYTES) throw new CliError('bad_bundle', `${source} is larger than ${MAX_BUNDLE_BYTES} bytes`);
-    return body;
   }
   return env.io.readFile(source);
 }
 
-/** Locates a line's or tab's transactions through the indexer. */
-async function locate(env: CommandEnv, kind: 'lines' | 'tabs', which: bigint): Promise<{ openTx: string; settlements: string[] }> {
+/** Locates a line's or tab's transactions through the indexer, asking it by `deadlineAt`. */
+async function locate(env: CommandEnv, kind: 'lines' | 'tabs', which: bigint, deadlineAt: number): Promise<{ openTx: string; settlements: string[] }> {
   const indexer = env.indexer();
-  if (indexer === null) throw new CliError('usage', `pass --tx <hash of the open${kind === 'lines' ? 'Line' : 'Tab'} transaction>, or set INDEXER_URL to look it up`);
-  const events = await indexer.events(kind, which);
+  if (indexer === null) throw new CliError('usage', `pass --tx <hash of the open${kind === 'lines' ? 'Line' : 'Tab'} transaction>, or ${setVariable(env.io.env, 'OPENTAB_INDEXER_URL')} to look it up`);
+  const events = await indexer.events(kind, which, { timeoutMs: Math.max(1, deadlineAt - env.io.now()) });
   const open = events.find((e) => e.kind === (kind === 'lines' ? 'LineOpened' : 'TabOpened'));
   if (open === undefined) throw new CliError('not_found', `the indexer has no open event for ${kind === 'lines' ? 'line' : 'tab'} ${which}`);
   return { openTx: open.txHash, settlements: events.filter((e) => e.kind === 'TabSettled').map((e) => e.txHash) };
@@ -151,33 +246,52 @@ export interface VerifyArgs {
   readonly token?: string | undefined;
 }
 
+/**
+ * A verify command of one subject (tx, settlement, line, tab, receipts) within `--timeout` from now,
+ * as `verify demo` is: every node read, the indexer lookup and a download end by the deadline, and
+ * the command is abandoned {@link DEADLINE_GRACE_MS} after it, whatever it waits on.
+ */
+function bounded(env: CommandEnv, timeoutS: number, what: string, run: (deadlineAt: number) => Promise<Report>): Promise<Report> {
+  const deadlineAt = env.io.now() + timeoutS * 1000;
+  return noticingStalls(env, () => beforeItems(run(deadlineAt), deadlineAt, env, timeoutS, what));
+}
+
 export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report> {
   switch (a.sub) {
     // Arguments are checked before the node is contacted, so a malformed one is a usage error even
     // when the node is unreachable.
     case 'tx': {
       const txHash = hash(a.target, 'the transaction');
-      return verifyTx(await context(env), txHash);
+      return bounded(env, a.timeoutS, 'checking the transaction', async (deadlineAt) => verifyTx(await context(env, { deadlineAt }), txHash));
     }
     case 'settlement': {
       const txHash = hash(a.target, 'the settlement transaction');
-      return verifySettlement(await context(env), txHash);
+      return bounded(env, a.timeoutS, 'checking the settlement', async (deadlineAt) => verifySettlement(await context(env, { deadlineAt }), txHash));
     }
     case 'line': {
       const lineId = id(a.target, 'the line');
-      const openTx = a.tx === undefined ? (await locate(env, 'lines', lineId)).openTx : hash(a.tx, '--tx');
-      return verifyLine(await context(env), lineId, openTx);
+      const given = a.tx === undefined ? null : hash(a.tx, '--tx');
+      return bounded(env, a.timeoutS, 'checking the line', async (deadlineAt) => {
+        const openTx = given ?? (await locate(env, 'lines', lineId, deadlineAt)).openTx;
+        return verifyLine(await context(env, { deadlineAt }), lineId, openTx);
+      });
     }
     case 'tab': {
       const tabId = id(a.target, 'the tab');
-      const found = a.tx === undefined ? await locate(env, 'tabs', tabId) : { openTx: hash(a.tx, '--tx'), settlements: [] };
-      const settlements = a.settlements.length > 0 ? a.settlements.map((s) => hash(s, '--settlement')) : found.settlements;
-      return verifyTab(await context(env), tabId, found.openTx, settlements);
+      const given = a.tx === undefined ? null : hash(a.tx, '--tx');
+      const listed = a.settlements.map((s) => hash(s, '--settlement'));
+      return bounded(env, a.timeoutS, 'checking the tab', async (deadlineAt) => {
+        const found = given === null ? await locate(env, 'tabs', tabId, deadlineAt) : { openTx: given, settlements: [] };
+        return verifyTab(await context(env, { deadlineAt }), tabId, found.openTx, listed.length > 0 ? listed : found.settlements);
+      });
     }
     case 'receipts': {
-      if (a.target === undefined) throw new CliError('usage', 'verify receipts <file>');
-      const log = parseReceiptLog(await load(env, a.target));
-      return verifyReceipts(log, a.offline ? null : await context(env), fromHex(TESTNET_GENESIS_HEX, 32));
+      const target = a.target;
+      if (target === undefined) throw new CliError('usage', 'verify receipts <file>');
+      return bounded(env, a.timeoutS, 'checking the receipt log', async (deadlineAt) => {
+        const log = parseReceiptLog(await load(env, target, { deadlineAt }));
+        return verifyReceipts(log, a.offline ? null : await context(env, { deadlineAt }), fromHex(TESTNET_GENESIS_HEX, 32));
+      });
     }
     case 'demo': {
       // One clock for the whole command: the bundle download, the genesis check and every item.

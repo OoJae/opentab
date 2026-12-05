@@ -2,11 +2,18 @@
  * The evidence bundle (`opentab-evidence/v1`) and the receipt log (`opentab-receipts/v1`): the JSON
  * an end-to-end run publishes so anyone can re-check it with `opentab verify demo` and
  * `opentab verify receipts`. Documented in docs/verify-kit.md. Both are parsed strictly with size
- * limits; everything they claim is re-derived from public chain data and the signed bytes.
+ * limits. The transactions, lines, tabs, settlements and receipts they name, and each entry's
+ * `expect`, are re-derived from public chain data and the signed bytes. The free text is not: the
+ * run's label and `generatedAt`, and each transaction's label, are the record's own words, which the
+ * report shows as claims (`(claimed: …)`).
  */
 import { TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { z } from 'zod';
 import { CliError } from './errors.js';
+import { UNPRINTABLE } from './report.js';
+
+/** The control and bidirectional characters a bundle's free text may not hold (a producer replaces them). */
+export { UNPRINTABLE };
 
 /** Largest bundle or receipt log accepted, bytes. */
 export const MAX_BUNDLE_BYTES = 16 * 1024 * 1024;
@@ -17,6 +24,18 @@ const hexBytes = (max: number) => z.string().regex(/^([0-9a-f]{2})*$/, 'lowercas
 const u64 = z.string().regex(/^(0|[1-9][0-9]{0,19})$/, 'a u64 decimal string').refine((s) => BigInt(s) < 1n << 64n, 'u64 out of range');
 const contract = z.string().regex(/^<?\d{1,20},\d{1,20}>?$/, '`<index,subindex>`');
 const address = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{50}$/, 'a base58 account address');
+const UNPRINTABLE_CHAR = new RegExp(UNPRINTABLE.source, 'u');
+/**
+ * Free text (labels, the run's id and record, a request's method and path): no control or
+ * bidirectional character, which a terminal would act on (move the cursor, recolour, reorder) and so
+ * could make a failing record display as passing. The report escapes them too (report.ts).
+ */
+const text = (min: number, max: number) =>
+  z
+    .string()
+    .min(min)
+    .max(max)
+    .refine((s) => !UNPRINTABLE_CHAR.test(s), 'no control or bidirectional characters');
 
 /** What a transaction in a bundle is supposed to be; the verifier checks the entrypoint or type. */
 export const TX_KINDS = [
@@ -56,7 +75,7 @@ export const receiptCallSchema = z
     receiptSig: hex64,
     /** The request, to recompute `request_hash`. */
     request: z
-      .object({ method: z.string().min(1).max(16), pathAndQuery: z.string().min(1).max(4096), bodyHex: hexBytes(1 << 20) })
+      .object({ method: text(1, 16), pathAndQuery: text(1, 4096), bodyHex: hexBytes(1 << 20) })
       .strict()
       .optional(),
     /** SHA-256 of the response body, to compare with `response_hash`. */
@@ -87,7 +106,8 @@ export const bundleTxSchema = z
   .object({
     hash: hex32,
     kind: z.enum(TX_KINDS),
-    label: z.string().max(256).optional(),
+    /** What the record says the transaction is: shown as a claim, `(claimed: …)`, never checked. */
+    label: text(0, 256).optional(),
     expect: z
       .object({
         sender: address.optional(),
@@ -111,7 +131,7 @@ export const bundleTxSchema = z
         /** setAgentURI: the agent (token id) whose URI and metadata hash `URIUpdated` must name. */
         agentToken: u64.optional(),
         /** setAgentURI: the agent_uri `URIUpdated` must name. */
-        agentUri: z.string().min(1).max(2048).optional(),
+        agentUri: text(1, 2048).optional(),
         /** setAgentURI: the metadata hash (SHA-256 of the card) `URIUpdated` must name. */
         metadataHash: hex32.optional(),
         /**
@@ -135,18 +155,18 @@ export const evidenceBundleSchema = z
     network: z.literal('testnet'),
     genesis: hex32,
     bureau: contract,
-    generatedAt: z.string().max(64),
+    generatedAt: text(0, 64),
     run: z
       .object({
-        id: z.string().min(1).max(128),
-        label: z.string().max(256).optional(),
+        id: text(1, 128),
+        label: text(0, 256).optional(),
         ci: z.boolean().optional(),
         /**
          * Set on a record of a run that stopped before it finished: it lists every transaction that
          * went out until then, for the record. `opentab verify demo` checks each of them and then
          * refuses the record as a whole.
          */
-        partial: z.object({ stoppedIn: z.string().min(1).max(64), reason: z.string().min(1).max(256) }).strict().optional(),
+        partial: z.object({ stoppedIn: text(1, 64), reason: text(1, 256) }).strict().optional(),
       })
       .strict(),
     transactions: z.array(bundleTxSchema).max(5000),

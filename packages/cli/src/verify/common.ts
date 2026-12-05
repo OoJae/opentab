@@ -38,6 +38,43 @@ export interface VerifyContext {
    * that can do neither, which then fails that expectation as unchecked.
    */
   readonly badges?: PinnedBadgeCheck;
+  /**
+   * Every module the bureau instance may have run (expectRules.ts `TESTNET_BUREAU_MODULES` for the
+   * testnet bureau). With it, and a chain that reads instance modules, each bureau transaction is
+   * checked to have run one of them ({@link verifyBureauModule}): the kit trusts the bureau's own
+   * views, which answer with whatever code the instance holds. Absent: not checked.
+   */
+  readonly bureauModules?: readonly PinnedModule[];
+}
+
+/** A module the bureau instance has run, by its reference (docs/deployments/testnet.json). */
+export interface PinnedModule {
+  /** Lowercase hex module reference. */
+  readonly ref: string;
+  /** What build it is and when the bureau ran it, for the report. */
+  readonly note: string;
+}
+
+/**
+ * The module the bureau held at the end of the block before `tx`'s and at the end of `tx`'s block
+ * are both among `ctx.bureauModules`, so the transaction ran pinned code, and so did the views the
+ * kit reads at either block (the state before it, at the parent block, and after it). Left out when
+ * the context pins no modules or its chain cannot read them.
+ */
+export async function verifyBureauModule(ctx: VerifyContext, tx: TxRecord, rb: ReportBuilder): Promise<void> {
+  const pins = ctx.bureauModules;
+  const read = ctx.chain.instanceModule?.bind(ctx.chain);
+  if (pins === undefined || read === undefined) return;
+  const [before, after] = await Promise.all([read(ctx.bureau, tx.parentBlock), read(ctx.bureau, tx.blockHash)]);
+  const describe = (ref: string): { ok: boolean; text: string } => {
+    const pin = pins.find((p) => p.ref === ref);
+    return pin === undefined
+      ? { ok: false, text: `${ref}, not a module pinned for <${ctx.bureau.index},${ctx.bureau.subindex}>` }
+      : { ok: true, text: `${ref.slice(0, 8)}…${ref.slice(-4)}, ${pin.note}` };
+  };
+  const b = describe(before);
+  const a = describe(after);
+  rb.check('the bureau ran a pinned module in this block', b.ok && a.ok, before === after ? a.text : `before the block ${b.text}; after it ${a.text}`);
 }
 
 /** What a setAgentURI pinned: the agent, its URI and the card hash, at the transaction's block. */

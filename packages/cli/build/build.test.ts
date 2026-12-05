@@ -5,7 +5,7 @@
  * package's own dependencies (pnpm installs nothing else where the bundle can see it).
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,17 +15,23 @@ import {
   type BuildResult,
   buildCli,
   changelogRefusal,
+  DEV_MANIFEST_BACKUP,
   dependencyProblems,
   type ExternalImport,
   nodeTarget,
   outputProblems,
   PACKAGE_DIR,
   packageName,
+  packedManifest,
+  preparePack,
   publishRefusal,
   readManifest,
   REPO_ROOT,
+  restorePack,
   SHEBANG,
+  SHRINKWRAP_FILE,
 } from './build.js';
+import { cliShrinkwrap, parseLockfile, registryTarball, type Shrinkwrap, shrinkwrapFromLock } from './shrinkwrap.js';
 
 const manifest = readManifest();
 
@@ -42,9 +48,9 @@ describe('the published manifest', () => {
     expect(readFileSync(path.join(PACKAGE_DIR, 'LICENSE'), 'utf8')).toBe(readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8'));
   });
 
-  it('runs its bin from dist and ships only dist, the README, the changelog and the LICENSE', () => {
+  it('runs its bin from dist and ships only dist, the shrinkwrap, the README, the changelog and the LICENSE', () => {
     expect(manifest.bin).toEqual({ opentab: './dist/bin.js' });
-    expect(manifest.files).toEqual(['dist', 'README.md', 'CHANGELOG.md', 'LICENSE']);
+    expect(manifest.files).toEqual(['dist', 'npm-shrinkwrap.json', 'README.md', 'CHANGELOG.md', 'LICENSE']);
     // The changelog has an entry for the version being published.
     expect(readFileSync(path.join(PACKAGE_DIR, 'CHANGELOG.md'), 'utf8')).toContain(`\n## ${manifest.version} `);
   });
@@ -66,7 +72,8 @@ describe('the published manifest', () => {
 
   it('builds before every pack and builds and tests before a publish, with pnpm only', () => {
     const scripts = (manifest as unknown as { scripts: Record<string, string> }).scripts;
-    expect(scripts.prepack).toBe('tsx build/run.ts');
+    expect(scripts.prepack).toBe('tsx build/run.ts --pack');
+    expect(scripts.postpack).toBe('tsx build/run.ts --unpack');
     expect(scripts.prepublishOnly).toBe('tsx build/run.ts --publish && vitest run');
     expect(scripts.opentab).toBe('tsx src/bin.ts');
     expect(publishRefusal('pnpm/11.1.2 npm/? node/v26.0.0 darwin arm64')).toBeNull();
@@ -287,7 +294,7 @@ describe('the bundle', () => {
     it('the other commands load their own code (the records above are real)', () => {
       const settle = loads('tab', 'settle', '1', '--url', 'https://seller.opentab.example', '--wallet-key', '/nonexistent/w.export', '--key', 'buyer');
       expect(settle.status).toBe(2);
-      expect(settle.stderr).toContain('FACILITATOR_URL');
+      expect(settle.stderr).toContain('OPENTAB_FACILITATOR_URL');
       expect(sourcesOf(settle.own)).toContain('packages/cli/src/commands/tab.ts');
       const init = loads('init', '--role', 'buyer');
       expect(init.status).not.toBe(0);
@@ -389,5 +396,157 @@ describe('build checks', () => {
     expect(outputProblems('console.log(1);\n', { entry: false })).toEqual([]);
     expect(outputProblems(`${SHEBANG}console.log(1);\n`, { entry: false })).toEqual([expect.stringMatching(/chunk starts with a shebang/)]);
     expect(outputProblems('import { x } from "@opentab/codec";\n', { entry: false })).toEqual([expect.stringMatching(/workspace package/)]);
+  });
+});
+
+describe('the tarball’s manifest and shrinkwrap', () => {
+  const raw = (): Record<string, unknown> => JSON.parse(readFileSync(path.join(PACKAGE_DIR, 'package.json'), 'utf8')) as Record<string, unknown>;
+  const cache = path.join(PACKAGE_DIR, 'node_modules', '.cache');
+
+  it('leaves out the devDependencies (the bundled @opentab/* packages) and the scripts, and nothing else', () => {
+    const dev = raw();
+    expect(Object.keys(dev.devDependencies as object).some((n) => n.startsWith('@opentab/'))).toBe(true);
+    const packed = packedManifest(dev);
+    expect(packed).not.toHaveProperty('devDependencies');
+    expect(packed).not.toHaveProperty('scripts');
+    const { devDependencies: _d, scripts: _s, ...rest } = dev;
+    expect(packed).toEqual(rest);
+    expect(JSON.stringify(packed)).not.toContain('@opentab/');
+  });
+
+  it('prepack puts the packed manifest and the shrinkwrap in place, postpack (or the next build) puts the development manifest back', () => {
+    const dir = mkdtempSync(path.join(cache, 'opentab-pack-'));
+    try {
+      copyFileSync(path.join(PACKAGE_DIR, 'package.json'), path.join(dir, 'package.json'));
+      const before = readFileSync(path.join(dir, 'package.json'), 'utf8');
+      const { shrinkwrap } = preparePack(dir);
+      const packed = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as Record<string, unknown>;
+      expect(packed).not.toHaveProperty('devDependencies');
+      expect(readFileSync(path.join(dir, DEV_MANIFEST_BACKUP), 'utf8')).toBe(before);
+      expect(JSON.parse(readFileSync(path.join(dir, SHRINKWRAP_FILE), 'utf8'))).toEqual(shrinkwrap);
+      // A second prepack after one that stopped half-way starts from the development manifest.
+      preparePack(dir);
+      expect(readFileSync(path.join(dir, DEV_MANIFEST_BACKUP), 'utf8')).toBe(before);
+      expect(restorePack(dir)).toBe(true);
+      expect(readFileSync(path.join(dir, 'package.json'), 'utf8')).toBe(before);
+      expect(existsSync(path.join(dir, DEV_MANIFEST_BACKUP))).toBe(false);
+      expect(restorePack(dir)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // Nothing of a pack is left in the package itself.
+    expect(existsSync(path.join(PACKAGE_DIR, DEV_MANIFEST_BACKUP))).toBe(false);
+  });
+
+  describe('npm-shrinkwrap.json from pnpm-lock.yaml', () => {
+    let sw: Shrinkwrap;
+    beforeAll(() => {
+      sw = cliShrinkwrap({ repoRoot: REPO_ROOT, packageDir: PACKAGE_DIR, manifest: raw() as never });
+    });
+
+    it('pins every package the CLI installs to the lockfile’s version, registry tarball and integrity', () => {
+      const lock = parseLockfile(readFileSync(path.join(REPO_ROOT, 'pnpm-lock.yaml'), 'utf8'));
+      const packages = lock.packages as Record<string, { resolution: { integrity: string } }>;
+      expect(sw).toMatchObject({ name: manifest.name, version: manifest.version, lockfileVersion: 3, requires: true });
+      expect(sw.packages['']).toEqual({ name: manifest.name, version: manifest.version, license: 'Apache-2.0', dependencies: manifest.dependencies, bin: manifest.bin, engines: manifest.engines });
+      const entries = Object.entries(sw.packages).filter(([k]) => k !== '');
+      // Far more than the eleven direct dependencies: the transitive ones are pinned too.
+      expect(entries.length).toBeGreaterThan(100);
+      for (const [location, e] of entries) {
+        const name = location.slice(location.lastIndexOf('node_modules/') + 'node_modules/'.length);
+        expect(e.resolved, location).toBe(registryTarball(name, e.version));
+        expect(e.integrity, location).toBe(packages[`${name}@${e.version}`]?.resolution.integrity);
+        expect(e.integrity, location).toMatch(/^sha512-/);
+      }
+      // The direct dependencies sit at the top, at the versions package.json pins.
+      for (const [name, version] of Object.entries(manifest.dependencies ?? {})) expect(sw.packages[`node_modules/${name}`]?.version, name).toBe(version);
+      // The version a fresh resolve would change (rust-bindings 4.1.0 since 0.1.3) stays the tested one.
+      expect(sw.packages['node_modules/@concordium/rust-bindings']?.version).toBe('4.0.1');
+      // No workspace package and no optional peer npm would not install (TypeScript for viem).
+      expect(entries.some(([k]) => k.includes('@opentab/') || k.endsWith('node_modules/typescript'))).toBe(false);
+    });
+
+    it('is a tree npm reads as complete and valid (npm ls --package-lock-only, offline)', () => {
+      const npmVersion = spawnSync('npm', ['--version'], { encoding: 'utf8' });
+      if (npmVersion.status !== 0) return;
+      const ls = (tree: Shrinkwrap): number | null => {
+        const dir = mkdtempSync(path.join(cache, 'opentab-shrinkwrap-'));
+        try {
+          writeFileSync(path.join(dir, 'package.json'), JSON.stringify(packedManifest(raw())));
+          writeFileSync(path.join(dir, SHRINKWRAP_FILE), JSON.stringify(tree));
+          return spawnSync('npm', ['ls', '--package-lock-only', '--all', '--offline'], { cwd: dir, encoding: 'utf8', timeout: 60_000, env: { PATH: process.env.PATH ?? '', HOME: dir } }).status;
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+      expect(ls(sw)).toBe(0);
+      // The control: a tree missing a package npm needs is refused.
+      const { ['node_modules/content-type']: _gone, ...rest } = sw.packages;
+      expect(ls({ ...sw, packages: rest })).not.toBe(0);
+    }, 120_000);
+
+    it('lays out another version of a name under its dependent, and refuses a lockfile it cannot pin', () => {
+      const lock = parseLockfile(
+        [
+          "lockfileVersion: '9.0'",
+          'importers:',
+          '  packages/x:',
+          '    dependencies:',
+          '      a:',
+          '        specifier: 1.0.0',
+          '        version: 1.0.0',
+          '      b:',
+          '        specifier: 2.0.0',
+          '        version: 2.0.0',
+          'packages:',
+          '  a@1.0.0:',
+          '    resolution: {integrity: sha512-a}',
+          '  b@1.0.0:',
+          '    resolution: {integrity: sha512-b1}',
+          '  b@2.0.0:',
+          '    resolution: {integrity: sha512-b2}',
+          'snapshots:',
+          '  a@1.0.0:',
+          '    dependencies:',
+          '      b: 1.0.0',
+          '  b@1.0.0: {}',
+          '  b@2.0.0: {}',
+          '',
+        ].join('\n'),
+      );
+      // Installed as pnpm lays it out: each package beside its own dependencies in a store directory.
+      const root = mkdtempSync(path.join(cache, 'opentab-layout-'));
+      try {
+        const installed = (dir: string, json: object): string => {
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(path.join(dir, 'package.json'), JSON.stringify(json));
+          return dir;
+        };
+        const a = installed(path.join(root, 'store', 'a@1.0.0', 'node_modules', 'a'), { name: 'a', version: '1.0.0', license: 'MIT', dependencies: { b: '^1.0.0' } });
+        const b1 = installed(path.join(root, 'store', 'b@1.0.0', 'node_modules', 'b'), { name: 'b', version: '1.0.0', bin: 'cli.js' });
+        const b2 = installed(path.join(root, 'store', 'b@2.0.0', 'node_modules', 'b'), { name: 'b', version: '2.0.0', scripts: { postinstall: 'node x' } });
+        symlinkSync(b1, path.join(root, 'store', 'a@1.0.0', 'node_modules', 'b'));
+        const importerDir = path.join(root, 'packages', 'x');
+        mkdirSync(path.join(importerDir, 'node_modules'), { recursive: true });
+        symlinkSync(a, path.join(importerDir, 'node_modules', 'a'));
+        symlinkSync(b2, path.join(importerDir, 'node_modules', 'b'));
+        const manifestX = { name: 'x', version: '1.0.0', dependencies: { a: '1.0.0', b: '2.0.0' } };
+        const tree = shrinkwrapFromLock({ lock, importer: 'packages/x', importerDir, manifest: manifestX });
+        expect(Object.fromEntries(Object.entries(tree.packages).map(([k, v]) => [k, v.version]))).toEqual({ '': '1.0.0', 'node_modules/a': '1.0.0', 'node_modules/b': '2.0.0', 'node_modules/a/node_modules/b': '1.0.0' });
+        expect(tree.packages['node_modules/a']).toEqual({ version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: 'sha512-a', license: 'MIT', dependencies: { b: '^1.0.0' } });
+        expect(tree.packages['node_modules/a/node_modules/b']).toEqual({ version: '1.0.0', resolved: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz', integrity: 'sha512-b1', bin: { b: 'cli.js' } });
+        expect(tree.packages['node_modules/b']).toMatchObject({ integrity: 'sha512-b2', hasInstallScript: true });
+        // A dependency of package.json the lockfile does not list, or pins otherwise (pnpm install not run): refused.
+        expect(() => shrinkwrapFromLock({ lock, importer: 'packages/x', importerDir, manifest: { ...manifestX, dependencies: { a: '1.0.0', b: '2.0.0', c: '1.0.0' } } })).toThrow(/does not list exactly the package\.json dependencies/);
+        expect(() => shrinkwrapFromLock({ lock, importer: 'packages/x', importerDir, manifest: { ...manifestX, dependencies: { a: '1.0.0', b: '2.0.1' } } })).toThrow(/package\.json pins b 2\.0\.1; pnpm-lock\.yaml resolves 2\.0\.0/);
+        // An installed copy at another version than the lockfile's.
+        writeFileSync(path.join(b1, 'package.json'), JSON.stringify({ name: 'b', version: '1.0.1' }));
+        expect(() => shrinkwrapFromLock({ lock, importer: 'packages/x', importerDir, manifest: manifestX })).toThrow(/the installed copy is 1\.0\.1; pnpm-lock\.yaml resolves 1\.0\.0/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+      expect(() => parseLockfile("lockfileVersion: '6.0'\n")).toThrow(/expected '9\.0'/);
+      expect(registryTarball('@scope/pkg', '1.2.3')).toBe('https://registry.npmjs.org/@scope/pkg/-/pkg-1.2.3.tgz');
+    });
   });
 });
