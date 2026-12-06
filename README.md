@@ -134,6 +134,49 @@ owner binds in CIS-8. See [`docs/verify-kit.md`](docs/verify-kit.md). Both run f
 Meter's MCP tools can be listed without a tab: the `tools/list` call is in
 [Try it in 5 minutes](#try-it-in-5-minutes).
 
+## Try to break it
+
+From any terminal, with no wallet, key or checkout, `opentab verify attacks` sends the live bureau
+`<13064,0>` 35 requests and checks each answer: 33 attacks it must refuse with the error code the
+contract assigns ([`errors.rs`](contracts/tab_bureau/src/errors.rs)), and 2 controls it must accept.
+
+- Who and what: openLine sent by someone other than the agent's owner, an attestation by a key on no
+  allow-list, terms past their expiry or for another bureau, a session key that is not the pinned
+  one, an agent that does not exist, an invalid seller policy, CCD attached to closeTab, a parameter
+  with a trailing byte, clearFlag by someone other than the admin.
+- Replays: line 0's public openLine terms, a signed tab agreement, a close that already settled.
+- Money: a spend 1 µCCD over a tab's limit; a settlement with the amount due + 1 or − 1 µCCD (the
+  controls: a spend at the limit, and the same close with exactly the amount due).
+- Defaults: a report before its window opens, with no vouchers, with a voucher after the cycle, on a
+  lane the tab lacks, of another tab or with a bad signature, or from someone other than the seller.
+- A flagged owner: openTab and check_spend on its line, and the real openLine the bureau rejected
+  on chain with `Flagged`, run again at the block before it.
+
+Each request is a dry run (`InvokeInstance`) on a testnet node against the state of one block:
+today's, or a block of the CI runs of 20 Nov 2026 where the attack matters (a tab Active, a
+settlement due, an owner flagged). Nothing is signed or sent, and a run takes a few seconds.
+
+```sh
+npx @useopentab/cli verify attacks   # CLI 0.1.5, not on npm yet; from a checkout: pnpm --dir packages/cli opentab verify attacks
+```
+
+```text
+PASS tab_bureau <13064,0>: requests it must refuse, dry-run on testnet
+  ok   every request answered as expected: 35 of 35 (33 refusals, 2 controls)
+  ok   checked in under 60 s: 6.6 s
+…
+PASS while the owner was flagged: the end of the reportDefault block of tab 11, height 51038394
+  RESULT  ENTRYPOINT      EXPECTED                GOT                     ATTEMPT
+  PASS    openTab         -7316 Flagged           -7316 Flagged           flagged owner: openTab on line 0 while its owner is flagged
+  PASS    check_spend     NoGo(4 OwnerDefaulted)  NoGo(4 OwnerDefaulted)  flagged owner: check_spend of the owner’s other tab (10)
+  PASS    reportDefault   -7327 NoDebt            -7327 NoDebt            report with no debt: reportDefault with no new evidence (no vouchers)
+  …
+```
+
+Every case, its block and its code: [`packages/cli/README.md`](packages/cli/README.md#try-to-break-it-verify-attacks).
+It shows that the deployed contract refuses these requests; it does not show that no other request
+gets through ([`docs/threat-model.md`](docs/threat-model.md) covers more).
+
 ## Build with OpenTab
 
 - [Build with OpenTab](https://app.useopentab.com/build): onboard your agent with `npx @useopentab/cli init`, have

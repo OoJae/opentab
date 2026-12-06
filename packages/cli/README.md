@@ -77,6 +77,81 @@ repository's tests ran with. Most of the install is `@concordium/web-sdk` and it
 (about 375 MB of `node_modules` in total, LOCAL, 20 Nov 2026). It is a command line only: the
 published package exports no library entry points.
 
+## Try to break it: `verify attacks`
+
+New in 0.1.5 (not on npm yet; from a checkout, `pnpm --dir packages/cli opentab verify attacks`):
+
+```sh
+npx @useopentab/cli verify attacks           # add --json for the report as JSON
+```
+
+It sends the live bureau `<13064,0>` 35 requests, with no wallet, key or checkout: 33 it must refuse,
+each with the error code `contracts/tab_bureau/src/errors.rs` assigns (`@opentab/codec`'s
+`BUREAU_ERRORS`), and 2 controls it must accept, so that the refusals around them are not a call
+that fails anyway. Every request is a dry run (`InvokeInstance`): the node runs the contract against
+the state of one block, as a named account and with CCD attached, and commits nothing. Nothing is
+signed with an account key and nothing is sent. Where a request needs a signature it carries one by
+a key made for the run (on no allow-list, never stored or printed), all zeros, or one already public
+on chain.
+
+| Block, and why there | What it attempts → what the bureau must answer |
+|---|---|
+| The last finalized block: the bureau today | openLine sent by the agent wallet, not the owner → `-7308 NotAgentOwner`; registerSeller of seller 1311 by an account that does not own it → `-7308 NotAgentOwner`; an attestation signed by a key on no allow-list → `-7312 UnknownAttestor`; line terms past their expiry → `-7303 Expired`; terms for another bureau → `-7302 WrongDomain`; terms whose session key hash is not the pinned key's → `-7310 KeyNotBound`; an agent token that does not exist → `-7307 AgentNotActive`; a seller policy with `min_cycle_ms = 0` from the seller's owner → `-7318 SellerPolicy`; openTab on line 0 with signatures that do not verify → `-7311 BadSignature`, or what the line's state at that block answers first (`LineNotActive`, `Expired` once it runs out on 19 Dec 2026, `Flagged`); openTab on a line, or closeTab of a tab, that does not exist → `-7333 NotFound`; closeTab of a Closed tab → `-7328 TabNotActive`; 1 µCCD attached to closeTab → `-7330 NonZeroAmount`; a parameter with a trailing byte → `-7300 ParseParams`; clearFlag by an account that is not the admin → `-7301 Unauthorized`; line 0's public openLine parameter sent again → `-7303 Expired` (its expiry is checked before its nonce) |
+| The end of tab 10's openTab block (run `2026-11-20-golden-path-003024Z`): the tab Active, its agreement unexpired | the same signed agreement again → `-7304 Replay`; openTab with signatures that do not verify → `-7311 BadSignature`; check_spend 1 µCCD over the limit → `NoGo(9 OverLimit)`, and at the limit (control) → `Go`; reportDefault before the report window opens → `-7326 TooEarly` |
+| The block before tab 10's settleTab: the close due | the real signed close with the amount due + 1 µCCD, and − 1 µCCD → `-7325 AmountMismatch`; with exactly the amount due (control) → success |
+| The end of that settleTab block | the same close and amount again, nothing due → `-7325 AmountMismatch` |
+| The end of tab 11's reportDefault block: the owner flagged | openTab on the owner's line → `-7316 Flagged`; check_spend of the owner's other tab → `NoGo(4 OwnerDefaulted)`, of the Defaulted tab → `NoGo(1 TabNotActive)`; a default report with no vouchers → `-7327 NoDebt`; with a voucher issued after the reported cycle → `-7321 CycleOutOfRange`, on a lane the tab does not have → `-7322 LaneOutOfRange`, of another tab → `-7302 WrongDomain`, whose signature does not verify → `-7311 BadSignature`; a report by an account that is not the seller, without the seller's signature → `-7301 Unauthorized` |
+| The block before the openLine of run `2026-11-20-golden-path-extended-082242Z` that the bureau rejected on chain | that real openLine (valid terms, a CI attestation) while its owner is flagged → `-7316 Flagged` |
+
+The cases are those of `e2e/testnet/test/rejections.live.test.ts`, plus the flagged openLine. They
+start from five public transactions of those two CI run records, built into the package, and read
+everything else from the chain: the line terms, the session key, the agreement, the close, the
+accounts that sent them, and the bureau's views at each block. What each block's cases depend on is
+read and checked first, and printed (tab 10 Active and its agreement unexpired; the owner flagged;
+the bureau's on-chain rejection of that openLine; the state of line 0 today): a block where it does
+not hold fails with its cases. At a past block the node runs the module the bureau ran then
+(`0e9c4127…1229` on 20 Nov 2026, the same verifiable build before its source link); the report
+names the module of each block, as `docs/deployments/testnet.json` lists it. 6 dry runs at a time, within `--timeout` (default 60 s) from the
+command's start, retries included (below); a run takes a few seconds. Exit code 0 means every
+answer was the expected one. It refuses `OPENTAB_BUREAU` naming another bureau: the cases replay
+`<13064,0>`'s own transactions. What it does not show: that no other request gets through; the
+contract's tests and [docs/threat-model.md](https://github.com/OoJae/opentab/blob/main/docs/threat-model.md)
+cover more.
+
+A run on 6 Dec 2026, abridged (`--json` prints the report: per block, each case with its
+`entrypoint`, `expected` and `got`):
+
+```text
+PASS tab_bureau <13064,0>: requests it must refuse, dry-run on testnet
+  ok   every request answered as expected: 35 of 35 (33 refusals, 2 controls)
+  ok   checked in under 60 s: 6.6 s
+  ·    how: dry runs (InvokeInstance) against the state of each block named; nothing signed with an account key, nothing sent
+  ·    cases from: the public transactions of the CI runs 2026-11-20-golden-path-003024Z and 2026-11-20-golden-path-extended-082242Z, and the chain
+
+PASS at the last finalized block, height 51742370
+  ·    why: what the bureau answers today; the facts read at this block decide what an openTab on line 0 answers
+  ·    block: 724b12e7edf026c04605ecd59a367287ebeee71783311f96b8768113f99a6d6a
+  ·    facts read: line 0 Active, 13 days left; owner not flagged (open defaults 0); tab 10 Closed
+  ·    bureau module at this block: ab406c91…d96d (the verifiable build that accepts EVM buyer keys (ccd-tab 0.8), with its source link, run since 6 Dec 2026)
+  ok   tab 10 is Closed at this block: Closed
+  RESULT  ENTRYPOINT      EXPECTED                GOT                     ATTEMPT
+  PASS    openLine        -7308 NotAgentOwner     -7308 NotAgentOwner     wrong owner: openLine sent by the agent wallet, not the agent owner
+  PASS    registerSeller  -7308 NotAgentOwner     -7308 NotAgentOwner     wrong owner: registerSeller of seller 1311 sent by an account that does not own it
+  PASS    openLine        -7312 UnknownAttestor   -7312 UnknownAttestor   unknown attestor: openLine by the owner, attestation signed by a key on no allow-list
+  …
+PASS just before tab 10 settled: the block before its settleTab, height 51038047
+  ·    why: the real close of tab 10, signed by the buyer's session key, was due for exactly the CCD its settleTab attached
+  ·    block: a33f52d7a93bb2bde12feb18b22d9e7102e2d4e2b3a00dffbf4f4a110c56aa21
+  ·    amount due: 400000 µCCD
+  ·    bureau module at this block: 0e9c4127…1229 (the same verifiable build before its source link, run from 20 to 26 Nov 2026)
+  ok   the settleTab attached CCD (the amount due): 400000 µCCD
+  RESULT  ENTRYPOINT      EXPECTED                GOT                     ATTEMPT
+  PASS    settleTab       -7325 AmountMismatch    -7325 AmountMismatch    wrong amount: the real signed close with the amount due + 1 µCCD attached
+  PASS    settleTab       -7325 AmountMismatch    -7325 AmountMismatch    wrong amount: the real signed close with the amount due - 1 µCCD attached
+  PASS    settleTab       success                 success                 control: the same close with exactly the amount due
+  …
+```
+
 ## Commands
 
 | Command | What it does |
@@ -88,6 +163,7 @@ published package exports no library entry points.
 | `verify receipts <file> [--offline]` | Every voucher (buyer key, in its scheme: an EVM key's log carries `buyerKeyId`) and receipt (seller key) signature; receipt answers its voucher; charged ≤ max_price; cumulative arithmetic; per-lane seq 1, 2, 3…, ack and `prev_receipt_hash` chain; request/response hashes; on chain: the keys are the line's and the tab's, settled lanes are covered |
 | `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `OPENTAB_EVIDENCE_URL`, else `<OPENTAB_PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below). Two lines of one bundle (its `lines` entries and the lines its openLine transactions open) may not name the same identity-proof anchor; a check across bundles would need an index of every line, which the kit does not keep. A bundle can also expect an on-chain rejection (`expect.rejectCode`: failed, rejected by that entrypoint with that code; for a `Flagged` openLine, the owner flagged at the block before), a ladder step or none (`expect.capStepped`), a DRP-1 anchor's root (`expect.drpRoot`), an exact payment to an agent's registry agentWallet (`expect.payeeAgent`), and a setAgentURI's agent, URI, card hash and pinned badge (`agentToken`, `agentUri`, `metadataHash`, `badgeValid`); see [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md) |
 | `verify agents [--token <id>] [--timeout <s>]` | For each agent listed in `docs/deployments/testnet.json` (built in), or for the one agent `--token` names (any team's; not in 0.1.0): `agentOf` on the CIS-8004 registry `<12802,0>` (both registries' module refs checked against the pinned ones) finds it, Active; agentWallet set, not the owner and not an alias of it; the card at the on-chain `agent_uri` (SSRF-safe fetch, https only) hashes to the on-chain `metadata_hash`; the hosted check-badge answers `badge_valid: true`; a card signature, when present, verifies with a CIS-8 key the owner bound (`unsigned`, and `unverifiable` for signatures by keys outside CIS-8, pass unless the agent is listed with `cardSigned: true`). 3 agents at a time within `--timeout` (default 60 s) from the command's start; node reads, card fetches and check-badge requests are retried as below |
+| `verify attacks [--timeout <s>]` | 35 dry runs on the bureau `<13064,0>` (InvokeInstance at a block, as an account, with CCD attached; nothing signed or sent): 33 requests it must refuse, each compared with the contract's error code, and 2 controls it must accept; the cases, their blocks and why: [Try to break it](#try-to-break-it-verify-attacks) above. 6 at a time within `--timeout` (default 60 s) from the command's start; not in 0.1.4 |
 | `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. `--base-url` is where the cards will be served (a seller's: an origin with no path, the one tab-gate answers on). Checks the owner's balance (in CCD) and prompts for the faucet before any transaction; with `--owner-key` it then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`. Without `--owner-key` it sends nothing: each owner call is printed as a link to the web app's onboarding companion (`<web>/init#p=…`), with the payload and the `--step <s> --tx <hash>` to resume with; without `--wallet-key`, the 162 bytes the agent wallet signs (then `--wallet-signature <hex>`). The session key is ed25519 (`ccdtab:session-v1`); a buyer may ask for an EVM one with `--key-type secp256k1 [--namespace eip155:<chain id>]` (default `eip155:84532`, spec §1.2): keyd creates or reuses the secp256k1 key and signs its `ethereum-personal-sign` CIS-8 proof, the secret never leaving keyd, and the consent link carries the namespace; a key file of the other type, or an EVM key under another namespace, is refused by name. The plan file wins over the options: options naming another agent or key form (`--key-type`, `--namespace`) are refused (`plan_mismatch`). A finished seller is shown its `gate up` command, with `OPENTAB_FACILITATOR_URL` and its price table |
 | `line open --token --owner --session-key [--namespace]` | `--session-key` is 32 bytes of hex (ed25519) or 33 (an EVM key, with `--namespace eip155:<chain id>`, the namespace it is bound under). Prints the web consent URL (`<web>/line/<token>#p=<LineProposalV1>`, where `<web>` is `OPENTAB_PUBLIC_BASE_URL`, else `https://app.useopentab.com`; default terms 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days); the owner signs openLine in Browser Wallet there |
 | `line status <id>` | lineOf and the standing of its key |
@@ -185,8 +261,8 @@ LB pick"). Every chain read of the verify kit (`src/verify/grpc.ts`, with `retry
 - every verify command has one deadline, `--timeout` seconds from the command's start (default
   60 s; from 0.1.4 for `verify tx`, `settlement`, `line`, `tab` and `receipts` too, which 0.1.3 left
   unbounded): no retry or wait starts past it, and a read still waiting then is abandoned and its
-  gRPC call cancelled. The report of `verify demo` and `verify agents` shows `node reads retried: N`
-  when there were retries;
+  gRPC call cancelled. The report of `verify demo`, `verify agents` and `verify attacks` shows
+  `node reads retried: N` when there were retries;
 - when retries run out: `opentab: node_unavailable: <read>: gave up after 12 attempts in 50.1 s; last
   error: Received HTTP status code 429 (UNAVAILABLE)` (exit 1). The kit only reads; run it again.
 
@@ -333,10 +409,15 @@ it), the live environment against a node whose TLS handshake never completes, an
 which exits as soon as its output is out. `verify demo`'s default bundle is tested with a fake fetch,
 offline included. `test/watch.test.ts` runs `watch` against a fake indexer on this machine (HTTP and
 server-sent events): every page of the owner's lines, only the owner's events, a dropped stream
-resumed after its last event, `--notify` pushes, `--json`, and the exit codes. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
+resumed after its last event, `--notify` pushes, `--json`, and the exit codes. `test/attacks.test.ts` runs `verify attacks` over the run's transactions (the
+parameters and senders the real ones carry) and a fake bureau that answers each dry run in the order
+contract.rs checks, from the state of the block named: every case at its block, the controls with
+exactly the amount due, an answer that differs, the facts of today's block deciding the openTab
+code, a transaction the node does not know, a fact that does not hold, the time limit, the table and
+its escaping, and that its pinned transactions are the ones the committed run records list. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
 view equals `docs/deployments/testnet.json`, that `verify tx` passes the S1/S2 spike transactions,
-and that `verify agents` passes against the testnet node, the hosted cards and the hosted
-check-badge.
+that `verify agents` passes against the testnet node, the hosted cards and the hosted
+check-badge, and that `verify attacks` gets every expected answer.
 
 ## Needs testnet accounts, services or the domain
 

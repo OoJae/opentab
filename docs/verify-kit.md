@@ -13,6 +13,7 @@ opentab verify tab <id> [--tx <openTab tx>] [--settlement <hash>]...
 opentab verify receipts <file> [--offline]
 opentab verify demo [--bundle <path-or-url>]
 opentab verify agents [--token <id>]
+opentab verify attacks                # from CLI 0.1.5: requests the bureau must refuse, dry-run (below)
 ```
 
 Add `--json` for machine-readable output. The exit code is 0 only when every check passed.
@@ -582,6 +583,27 @@ Not covered by a dry-run without keys:
 - **Outcomes that cannot occur on chain:** -7305 RegistryChanged and -7306 RegistryParse (the pinned
   registries have not changed), -7331 TransferFailed and -7334 Overflow. The CI tests in
   `contracts/tab_bureau` and `contracts/tab_bureau_props` cover them.
+
+### From any terminal: `opentab verify attacks`
+
+The CLI runs the same dry runs, and one more, without a checkout (from 0.1.5; until it is on npm,
+`pnpm --dir packages/cli opentab verify attacks`):
+
+```sh
+npx @useopentab/cli verify attacks
+```
+
+It needs no repository file at runtime. It starts from five public transactions built into the
+package (line 0's openLine, tab 10's openTab and settleTab and tab 11's reportDefault of
+`2026-11-20-golden-path-003024Z`, and the rejected openLine below) and reads the rest from the
+chain: the owner, agent, session key and agent wallet from line 0's openLine and tab 10's openTab,
+the seller's owner and key from `sellerOf` at the last finalized block, and the views each block's
+cases depend on. Those facts are checked and printed before the cases (tab 10 Active at A; the owner
+flagged at R; the state of line 0 at L, which decides the openTab answer as above). The 35th case
+replays the rejected openLine below at the block before it, which must answer -7316 Flagged as the
+transaction did. At a past block the node runs the module the bureau ran then; the report names it
+per block (`0e9c4127…1229` at A, S−1, S and R). The cases, their codes and a sample run:
+[`packages/cli/README.md`](../packages/cli/README.md#try-to-break-it-verify-attacks).
 
 ### A rejection sent on chain
 

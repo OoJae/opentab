@@ -18,6 +18,25 @@ reads Concordium testnet only.
   this agent" button for an open line, to any other https URL a JSON POST; a failed push is
   reported with the URL's host only. Ctrl-C ends it (exit code 0). The indexer is
   `OPENTAB_INDEXER_URL`, else `https://index.useopentab.com`.
+- `opentab verify attacks [--timeout <s>]`: try to break the live bureau `<13064,0>` without a
+  wallet, a key or a checkout. It dry-runs 35 requests on the testnet node (InvokeInstance against
+  the state of one block, as an account and with CCD attached; nothing is signed with an account key
+  and nothing is sent) and compares each answer with the error code the contract assigns: 33 it must
+  refuse (a wrong owner, attestor, expiry, domain, session key, agent, parameter or amount; replayed
+  line terms, agreement and settlement; a spend over the limit; an early, empty or forged default
+  report; openTab and openLine while the owner is flagged) and 2 controls it must accept (the real
+  close with exactly the amount due, a spend at the limit). The cases are those of
+  `e2e/testnet/test/rejections.live.test.ts` plus the openLine the bureau rejected on chain with
+  `Flagged` in run `2026-11-20-golden-path-extended-082242Z`; each runs at the block where it
+  matters: the last finalized block, or a block of the CI runs of 20 Nov 2026 (tab 10 Active, its
+  settlement due and after it, the owner flagged). They start from five public transactions of those
+  runs, built in, and read the rest from the chain; what each block's cases depend on is read,
+  checked and printed first, and the state of line 0 today decides what an openTab on it must answer.
+  The report names the module the bureau ran at each block. Prints a table per block (`--json`: the
+  report, each case with `entrypoint`, `expected` and `got`); exit code 1 when any answer differs.
+  6 dry runs at a time within `--timeout` (default 60 s), node reads retried as for the other verify
+  commands; a run takes a few seconds (35 of 35 in 3.0–7.6 s as the report measures it, four runs,
+  LOCAL, 6 Dec 2026, public node).
 
 ## 0.1.4 (6 Dec 2026)
 
