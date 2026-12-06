@@ -36,9 +36,9 @@ import {
   utf8,
 } from '@opentab/codec';
 import type { EvidenceBundle } from '@useopentab/cli/bundle';
-import type { TxRecord } from '@useopentab/cli/browser';
+import { TESTNET_DRP_ANCHOR_ACCOUNTS, type TxRecord } from '@useopentab/cli/browser';
 import type { TxDetail } from '../src/api/indexer.js';
-import { addressFrom, ANCHOR, BUREAU_INDEX, CI_ATTESTOR_PUB, CI_ATTESTOR_SEED, type FakeIndexer, type FakeNode, OWNER, SESSION_PUB, SESSION_SEED, SPONSOR, TESTNET_GENESIS } from './fakes.js';
+import { addressFrom, BUREAU_INDEX, CI_ATTESTOR_PUB, CI_ATTESTOR_SEED, type FakeIndexer, type FakeNode, OWNER, SESSION_PUB, SESSION_SEED, SPONSOR, TESTNET_GENESIS } from './fakes.js';
 
 export const BUREAU: ContractAddress = contractAddress(BUREAU_INDEX, 0n);
 export const FLAGGED = -7316;
@@ -157,8 +157,11 @@ export function settlement(acked: boolean, stepped: { lineId: bigint; k: number 
   });
 }
 
-/** The DRP-1 anchor: RegisterData `"OTDRP1" ‖ root` from the anchor account. */
-export function drpAnchor(root = DRP_ROOT, sender = ANCHOR, prefix = 'OTDRP1'): TxRecord {
+/** A pinned DRP-1 anchor account (TESTNET_DRP_ANCHOR_ACCOUNTS: ANCHOR_DRP), the only senders the page accepts. */
+export const DRP_SENDER = TESTNET_DRP_ANCHOR_ACCOUNTS[0] as string;
+
+/** The DRP-1 anchor: RegisterData `"OTDRP1" ‖ root` from a pinned DRP-1 anchor account. */
+export function drpAnchor(root = DRP_ROOT, sender = DRP_SENDER, prefix = 'OTDRP1'): TxRecord {
   return baseTx(DRP_ANCHOR, DRP_BLOCK, sender, {
     type: 'registerData',
     costMicroCcd: 3_694_521n,
@@ -274,7 +277,7 @@ export function extendedIndexer(indexer: FakeIndexer): void {
       paid,
     ),
   );
-  indexer.txs.set(DRP_ANCHOR, detail(DRP_ANCHOR, ANCHOR, [], []));
+  indexer.txs.set(DRP_ANCHOR, detail(DRP_ANCHOR, DRP_SENDER, [], []));
 }
 
 /** The bundle: the four entries with the extended record's kinds, labels and `expect` fields. */
@@ -309,7 +312,7 @@ export function extendedBundle(): EvidenceBundle {
         hash: DRP_ANCHOR,
         kind: 'anchorDRP',
         label: 'DRP-1 anchor: RegisterData "OTDRP1" ‖ root of seller 1’s CI pack (2 owner accounts)',
-        expect: { sender: ANCHOR, drpRoot: DRP_ROOT },
+        expect: { sender: DRP_SENDER, drpRoot: DRP_ROOT },
       },
     ],
     lines: [],

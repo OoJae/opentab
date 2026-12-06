@@ -16,6 +16,10 @@
  * - CIS-8004 `Revoked` (244), CIS-2 `Transfer` (255) and `Burn` (253): tabs whose buyer or seller is
  *   that token; `ExternalRegistriesUpdated`: everything;
  * - a resync signal (stream restart, undecodable event, registry upgrade): everything.
+ *
+ * `TabOpened` invalidates nothing cached about a tab that existed; it raises
+ * {@link SpendGate.highestTabId}, which the engine uses to refuse tab ids far above any tab that
+ * exists without reading the chain, and drops an answer cached for that tab id before it opened.
  */
 import {
   bytesEqual,
@@ -62,6 +66,7 @@ export class SpendGate {
   readonly #inflight = new Map<string, Promise<unknown>>();
   /** Bumped by every invalidation; a load that started before a bump is not cached. */
   #epoch = 0;
+  #highestTabId: bigint | null = null;
   readonly stats: SpendGateStats = { chainReads: 0, invalidations: 0 };
 
   constructor(bureau: BureauPort, opts: SpendGateOptions = {}) {
@@ -75,8 +80,39 @@ export class SpendGate {
   }
 
   /** `tabOf(tabId)`, cached. */
-  tab(tabId: bigint): Promise<TabView | null> {
-    return this.#cached(this.#tabs, tabId, `tab:${tabId}`, () => this.#bureau.tabOf(tabId));
+  async tab(tabId: bigint): Promise<TabView | null> {
+    const tab = await this.#cached(this.#tabs, tabId, `tab:${tabId}`, () => this.#bureau.tabOf(tabId));
+    if (tab !== null) this.noteTabId(tabId);
+    return tab;
+  }
+
+  /**
+   * The highest tab id known to exist: from tabs read here, `TabOpened` events, and
+   * {@link SpendGate.noteTabId}. Null until one is known. Tab ids are the bureau's counter, so a
+   * tab id far above it names a tab that does not exist yet.
+   */
+  get highestTabId(): bigint | null {
+    return this.#highestTabId;
+  }
+
+  /** Records that tab `tabId` exists (e.g. a tab in the seller's store at start). */
+  noteTabId(tabId: bigint): void {
+    if (this.#highestTabId === null || tabId > this.#highestTabId) this.#highestTabId = tabId;
+  }
+
+  /**
+   * Whether tab `tabId` exists, read from the chain (a found tab is cached and noted as
+   * {@link SpendGate.tab} does; a missing one is not cached, so the tab is found as soon as it
+   * opens). For probing how far the bureau's tab counter has gone.
+   */
+  async exists(tabId: bigint): Promise<boolean> {
+    const cached = this.#tabs.get(tabId);
+    if (cached !== undefined && cached !== null) return true;
+    this.stats.chainReads += 1;
+    const tab = await this.#bureau.tabOf(tabId);
+    if (tab === null) return false;
+    this.noteTabId(tabId);
+    return true;
   }
 
   /** `lineOf(lineId)`, cached. */
@@ -221,7 +257,15 @@ export class SpendGate {
           case 'SellerRegistered':
             this.invalidateAll();
             return;
-          case 'TabOpened':
+          case 'TabOpened': {
+            const tabId = e.event.tabId;
+            this.noteTabId(tabId);
+            // A read made before the tab opened (a probe of the next id) cached it as missing, and
+            // its decision as TabNotActive: the tab exists now, so those answers go.
+            if (this.#tabs.get(tabId) === null) this.#tabs.delete(tabId);
+            if (this.#decisions.get(tabId)?.lineId === -1n) this.#decisions.delete(tabId);
+            return;
+          }
           case 'LineOpened':
           case 'CapStepped':
             return;

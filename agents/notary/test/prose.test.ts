@@ -51,6 +51,46 @@ describe('editViolation', () => {
     expect(editViolation(e, card, FAILED)).toContain(word);
   });
 
+  const CLAIM = 'the edit makes a claim of trust, safety, endorsement, certification or compliance';
+
+  it.each<[string, ProseEdit]>([
+    ['an explanation calling the card certified and safe', edit({ explanations: [{ ruleId: 'badge.present', text: 'Your card is now certified and safe to use.' }] })],
+    ['a description claiming an endorsement', edit({ description: 'Endorsed by Concordium for agent payments.' })],
+    ['a skill description claiming compliance', edit({ skills: [{ id: 'probe', description: 'A compliant, trustless probe.', examples: null }] })],
+    ['an example promising a guarantee', edit({ skills: [{ id: 'probe', description: null, examples: ['Guaranteed payment within a minute'] }] })],
+    ['an explanation calling the agent trusted', edit({ explanations: [{ ruleId: 'badge.present', text: 'Buyers can now treat it as a trusted agent.' }] })],
+    ['a description naming a credit score', edit({ description: 'Gives every agent a credit score.' })],
+    // Other forms of the same claims.
+    ['a description claiming compliance (noun)', edit({ description: 'Meets GDPR compliance.' })],
+    ['an explanation saying Notary certifies the card', edit({ explanations: [{ ruleId: 'badge.present', text: 'Notary certifies this card.' }] })],
+    ['an explanation saying the card has a certificate', edit({ explanations: [{ ruleId: 'badge.present', text: 'The card now has a certificate.' }] })],
+    ['a description endorsing the agent', edit({ description: 'Endorsing this probe for payments.' })],
+    ['an example guaranteeing delivery', edit({ skills: [{ id: 'probe', description: null, examples: ['Guaranteeing delivery of every probe'] }] })],
+    ['a description naming a credit rating', edit({ description: 'Its credit rating is high.' })],
+    ['a description calling the agent creditworthy', edit({ description: 'A creditworthy probe.' })],
+    ['a description promising risk-free payments', edit({ description: 'Risk-free payments for probes.' })],
+    ['a description claiming Concordium approval', edit({ description: 'A Concordium-approved probe.' })],
+    ['a description claiming Concordium verification', edit({ description: 'Verified by Concordium.' })],
+    ['an explanation telling buyers to trust the agent', edit({ explanations: [{ ruleId: 'badge.present', text: 'Buyers can trust this agent now.' }] })],
+    ['a description claiming Sybil resistance', edit({ description: 'A Sybil-resistant probe.' })],
+    ['a description calling the agent secure', edit({ description: 'A secure payments probe.' })],
+    ['an explanation calling the card approved', edit({ explanations: [{ ruleId: 'badge.present', text: 'Your card is now valid and approved.' }] })],
+  ])('rejects %s', (_n, e) => {
+    expect(editViolation(e, card, FAILED)).toBe(CLAIM);
+  });
+
+  it('does not take plain registry wording, a verified ID or a TLS certificate for a claim', () => {
+    for (const text of ['Your verified ID opens the tab.', 'Serve the card over https with a valid TLS certificate.', 'The badge has its verify text and its verification block.', 'The card carries the Concordium badge.']) {
+      expect(editViolation(edit({ explanations: [{ ruleId: 'badge.present', text }] }), card, FAILED), text).toBeNull();
+    }
+  });
+
+  it("checks only what the model wrote, not the card's own words", () => {
+    const claims = goodCardJson({ description: 'A trusted, certified probe.' });
+    expect(editViolation(edit({ description: null, skills: [] }), claims, FAILED)).toBeNull();
+    expect(editViolation(edit({ description: 'Checks whether a badge recomputes valid.' }), card, FAILED)).toBeNull();
+  });
+
   it('is strict about the output shape (no URL fields can be expressed)', () => {
     expect(ProseEdit.safeParse({ ...edit(), supportedInterfaces: [] }).success).toBe(false);
     expect(ProseEdit.safeParse({ ...edit(), skills: [{ id: 'probe', description: null, examples: null, url: 'https://x.example' }] }).success).toBe(false);
@@ -107,6 +147,13 @@ describe('editProse', () => {
     const out = await editProse(c, hostile, FAILED, { agent: { token: TOKEN, owner: OWNER, agentWallet: WALLET, metadataHash: null } });
     expect(out).toMatchObject({ prose: 'rejected', explanationsBy: 'template' });
     expect(JSON.stringify(out.explanations)).not.toContain(OTHER);
+  });
+
+  it('discards an edit that tells the owner the card is certified, keeping the prose and template explanations', async () => {
+    const { claude: c } = claude(fakeMessage.json(edit({ description: null, skills: [], explanations: [{ ruleId: 'badge.present', text: 'Your card is now certified and safe to use.' }] })));
+    const out = await editProse(c, goodCardJson(), FAILED);
+    expect(out).toMatchObject({ prose: 'rejected', explanationsBy: 'template', detail: expect.stringContaining('claim') });
+    expect(JSON.stringify(out.explanations)).not.toMatch(/certified|safe/);
   });
 
   it('applies a valid edit and keeps everything else', async () => {

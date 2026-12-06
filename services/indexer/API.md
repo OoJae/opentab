@@ -15,10 +15,20 @@ the service's own tests validate every response against those schemas.
 - Event `data` is a flat record of strings or `null` (booleans as `"true"`/`"false"`).
 - Errors: `4xx`/`5xx` with `{ "error": "<snake_case>", "message": "..." }`. Codes: `invalid_request`
   (400, bad path or query parameter, or body schema), `invalid_json` (400), `not_found` (404),
-  `body_too_large` (413), `unsupported_media_type` (415), `rate_limited` (429, with `Retry-After`),
-  `internal_error` (500, no details), `chain_unavailable` and `too_many_clients` (503).
+  `body_too_large` (413), `unsupported_media_type` (415), `rate_limited` and `too_many_streams`
+  (429, with `Retry-After` in seconds), `internal_error` (500, no details), `chain_unavailable`,
+  `chain_busy` (with `Retry-After`) and `too_many_clients` (503).
 - Limits: `limit` is 1–500 (default 100). Each client gets `RATE_LIMIT_PER_MINUTE` requests per
-  minute (default 300; `/healthz` is exempt). CORS allows exactly the origins in `CORS_ORIGINS`.
+  minute (default 300; `/healthz` is exempt); each caller on Railway's private network (another
+  OpenTab service) gets `PRIVATE_RATE_LIMIT_PER_MINUTE` (default 3 000) in a window of its own. CORS
+  allows exactly the origins in `CORS_ORIGINS`.
+- Clients: with `TRUST_PROXY=railway` (or `true` on Railway) a client is its `X-Real-IP`, which
+  Railway's public edge sets and replaces, else the leftmost `X-Forwarded-For` entry; a request with
+  neither came over the private network. A service calling for one of its own clients (the Bureau)
+  passes the client's address in `X-Forwarded-For`. With `last-hop` (behind Caddy) it is the last
+  `X-Forwarded-For` entry; with `false`, the socket address. IPv6 clients count per /64.
+- Every answer carries `Strict-Transport-Security: max-age=31536000; includeSubDomains` and
+  `X-Content-Type-Options: nosniff`.
 - Cursors (`cursor`, `next`, `since`) are opaque strings; pass `next` back unchanged.
 - **ours**: an account listed in `docs/provenance.md` (team-controlled). Every metric is reported
   split `ours` vs `external`.
@@ -243,9 +253,7 @@ poller keeps its previous cursor when nothing is new.
 ### `GET /v1/standing/:key`
 
 `standingOf`/`capOf` after the latest event touching the key, plus counters over the indexed
-history. An owner-account key answers for all of the owner's lines (T1/T2 lines are linked to it,
-spec §3.4); a subject key for the lines opened under it. `404 not_found` for a key the indexer has
-never seen.
+history. `404 not_found` for a key the indexer has never seen.
 
 ```json
 {
@@ -255,7 +263,8 @@ never seen.
   "openLimits": "500000000",
   "flagUntil": null,
   "counters": { "openDefaults": "0", "defaultsTotal": "0", "onTimeCycles": "2", "settledCycles": "2", "lateCycles": "0",
-                "cures": "0", "lines": "1", "openLines": "1", "tabs": "1" },
+                "onTimeUnackedCycles": "0", "settlements": "2", "cures": "0", "resolutions": "0",
+                "lines": "1", "openLines": "1", "tabs": "1", "linkedLines": "0" },
   "history": [ { "kind": "LineOpened", "txHash": "<64 hex>", "blockHeight": "51039000", "at": "…", "data": { "…": "…" } } ]
 }
 ```
@@ -263,6 +272,28 @@ never seen.
 `tier` is 0 for an owner-account key, 1 or 2 for a subject key (null if unknown); `flagUntil` is the
 flag's end while the key has open defaults (it may lie in the past: a flag stops affecting decisions
 after it, the chain history stays), else null. `history` is the key's latest 500 bureau events.
+
+The counters, as tab_bureau counts them:
+
+- `openDefaults`, `defaultsTotal`, `onTimeCycles` are the contract's own (`standingOf`).
+  `onTimeCycles` counts a cycle once, by its first settlement, and only when that settlement was on
+  time and acknowledged by the seller.
+- `lines`, `openLines`, `tabs`, `settlements` (settleTab transactions) and the cycle counters cover
+  the lines whose own standing key this is: for an owner-account key, the owner's T0 lines, as the
+  contract's `k`, `openLimits` and `onTimeCycles` do. `linkedLines` (owner-account keys only) counts
+  the owner's T1/T2 lines, which count under their subject keys; a default on one of them also
+  counts in this key's `openDefaults` and `defaultsTotal` (spec §3.4).
+- `settledCycles`: (tab, cycle) pairs with a settlement, the cycle taken from block time
+  (`(settlement time - openedAt) / cycleMs`, the contract's `current_cycle`), each counted once by
+  its first settlement. Of those, `lateCycles` had a late first settlement and
+  `onTimeUnackedCycles` an on-time one without the seller's acknowledgement (which `onTimeCycles`
+  leaves out).
+- `cures`: defaults cured by a settlement. `resolutions`: defaults the bureau's admin resolved with
+  `resolveDefault` after a human review (a `DefaultCured` that a `FlagCleared` follows in the same
+  transaction), without payment.
+
+Indexers before 29 Nov 2026 counted settlement transactions as `settledCycles` and `lateCycles`,
+counted an owner account's T1/T2 lines in its `lines` and `tabs`, and counted resolutions as cures.
 
 ### `GET /v1/standing/:key/explain`
 
@@ -275,8 +306,8 @@ Deterministic template sentences filled with the key's facts; no model writes th
     "This standing key is the owner account 4s68…: it records the owner's T0 lines and is the linked key of the owner's T1 and T2 lines.",
     "Ladder step k = 1; at tier T0 the bureau caps the line limits open under this key at 1000 CCD.",
     "Line limits open under this key: 500 CCD of 1000 CCD.",
-    "Lines: 1 opened, 1 still open; 1 tab opened with sellers.",
-    "Cycles settled on time: 2.",
+    "The owner's T0 lines under this key: 1 opened, 1 still open; 1 tab opened with sellers.",
+    "Cycles counted as on time (the first settlement in the cycle was on time and acknowledged by the seller): 2.",
     "Last settlement: tab 1, cycle 1, on time, at 2026-11-21T11:05:00.000Z.",
     "No default has been reported against this key.",
     "Not flagged.",
@@ -297,8 +328,30 @@ Deterministic template sentences filled with the key's facts; no model writes th
 ```
 
 `202 { "reviewId": "<uuid>" }`. The request is stored for a person to decide; nothing else about the
-requester is kept (no IP address). Limits: `REVIEWS_PER_HOUR` per client (default 5) and 20 per key
-per day (`429 rate_limited`).
+requester is kept (no IP address). Limits, checked in this order:
+
+1. `REVIEWS_PER_HOUR` per client (default 5): beyond it `429 rate_limited`, and the request counts
+   toward no key.
+2. 20 stored requests per key in 24 hours (counted and stored in one transaction under a lock on
+   the key, so requests arriving together cannot store more): beyond it the request is not stored
+   and the answer is `200 { "reviewId": "<uuid>", "existing": true }`, naming the key's newest
+   open request, so requests from other clients cannot lock a key out of review. Nothing of the
+   refused request is kept, its reason and contact included; the reviewer decides the open request
+   with the key's whole record, and `reviewId` may be a request someone else sent for the same key
+   (`GET /v1/review/:id` shows its status and decision transaction only). Once the operator has
+   closed every open request of the key, a new one is stored again.
+
+With `REVIEW_WEBHOOK_URL` set, each stored request is announced by one POST of
+`{ "type": "review.requested", "reviewId", "at", "text", "content" }`: the id and the time, never
+the key, reason or contact (`text` and `content` repeat the id for chat webhooks).
+
+### `GET /v1/review/:id`
+
+`200 { "status": "open", "txHash": null }`: the request's status (`open`, `resolved` or `declined`,
+set by the operator who closes it; `unknown` for any other value) and the decision's transaction,
+once one was sent (`clearFlag` or `resolveDefault`; null for a decision that changes nothing on
+chain). Nothing else about the request is returned. `400 invalid_request` for an id that is not a
+lowercase UUID, `404 not_found` for an unknown one.
 
 ## Transactions
 
@@ -307,7 +360,18 @@ per day (`429 rate_limited`).
 A recorded transaction (every transaction touching tab_bureau, CIS-8 or CIS-8004 after the
 cut-over, every transaction a team sponsor paid for, team RegisterData anchors), else, when
 `LIVE_TX_LOOKUP` is on, any finalized account transaction read once from the node (`503
-chain_unavailable` if the node cannot be read, `404` if it is unknown or not finalized).
+chain_unavailable` if the node cannot be read, `404` if it is unknown or not finalized). Those
+reads have a budget of their own, so public lookups cannot slow the follower: node reads one at a
+time at `LIVE_TX_READS_PER_SECOND` (default 1) inside the indexer's shared read budget, and at most
+`LIVE_TX_MAX_PENDING` lookups reading the node at once (default 4, then `503 chain_busy` with
+`Retry-After: 5`). One client may hold at most 2 of those places; its further lookups wait their
+turn (at most 4 waiting, then `429 rate_limited` with `Retry-After: 5`), so one client cannot keep
+everyone else out. A client may start `LIVE_TX_PER_CLIENT_PER_MINUTE` node reads a minute (default
+20, then `429 rate_limited` with `Retry-After`). Answers from memory cost nothing: a transaction
+already decoded, a hash the node did not know in the last 10 seconds (answered `404`; short, because
+a transaction that is not finalized yet reads as unknown too, and a page polling for it should find
+it soon after finalization), and a read of the same hash already under way, which concurrent
+lookups share. A client should retry a `429` or `503` after its `Retry-After`.
 
 ```json
 {
@@ -330,15 +394,15 @@ transfer, or CCD a contract sent to an account).
 ## Metrics
 
 ```ts
-Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, settledCalls, defaults, cures, vouchersReported,
-          notaryPaidRepairs, notaryRepairs, sponsoredTx, sponsorSpendMicroCcd, paidCallsPerSponsoredTx: string|null }
+Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, settledCalls, defaults, cures, resolutions,
+          vouchersReported, notaryPaidRepairs, notaryRepairs, sponsoredTx, sponsorSpendMicroCcd, paidCallsPerSponsoredTx: string|null }
 ```
 
 ### `GET /v1/metrics/summary`
 
 ```json
 { "ours": { "sellers": "2", "buyers": "1", "lines": "1", "tabs": "2", "settledCycles": "6", "settledMicroCcd": "400000000",
-            "settledCalls": "2400", "defaults": "0", "cures": "0", "vouchersReported": "0", "notaryPaidRepairs": "2",
+            "settledCalls": "2400", "defaults": "0", "cures": "0", "resolutions": "0", "vouchersReported": "0", "notaryPaidRepairs": "2",
             "notaryRepairs": "1", "sponsoredTx": "12",
             "sponsorSpendMicroCcd": "600000", "paidCallsPerSponsoredTx": "33.33" },
   "external": { "…": "0", "paidCallsPerSponsoredTx": null },
@@ -348,12 +412,16 @@ Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, settledC
 ```
 
 - Lines opened with a flagged CI attestor are excluded from `buyers`, `lines`, `tabs`, the
-  settlement figures, `defaults`, `cures` and `vouchersReported`.
+  settlement figures, `defaults`, `cures`, `resolutions` and `vouchersReported`.
 - `sellers` split by seller owner; `buyers` (distinct buyer tokens), `lines`, `tabs`,
-  `settledCycles`, `settledMicroCcd` (CCD forwarded by settleTab), `settledCalls` (the paid calls the
-  settlements' close vouchers proved: per lane, the seq increase over the tab's previous settlement,
-  the `calls` of each `TabSettled`), `defaults`, `cures`, `vouchersReported` (vouchers in
-  reportDefault parameters) split by line owner.
+  `settledCycles` (settleTab transactions; the standing counters above count cycles instead),
+  `settledMicroCcd` (CCD forwarded by settleTab), `settledCalls` (the paid calls the settlements'
+  close vouchers proved: per lane, the seq increase over the tab's previous settlement, the `calls`
+  of each `TabSettled`), `defaults`, `cures` (defaults cured by a settlement), `resolutions`
+  (defaults the bureau's admin resolved with `resolveDefault` after a human review, without
+  payment: a `DefaultCured` that a `FlagCleared` follows in the same transaction; indexers before
+  29 Nov 2026 counted them in `cures` and did not send `resolutions`), `vouchersReported` (vouchers
+  in reportDefault parameters) split by line owner.
 - `sponsoredTx`, `sponsorSpendMicroCcd` (the sponsor's fee share) and `notaryPaidRepairs` (sponsored
   exact payments into Notary's agentWallet) count finalized transactions a team sponsor paid for,
   split by sender.
@@ -363,11 +431,13 @@ Metrics { sellers, buyers, lines, tabs, settledCycles, settledMicroCcd, settledC
   checked at or after its latest URI change, is valid. A payment names no agent on chain, so a
   repair paid for another account's agent is not counted: the figure errs low. Split by payer.
 - `paidCallsPerSponsoredTx` (two decimals) comes from the team's facilitator
-  (`facilitator_ledger_paid_calls / facilitator_ledger_onchain_transactions`) or, without it, from the
-  tab-gates (`Σ tabgate_paid_calls_total / ours.sponsoredTx`). Those counters cannot tell buyers
-  apart, so the value is under `ours`; `external` is always null, and both are null when no metrics
-  source is configured or answered in the last 10 minutes. `paidCallsSource` says which source gave
-  it (`facilitator`, `tabGates`, or null with no value). The facilitator's figure is every paid call
+  (`facilitator_ledger_paid_calls / facilitator_ledger_onchain_transactions`). Those counters cannot
+  tell buyers apart, so the value is under `ours`; `external` is always null, and both are null when
+  the facilitator's metrics are not configured or did not answer in the last 10 minutes. The
+  tab-gates' `tabgate_paid_calls_total` is no longer used for it (since 29 Nov 2026): it resets on
+  every gate restart, so over the all-time sponsored count it meant nothing. `paidCallsSource` says
+  which source gave it (`facilitator`, or null with no value; `tabGates` only from indexers deployed
+  before 29 Nov 2026). The facilitator's figure is every paid call
   it recorded (each settlement's close-voucher calls, one per exact payment) over every transaction
   it put on chain, rejected ones included: settlements, but also openLine, openTab, closeTab,
   relayed reportDefault and pruneExpired calls, and exact payments. It is not paid calls per
@@ -412,11 +482,21 @@ before `txCount` listed at most 10 hashes per line (30 for `firstCycleAllIn`) an
 ### `GET /v1/anchors`
 
 Daily standing roots, newest first (at most 366). `txHash` is set once the RegisterData anchor is
-finalized.
+finalized. `asOfHeight` is the block of the latest standing change the root includes, so the root
+is that of the standing records as they stood after that block (to reproduce it, read `standingOf`
+for each key at that block), and `leaves` is the number of records in it. `anchoring` is `off`
+when this indexer has no anchor key: the roots are computed and served, and none is ever sent on
+chain.
 
 ```json
-{ "items": [ { "date": "2026-11-20", "root": "<64 hex>", "txHash": "<64 hex>" }, { "date": "2026-11-21", "root": "<64 hex>", "txHash": null } ] }
+{ "items": [ { "date": "2026-11-21", "root": "<64 hex>", "txHash": null, "asOfHeight": "51424305", "leaves": 12 },
+             { "date": "2026-11-20", "root": "<64 hex>", "txHash": "<64 hex>", "asOfHeight": "51381102", "leaves": 11 } ],
+  "anchoring": "off" }
 ```
+
+The production indexer (`https://index.useopentab.com`) has no anchor key: on 29 Nov 2026 every
+root it served had `txHash: null`, so its daily roots are not anchored on chain and cannot be
+checked against one. Anchoring is opt-in (`ANCHOR_KEY_FILE`; `infra/railway/topology.ts`).
 
 Root: RFC 6962 Merkle tree over every standing record, leaf = `encodeStandingKey(key) ‖
 encodeStanding(standing)` (the contract's byte layouts), leaves sorted by the encoded key, leaf hash
@@ -450,9 +530,11 @@ data: {"kind":"DefaultReported","txHash":"…","blockHeight":"51042000","at":"�
 ```
 
 Reconnect with `Last-Event-ID: <id>` (or `?lastEventId=`) to replay up to 1 000 missed events; more
-than that gives `resync`. A client more than `SSE_BUFFER` messages behind gets `resync` and is
-disconnected. A comment line is sent every `SSE_HEARTBEAT_MS`. `503 too_many_clients` beyond
-`SSE_MAX_CLIENTS`.
+than that gives `resync`. The replay is written as the client reads it, so it may be longer than
+`SSE_BUFFER`; live events that arrive meanwhile follow it. A live client more than `SSE_BUFFER`
+messages behind gets `resync` and is disconnected. A comment line is sent every
+`SSE_HEARTBEAT_MS`. `429 too_many_streams` beyond `SSE_MAX_PER_CLIENT` streams from one client
+(default 5); `503 too_many_clients` beyond `SSE_MAX_CLIENTS` in all.
 
 ## Health
 
@@ -462,7 +544,7 @@ disconnected. A comment line is sent every `SSE_HEARTBEAT_MS`. `503 too_many_cli
 
 ```json
 { "status": "ok", "database": "ok",
-  "follower": { "height": "51041800", "tip": "51041801", "lag": "1", "halted": null },
+  "follower": { "height": "51041800", "tip": "51041801", "lag": "1", "halted": null, "tipReadAt": "2026-11-21T11:05:00.000Z" },
   "bootstrap": { "cis8004": "done", "cis8": "done (2 not located)" },
   "undecodable": { "recorded": 0 },
   "bureauModule": { "expected": "0e9c4127…1229", "live": "0e9c4127…1229", "matches": true, "checkedAt": "2026-11-21T11:05:00.000Z" } }
@@ -475,9 +557,14 @@ before the module the indexer pins for their contract; they are stored raw and s
 "Undecodable events"). It does not make the status degraded. Indexers older than the field do not
 send the field.
 
+`follower.tipReadAt` is when the node last answered the follower's read of the finalized tip. While
+the node cannot be reached, `tip` and `lag` keep their last values, so a lag of 0 alone does not show
+that the follower is following. Indexers older than the field do not send it.
+
 `degraded`: the follower halted (an undecodable event that may come from a pinned module, an SDK
 that cannot read a block, or an upgraded registry: `halted` gives the reason), lags more than 120
-blocks, has not run yet, a one-off job failed (`bootstrap.*` starts with `failed:`) or halted (the
+blocks, has not had an answer from the node for `FOLLOWER_STALE_SECONDS` (default 90), has not run
+yet, a one-off job failed (`bootstrap.*` starts with `failed:`) or halted (the
 CIS-8 backfill met an undecodable event that may come from the pinned module: `halted: …`, not
 retried), or tab_bureau runs a module other than `EXPECTED_BUREAU_MODULE` (`bureauModule.matches` is
 `false`). An unknown live module (`live` null, the node not read yet) does not make it degraded.

@@ -1,7 +1,7 @@
-import { receiptHash, zeroHash } from '@opentab/codec';
+import { type ReceiptV1, receiptHash, type VoucherV1, zeroHash } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { KeydError } from '../src/errors.js';
-import { cycleOf, isLaneSynced, planClose, planResync, planVoucher, type VoucherContext } from '../src/policy/rules.js';
+import { cycleOf, isLaneSynced, MAX_VOUCHER_AHEAD_MS, planClose, planResync, planVoucher, type VoucherContext } from '../src/policy/rules.js';
 import { laneExposure, type TabState } from '../src/policy/state.js';
 import { closeFor, CYCLE_MS, Lane, OPENED_AT, receiptFor, T0, tabTerms, testBytes32, voucher } from './helpers.js';
 
@@ -105,10 +105,18 @@ describe('planVoucher', () => {
     refused(() => planVoucher(undefined, voucher({ lane: 16 }), POLICY, ctx({ terms: wide })), 'lane_out_of_range');
   });
 
-  it('refuses issued_at outside the skew or before the tab opened', () => {
-    refused(() => planVoucher(undefined, voucher({ issuedAt: NOW + 120_001n }), POLICY, ctx()), 'clock_skew');
-    refused(() => planVoucher(undefined, voucher({ issuedAt: NOW - 120_001n }), POLICY, ctx()), 'clock_skew');
-    expect(() => planVoucher(undefined, voucher({ issuedAt: NOW + 120_000n }), POLICY, ctx())).not.toThrow();
+  it('refuses issued_at more than 120 s behind or 15 s ahead of keyd, or before the tab opened', () => {
+    const older = ctx({ terms: tabTerms(TAB, { openedAt: NOW - 200_000n }) });
+    refused(() => planVoucher(undefined, voucher({ issuedAt: NOW - 120_001n }), POLICY, older), 'clock_skew');
+    expect(() => planVoucher(undefined, voucher({ issuedAt: NOW - 120_000n }), POLICY, older)).not.toThrow();
+    // Dated ahead: at most MAX_VOUCHER_AHEAD_MS (15 s), well inside the contract's 60 s credit-stop slack.
+    expect(MAX_VOUCHER_AHEAD_MS).toBe(15_000);
+    expect(() => planVoucher(undefined, voucher({ issuedAt: NOW + 15_000n }), POLICY, ctx())).not.toThrow();
+    refused(() => planVoucher(undefined, voucher({ issuedAt: NOW + 15_001n }), POLICY, ctx()), 'clock_skew');
+    refused(() => planVoucher(undefined, voucher({ issuedAt: NOW + 120_000n }), POLICY, ctx()), 'clock_skew');
+    // A smaller operator skew bounds the future side too.
+    refused(() => planVoucher(undefined, voucher({ issuedAt: NOW + 5_001n }), POLICY, ctx({ maxSkewMs: 5_000 })), 'clock_skew');
+    expect(() => planVoucher(undefined, voucher({ issuedAt: NOW + 5_000n }), POLICY, ctx({ maxSkewMs: 5_000 }))).not.toThrow();
     const late = tabTerms(TAB, { openedAt: NOW + 1n });
     refused(() => planVoucher(undefined, voucher(), POLICY, ctx({ terms: late })), 'clock_skew');
   });
@@ -338,21 +346,216 @@ describe('planResync', () => {
     refused(() => planResync(s, { ...lane.lastReceipt!, responseHash: testBytes32('forged') }, rctx), 'receipt_mismatch');
   });
 
-  it('refuses a receipt for a lane keyd never used, unless that lane is unsynced', () => {
+  it('refuses a receipt for a lane keyd never used, unless that lane is unsynced and the receipt comes with its voucher', () => {
     const v = voucher({ lane: 1 });
     refused(() => planResync(undefined, receiptFor(v, 5n), rctx), 'receipt_mismatch');
-    const { head } = planResync(undefined, { ...receiptFor(v, 5n), seq: 12n, chargedCumulative: 900n }, { terms, restoredAt: T0 });
-    expect(head).toMatchObject({ seq: 12n, cumulative: 900n });
+    const restoredCtx = { terms, restoredAt: T0 };
+    // A seller-signed receipt alone sets nothing, whatever it claims.
+    refused(() => planResync(undefined, { ...receiptFor(v, 5n), seq: 12n, chargedCumulative: 900n }, restoredCtx), 'receipt_mismatch');
+    // With the voucher it answers (here seq 1: acked 0, zero prev hash) the lane resyncs.
+    const { tab, head } = planResync(undefined, receiptFor(v, 5n), restoredCtx, v);
+    expect(head).toMatchObject({ seq: 1n, cumulative: 5n });
+    expect(tab.lanes.get(1)).toMatchObject({ synced: true, cycle: 0, boundary: null, issuedAt: v.issuedAt });
+    // A later voucher on the lane (keyd's record is lost): it resyncs too, and the receipt before it is an undated tail.
+    const later = voucher({ lane: 1, seq: 12n, ackedCumulative: 800n, prevReceiptHash: testBytes32('receipt 11') });
+    const r12 = receiptFor(later, 100n);
+    const { tab: t12 } = planResync(undefined, r12, restoredCtx, later);
+    expect(t12.lanes.get(1)).toMatchObject({ head: { seq: 12n, cumulative: 900n }, boundary: { cycle: null, before: 0, seq: 11n, cumulative: 800n } });
+    // A seq-1 receipt must answer a voucher that acknowledges nothing.
+    const bad = voucher({ lane: 1, ackedCumulative: 7n });
+    refused(() => planResync(undefined, receiptFor(bad, 5n), restoredCtx, bad), 'receipt_mismatch');
   });
 
-  it('on an unsynced lane accepts a later receipt but not one below the known total', () => {
+  it('on an unsynced lane accepts a later receipt only with the voucher it answers, within that voucher', () => {
     const lane = new Lane(TAB, 0);
-    const s = run(undefined, lane, 3)!;
+    let s = run(undefined, lane, 3)!;
     const restored: TabState = { ...s, lanes: new Map([...s.lanes].map(([k, v]) => [k, { ...v, synced: false }])) };
-    const later = { ...lane.lastReceipt!, seq: 10n, chargedCumulative: 1_000n };
-    expect(planResync(restored, later, rctx).head.seq).toBe(10n);
-    refused(() => planResync(restored, { ...later, chargedCumulative: 10n }, rctx), 'receipt_mismatch');
+    // keyd goes on signing after the backup it is later restored from: vouchers 4 to 6.
+    s = run(s, lane, 3)!;
+    const r6 = lane.lastReceipt!;
+    const v6 = lane.lastVoucher!;
+    // The receipt alone, or with a voucher it does not answer, never resyncs the lane.
+    refused(() => planResync(restored, r6, rctx), 'receipt_mismatch');
+    refused(() => planResync(restored, r6, rctx, { ...v6, maxPrice: 99n }), 'receipt_mismatch');
+    // More than the voucher's max_price, or a cumulative that does not continue its acked total.
+    refused(() => planResync(restored, { ...r6, charged: 101n, chargedCumulative: v6.ackedCumulative + 101n }, rctx, v6), 'receipt_mismatch');
+    refused(() => planResync(restored, { ...r6, chargedCumulative: 50_000_000n }, rctx, v6), 'receipt_mismatch');
+    // Another position than the voucher's.
+    refused(() => planResync(restored, { ...r6, seq: 10n }, rctx, v6), 'receipt_mismatch');
+    // A voucher that acknowledges less than keyd already knew.
+    const low = lane.next(100n, NOW, { seq: 10n, ackedCumulative: 10n });
+    refused(() => planResync(restored, receiptFor(low, 1n), rctx, low), 'receipt_mismatch');
+    // The honest one: receipt 6 with voucher 6 (a gap after keyd's head 3), dated in cycle 0.
+    const { tab, head } = planResync(restored, r6, rctx, v6);
+    expect(head).toMatchObject({ seq: 6n, cumulative: 360n });
+    expect(tab.lanes.get(0)).toMatchObject({
+      synced: true,
+      cycle: 0,
+      issuedAt: v6.issuedAt,
+      boundary: { cycle: null, before: 0, seq: 5n, cumulative: 300n },
+    });
+    // Older receipts are still refused, and the next voucher chains from receipt 6.
     refused(() => planResync(restored, { ...lane.lastReceipt!, seq: 1n }, rctx), 'stale_receipt');
+    expect(() => planVoucher(tab, lane.next(100n, NOW + 10n), POLICY, ctx())).not.toThrow();
+  });
+
+  it('on an unsynced lane checks a voucher right after the known receipt as keyd would have signed it', () => {
+    const lane = new Lane(TAB, 0);
+    let s = run(undefined, lane, 2)!;
+    // keyd learned receipt 2 (its head is receipted), then was restored.
+    s = planResync(s, lane.lastReceipt!, rctx).tab;
+    const restored: TabState = { ...s, lanes: new Map([...s.lanes].map(([k, v]) => [k, { ...v, synced: false }])) };
+    const v3 = lane.next(100n, NOW);
+    // A voucher 3 that does not continue receipt 2 exactly is refused, though it is "later".
+    const skewed = { ...v3, ackedCumulative: v3.ackedCumulative + 1n };
+    refused(() => planResync(restored, receiptFor(skewed, 1n), rctx, skewed), 'receipt_mismatch');
+    const forged = { ...v3, prevReceiptHash: testBytes32('not receipt 2') };
+    refused(() => planResync(restored, receiptFor(forged, 1n), rctx, forged), 'receipt_mismatch');
+    // A voucher dated before keyd's last one on the lane is not one keyd signed later.
+    const early = { ...v3, issuedAt: NOW - 1n };
+    refused(() => planResync(restored, receiptFor(early, 1n), rctx, early), 'receipt_mismatch');
+    const r3 = lane.receive(v3, 60n);
+    const { tab } = planResync(restored, r3, rctx, v3);
+    expect(tab.lanes.get(0)).toMatchObject({ head: { seq: 3n, cumulative: 180n }, synced: true, cycle: 0, boundary: null });
+  });
+
+  it('the 50-on-10 probe: a restored keyd takes no fabricated receipt and closes at most the on-chain bound', () => {
+    const bounded = tabTerms(TAB, { onChainLimit: 10_000_000n });
+    const policy = { tabLimit: 100_000_000n };
+    const lane = new Lane(TAB, 0);
+    let s: TabState | undefined;
+    for (let i = 0; i < 2; i++) {
+      const v = lane.next(1_000_000n, NOW);
+      s = planVoucher(s, v, policy, { ...ctx(), terms: bounded });
+      lane.receive(v, 1_000_000n);
+    }
+    const restored: TabState = { ...s!, lanes: new Map([...s!.lanes].map(([k, v]) => [k, { ...v, synced: false }])) };
+    // The seller signs a receipt for 50 CCD on a voucher keyd never signed.
+    const fake = lane.next(1_000_000n, NOW, { seq: 9n, ackedCumulative: 40_000_000n, maxPrice: 10_000_000n });
+    const r = receiptFor(fake, 10_000_000n);
+    expect(r.chargedCumulative).toBe(50_000_000n);
+    refused(() => planResync(restored, r, { terms: bounded, restoredAt: T0 }), 'receipt_mismatch');
+    // So the lane stays unsynced and no close is signed on it.
+    const fakeLane = Object.assign(new Lane(TAB, 0), { seq: 9n, cumulative: 50_000_000n, lastReceipt: r });
+    refused(() => planClose(restored, closeFor(TAB, 0, [fakeLane], NOW), { ...ctx(), terms: bounded }), 'lane_unsynced');
+    // Even a synced lane is never closed above settled_total + limit (settleTab itself has no cap).
+    const head = { kind: 'receipted' as const, seq: 9n, cumulative: 50_000_000n, receiptHash: receiptHash(r) };
+    const synced: TabState = { ...restored, lanes: new Map([[0, { ...restored.lanes.get(0)!, synced: true, head }]]) };
+    refused(() => planClose(synced, closeFor(TAB, 0, [fakeLane], NOW), { ...ctx(), terms: bounded }), 'over_tab_limit');
+    expect(() => planClose(synced, closeFor(TAB, 0, [fakeLane], NOW), { ...ctx(), terms: tabTerms(TAB, { onChainLimit: 50_000_000n }) })).not.toThrow();
+  });
+
+  it('dates an undated earlier tail from an older receipt and its voucher, and keeps a dated one', () => {
+    // Lane 0: receipts 1-2 dated in cycle 0, then 3-4 in cycle 1. keyd is restored from before all of them.
+    const lane = new Lane(TAB, 0);
+    const vs: VoucherV1[] = [];
+    const rs: ReceiptV1[] = [];
+    for (const at of [NOW, NOW + 1n, NOW + CYCLE_MS, NOW + CYCLE_MS + 1n]) {
+      const v = lane.next(100n, at);
+      vs.push(v);
+      rs.push(lane.receive(v, 60n));
+    }
+    const restoredCtx = { terms, restoredAt: T0 };
+    const undated = planResync(undefined, rs[3]!, restoredCtx, vs[3]).tab;
+    expect(undated.lanes.get(0)).toMatchObject({ cycle: 1, boundary: { cycle: null, before: 1, seq: 3n, cumulative: 180n } });
+    const later = ctx({ now: T0 + Number(CYCLE_MS) });
+
+    // keyd cannot tell what the lane held in cycle 0: a close of cycle 0 may leave it out ...
+    const other = new Lane(TAB, 1);
+    const w = other.next(100n, NOW);
+    const withOther = planResync(undefined, other.receive(w, 50n), restoredCtx, w).tab;
+    const both: TabState = { ...undated, lanes: new Map([...undated.lanes, ...withOther.lanes]) };
+    expect(() => planClose(both, closeFor(TAB, 0, [other], NOW + CYCLE_MS), later)).not.toThrow();
+    // ... or state its undated tail (receipt 3, paying early), but nothing else.
+    const at2 = Object.assign(new Lane(TAB, 0), { seq: 2n, cumulative: 120n, lastReceipt: rs[1]! });
+    refused(() => planClose(undated, closeFor(TAB, 0, [at2], NOW + CYCLE_MS), later), 'close_mismatch');
+
+    // Receipt 3 itself, dated in the head's cycle, cannot date it.
+    refused(() => planResync(undated, rs[2]!, restoredCtx, vs[2]), 'stale_receipt');
+    // Receipt 2, its voucher dated in cycle 0, does: then a close of cycle 0 states exactly receipt 2.
+    const datedPlan = planResync(undated, rs[1]!, restoredCtx, vs[1]);
+    const dated = datedPlan.tab;
+    expect(dated.lanes.get(0)).toMatchObject({ head: { seq: 4n }, boundary: { cycle: 0, before: 1, seq: 2n, cumulative: 120n } });
+    // The lane stays at receipt 4: that is keyd's answer, not the older receipt it took as a tail.
+    expect(datedPlan.head).toMatchObject({ seq: 4n, cumulative: 240n });
+    expect(planClose(dated, closeFor(TAB, 0, [at2], NOW + CYCLE_MS), later).lanes.get(0)).toMatchObject({ closed: { seq: 2n, cumulative: 120n } });
+    // A dated tail takes itself again (changing nothing, the lane still at receipt 4); other older receipts stay refused.
+    const again = planResync(dated, rs[1]!, restoredCtx, vs[1]);
+    expect(again.tab.lanes.get(0)).toEqual(dated.lanes.get(0));
+    expect(again.head).toMatchObject({ seq: 4n, cumulative: 240n });
+    refused(() => planResync(dated, rs[0]!, restoredCtx, vs[0]), 'stale_receipt');
+  });
+
+  it('answers the last receipt it knows exactly when an older receipt only dates a tail of a lane with a voucher out', () => {
+    const lane = new Lane(TAB, 0);
+    const vs: VoucherV1[] = [];
+    const rs: ReceiptV1[] = [];
+    for (const at of [NOW, NOW + CYCLE_MS, NOW + CYCLE_MS + 1n]) {
+      const v = lane.next(100n, at);
+      vs.push(v);
+      rs.push(lane.receive(v, 60n));
+    }
+    const restoredCtx = { terms, restoredAt: T0 };
+    const undated = planResync(undefined, rs[2]!, restoredCtx, vs[2]).tab;
+    // keyd signs voucher 4; its receipt has not come.
+    const pending = planVoucher(undated, lane.next(100n, NOW + CYCLE_MS + 2n), POLICY, ctx({ now: T0 + Number(CYCLE_MS) }));
+    const plan = planResync(pending, rs[0]!, restoredCtx, vs[0]);
+    expect(plan.tab.lanes.get(0)).toMatchObject({ head: { kind: 'pending', seq: 4n }, boundary: { cycle: 0, before: 1, seq: 1n } });
+    expect(plan.head).toMatchObject({ seq: 3n, cumulative: 180n, receiptHash: receiptHash(rs[2]!) });
+  });
+
+  it('moves a tail dated from a shown receipt forward to a later one of an earlier cycle, never past the undated tail, and never back', () => {
+    // Lane 0: receipts 1-3 dated in cycle 0, then 4-5 in cycle 1. keyd is restored from before all of them.
+    const lane = new Lane(TAB, 0);
+    const vs: VoucherV1[] = [];
+    const rs: ReceiptV1[] = [];
+    for (const at of [NOW, NOW + 1n, NOW + 2n, NOW + CYCLE_MS, NOW + CYCLE_MS + 1n]) {
+      const v = lane.next(100n, at);
+      vs.push(v);
+      rs.push(lane.receive(v, 60n));
+    }
+    const restoredCtx = { terms, restoredAt: T0 };
+    const later = ctx({ now: T0 + Number(CYCLE_MS) });
+    // Resynced from receipt 5: the undated tail is receipt 4 (from voucher 5), which is in cycle 1.
+    const undated = planResync(undefined, rs[4]!, restoredCtx, vs[4]).tab;
+    expect(undated.lanes.get(0)!.boundary).toMatchObject({ cycle: null, before: 1, seq: 4n, cumulative: 240n });
+    // A snapshot that left receipt 3 out dates the tail at receipt 2 ...
+    const early = planResync(undated, rs[1]!, restoredCtx, vs[1]).tab;
+    expect(early.lanes.get(0)!.boundary).toMatchObject({ cycle: 0, before: 1, seq: 2n, cumulative: 120n, bound: { seq: 4n, cumulative: 240n } });
+    const at = (n: number) => Object.assign(new Lane(TAB, 0), { seq: BigInt(n), cumulative: 60n * BigInt(n), lastReceipt: rs[n - 1]! });
+    expect(() => planClose(early, closeFor(TAB, 0, [at(2)], NOW + CYCLE_MS), later)).not.toThrow();
+    // ... and the honest receipt 3 (voucher dated in cycle 0) moves it forward: a close of cycle 0 then states receipt 3.
+    const honest = planResync(early, rs[2]!, restoredCtx, vs[2]);
+    expect(honest.tab.lanes.get(0)!.boundary).toMatchObject({ cycle: 0, before: 1, seq: 3n, cumulative: 180n, bound: { seq: 4n } });
+    expect(honest.head).toMatchObject({ seq: 5n, cumulative: 300n });
+    refused(() => planClose(honest.tab, closeFor(TAB, 0, [at(2)], NOW + CYCLE_MS), later), 'close_mismatch');
+    expect(planClose(honest.tab, closeFor(TAB, 0, [at(3)], NOW + CYCLE_MS), later).lanes.get(0)).toMatchObject({ closed: { seq: 3n, cumulative: 180n } });
+    // Never back to receipt 2 or 1, and never to receipt 4, whose voucher is in cycle 1.
+    refused(() => planResync(honest.tab, rs[1]!, restoredCtx, vs[1]), 'stale_receipt');
+    refused(() => planResync(honest.tab, rs[0]!, restoredCtx, vs[0]), 'stale_receipt');
+    refused(() => planResync(honest.tab, rs[3]!, restoredCtx, vs[3]), 'stale_receipt');
+    // A receipt past the undated tail's cumulative never moves it, even one of a voucher dated in cycle 0
+    // (here a dearer voucher at position 3 that was replaced; the seller charges it 200).
+    const dear = voucher({ ...vs[2]!, maxPrice: 1_000n, issuedAt: NOW + 3n });
+    refused(() => planResync(early, receiptFor(dear, 200n), restoredCtx, dear), 'stale_receipt');
+    // Within the bound it would move (the same voucher charged 100: cumulative 220 <= 240).
+    expect(planResync(early, receiptFor(dear, 100n), restoredCtx, dear).tab.lanes.get(0)!.boundary).toMatchObject({ seq: 3n, cumulative: 220n });
+    // A tail keyd dated from its own vouchers never moves.
+    const own = new Lane(TAB, 0);
+    let s: TabState | undefined;
+    const ownRs: ReceiptV1[] = [];
+    const ownVs: VoucherV1[] = [];
+    for (const t of [NOW, NOW + 1n, NOW + CYCLE_MS]) {
+      const v = own.next(100n, t);
+      s = planVoucher(s, v, POLICY, ctx({ now: Number(t) }));
+      s = planResync(s, own.receive(v, 60n), rctx).tab;
+      ownRs.push(own.lastReceipt!);
+      ownVs.push(v);
+    }
+    const ownTail = s!.lanes.get(0)!.boundary!;
+    expect(ownTail).toMatchObject({ cycle: 0, before: 1, seq: 2n });
+    expect(ownTail.bound).toBeUndefined();
+    refused(() => planResync(s, ownRs[0]!, restoredCtx, ownVs[0]), 'stale_receipt');
   });
 
   it('is idempotent for the known receipt and refuses a different one with the same seq', () => {

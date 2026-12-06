@@ -44,7 +44,7 @@ import { isKeydErrorCode, KeydError } from '../errors.js';
 import type { KeyInfo } from '../keys/key.js';
 import type { LaneSyncResult } from '../policy/engine.js';
 import { type DrpRequestV1, encodeDrpRequestV1 } from '../drpRequest.js';
-import type { VoucherPolicy } from '../signer.js';
+import type { SignedVoucher, VoucherPolicy } from '../signer.js';
 import {
   bindAttestor,
   bindBuyer,
@@ -82,10 +82,20 @@ import {
   voucherWire,
 } from './wire.js';
 
+/**
+ * Default per-request timeout, ms. Longer than keyd's worst case, because the daemon goes on with a
+ * request the client gave up on: a voucher committed after the client timed out leaves the client's
+ * retry at the same seq refused with `seq_not_next`. The worst case is about 45 s for one terms
+ * lookup (the first voucher on a tab: a 30 s retry budget plus a last 15 s call), and about 55 s
+ * when a refusal over the on-chain bound is read again (only after a first read of at most 10 s,
+ * `FRESH_REREAD_WITHIN_MS`).
+ */
+export const DEFAULT_KEYD_TIMEOUT_MS = 60_000;
+
 export interface KeydClientOptions {
   /** The daemon's socket (KEYD_SOCKET). */
   socketPath: string;
-  /** Per-request timeout (default 10 s). */
+  /** Per-request timeout (default {@link DEFAULT_KEYD_TIMEOUT_MS}, 60 s). Keep it above keyd's worst case of about 55 s. */
   timeoutMs?: number;
   /** Largest accepted response line (default 64 KiB). */
   maxMessageBytes?: number;
@@ -130,7 +140,7 @@ export class KeydClient implements KeydBackend {
   readonly #waiting: (() => void)[] = [];
 
   constructor(opts: KeydClientOptions) {
-    const timeoutMs = opts.timeoutMs ?? 10_000;
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_KEYD_TIMEOUT_MS;
     this.#opts = { maxMessageBytes: MAX_MESSAGE_BYTES, maxInflight: 8, ...opts, timeoutMs, recycleAfterMs: opts.recycleAfterMs ?? 4 * timeoutMs };
     if (!Number.isInteger(this.#opts.maxInflight) || this.#opts.maxInflight < 1) throw new RangeError('maxInflight must be a positive integer');
   }
@@ -250,8 +260,14 @@ export class KeydClient implements KeydBackend {
     return sig;
   }
 
-  async resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array): Promise<LaneSyncResult> {
-    const result = await this.#call('resyncLane', { key: name, receipt: receiptWire.toWire(receipt), signature: toHex(signature) });
+  async resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array, answered?: SignedVoucher): Promise<LaneSyncResult> {
+    const result = await this.#call('resyncLane', {
+      key: name,
+      receipt: receiptWire.toWire(receipt),
+      signature: toHex(signature),
+      // Sent only when there is one, so a daemon from before `answered` still takes the other resyncs.
+      ...(answered === undefined ? {} : { answered: { voucher: voucherWire.toWire(answered.voucher), signature: toHex(answered.signature) } }),
+    });
     return parse(resyncResultSchema, result, 'resyncLane');
   }
 

@@ -10,7 +10,7 @@ import { commitmentId } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { KeydError } from '../src/errors.js';
 import { planClose, planResync, planVoucher, type VoucherContext } from '../src/policy/rules.js';
-import { laneWorstCase, stateFromJson, stateToJson, type TabState } from '../src/policy/state.js';
+import { laneWorstCase, MAX_SUPERSEDED, stateFromJson, stateToJson, type TabState } from '../src/policy/state.js';
 import { closeFor, CYCLE_MS, Lane, OPENED_AT, receiptFor, T0, tabTerms, testBytes32, voucher } from './helpers.js';
 
 const TAB = 7n;
@@ -76,7 +76,7 @@ describe('a lane refused before its first receipt', () => {
 
   it('accepts the receipt of either seq-1 voucher, within its own max price, and only one of them', () => {
     const first = voucher({ maxPrice: 100n, requestHash: testBytes32('first') });
-    const second = voucher({ maxPrice: 1_000n, requestHash: testBytes32('second') });
+    const second = voucher({ maxPrice: 1_000n, requestHash: testBytes32('second'), issuedAt: NOW + 1n });
     const s = planVoucher(planVoucher(undefined, first, POLICY, ctx()), second, POLICY, ctx());
     // The seller had served the first voucher after all: its receipt is the lane's seq 1.
     refused(() => planResync(s, receiptFor(first, 101n), { terms, restoredAt: null }), 'receipt_mismatch');
@@ -89,9 +89,116 @@ describe('a lane refused before its first receipt', () => {
 
   it('counts the larger max price of a re-signed position against the tab limit', () => {
     const first = voucher({ maxPrice: 900n, requestHash: testBytes32('first') });
-    const s = planVoucher(planVoucher(undefined, first, POLICY, ctx()), voucher({ maxPrice: 10n }), POLICY, ctx());
+    const s = planVoucher(planVoucher(undefined, first, POLICY, ctx()), voucher({ maxPrice: 10n, issuedAt: NOW + 1n }), POLICY, ctx());
     expect(laneWorstCase(s.lanes.get(0)!)).toBe(900n);
     refused(() => planVoucher(s, voucher({ lane: 1, maxPrice: 101n }), { tabLimit: 1_000n }, ctx()), 'over_tab_limit');
+  });
+});
+
+describe('a lane position replaced more often than keyd remembers', () => {
+  /** Signs `n` more seq-1 vouchers on lane 0 of `s` (each refused by the seller, so re-signed), dated after `from`. */
+  function resign(s: TabState, n: number, maxPrice: bigint, from: bigint, label: string): TabState {
+    let t = s;
+    for (let i = 0; i < n; i++) {
+      t = planVoucher(t, voucher({ maxPrice, requestHash: testBytes32(`${label} ${i}`), issuedAt: from + BigInt(i) }), POLICY, ctx());
+    }
+    return t;
+  }
+
+  it('keeps signing there, forgetting the replaced voucher with the smallest max_price', () => {
+    const first = voucher({ maxPrice: 5_000n, requestHash: testBytes32('first') });
+    // The first voucher and 3 * MAX_SUPERSEDED re-signs: every call refused without a receipt.
+    const s = resign(planVoucher(undefined, first, POLICY, ctx()), 3 * MAX_SUPERSEDED, 10n, NOW + 1n, 're-sign');
+    const lane = s.lanes.get(0)!;
+    expect(lane.head).toMatchObject({ kind: 'pending', seq: 1n });
+    expect(lane.superseded).toHaveLength(MAX_SUPERSEDED);
+    // The dearest voucher is never the one forgotten: it still counts, and its receipt still fits.
+    expect(laneWorstCase(lane)).toBe(5_000n);
+    refused(() => planVoucher(s, voucher({ lane: 1, maxPrice: 1n }), { tabLimit: 5_000n }, ctx()), 'over_tab_limit');
+    expect(planResync(s, receiptFor(first, 4_000n), { terms, restoredAt: null }).head).toMatchObject({ seq: 1n, cumulative: 4_000n });
+  });
+
+  it('counts a dearer voucher replaced after the position is full (the newest is never the one dropped)', () => {
+    const full = resign(planVoucher(undefined, voucher({ maxPrice: 10n }), POLICY, ctx()), MAX_SUPERSEDED, 10n, NOW + 1n, 'cheap');
+    expect(full.lanes.get(0)!.superseded).toHaveLength(MAX_SUPERSEDED);
+    const dear = voucher({ maxPrice: 9_000n, requestHash: testBytes32('dear'), issuedAt: NOW + 100n });
+    const s = resign(planVoucher(full, dear, POLICY, ctx()), 2, 10n, NOW + 101n, 'after');
+    expect(laneWorstCase(s.lanes.get(0)!)).toBe(9_000n);
+    refused(() => planVoucher(s, voucher({ lane: 1, maxPrice: 1n, issuedAt: NOW + 200n }), { tabLimit: 9_000n }, ctx()), 'over_tab_limit');
+    expect(planResync(s, receiptFor(dear, 8_000n), { terms, restoredAt: null }).head).toMatchObject({ seq: 1n, cumulative: 8_000n });
+  });
+
+  it("still chains the next voucher to a forgotten voucher's receipt, which is within the bound the lane counts", () => {
+    const forgotten = voucher({ maxPrice: 1n, requestHash: testBytes32('cheapest') });
+    const s = resign(planVoucher(undefined, forgotten, POLICY, ctx()), MAX_SUPERSEDED + 1, 10n, NOW + 1n, 're-sign');
+    expect(s.lanes.get(0)!.superseded.some((x) => x.maxPrice === 1n)).toBe(false);
+    const r = receiptFor(forgotten, 1n);
+    refused(() => planResync(s, r, { terms, restoredAt: null }), 'receipt_mismatch');
+    const lane = new Lane(TAB, 0);
+    lane.receive(forgotten, 1n);
+    expect(() => planVoucher(s, lane.next(100n, NOW + 1_000n), POLICY, ctx())).not.toThrow();
+  });
+
+  it('keeps a lane rewound at one position many times usable, and closes it one seq back', () => {
+    const lane = new Lane(TAB, 0);
+    let s = calls(undefined, lane, 1, NOW)!;
+    for (let i = 0; i < 3 * MAX_SUPERSEDED; i++) {
+      // A call refused without a receipt (403 past_due, 503 chain_unavailable): the client rewinds the lane.
+      s = planVoucher(s, lane.next(100n, NOW + 1n, { requestHash: testBytes32(`refused ${i}`) }), POLICY, ctx());
+      s = planResync(s, lane.lastReceipt!, { terms, restoredAt: null }).tab;
+    }
+    expect(s.lanes.get(0)!.superseded).toHaveLength(MAX_SUPERSEDED);
+    expect(laneWorstCase(s.lanes.get(0)!)).toBe(60n + 100n);
+    s = planVoucher(s, lane.next(100n, NOW + 1n), POLICY, ctx());
+    const close = closeFor(TAB, 0, [lane], NOW + 100n);
+    const closed = planClose(s, close, ctx({ now: Number(NOW + 100n) }));
+    expect(closed.lanes.get(0)!.superseded).toHaveLength(MAX_SUPERSEDED);
+    expect(laneWorstCase(closed.lanes.get(0)!)).toBe(60n + 100n);
+  });
+
+  it('keeps the largest max_price when a full position overflows on a rewind', () => {
+    const first = voucher({ maxPrice: 5_000n, requestHash: testBytes32('first') });
+    const s = resign(planVoucher(undefined, first, POLICY, ctx()), MAX_SUPERSEDED, 1n, NOW + 1n, 're-sign');
+    const close = { ...closeFor(TAB, 0, [], NOW), lanes: [new Lane(TAB, 0).laneState()], total: 0n };
+    const after = planClose(s, close, ctx()).lanes.get(0)!;
+    expect(after.superseded).toHaveLength(MAX_SUPERSEDED);
+    expect(after.superseded.some((x) => x.maxPrice === 5_000n)).toBe(true);
+    expect(laneWorstCase(after)).toBe(5_000n);
+  });
+});
+
+describe('issued_at strictly increases on a lane', () => {
+  /** end(0): the first instant of cycle 1. */
+  const E = OPENED_AT + CYCLE_MS;
+
+  it('refuses a second voucher dated end(c), so no voucher in the window of cycle c proves more than its close', () => {
+    const a = new Lane(TAB, 0);
+    let s = calls(undefined, a, 1, E - 1_000n, 60n); // seq 1 in cycle 0
+    const tail0 = a.laneState(); // the lane's last receipt of cycle 0
+    const atEnd = a.next(100n, E); // seq 2 dated exactly end(0): cycle 1 for keyd, still in the contract's evidence window of cycle 0
+    s = planVoucher(s, atEnd, POLICY, at(E));
+    a.receive(atEnd, 40n);
+    refused(() => planVoucher(s, a.next(100n, E, { issuedAt: E }), POLICY, at(E)), 'clock_skew');
+    refused(() => planVoucher(s, a.next(100n, E, { issuedAt: E - 1n }), POLICY, at(E)), 'clock_skew');
+    s = planVoucher(s, a.next(100n, E, { issuedAt: E + 1n }), POLICY, at(E));
+    // The only voucher dated end(0) acknowledges exactly what the close of cycle 0 states.
+    expect(atEnd.ackedCumulative).toBe(tail0.chargedCumulative);
+    const close = { ...closeFor(TAB, 0, [], E + 1n), lanes: [tail0], total: tail0.chargedCumulative };
+    expect(planClose(s, close, at(E + 1n)).closedCycle).toBe(0);
+  });
+
+  it('counts replaced and rewound vouchers too', () => {
+    const first = voucher({ requestHash: testBytes32('first') });
+    const s = planVoucher(undefined, first, POLICY, ctx());
+    refused(() => planVoucher(s, voucher({ requestHash: testBytes32('again') }), POLICY, ctx()), 'clock_skew');
+    expect(() => planVoucher(s, voucher({ requestHash: testBytes32('again'), issuedAt: NOW + 1n }), POLICY, ctx())).not.toThrow();
+    const lane = new Lane(TAB, 1);
+    let r = calls(undefined, lane, 1, NOW);
+    const lost = lane.next(100n, NOW + 5n);
+    r = planVoucher(r, lost, POLICY, ctx());
+    r = planResync(r, lane.lastReceipt!, { terms, restoredAt: null }).tab; // rewound
+    refused(() => planVoucher(r, lane.next(100n, NOW + 5n, { issuedAt: NOW + 5n, requestHash: testBytes32('B') }), POLICY, ctx()), 'clock_skew');
+    expect(() => planVoucher(r, lane.next(100n, NOW + 6n, { issuedAt: NOW + 6n }), POLICY, ctx())).not.toThrow();
   });
 });
 
@@ -192,10 +299,11 @@ describe('closing the previous cycle while calls go on', () => {
   it('refuses a voucher backdated into the closed cycle, and a voucher going back a cycle on its lane', () => {
     const { a, b, s, inFlight, tailA, tailB } = acrossTheBoundary();
     const next = planClose(s, closeOf(0, [tailA, tailB]), at(C1));
-    refused(() => planVoucher(next, b.next(100n, C1 - 10_000n), POLICY, at(C1)), 'cycle_closed');
+    const backdated = C1 - 10_000n;
+    refused(() => planVoucher(next, b.next(100n, backdated, { issuedAt: backdated }), POLICY, at(C1)), 'cycle_closed');
     // Without any close, a lane's vouchers still may not go back a cycle.
     a.receive(inFlight, 1n);
-    refused(() => planVoucher(s, a.next(100n, C1 - 10_000n), POLICY, at(C1)), 'clock_skew');
+    refused(() => planVoucher(s, a.next(100n, backdated, { issuedAt: backdated }), POLICY, at(C1)), 'clock_skew');
   });
 
   it('closes the current cycle at the lane heads, as before', () => {
@@ -216,9 +324,27 @@ describe('closing the previous cycle while calls go on', () => {
       delete lane['cycle'];
       delete lane['boundary'];
       delete lane['superseded'];
+      delete lane['issuedAt'];
     }
     const old = stateFromJson(JSON.stringify(legacy)).tabs.get('k')!.lanes.get(0)!;
-    expect(old).toMatchObject({ cycle: null, boundary: null, superseded: [] });
+    expect(old).toMatchObject({ cycle: null, boundary: null, superseded: [], issuedAt: null });
+    expect(back.issuedAt).toBe(s.lanes.get(0)!.issuedAt);
+    expect(back.issuedAt).toBeGreaterThanOrEqual(C1);
+    // A tail keyd's own vouchers dated is written without a bound, so older keyd reads it as before.
+    expect(back.boundary!.bound).toBeUndefined();
+    expect(JSON.stringify(legacy)).not.toContain('"bound"');
+  });
+
+  it("keeps a taught cycle tail's bound across a restart", () => {
+    const { s } = acrossTheBoundary();
+    const lane0 = s.lanes.get(0)!;
+    const bound = { seq: 3n, cumulative: 180n, receiptHash: new Uint8Array(32).fill(7) };
+    const taught: TabState = { ...s, lanes: new Map([...s.lanes, [0, { ...lane0, boundary: { ...lane0.boundary!, bound } }]]) };
+    const json = stateToJson({ generation: 'abcdef0123', counter: 3, restoredAt: null, tabs: new Map([['k', taught]]) });
+    const back = stateFromJson(json).tabs.get('k')!.lanes.get(0)!;
+    expect(back.boundary).toEqual({ ...lane0.boundary!, bound });
+    // A malformed bound is refused like any other malformed state.
+    expect(() => stateFromJson(json.replace('"bound":{', '"bound":{"extra":1,'))).toThrow(/malformed/);
   });
 
   it('has nothing to state for a lane whose vouchers are all in a later cycle', () => {

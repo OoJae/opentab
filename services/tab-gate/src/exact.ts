@@ -32,7 +32,9 @@
  *   So is a payment the facilitator reports settled that this gate has no record of;
  * - once `delivered`, every replay is refused (`payment_already_used`) with the settlement in
  *   `PAYMENT-RESPONSE`, and nothing reaches the upstream. A settlement transaction pays for at most
- *   one delivered call.
+ *   one delivered call. A call is recorded delivered only once its whole answer has been handed to
+ *   the HTTP server: an answer whose write is dropped first (the buyer, or an edge in front of the
+ *   gate, gave up waiting) leaves the payment settled, so the buyer can send it again.
  *
  * A pending or settled payment is resumed or served only for the header its buyer sent (its
  * binding, {@link exactPaymentBinding}): once the transfer is on chain anyone can rebuild the signed
@@ -231,10 +233,96 @@ export class ExactPaymentLog {
     this.#store.forget(id);
   }
 
+  /** Whether a settled payment's call may be delivered: not delivered, and its transaction paid for no other call. */
+  deliverable(id: string): boolean {
+    return this.#store.deliverable(id);
+  }
+
   /** Records a settled payment's call as delivered; false when it was delivered, or its transaction paid for another call. */
   consume(id: string): boolean {
     return this.#store.deliver(id, this.#now());
   }
+}
+
+/**
+ * Longest a request keeps its claim on a payment while the payment's answer is being written: the
+ * claim goes when the last byte is handed to the HTTP server or the write is dropped, and this
+ * bounds it for an answer nothing ever reads.
+ */
+export const DELIVERY_CLAIM_MAX_MS = NONCE_HOLD_MS;
+
+/** A body stream that reports whether it was written in full ({@link onceWritten}). */
+interface WrittenBody {
+  readonly stream: ReadableStream<Uint8Array>;
+  /**
+   * Cuts the write off: the stream fails (the HTTP server drops the connection) and neither
+   * `written` nor `dropped` is called any more. Nothing once the stream has ended.
+   */
+  abort(reason: string): void;
+}
+
+/**
+ * `body` as a stream that calls `written` once its last chunk has been read (the HTTP server took
+ * every byte), or `dropped` when it is cancelled or fails first (the client went away, the edge in
+ * front timed out). Each is called at most once, and only one of them, and neither after `abort`.
+ */
+function onceWritten(body: ReadableStream<Uint8Array>, written: () => void, dropped: () => void): WrittenBody {
+  const reader = body.getReader();
+  let ended = false;
+  let controlled: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const end = (then: () => void): void => {
+    if (ended) return;
+    ended = true;
+    then();
+  };
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        controlled = controller;
+      },
+      async pull(controller) {
+        let next: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          next = await reader.read();
+        } catch (e) {
+          end(dropped);
+          throw e;
+        }
+        // Cancelled or aborted while reading: the stream is already over.
+        if (ended) return;
+        if (next.done) {
+          end(written);
+          controller.close();
+        } else {
+          controller.enqueue(next.value);
+        }
+      },
+      cancel(reason) {
+        end(dropped);
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return {
+    stream,
+    abort(reason) {
+      if (ended) return;
+      ended = true;
+      try {
+        controlled?.error(new Error(reason));
+      } catch {
+        // Already closed or failed.
+      }
+      reader.cancel(reason).catch(() => {});
+    },
+  };
+}
+
+/** What the exact middleware reports besides its answers. */
+export interface ExactPaymentHooks {
+  /** A paid call's answer was written in full and recorded delivered (e.g. to count paid calls). */
+  readonly onDelivered?: (c: Context) => void;
 }
 
 /** The single-use id of an exact payment: hex SHA-256 of the JCS form of its `payload`, or null. */
@@ -433,6 +521,7 @@ export function exactPayment(
   offer: ExactOffer,
   requirement: (c: Context) => PaymentRequirements | null,
   log: ExactPaymentLog = new ExactPaymentLog(),
+  hooks: ExactPaymentHooks = {},
 ): MiddlewareHandler {
   const maxResponse = offer.maxResponseBytes ?? DEFAULT_EXACT_MAX_RESPONSE_BYTES;
   const sink = offer.log ?? stderrLog;
@@ -494,26 +583,93 @@ export function exactPayment(
     return { kind: 'settled', settlement, transaction };
   }
 
-  /** Sends a settled payment's answer and records its call delivered (once per payment and per transaction). */
-  function deliver(c: Context, id: string, answer: Response, s: Settled): void {
+  function delivered(c: Context): void {
+    try {
+      hooks.onDelivered?.(c);
+    } catch {
+      // Metrics never change an answer.
+    }
+  }
+
+  /**
+   * Sends a settled payment's answer; its call is recorded delivered (once per payment and per
+   * transaction) only once the whole answer has been handed to the HTTP server. If the write is
+   * dropped first (the client or the edge in front went away), the payment stays settled and the
+   * same payment sent again is served. Until then this request keeps its claim on the payment, so a
+   * replay meanwhile is answered `payment_in_flight`. Returns true when the claim went with the
+   * answer's body (it is released when the body is written or dropped), false when the caller
+   * releases it.
+   */
+  function deliver(c: Context, id: string, answer: Response, s: Settled): boolean {
     answer.headers.set('PAYMENT-RESPONSE', s.settlement);
-    if (!log.consume(id)) {
+    if (!log.deliverable(id)) {
       emit('warn', 'exact settlement already paid for a delivered call', { paymentId: id, transaction: s.transaction });
       replaceResponse(c, alreadyUsed(s.settlement, s.transaction));
-      return;
+      return false;
     }
-    replaceResponse(c, answer);
+    const body = answer.body;
+    if (body === null) {
+      // Nothing to write but the head: recorded at once, as an answer with a body is once written.
+      if (!log.consume(id)) {
+        replaceResponse(c, alreadyUsed(s.settlement, s.transaction));
+        return false;
+      }
+      delivered(c);
+      replaceResponse(c, answer);
+      return false;
+    }
+    let held = true;
+    const releaseClaim = (): void => {
+      if (!held) return;
+      held = false;
+      clearTimeout(timer);
+      log.release(id);
+    };
+    // An answer nothing reads for this long is cut off before its claim goes, so it can never be
+    // recorded delivered after a replay of the payment was served again.
+    const timer = setTimeout(() => {
+      if (!held) return;
+      out.abort('the answer was not written in time');
+      emit('warn', 'exact payment answer not written within the claim time; the write was cut off, and the payment stays settled and is served when sent again', {
+        paymentId: id,
+        transaction: s.transaction,
+      });
+      releaseClaim();
+    }, DELIVERY_CLAIM_MAX_MS);
+    timer.unref?.();
+    const written = (): void => {
+      try {
+        if (log.consume(id)) delivered(c);
+        else emit('error', 'exact payment answer written, but its transaction already paid for another delivered call', { paymentId: id, transaction: s.transaction });
+      } catch (e) {
+        emit('error', 'exact payment answer written but not recorded delivered; the same payment sent again would be served again', {
+          paymentId: id,
+          transaction: s.transaction,
+          error: errorText(e),
+        });
+      } finally {
+        releaseClaim();
+      }
+    };
+    const dropped = (): void => {
+      emit('warn', 'exact payment answer not written in full; the payment stays settled and is served when sent again', { paymentId: id, transaction: s.transaction });
+      releaseClaim();
+    };
+    const out = onceWritten(body, written, dropped);
+    replaceResponse(c, new Response(out.stream, { status: answer.status, statusText: answer.statusText, headers: answer.headers }));
+    return true;
   }
 
   /**
    * Serves the call of a payment that is already settled: the upstream, a bounded read, then the
    * answer. Until it is delivered the payment stays settled, so a failed attempt can be repeated.
+   * Returns {@link deliver}'s answer (false when nothing was delivered).
    */
-  async function redeem(c: Context, next: Next, id: string, s: Settled): Promise<void> {
+  async function redeem(c: Context, next: Next, id: string, s: Settled): Promise<boolean> {
     await next();
     if (c.res.status >= 400) {
       setPaymentResponse(c, s.settlement);
-      return;
+      return false;
     }
     let answer: Response | null;
     try {
@@ -523,14 +679,14 @@ export function exactPayment(
         c,
         json(502, { error: 'upstream_failed', message: 'the upstream response failed; the payment is settled and can be sent again' }, { 'PAYMENT-RESPONSE': s.settlement }),
       );
-      return;
+      return false;
     }
     if (answer === null) {
       const message = `the upstream response exceeded ${maxResponse} bytes; the payment is settled and can be sent again`;
       replaceResponse(c, json(502, { error: 'response_too_large', message }, { 'PAYMENT-RESPONSE': s.settlement }));
-      return;
+      return false;
     }
-    deliver(c, id, answer, s);
+    return deliver(c, id, answer, s);
   }
 
   /** A settlement `/verify` reports for this payment (`extra.settled` with its transaction), or null. */
@@ -576,12 +732,14 @@ export function exactPayment(
     let onChain = known !== null;
     /** The settlement, once known: from here on every answer carries it. */
     let settled: Settled | null = null;
+    /** The answer's body holds the claim on the payment until it is written (see `deliver`). */
+    let handedOff = false;
     try {
       if (known?.state === 'settled' && known.settlement !== null) {
         // Settled earlier, call not delivered (a lost answer, a stopped process, a failed upstream).
         settled = { settlement: known.settlement, transaction: known.transaction };
         emit('warn', 'serving the call of an exact payment settled earlier', { paymentId: id, transaction: known.transaction });
-        await redeem(c, next, id, settled);
+        handedOff = await redeem(c, next, id, settled);
         return;
       }
       if (known?.state === 'pending') {
@@ -593,7 +751,7 @@ export function exactPayment(
           return outcome.res;
         }
         settled = outcome;
-        await redeem(c, next, id, settled);
+        handedOff = await redeem(c, next, id, settled);
         return;
       }
       let verified;
@@ -616,7 +774,7 @@ export function exactPayment(
         settled = reported;
         log.settled(id, reported.transaction, reported.settlement, binding);
         emit('warn', 'serving the call of an exact payment settled earlier', { paymentId: id, transaction: reported.transaction });
-        await redeem(c, next, id, settled);
+        handedOff = await redeem(c, next, id, settled);
         return;
       }
       await next();
@@ -646,7 +804,7 @@ export function exactPayment(
         return;
       }
       settled = outcome;
-      deliver(c, id, answer, settled);
+      handedOff = deliver(c, id, answer, settled);
     } catch (e) {
       if (settled === null) throw e;
       // Settled but not delivered: the caller learns it was charged, and the operator sees it.
@@ -660,7 +818,7 @@ export function exactPayment(
       const message = `the payment settled (see PAYMENT-RESPONSE) but the response could not be delivered${redeemable ? '; send the same payment again for its call' : ''}`;
       replaceResponse(c, json(502, { error: 'delivery_failed', message }, { 'PAYMENT-RESPONSE': settled.settlement }));
     } finally {
-      log.release(id);
+      if (!handedOff) log.release(id);
       if (reserved) {
         if (onChain) log.holdNonce(nonce, id);
         else log.releaseNonce(nonce, id);

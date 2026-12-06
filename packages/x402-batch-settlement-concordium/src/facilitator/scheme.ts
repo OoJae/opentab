@@ -1,10 +1,11 @@
 /**
  * The facilitator side of `batch-settlement` on Concordium as an x402 `SchemeNetworkFacilitator`.
  *
- * - `verify` of a voucher payload runs the checks that need no seller receipts: domain, freshness,
- *   the tab is with the requirement's seller and the lane exists, the signature verifies against
- *   the line's pinned CIS-8 session key, `max_price` covers the amount, and `check_spend` is Go
- *   for at least this lane's total. Lane continuity, idempotency and PastDue need the seller's
+ * - `verify` of a voucher payload runs the checks that need no seller receipts: domain, freshness
+ *   (at most 120 s old, at most 15 s ahead), the tab is with the requirement's seller and the lane
+ *   exists, the signature verifies against the line's pinned CIS-8 session key, the voucher is dated
+ *   before the tab's credit stops (close_requested_at, valid_until), `max_price` covers the amount,
+ *   and `check_spend` is Go for at least this lane's total. Lane continuity, idempotency and PastDue need the seller's
  *   receipts, so the seller (the resource server scheme over @opentab/seller) decides those; a
  *   valid answer here is not admission.
  * - `settle` never moves value for a voucher (value moves at redemption). It settles
@@ -26,7 +27,7 @@ import {
   sha256,
   toHex,
 } from '@opentab/codec';
-import { type BureauPort, parseTabPayment, SellerError, snakeCase, SpendGate } from '@opentab/seller';
+import { type BureauPort, DEFAULT_MAX_FUTURE_SKEW_MS, parseTabPayment, SellerError, snakeCase, SpendGate } from '@opentab/seller';
 import type { FacilitatorContext, Network, PaymentPayload, PaymentRequirements, SchemeNetworkFacilitator, SettleResponse, VerifyResponse } from '@x402/core/types';
 import { BATCH_SETTLEMENT, CCD_ASSET, CCD_TAB_BINDING, CONCORDIUM_CAIP_FAMILY, SETTLEMENT_PENDING } from '../constants.js';
 import { BindingError, isRedeemPayload, parseBatchRequirement, parseRedeemPayload, u64String } from '../types.js';
@@ -37,7 +38,10 @@ export interface BatchSettlementFacilitatorOptions {
   readonly genesis: Uint8Array;
   /** The `tab_bureau` instance. */
   readonly bureau: ContractAddress;
-  /** `tab_bureau` views (@opentab/seller's `GrpcBureauReader`, or a fake): voucher and redemption checks. */
+  /**
+   * `tab_bureau` views (@opentab/seller's `GrpcBureauReader`, or a fake): voucher and redemption
+   * checks. Without them every voucher is invalid (`views_unavailable`) and every redemption refused.
+   */
   readonly views?: BureauPort;
   /** The facilitator's `/redeem` (@opentab/client's `HttpFacilitator`). Without it, `settle` refuses. */
   readonly redeem?: RedeemPort;
@@ -47,8 +51,14 @@ export interface BatchSettlementFacilitatorOptions {
    */
   readonly signers?: readonly string[];
   readonly now?: () => number;
-  /** Largest accepted |now - issued_at|. Default 120 s, as the seller's. */
+  /** Largest accepted `now - issued_at`. Default 120 s, as the seller's. */
   readonly maxClockSkewMs?: number;
+  /**
+   * Largest accepted `issued_at - now`. Default 15 s, as the seller's (@opentab/seller
+   * `DEFAULT_MAX_FUTURE_SKEW_MS`), and never more than `maxClockSkewMs`: the contract counts calls
+   * only up to 60 s after a tab's credit stops.
+   */
+  readonly maxFutureSkewMs?: number;
 }
 
 type Checked<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string; readonly message: string };
@@ -158,7 +168,10 @@ export class BatchSettlementConcordiumFacilitatorScheme implements SchemeNetwork
     }
     const now = BigInt(this.#now());
     const skew = BigInt(this.#o.maxClockSkewMs ?? 120_000);
-    if (now - v.issuedAt > skew || v.issuedAt - now > skew) return invalid({ reason: 'voucher_stale', message: 'issued_at is too far from the clock' });
+    const ahead = BigInt(this.#o.maxFutureSkewMs ?? DEFAULT_MAX_FUTURE_SKEW_MS);
+    if (now - v.issuedAt > skew || v.issuedAt - now > (ahead < skew ? ahead : skew)) {
+      return invalid({ reason: 'voucher_stale', message: 'issued_at is too far from the clock' });
+    }
     try {
       const tab = await gate.tab(v.tabId);
       if (tab === null) return invalid({ reason: 'unknown_tab', message: `tab ${v.tabId} does not exist` });
@@ -174,6 +187,11 @@ export class BatchSettlementConcordiumFacilitatorScheme implements SchemeNetwork
       if (!ed25519Verify(payment.sig, payment.voucherBytes, k.publicKey)) {
         return invalid({ reason: 'bad_signature', message: "the voucher is not signed by the line's session key" });
       }
+      // Credit stops at the earlier of close_requested_at and valid_until (contract `buyer_close_at`).
+      if (tab.closeRequestedAt !== null && v.issuedAt >= tab.closeRequestedAt) {
+        return invalid({ reason: 'tab_not_active', message: "issued_at is at or after the tab's close request" });
+      }
+      if (v.issuedAt >= line.validUntil) return invalid({ reason: 'line_expired', message: "issued_at is at or after the line's valid_until" });
       if (v.maxPrice < offer.amount) return invalid({ reason: 'max_price_too_low', message: 'max_price does not cover the amount' });
       const decision = await gate.decision(v.tabId, v.ackedCumulative + offer.amount);
       if (!decision.go) return invalid({ reason: snakeCase(decision.reason), message: `check_spend refused this tab: ${decision.reason}` });
@@ -226,21 +244,21 @@ export class BatchSettlementConcordiumFacilitatorScheme implements SchemeNetwork
     if (!bytesEqual(close.genesis, this.#o.genesis) || !contractAddressEqual(close.bureau, b)) return fail('wrong_domain', 'the close is for another chain or bureau');
     if (tx.amount === 0n) return fail('nothing_due', 'the transaction attaches nothing');
     if (tx.amount !== amount.data) return fail('amount_mismatch', `the transaction attaches ${tx.amount}, the requirement asks ${amount.data}`);
-    if (this.#o.views !== undefined) {
-      let tab;
-      try {
-        tab = await this.#o.views.tabOf(r.tabId);
-      } catch (e) {
-        return fail('chain_unavailable', `the bureau could not be read: ${(e as Error).message}`);
-      }
-      if (tab === null) return fail('tab_not_found', `tab ${r.tabId} does not exist`);
-      if (accountAddressToBase58(tab.sellerWallet) !== requirements.payTo) {
-        return fail('payto_not_seller_wallet', "payTo is not the tab's snapshot seller wallet");
-      }
-      const due = amountDue(tab, close);
-      if (due === null) return fail('total_mismatch', 'the close regresses a lane or its total is not the lane sum');
-      if (due !== tx.amount) return fail('amount_mismatch', `${due} is due, the transaction attaches ${tx.amount}`);
+    // payTo and the amount due MUST be checked against the tab (spec): without views, refuse.
+    if (this.#o.views === undefined) return fail('views_unavailable', 'this facilitator cannot read tab_bureau to check payTo and the amount due');
+    let tab;
+    try {
+      tab = await this.#o.views.tabOf(r.tabId);
+    } catch (e) {
+      return fail('chain_unavailable', `the bureau could not be read: ${(e as Error).message}`);
     }
+    if (tab === null) return fail('tab_not_found', `tab ${r.tabId} does not exist`);
+    if (accountAddressToBase58(tab.sellerWallet) !== requirements.payTo) {
+      return fail('payto_not_seller_wallet', "payTo is not the tab's snapshot seller wallet");
+    }
+    const due = amountDue(tab, close);
+    if (due === null) return fail('total_mismatch', 'the close regresses a lane or its total is not the lane sum');
+    if (due !== tx.amount) return fail('amount_mismatch', `${due} is due, the transaction attaches ${tx.amount}`);
     return { ok: true, value: { tabId: r.tabId, transaction: r.transaction, tx } };
   }
 

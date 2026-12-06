@@ -38,7 +38,7 @@ export interface HandshakeObservation {
 export interface HandshakeHandlerOptions {
   /** Default 8 KiB. */
   readonly maxBodyBytes?: number;
-  /** P1: requests per source, counted before the body is read. */
+  /** P1: requests per source ({@link sourceKey}: an IPv6 client counts as its /64), counted before the body is read. */
   readonly perSourceLimit?: RateLimitOptions;
   /** Called once per request. Exceptions it throws are ignored. */
   readonly observe?: (observation: HandshakeObservation) => void;
@@ -88,6 +88,76 @@ function isJsonMediaType(contentType: string | null): boolean {
   return params.every((p) => p === '' || p === 'charset=utf-8' || p === 'charset="utf-8"');
 }
 
+/** Longest source kept as a per-source key when it is not an IP address. */
+const MAX_SOURCE_LENGTH = 64;
+
+/** The four octets of a dotted-quad IPv4 address, or `null`. */
+function ipv4Octets(s: string): number[] | null {
+  const parts = s.split('.');
+  if (parts.length !== 4) return null;
+  const out: number[] = [];
+  for (const p of parts) {
+    if (!/^(0|[1-9][0-9]{0,2})$/.test(p) || Number(p) > 255) return null;
+    out.push(Number(p));
+  }
+  return out;
+}
+
+/** The eight 16-bit groups of an IPv6 address in text form (RFC 4291 §2.2), or `null`. */
+function ipv6Groups(s: string): number[] | null {
+  if (s.length > 45 || !/^[0-9a-fA-F:.]+$/.test(s)) return null;
+  const parse = (part: string, lastMayBeV4: boolean): number[] | null => {
+    if (part === '') return [];
+    const pieces = part.split(':');
+    const out: number[] = [];
+    for (const [i, p] of pieces.entries()) {
+      if (lastMayBeV4 && i === pieces.length - 1 && p.includes('.')) {
+        const o = ipv4Octets(p);
+        if (o === null) return null;
+        out.push((o[0]! << 8) | o[1]!, (o[2]! << 8) | o[3]!);
+      } else if (/^[0-9a-fA-F]{1,4}$/.test(p)) {
+        out.push(Number.parseInt(p, 16));
+      } else {
+        return null;
+      }
+    }
+    return out;
+  };
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  if (halves.length === 1) {
+    const groups = parse(s, true);
+    return groups !== null && groups.length === 8 ? groups : null;
+  }
+  const head = parse(halves[0]!, false);
+  const tail = parse(halves[1]!, true);
+  if (head === null || tail === null || head.length + tail.length > 7) return null;
+  return [...head, ...new Array<number>(8 - head.length - tail.length).fill(0), ...tail];
+}
+
+/**
+ * The per-source limit's key for a client source: an IPv6 address (bracketed or with a zone, too)
+ * is keyed on its /64 (`2001:db8:1:2::/64`), since one host or one customer line usually holds a
+ * whole /64 and could otherwise take a fresh bucket per address; an IPv4-mapped IPv6 address is its
+ * IPv4 address. Anything else (an IPv4 address, a key already derived by the caller) is kept as it
+ * is, cut to 64 characters.
+ */
+export function sourceKey(source: string): string {
+  let a = source.trim();
+  if (a.startsWith('[')) {
+    const end = a.indexOf(']');
+    if (end > 0) a = a.slice(1, end);
+  }
+  const zone = a.indexOf('%');
+  if (zone >= 0) a = a.slice(0, zone);
+  const g = a.includes(':') ? ipv6Groups(a) : null;
+  if (g === null) return source.slice(0, MAX_SOURCE_LENGTH);
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+    return `${g[6]! >> 8}.${g[6]! & 0xff}.${g[7]! >> 8}.${g[7]! & 0xff}`;
+  }
+  return `${g.slice(0, 4).map((x) => x.toString(16)).join(':')}::/64`;
+}
+
 /** Reads at most `max` bytes; returns `null` when the body is longer. */
 async function readCapped(body: ReadableStream<Uint8Array> | Uint8Array | null, max: number): Promise<Uint8Array | null> {
   if (body === null) return new Uint8Array();
@@ -130,7 +200,7 @@ export function createHandshakeHandler(responder: HandshakeResponder, options: H
       return errorAnswer(new HandshakeError('method_not_allowed', 'use POST'), { allow: 'POST' });
     }
     if (perSource !== undefined) {
-      const rate = perSource.take(request.source);
+      const rate = perSource.take(sourceKey(request.source));
       if (!rate.ok) {
         return errorAnswer(
           new HandshakeError('rate_limited', 'too many requests from this source', { retryAfterSec: rate.retryAfterSec }),

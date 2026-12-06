@@ -4,6 +4,10 @@
  *   transaction, with the terms hash, tier, credential type, the request JSON (statements and
  *   context only), the VAA reference once verified and the issued attestation. No personal data.
  * - `audit_log`: AES-256-GCM sealed audit records (see audit.ts). Only ciphertext is stored.
+ *
+ * `secure_delete` is on, so a deleted row's bytes are overwritten rather than left in free space,
+ * and a purge that deleted rows checkpoints and truncates the write-ahead log, which would
+ * otherwise keep the rows' earlier page images.
  */
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import type { CredentialType, TierNumber } from './policy.js';
@@ -128,7 +132,7 @@ export class VerifierStore {
   /** Opens (and migrates) the database at `path`; `:memory:` for tests. */
   static open(path: string): VerifierStore {
     const db = new DatabaseSync(path);
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;');
     db.exec(SCHEMA);
     return new VerifierStore(db);
   }
@@ -215,10 +219,22 @@ export class VerifierStore {
       .map((row) => ({ id: str(row, 'id'), createdAt: int(row, 'created_at'), keyId: str(row, 'key_id'), iv: blob(row, 'iv'), ciphertext: blob(row, 'ciphertext') }));
   }
 
-  /** Deletes audit records and verification requests created before `cutoff`. Returns the count. */
+  /**
+   * Deletes audit records and verification requests created before `cutoff`, overwriting their
+   * bytes, then checkpoints and truncates the write-ahead log so no earlier copy stays in it.
+   * Returns the count.
+   */
   purgeBefore(cutoff: number): number {
     const a = this.#db.prepare('DELETE FROM audit_log WHERE created_at < ?').run(cutoff);
     const r = this.#db.prepare('DELETE FROM verification_requests WHERE created_at < ?').run(cutoff);
-    return Number(a.changes) + Number(r.changes);
+    const deleted = Number(a.changes) + Number(r.changes);
+    if (deleted > 0) this.#db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    return deleted;
+  }
+
+  /** The `secure_delete` setting (1 when deleted content is overwritten). */
+  secureDelete(): number {
+    const v = this.#db.prepare('PRAGMA secure_delete').get()?.['secure_delete'];
+    return typeof v === 'bigint' ? Number(v) : Number(v ?? 0);
   }
 }

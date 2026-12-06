@@ -8,7 +8,10 @@ import {
   lineSpendDecision,
   type LineSpendInput,
   linkedStandingKey,
+  DailyOwnerBudget,
+  MemoryOwnerBudgetStore,
   MAX_CYCLE_MS,
+  secondsToNextUtcDay,
   sessionPublicKey,
 } from '../src/index.js';
 import {
@@ -152,6 +155,84 @@ describe('checkTerms', () => {
     const busy = { ...seller, day: today, tabsToday: 100 };
     expect(checkTerms({ ...base, seller: busy })?.code).toBe('daily_budget_exhausted');
     expect(checkTerms({ ...base, seller: { ...busy, day: today - 1n } })).toBeNull();
+  });
+});
+
+describe('local policy bounds', () => {
+  const seller = sellerRecord(SELLER_OWNER, SELLER_WALLET, SELLER_KEY);
+  const base = { terms: { limit: 10n * CCD, cycleMs: 3_600_000n, maxLanes: 4 }, line: lineRecord(), lineStanding: ZERO, seller, nowMs: BigInt(NOW_MS) };
+
+  it('minTabLimit: a floor on the proposed limit', () => {
+    const local = { minTabLimit: CCD };
+    expect(checkTerms({ ...base, terms: { ...base.terms, limit: 1n }, local })).toEqual({ code: 'limit_out_of_range', message: 'limit must be 1000000..50000000 microCCD' });
+    expect(checkTerms({ ...base, terms: { ...base.terms, limit: CCD }, local })).toBeNull();
+    expect(checkTerms({ ...base, terms: { ...base.terms, limit: 1n } })).toBeNull();
+    expect(checkTerms({ ...base, line: { ...lineRecord(), perSellerMax: CCD / 2n }, terms: { ...base.terms, limit: CCD }, local })?.message).toBe(
+      'limit must be at least 1000000 microCCD, and this line leaves at most 500000',
+    );
+  });
+
+  it('secondsToNextUtcDay counts to 00:00 UTC, at least 1', () => {
+    expect(secondsToNextUtcDay(BigInt(NOW_MS))).toBe(86_400);
+    expect(secondsToNextUtcDay(BigInt(NOW_MS + DAY - 1))).toBe(1);
+    expect(secondsToNextUtcDay(BigInt(NOW_MS + DAY - 1_500))).toBe(2);
+  });
+});
+
+describe('DailyOwnerBudget', () => {
+  const now = BigInt(NOW_MS);
+
+  it('allows each owner its count per UTC day, and keys aliases of an account together', () => {
+    const budget = new DailyOwnerBudget(2);
+    expect(budget.take(BUYER_OWNER, now)).not.toBeNull();
+    expect(budget.take(BUYER_OWNER, now + 1_000n)).not.toBeNull();
+    expect(budget.take(BUYER_OWNER, now + 2_000n)).toBeNull();
+    const alias = Uint8Array.from(BUYER_OWNER);
+    alias[30] = alias[30]! ^ 0xff;
+    expect(budget.take(alias, now)).toBeNull();
+    expect(budget.used(BUYER_OWNER, now)).toBe(2);
+    expect(budget.take(STRANGER, now)).not.toBeNull();
+    expect(budget.take(BUYER_OWNER, now + BigInt(DAY))).not.toBeNull();
+    expect(budget.used(BUYER_OWNER, now + BigInt(DAY))).toBe(1);
+  });
+
+  it('gives a tab back once, and only on its own day', () => {
+    const budget = new DailyOwnerBudget(1);
+    const release = budget.take(BUYER_OWNER, now);
+    expect(budget.take(BUYER_OWNER, now)).toBeNull();
+    release?.();
+    release?.();
+    expect(budget.used(BUYER_OWNER, now)).toBe(0);
+    const late = budget.take(BUYER_OWNER, now);
+    expect(budget.take(BUYER_OWNER, now + BigInt(DAY))).not.toBeNull();
+    late?.();
+    expect(budget.used(BUYER_OWNER, now + BigInt(DAY))).toBe(1);
+  });
+
+  it('refuses a count that is not a positive integer', () => {
+    for (const bad of [0, -1, 1.5, Number.NaN]) expect(() => new DailyOwnerBudget(bad)).toThrow(RangeError);
+  });
+
+  it("counts a T1/T2 line's identity across owner accounts; a T0 line counts its owner only", () => {
+    const budget = new DailyOwnerBudget(1);
+    const subject = { kind: 'subject', subjectKey: SUBJECT_KEY } as const;
+    expect(budget.take(BUYER_OWNER, now, subject)).not.toBeNull();
+    // The same identity's line under another owner account.
+    expect(budget.take(STRANGER, now, subject)).toBeNull();
+    expect(budget.used(STRANGER, now)).toBe(0);
+    // A T0 line's standing key is its owner account.
+    expect(budget.take(STRANGER, now, { kind: 'account', account: STRANGER })).not.toBeNull();
+    // Giving a tab back frees both counts.
+    const other = new DailyOwnerBudget(1);
+    other.take(BUYER_OWNER, now, subject)?.();
+    expect(other.take(STRANGER, now, subject)).not.toBeNull();
+  });
+
+  it('keeps its counts in the store it is given: a new budget over the same store (a restart) does not reset them', () => {
+    const store = new MemoryOwnerBudgetStore();
+    expect(new DailyOwnerBudget(1, store).take(BUYER_OWNER, now)).not.toBeNull();
+    expect(new DailyOwnerBudget(1, store).take(BUYER_OWNER, now)).toBeNull();
+    expect(new DailyOwnerBudget(1).take(BUYER_OWNER, now)).not.toBeNull();
   });
 });
 

@@ -14,3 +14,4 @@ export type { AgentRegistryReader, CardResult } from './verify/agents.js';
 export { NodeAgentRegistry } from './verify/agentReads.js';
 export { type ListedAgent, listedAgents } from './verify/agentList.js';
 export { CHECK_BADGE_RETRY, type HostedBadgeVerdict, hostedCheckBadge } from './verify/hostedBadge.js';
+export { HostedUnavailableError, hostedUnavailable } from './verify/hostedVerdict.js';

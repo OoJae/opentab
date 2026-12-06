@@ -13,7 +13,10 @@
  *   pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"
  *
  * Read-only: public testnet node reads (transactions, tabOf, lineOf), docs/provenance.md for the
- * team accounts' names, and the receipt-log files the spec names. It sends nothing and reads no key.
+ * team accounts' names (an account it marks STAGED is named "<label> (STAGED)"),
+ * docs/deployments/testnet.json for the agents it marks `staged` (the build fails when the spec does
+ * not name such an agent STAGED), and the receipt-log files the spec names. It sends nothing and
+ * reads no key.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -22,7 +25,7 @@ import { fromHex, type LineView, type TabView } from '@opentab/codec';
 import { Chain, type TxFacts } from '../../e2e/testnet/src/chain.js';
 import { BUREAU } from '../../e2e/testnet/src/config.js';
 import { assertTestnetGenesis, testnetNode } from '../../e2e/testnet/src/grpc.js';
-import { hostedEvidence, hostedMarkdown, hostedSpecSchema, lineAnchors, referencedIds } from '../../e2e/testnet/src/hosted.js';
+import { hostedEvidence, hostedMarkdown, hostedSpecSchema, lineAnchors, referencedIds, stagedTokensOf, teamAccountNames } from '../../e2e/testnet/src/hosted.js';
 import { parseReceiptLog } from '../../packages/cli/src/bundle.js';
 import { inferKind } from '../../packages/cli/src/verify/tx.js';
 import { parseProvenance } from '../../services/indexer/src/provenance.js';
@@ -43,8 +46,9 @@ async function main(): Promise<number> {
   const spec = hostedSpecSchema.parse(JSON.parse(await readFile(specPath, 'utf8')));
   // Receipt logs the spec names, repository-relative (strictly parsed: a malformed log stops the build).
   const receipts = await Promise.all((spec.receipts ?? []).map(async (file) => parseReceiptLog(new Uint8Array(await readFile(path.join(ROOT, file))))));
-  const provenance = parseProvenance(await readFile(path.join(ROOT, 'docs', 'provenance.md'), 'utf8'));
-  const accountNames = new Map([...provenance.accounts].map(([label, address]) => [address, label]));
+  const provenanceMd = await readFile(path.join(ROOT, 'docs', 'provenance.md'), 'utf8');
+  const accountNames = teamAccountNames(parseProvenance(provenanceMd).accounts, provenanceMd);
+  const stagedTokens = stagedTokensOf(JSON.parse(await readFile(path.join(ROOT, 'docs', 'deployments', 'testnet.json'), 'utf8')));
 
   const grpc = testnetNode({ onRetry: (n, e) => process.stderr.write(`node read retried (${n}): ${e instanceof Error ? e.message : String(e)}\n`) });
   const genesis = await assertTestnetGenesis(grpc);
@@ -94,6 +98,7 @@ async function main(): Promise<number> {
     generatedAt: new Date().toISOString(),
     kindOf: inferKind,
     receipts,
+    stagedTokens,
   });
   const json = `${JSON.stringify(evidence.bundle, null, 2)}\n`;
   const md = hostedMarkdown(evidence, { bureau: BUREAU, accountNames, agents: spec.agents });

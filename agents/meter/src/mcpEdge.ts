@@ -14,12 +14,22 @@
  *   (`@opentab/mcp/wire` `toolPaymentOf`), and sends it on as the very `PAYMENT-SIGNATURE` the edge
  *   reads here, so a payment either names its buyer to the edge or is never paid.
  *
- * What is counted differs in one way: tab-gate's MCP answer keeps the paid API's model-call mark
- * inside, so the edge counts every **paid** `meter_ask` answer (a result carrying
- * `x402/payment-response`), cached answers included. A refused payment (a forged one included) is
- * never paid, so it never uses up another buyer's budget, as over HTTP.
+ * What is counted differs from HTTP in one way: tab-gate's MCP answer keeps the paid API's
+ * model-call mark inside, so the edge counts by what the answer shows ({@link isCountedAnswer}):
+ *
+ * - every **paid** `meter_ask` answer (a result carrying `x402/payment-response`), cached answers
+ *   included: a voucher's answer is receipted whatever its status;
+ * - every answer that is the paid ask API's own refusal after it read the question (an
+ *   {@link ASK_ANSWER_ERRORS} code in `_meta["ccd-tab/v1"].refusal`, status not 402). tab-gate
+ *   does not settle an exact payment for such an answer and frees its nonce, so the same signed
+ *   payment can be sent again; counting it keeps each payer at the ask limit, as over HTTP. Only
+ *   a payment tab-gate verified reaches the paid API.
+ *
+ * A refusal by the payment pipeline itself (a 402, a forged or malformed payment, bad arguments, a
+ * nonce or payment in flight, the facilitator down) is never counted, so a payment naming another
+ * buyer never uses up that buyer's budget.
  */
-import { MCP_PAYMENT_META_KEY, MCP_PAYMENT_RESPONSE_META_KEY, paymentHeaderOf, toolPaymentOf } from '@opentab/mcp/wire';
+import { CCD_TAB_META_KEY, MCP_PAYMENT_META_KEY, MCP_PAYMENT_RESPONSE_META_KEY, paymentHeaderOf, toolPaymentOf } from '@opentab/mcp/wire';
 import { payerOf } from './askLimit.js';
 import { ASK_TOOL } from './mcp.js';
 
@@ -64,14 +74,41 @@ export function mcpAsk(body: Uint8Array): McpAsk {
 }
 
 /**
- * Whether tab-gate's answer is a paid tool result (it carries `x402/payment-response`). Only a paid
- * answer is counted: the buyer named in the body is unverified until tab-gate has paid the call, so
- * anything else (a refusal, the empty 202 of a notification) must not use up that buyer's budget.
+ * Error codes of Meter's paid ask API once it has read the question (`ask/ask.ts`, and the query's
+ * `not_found` and `data_unavailable`): the model was asked, or its cached verdict was used. The
+ * payment pipeline in front of it answers none of them.
  */
-export function isPaidAnswer(body: Uint8Array): boolean {
+export const ASK_ANSWER_ERRORS: ReadonlySet<string> = new Set(['ask_refused', 'ask_unanswerable', 'unsupported_question', 'llm_unavailable', 'not_found', 'data_unavailable']);
+
+function resultMeta(body: Uint8Array): Record<string, unknown> | null {
   const parsed = json(body);
-  if (!parsed.ok) return false;
+  if (!parsed.ok) return null;
   const result = isObject(parsed.value) ? parsed.value['result'] : undefined;
   const meta = isObject(result) ? result['_meta'] : undefined;
-  return isObject(meta) && meta[MCP_PAYMENT_RESPONSE_META_KEY] !== undefined;
+  return isObject(meta) ? meta : null;
+}
+
+/**
+ * Whether tab-gate's answer is a paid tool result (it carries `x402/payment-response`). The buyer
+ * named in the body is unverified until tab-gate has paid the call.
+ */
+export function isPaidAnswer(body: Uint8Array): boolean {
+  const meta = resultMeta(body);
+  return meta !== null && meta[MCP_PAYMENT_RESPONSE_META_KEY] !== undefined;
+}
+
+/**
+ * Whether a forwarded `meter_ask` answer counts against its buyer's ask limit: a paid answer, or
+ * the paid ask API's own refusal after it read the question ({@link ASK_ANSWER_ERRORS}, status not
+ * 402), which tab-gate passes on unsettled for an exact payment. Anything else (a pipeline
+ * refusal, the empty 202 of a notification) must not use up the named buyer's budget.
+ */
+export function isCountedAnswer(body: Uint8Array): boolean {
+  const meta = resultMeta(body);
+  if (meta === null) return false;
+  if (meta[MCP_PAYMENT_RESPONSE_META_KEY] !== undefined) return true;
+  const tab = meta[CCD_TAB_META_KEY];
+  if (!isObject(tab) || typeof tab['status'] !== 'number' || tab['status'] === 402) return false;
+  const refusal = tab['refusal'];
+  return isObject(refusal) && typeof refusal['error'] === 'string' && ASK_ANSWER_ERRORS.has(refusal['error']);
 }

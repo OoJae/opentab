@@ -370,6 +370,8 @@ export async function startAgentsWorld(): Promise<AgentsWorld> {
       fetch: fetchImpl,
       now: clock.now,
       maxExactAmount: 25n * CCD,
+      // TEST ONLY: the agents listen on http://127.0.0.1.
+      allowPrivateHosts: true,
     });
 
   const fake = new FakeClaudeClient();

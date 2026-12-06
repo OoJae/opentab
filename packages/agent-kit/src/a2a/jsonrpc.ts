@@ -8,6 +8,13 @@
  * only skill). Batches are processed in order up to `maxBatch`; notifications are dropped unanswered.
  * Untrusted message text reaches skills as data; quote it before it reaches a model.
  *
+ * The body must arrive within `bodyTimeoutMs` (408 otherwise), and only then does the request take
+ * one of the `maxInFlight` slots, at most `maxInFlightPerClient` of them per client. So a client that
+ * sends headers and then trickles its body, or sends none, holds no slot. One client may be sending
+ * at most 2 × `maxInFlightPerClient` bodies at once, and a request that would get no slot anyway is
+ * refused before its body is read, so the bodies buffered stay bounded per client. A client is an
+ * IPv4 address or an IPv6 /64 ({@link a2aClientKey}).
+ *
  * Extensions (§4.6, §3.2.6): a request activates the extensions it names in the `A2A-Extensions`
  * header. An activated extension this route serves answers the messages it claims (for example,
  * those carrying metadata under its URI) in place of a skill, and the answer echoes the activated
@@ -16,8 +23,8 @@
  * skills' behaviour.
  */
 import { randomUUID } from 'node:crypto';
-import type { Context, Env, Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
+import { isIPv4, isIPv6 } from 'node:net';
+import type { Context, Env, Handler, Hono } from 'hono';
 import { silentLogger, type Logger } from '../http/log.js';
 import { A2A_JSONRPC_PATH, A2A_PROTOCOL_VERSION, type AgentCard } from './card.js';
 import {
@@ -103,6 +110,21 @@ export interface A2aRouteOptions {
   readonly maxBatch?: number;
   /** Concurrent requests before answering 429 (default 8). */
   readonly maxInFlight?: number;
+  /**
+   * Concurrent requests from one client (see `clientKey`) before answering 429 (default 4). One
+   * client may also be sending at most twice as many bodies at once; past that it gets 429 unread.
+   */
+  readonly maxInFlightPerClient?: number;
+  /**
+   * Time allowed to receive the whole body, in milliseconds (default 10000); later bodies answer 408.
+   * The request takes a concurrency slot only once its body has arrived.
+   */
+  readonly bodyTimeoutMs?: number;
+  /**
+   * Names the client of a request for `maxInFlightPerClient`; null applies no per-client limit.
+   * Default {@link a2aClientKey}.
+   */
+  readonly clientKey?: (c: Context) => string | null;
   /** Skill handler timeout in milliseconds (default 120000). */
   readonly timeoutMs?: number;
   /** Cap on a serialized reply in bytes (default 256 KiB). */
@@ -110,7 +132,15 @@ export interface A2aRouteOptions {
   readonly log?: Logger;
 }
 
-const DEFAULTS = { maxBodyBytes: 65_536, maxBatch: 4, maxInFlight: 8, timeoutMs: 120_000, maxReplyBytes: 262_144 } as const;
+const DEFAULTS = {
+  maxBodyBytes: 65_536,
+  maxBatch: 4,
+  maxInFlight: 8,
+  maxInFlightPerClient: 4,
+  bodyTimeoutMs: 10_000,
+  timeoutMs: 120_000,
+  maxReplyBytes: 262_144,
+} as const;
 const SKILL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const DEFAULT_OUTPUT_MODES: readonly string[] = ['text/plain', 'application/json'];
 /** An extension answers with JSON data parts. */
@@ -171,6 +201,124 @@ function issuesText(issues: readonly { readonly path: readonly PropertyKey[]; re
     .join('; ');
 }
 
+/** The eight 16-bit groups of an address `isIPv6` accepts (an embedded dotted IPv4 tail included). */
+function ipv6Groups(address: string): number[] {
+  let s = address.toLowerCase();
+  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (v4 !== null) {
+    const [a, b, c, d] = v4.slice(1).map(Number) as [number, number, number, number];
+    s = `${s.slice(0, v4.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head, tail] = s.split('::');
+  const groups = (t: string | undefined): number[] => (t === undefined || t === '' ? [] : t.split(':').map((g) => Number.parseInt(g, 16)));
+  const h = groups(head);
+  const t = groups(tail);
+  return tail === undefined ? h : [...h, ...new Array<number>(8 - h.length - t.length).fill(0), ...t];
+}
+
+/**
+ * The limit key of one client address: an IPv4 address as is; an IPv4-mapped IPv6 address
+ * (`::ffff:192.0.2.1`, as a dual-stack socket reports IPv4 callers) as its IPv4 address; any other
+ * IPv6 address as its /64 (`2001:db8:1:2::/64`), because one host is usually given a whole /64 and
+ * could otherwise rotate addresses to get around a per-client limit; anything else as given, at
+ * most 64 characters. Brackets and a zone index (`%eth0`) are ignored.
+ */
+export function clientAddressKey(address: string): string {
+  const raw = address.trim();
+  const a = raw.replace(/^\[(.*)\]$/, '$1');
+  if (isIPv4(a)) return a;
+  const bare = a.split('%')[0] ?? '';
+  if (!isIPv6(bare)) return raw.slice(0, 64);
+  const g = ipv6Groups(bare);
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+    const [hi = 0, lo = 0] = g.slice(6);
+    return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+  }
+  return `${g
+    .slice(0, 4)
+    .map((x) => x.toString(16))
+    .join(':')}::/64`;
+}
+
+/**
+ * The default client of a request: the first `X-Real-IP` entry (Railway's edge sets it to the
+ * client's address and replaces any copy the client sent), else the socket's remote address (a
+ * caller on the private network), else null (an in-process request, which gets no per-client
+ * limit). The address is keyed by {@link clientAddressKey}, so an IPv6 client is its /64.
+ */
+export function a2aClientKey(c: Context): string | null {
+  const real = c.req.header('x-real-ip')?.split(',')[0]?.trim();
+  if (real !== undefined && real !== '') return clientAddressKey(real);
+  const env = c.env as { incoming?: { socket?: { remoteAddress?: unknown } } } | undefined;
+  const socket = env?.incoming?.socket?.remoteAddress;
+  return typeof socket === 'string' && socket !== '' ? clientAddressKey(socket) : null;
+}
+
+type BodyRead = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly status: 408 | 413 };
+
+/**
+ * Reads `req`'s body as UTF-8 text, refusing it once it passes `maxBytes` (413) or has not fully
+ * arrived after `timeoutMs` (408). A refused body is left unread: the response goes out and the
+ * server drops the connection's remaining bytes.
+ */
+async function readBody(req: Request, maxBytes: number, timeoutMs: number): Promise<BodyRead> {
+  const declared = req.headers.get('content-length')?.trim();
+  if (declared !== undefined && /^\d+$/.test(declared) && !req.headers.has('transfer-encoding') && Number(declared) > maxBytes) {
+    return { ok: false, status: 413 };
+  }
+  if (req.body === null) return { ok: true, text: '' };
+  const reader = req.body.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'late'>((resolve) => {
+    timer = setTimeout(() => resolve('late'), timeoutMs);
+  });
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const next = await Promise.race([reader.read(), late]);
+      if (next === 'late') return { ok: false, status: 408 };
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > maxBytes) return { ok: false, status: 413 };
+      chunks.push(next.value);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return { ok: true, text: new TextDecoder().decode(Buffer.concat(chunks)) };
+}
+
+/** The A2A endpoint of each app (the first {@link a2aRoute} on it), so another path can share it. */
+const MOUNTED = new WeakMap<object, Handler>();
+/** Every path an A2A endpoint answers on each app. */
+const A2A_PATHS = new WeakMap<object, Set<string>>();
+
+function recordPath(app: object, path: string): void {
+  const paths = A2A_PATHS.get(app) ?? new Set<string>();
+  paths.add(path);
+  A2A_PATHS.set(app, paths);
+}
+
+/** The paths an A2A endpoint answers on `app` (they keep the endpoint's own body limit). */
+export function a2aPaths(app: object): ReadonlySet<string> {
+  return A2A_PATHS.get(app) ?? new Set<string>();
+}
+
+/**
+ * Answers `POST path` on `app` with the A2A endpoint already registered there: the same skills,
+ * extensions, limits and in-flight counters. False when `app` has no A2A endpoint yet.
+ */
+export function addA2aPath<E extends Env>(app: Hono<E>, path: string): boolean {
+  const handler = MOUNTED.get(app);
+  if (handler === undefined) return false;
+  if (!a2aPaths(app).has(path)) {
+    recordPath(app, path);
+    app.post(path, handler as Handler<E>);
+  }
+  return true;
+}
+
 /** Registers the A2A JSON-RPC endpoint on `app`. Throws on an invalid skill or extension set. */
 export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): void {
   const o = { ...DEFAULTS, ...opts };
@@ -178,6 +326,8 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
     ['maxBodyBytes', o.maxBodyBytes, 16 * 1024 * 1024],
     ['maxBatch', o.maxBatch, 100],
     ['maxInFlight', o.maxInFlight, 10_000],
+    ['maxInFlightPerClient', o.maxInFlightPerClient, 10_000],
+    ['bodyTimeoutMs', o.bodyTimeoutMs, 600_000],
     ['timeoutMs', o.timeoutMs, 3_600_000],
     ['maxReplyBytes', o.maxReplyBytes, 16 * 1024 * 1024],
   ] as const) {
@@ -201,7 +351,27 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
     }
     extensions.push(e);
   }
+  const clientKey = opts.clientKey ?? a2aClientKey;
   let inFlight = 0;
+  const perClient = new Map<string, number>();
+  /** Bodies being received, per client; at most `maxReadsPerClient` (none counted for a null client). */
+  const readsPerClient = new Map<string, number>();
+  const maxReadsPerClient = 2 * o.maxInFlightPerClient;
+
+  /** Whether a request from `client` would get no slot now. */
+  function busy(client: string | null): boolean {
+    return inFlight >= o.maxInFlight || (client !== null && (perClient.get(client) ?? 0) >= o.maxInFlightPerClient);
+  }
+
+  function release(counts: Map<string, number>, client: string): void {
+    const left = (counts.get(client) ?? 1) - 1;
+    if (left > 0) counts.set(client, left);
+    else counts.delete(client);
+  }
+
+  function tooBusy(c: Context<E>, extra: Readonly<Record<string, string>> = {}): Response {
+    return c.json(rpcError(null, A2A_ERROR.INTERNAL_ERROR, 'busy, retry later'), 429, { 'Retry-After': '1', ...extra });
+  }
 
   function pickSkill(req: SendMessageRequest): A2aSkill {
     const sid = req.metadata?.['skillId'] ?? req.message.metadata?.['skillId'];
@@ -356,54 +526,71 @@ export function a2aRoute<E extends Env>(app: Hono<E>, opts: A2aRouteOptions): vo
     }
   }
 
-  app.post(
-    opts.path ?? A2A_JSONRPC_PATH,
-    bodyLimit({
-      maxSize: o.maxBodyBytes,
-      onError: (c) => c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, `request exceeds ${o.maxBodyBytes} bytes`), 413),
-    }),
-    async (c) => {
-      const mediaType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-      if (!JSON_MEDIA_TYPES.has(mediaType)) {
-        return c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, 'Content-Type must be application/json'), 415);
-      }
-      if (inFlight >= o.maxInFlight) {
-        return c.json(rpcError(null, A2A_ERROR.INTERNAL_ERROR, 'busy, retry later'), 429, { 'Retry-After': '1' });
-      }
-      inFlight += 1;
+  const handler: Handler<E> = async (c) => {
+    const mediaType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!JSON_MEDIA_TYPES.has(mediaType)) {
+      return c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, 'Content-Type must be application/json'), 415);
+    }
+    const client = clientKey(c);
+    // Refused before the body is read when the answer would be 429 anyway, or when this client is
+    // already sending `maxReadsPerClient` bodies: what is buffered stays bounded per client.
+    const reading = client === null ? 0 : (readsPerClient.get(client) ?? 0);
+    if (busy(client) || reading >= maxReadsPerClient) return tooBusy(c, { Connection: 'close' });
+    // The body arrives before the request takes a slot, so a slow or silent body holds none.
+    if (client !== null) readsPerClient.set(client, reading + 1);
+    let body: BodyRead;
+    try {
+      body = await readBody(c.req.raw, o.maxBodyBytes, o.bodyTimeoutMs);
+    } finally {
+      if (client !== null) release(readsPerClient, client);
+    }
+    if (!body.ok) {
+      return body.status === 413
+        ? c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, `request exceeds ${o.maxBodyBytes} bytes`), 413)
+        : c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, `request body not received within ${o.bodyTimeoutMs} ms`), 408, { Connection: 'close' });
+    }
+    if (busy(client)) return tooBusy(c);
+    const mine = client === null ? 0 : (perClient.get(client) ?? 0);
+    inFlight += 1;
+    if (client !== null) perClient.set(client, mine + 1);
+    try {
+      let raw: unknown;
       try {
-        let raw: unknown;
-        try {
-          raw = JSON.parse(await c.req.text());
-        } catch {
-          return c.json(rpcError(null, A2A_ERROR.PARSE_ERROR, 'Parse error'));
-        }
-        const requested = activatedExtensions(c.req.header(A2A_EXTENSIONS_HEADER));
-        const ctx: RequestContext = {
-          requestId: requestIdOf(c),
-          signal: c.req.raw.signal,
-          headers: c.req.raw.headers,
-          activated: extensions.filter((e) => requested.has(e.uri)),
-        };
-        // The answer SHOULD list the extensions activated for this request (A2A's extensions topic,
-        // "Extension Activation", step 3; the specification's §4.6 leaves the answer unsaid).
-        if (ctx.activated.length > 0) c.header(A2A_EXTENSIONS_HEADER, ctx.activated.map((e) => e.uri).join(','));
-        const versionOk = versionSupported(c.req.header('a2a-version') ?? c.req.query('A2A-Version'));
-        if (!Array.isArray(raw)) {
-          const one = await handleOne(raw, versionOk, ctx);
-          return one === null ? c.body(null, 204) : c.json(one);
-        }
-        if (raw.length === 0) return c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, 'Invalid Request: empty batch'));
-        if (raw.length > o.maxBatch) return c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, `Invalid Request: batch exceeds ${o.maxBatch} requests`));
-        const out: RpcResponse[] = [];
-        for (const item of raw) {
-          const r = await handleOne(item, versionOk, ctx);
-          if (r !== null) out.push(r);
-        }
-        return out.length === 0 ? c.body(null, 204) : c.json(out);
-      } finally {
-        inFlight -= 1;
+        raw = JSON.parse(body.text);
+      } catch {
+        return c.json(rpcError(null, A2A_ERROR.PARSE_ERROR, 'Parse error'));
       }
-    },
-  );
+      const requested = activatedExtensions(c.req.header(A2A_EXTENSIONS_HEADER));
+      const ctx: RequestContext = {
+        requestId: requestIdOf(c),
+        signal: c.req.raw.signal,
+        headers: c.req.raw.headers,
+        activated: extensions.filter((e) => requested.has(e.uri)),
+      };
+      // The answer SHOULD list the extensions activated for this request (A2A's extensions topic,
+      // "Extension Activation", step 3; the specification's §4.6 leaves the answer unsaid).
+      if (ctx.activated.length > 0) c.header(A2A_EXTENSIONS_HEADER, ctx.activated.map((e) => e.uri).join(','));
+      const versionOk = versionSupported(c.req.header('a2a-version') ?? c.req.query('A2A-Version'));
+      if (!Array.isArray(raw)) {
+        const one = await handleOne(raw, versionOk, ctx);
+        return one === null ? c.body(null, 204) : c.json(one);
+      }
+      if (raw.length === 0) return c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, 'Invalid Request: empty batch'));
+      if (raw.length > o.maxBatch) return c.json(rpcError(null, A2A_ERROR.INVALID_REQUEST, `Invalid Request: batch exceeds ${o.maxBatch} requests`));
+      const out: RpcResponse[] = [];
+      for (const item of raw) {
+        const r = await handleOne(item, versionOk, ctx);
+        if (r !== null) out.push(r);
+      }
+      return out.length === 0 ? c.body(null, 204) : c.json(out);
+    } finally {
+      inFlight -= 1;
+      if (client !== null) release(perClient, client);
+    }
+  };
+
+  const path = opts.path ?? A2A_JSONRPC_PATH;
+  if (!MOUNTED.has(app)) MOUNTED.set(app, handler as Handler);
+  recordPath(app, path);
+  app.post(path, handler);
 }

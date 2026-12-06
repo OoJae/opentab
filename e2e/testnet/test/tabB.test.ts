@@ -202,7 +202,7 @@ describe("tab B: the A2A binding and MCP through seller 1's agent", () => {
       now: loop.clock.now,
     });
     const refused = await initiator
-      .open({ url: `${front.url}${HANDSHAKE_PATH}`, sellerBadge: agentTokenAddress(TESTNET_CIS8004, loop.seller1.token), limit: CCD, cycleMs: 600_000n, maxLanes: 1 })
+      .open({ url: `${front.url}${HANDSHAKE_PATH}`, sellerBadge: agentTokenAddress(TESTNET_CIS8004, loop.seller1.token), limit: CCD, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE, cycleBudget: CCD })
       .then(() => null, (e: unknown) => e);
     expect(refused).toBeInstanceOf(HandshakeError);
     expect(refused).toMatchObject({ code: 'seller_rejected', remote: { code: 'wrong_audience_url' } });

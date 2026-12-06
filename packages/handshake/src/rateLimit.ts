@@ -53,4 +53,10 @@ export class RateLimiter {
     }
     return { ok: false, retryAfterSec: Math.max(1, Math.ceil((1 - bucket.tokens) / this.#refillPerMs / 1000)) };
   }
+
+  /** Gives back a token {@link take} took for `key`, for a request that turned out not to count. */
+  give(key: string): void {
+    const bucket = this.#buckets.get(key);
+    if (bucket !== undefined) bucket.tokens = Math.min(this.#capacity, bucket.tokens + 1);
+  }
 }

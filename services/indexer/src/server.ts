@@ -21,8 +21,9 @@ import type { Config } from './config.js';
 import type { Sql } from './db/sql.js';
 import { HostedIndexerClient } from './hosted/indexerApi.js';
 import { createApp } from './http/app.js';
-import { liveTxLookup } from './http/liveTx.js';
+import { liveTxChain, liveTxLookup } from './http/liveTx.js';
 import { replayEvents } from './http/queries.js';
+import { reviewWebhook } from './http/reviewWebhook.js';
 import { EventHub } from './http/sse.js';
 import { Cis8004Bootstrap } from './ingest/bootstrap.js';
 import { Cis8Backfill } from './ingest/cis8Backfill.js';
@@ -129,6 +130,7 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
 
   const hub = new EventHub({
     maxClients: cfg.sse.maxClients,
+    maxPerClient: cfg.sse.maxPerClient,
     bufferSize: cfg.sse.buffer,
     heartbeatMs: cfg.sse.heartbeatMs,
     replay: (afterId, limit) => replayEvents(sql, afterId, limit),
@@ -160,6 +162,14 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
   const scraper = new PaidCallScraper({ facilitatorUrl: cfg.facilitatorUrl, tabGateUrls: cfg.tabGateUrls, log });
   const moduleWatch = new BureauModuleWatch({ chain, bureau: watched.bureau, expected: cfg.expectedBureauModule, log });
 
+  // Public live transaction lookups read the node through a lane of their own, inside the shared
+  // budget: at most LIVE_TX_READS_PER_SECOND of the follower's reads, whatever the demand (src/http/liveTx.ts).
+  const liveTx = cfg.liveTxLookup
+    ? liveTxLookup(liveTxChain(chain, { readsPerSecond: cfg.liveTx.readsPerSecond }), watched, {
+        maxPending: cfg.liveTx.maxPending,
+        perClientPerMinute: cfg.liveTx.perClientPerMinute,
+      })
+    : null;
   const app = createApp({
     sql,
     hub,
@@ -170,12 +180,18 @@ export async function startIndexer({ config: cfg, sql, grpc, log, stopWaitMs = 3
     status: () => ({ follower: follower.status(), cis8004: bootstrap.status(), cis8: backfill.status() }),
     undecodableCount: () => countUndecodable(sql),
     bureauModule: () => moduleWatch.status(),
-    liveTx: cfg.liveTxLookup ? liveTxLookup(chain, watched) : null,
+    liveTx,
     bureau: formatContract(watched.bureau),
     corsOrigins: cfg.corsOrigins,
+    proxyMode: cfg.proxyMode,
     trustProxy: cfg.trustProxy,
     rateLimitPerMinute: cfg.rateLimitPerMinute,
+    privateRateLimitPerMinute: cfg.privateRateLimitPerMinute,
     reviewsPerHour: cfg.reviewsPerHour,
+    followerStaleMs: cfg.followerStaleMs,
+    // The anchor key is loaded below; a key file that cannot be loaded stops the start.
+    anchoring: cfg.anchor.keyFile !== null,
+    ...(cfg.reviewWebhookUrl === null ? {} : { onReviewStored: reviewWebhook(cfg.reviewWebhookUrl, log) }),
   });
   const server = serve({ fetch: app.fetch, hostname: cfg.host, port: cfg.port });
   await new Promise<void>((resolve, reject) => {

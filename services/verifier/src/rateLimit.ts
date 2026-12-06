@@ -15,8 +15,16 @@ export class FixedWindowLimiter {
     this.#now = now;
   }
 
-  /** Counts one hit for `key`; false when the window's limit is already used. */
-  take(key: string): boolean {
+  /** The most hits a key may take in one window. */
+  get limit(): number {
+    return this.#limit;
+  }
+
+  /**
+   * Counts one hit for `key`; false when the window already has `ceiling` hits (the limit by
+   * default; a lower ceiling keeps the rest of the window for other callers).
+   */
+  take(key: string, ceiling: number = this.#limit): boolean {
     const now = this.#now();
     let w = this.#windows.get(key);
     if (w === undefined || now - w.start >= this.#windowMs) {
@@ -24,9 +32,16 @@ export class FixedWindowLimiter {
       w = { start: now, count: 0 };
       this.#windows.set(key, w);
     }
-    if (w.count >= this.#limit) return false;
+    if (w.count >= Math.min(ceiling, this.#limit)) return false;
     w.count += 1;
     return true;
+  }
+
+  /** Hits `key` has left in its current window (the full limit when it has none), counting none. */
+  remaining(key: string): number {
+    const w = this.#windows.get(key);
+    if (w === undefined || this.#now() - w.start >= this.#windowMs) return this.#limit;
+    return Math.max(0, this.#limit - w.count);
   }
 
   #evict(now: number): void {

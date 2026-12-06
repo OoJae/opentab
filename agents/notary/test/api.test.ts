@@ -65,6 +65,15 @@ describe('loadNotaryEnv', () => {
     expect(loadNotaryEnv({ ...BASE, SELLER_TOKEN: '42' }).sellerToken).toBe(42n);
   });
 
+  it("trusts X-Real-IP only behind Railway's edge, unless TRUST_PROXY says otherwise", () => {
+    expect(loadNotaryEnv(BASE).proxyMode).toBe('off');
+    expect(loadNotaryEnv({ ...BASE, RAILWAY_ENVIRONMENT_ID: 'env-1' }).proxyMode).toBe('railway');
+    expect(loadNotaryEnv({ ...BASE, RAILWAY_ENVIRONMENT_ID: 'env-1', TRUST_PROXY: 'false' }).proxyMode).toBe('off');
+    expect(loadNotaryEnv({ ...BASE, TRUST_PROXY: 'true' }).proxyMode).toBe('last-hop');
+    expect(loadNotaryEnv({ ...BASE, TRUST_PROXY: 'railway' }).proxyMode).toBe('railway');
+    expect(() => loadNotaryEnv({ ...BASE, TRUST_PROXY: 'yes' })).toThrow('TRUST_PROXY');
+  });
+
   it.each([
     [{ BUREAU: 'x' }, 'BUREAU'],
     [{ CARD_SHA256: 'a'.repeat(64) }, 'go together'],

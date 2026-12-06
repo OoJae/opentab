@@ -1,8 +1,8 @@
 /**
  * TabStatusRequestV1: a buyer's short-lived proof that it holds the line's pinned session key,
  * for a seller's `GET /tab/:id` (receipts, outstanding and past-due amounts are the buyer's
- * business only). It is not in spec draft 0.2 §2; tab-gate's README documents it and it is a
- * proposed addition to the spec.
+ * business only). spec/ccd-tab-v1.md §2.10 defines it, and §4 the `CCD-TAB-AUTH` header and its
+ * 60 s window on `GET /tab/:id`.
  *
  * ```
  * TabStatusRequestV1 ::= "CCD-TAB/v1/status"   (17 bytes)

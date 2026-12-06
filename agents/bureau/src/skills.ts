@@ -10,6 +10,7 @@
  *   bytes of `case` (the claimant's seller key; see @opentab/drp).
  */
 import { A2A_ERROR, A2aError, type A2aSkill, type SkillReply } from '@opentab/agent-kit';
+import type { ClientAddress } from '@opentab/indexer-client';
 import { jcs } from '@opentab/codec';
 import { DRP_AUTH_HEADER } from '@opentab/drp';
 import type { BureauService, Outcome } from './service.js';
@@ -27,8 +28,8 @@ function refused(o: Extract<Outcome<unknown>, { ok: false }>): SkillReply {
   return { parts: [{ data: { error: o.error, message: o.message, status: o.status } }], metadata: { outcome: 'refused' } };
 }
 
-/** The three skills over `service`. */
-export function bureauSkills(service: BureauService): A2aSkill[] {
+/** The three skills over `service`; `client` names the client of the request being served. */
+export function bureauSkills(service: BureauService, client: () => ClientAddress | null = () => null): A2aSkill[] {
   return [
     {
       id: SKILL_IDS.explain,
@@ -37,7 +38,7 @@ export function bureauSkills(service: BureauService): A2aSkill[] {
         const input = record(req.data);
         const key = typeof input?.['key'] === 'string' ? input['key'] : req.text.trim();
         if (key === '') throw new A2aError(A2A_ERROR.INVALID_PARAMS, 'send the standing key as text or as data { key, draft? }');
-        const out = await service.explain(key, { draft: input?.['draft'] === true, signal: req.signal });
+        const out = await service.explain(key, { draft: input?.['draft'] === true, signal: req.signal, client: client() });
         if (!out.ok) return refused(out);
         const draft = out.value.draft;
         const text = draft?.status === 'ok' ? `${out.value.explanation}\n\n${draft.label}\n${draft.summary}` : out.value.explanation;
@@ -50,8 +51,8 @@ export function bureauSkills(service: BureauService): A2aSkill[] {
       handle: async (req) => {
         const input = record(req.data);
         if (input === null) throw new A2aError(A2A_ERROR.INVALID_PARAMS, 'send data { key, reason, contact? }');
-        const out = await service.requestReview(input);
-        return out.ok ? { parts: [{ data: { reviewId: out.value.reviewId, status: out.status } }] } : refused(out);
+        const out = await service.requestReview(input, { client: client() });
+        return out.ok ? { parts: [{ data: { ...out.value, status: out.status } }] } : refused(out);
       },
     },
     {

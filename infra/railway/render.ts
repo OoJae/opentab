@@ -3,13 +3,32 @@
  * `<Dockerfile>.dockerignore`) per service, all on one pattern. `generate.ts` writes them;
  * `generate.ts --check` (CI) fails when a committed file differs from what this renders.
  */
-import { FIRST_TIER, type RailwayService, SERVICES, SHARED_VARIABLES, UNASSIGNED_ROLES } from './topology.js';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { FIRST_TIER, RESTART_POLICY, type RailwayService, SERVICES, SHARED_VARIABLES, UNASSIGNED_ROLES } from './topology.js';
 
-/** Pinned base images (exact versions). */
-export const NODE_IMAGE = 'node:26.0.0-bookworm-slim';
-export const PNPM_VERSION = '11.1.2';
-export const CVS_IMAGE = 'concordium/credential-verification-service:0.3.1';
-export const BUSYBOX_IMAGE = 'busybox:1.37.0-musl';
+/**
+ * Pinned base images: a tag for people and the digest of its multi-platform index (Docker Hub,
+ * read 29 Nov 2026), so a re-pushed tag cannot change what is built. Node 26.13.1 is the Node 26
+ * LTS security release of 10 Nov 2026. The busybox decodes the ANCHOR export in infra/cvs.
+ * To move one: read the new digest (`docker buildx imagetools inspect <image>:<tag>`, or the
+ * registry's `Docker-Content-Digest` header), change it here, then `pnpm --dir infra generate`.
+ */
+export const NODE_IMAGE = 'node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9';
+export const CVS_IMAGE = 'concordium/credential-verification-service:0.3.1@sha256:c4d71f9bf5fbfbfcb38b79de4c2a48c413ea9a2a2c3a238f2decb8983abba5e6';
+export const BUSYBOX_IMAGE = 'busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478';
+
+/**
+ * The pnpm the images install: the version the root package.json's `packageManager` names (the one
+ * CI's pnpm/action-setup and a developer's pnpm use), without its `+sha512.` hash.
+ */
+export function packageManagerPnpm(packageJson: string): string {
+  const pm = (JSON.parse(packageJson) as { packageManager?: unknown }).packageManager;
+  const m = typeof pm === 'string' ? /^pnpm@(\d+\.\d+\.\d+)(\+sha512\.[0-9a-f]{128})?$/.exec(pm) : null;
+  if (m === null) throw new Error('package.json: packageManager must be pnpm@<x.y.z>, optionally with +sha512.<hex>');
+  return m[1] as string;
+}
+export const PNPM_VERSION = packageManagerPnpm(readFileSync(path.join(import.meta.dirname, '..', '..', 'package.json'), 'utf8'));
 /** The only platform Concordium publishes the credential-verification-service image for. */
 export const CVS_PLATFORM = 'linux/amd64';
 
@@ -71,6 +90,12 @@ RUN ${install} \\
   && mkdir -p /data \\
   && chown -R node:node /data
 
+# The commit the image is built from, which /healthz reports: docker build --build-arg
+# OPENTAB_COMMIT=$(git rev-parse HEAD). Unset, the entrypoint reads the one \`git archive\` wrote
+# into infra/commit.txt (how a deployment is uploaded with \`railway up\`).
+ARG OPENTAB_COMMIT=
+ENV OPENTAB_COMMIT=$OPENTAB_COMMIT
+
 WORKDIR /repo/${s.root}
 ${s.volume === null ? '' : `ENV OPENTAB_VOLUME=${s.volume}\n`}EXPOSE ${s.port}
 ${health}# Starts as root so a Railway volume is writable; the entrypoint runs the service as node${s.keyd ? ' and keyd as its own user (uid 1001)' : ''}.
@@ -122,6 +147,7 @@ export function servicesJson(): string {
       dockerfile: s.dockerfile,
       startCommand: s.name === 'cvs' ? s.command : ['node', '/repo/infra/entrypoint.mjs', ...s.command],
       healthcheckPath: s.healthcheckPath,
+      restartPolicyType: RESTART_POLICY,
       publicRole: s.publicRole,
       publicDomain: s.publicRole !== null ? `${s.publicRole}.\${{shared.PUBLIC_DOMAIN}}` : s.railwayDomain === true ? 'railway-generated' : null,
       port: s.port,
@@ -133,6 +159,8 @@ export function servicesJson(): string {
       deployTier: FIRST_TIER.includes(s.name) ? 1 : 2,
       variables: { RAILWAY_DOCKERFILE_PATH: s.dockerfile, ...s.env },
       variablesAfterAgents: s.envAfterAgents ?? {},
+      // Set by a person for a drill, never from here (topology.ts, operatorEnv).
+      operatorVariables: Object.entries(s.operatorEnv ?? {}).map(([name, purpose]) => ({ name, purpose })),
       secretVariables: s.secrets.map((v) => ({ name: v.name, required: v.required, purpose: v.purpose, source: v.source })),
     })),
   };

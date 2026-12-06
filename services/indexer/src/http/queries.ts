@@ -13,13 +13,14 @@ import type {
   LineViewJson,
   OwnerRow,
   Page,
+  ReviewStatus,
   SellerViewJson,
   Standing,
   TabViewJson,
   TxDetail,
 } from '@opentab/indexer-client';
 import { agentEventFromRow, bureauEventFromRow, EVENT_COLUMNS, EVENT_ORDER, type EventRow, type StreamItem, streamItemFromRow } from '../db/rows.js';
-import type { Queryable } from '../db/sql.js';
+import type { Queryable, Sql } from '../db/sql.js';
 import { iso } from '../ingest/eventData.js';
 import type { StandingFacts } from '../standing/explain.js';
 
@@ -286,7 +287,33 @@ interface StandingRow {
   as_of_height: string;
 }
 
-/** Facts for one standing key, or null when the indexer has never seen it. */
+/**
+ * The settlements of the lines whose own standing key is `$1`, one per (tab, block-time cycle): the
+ * first settlement of each cycle, as tab_bureau counts them (contract.rs settleTab: a cycle counts
+ * once, by its first settlement, and only an OnTime one the seller acknowledged raises
+ * `on_time_cycles`). The block-time cycle is `(settlement time - openedAt) / cycleMs`, the
+ * contract's `current_cycle`; without the transaction's time the named cycle stands in.
+ */
+const FIRST_SETTLEMENTS = `
+  SELECT DISTINCT ON (s.tab_id, s.bc) s.on_time, s.acked
+  FROM (SELECT st.tab_id, st.on_time, st.acked, st.block_height, x.tx_index,
+               COALESCE(floor(GREATEST(x.at_ms - round(extract(epoch FROM (t.view->>'openedAt')::timestamptz) * 1000), 0)
+                              / GREATEST((t.view->>'cycleMs')::numeric, 1)), st.cycle) AS bc
+        FROM settlements st JOIN tabs t ON t.tab_id = st.tab_id JOIN lines l ON l.line_id = t.line_id
+        LEFT JOIN txs x ON x.hash = st.tx_hash
+        WHERE l.standing_key = $1) s
+  ORDER BY s.tab_id, s.bc, s.block_height, s.tx_index`;
+
+/**
+ * Facts for one standing key, or null when the indexer has never seen it.
+ *
+ * Lines, tabs and settlements are those whose own standing key is this key, as the contract's
+ * counters (`k`, `openLimits`, `onTimeCycles`) are: for an owner-account key, the owner's T0
+ * lines. The owner's T1/T2 lines count under their subject keys; `linkedLines` counts them (their
+ * defaults also count on the owner's key, which is why `defaultsTotal` and `openDefaults` may
+ * include them). A `DefaultCured` that a `FlagCleared` follows in the same transaction is the
+ * admin's `resolveDefault` after a human review, not a cure by payment.
+ */
 export async function standingFacts(q: Queryable, key: string, bureau: string): Promise<StandingFacts | null> {
   const s = (await q.query<StandingRow>(
     `SELECT key, kind, tier, k, open_limits::text AS open_limits, open_defaults, flag_until_ms::text AS flag_until_ms,
@@ -295,24 +322,47 @@ export async function standingFacts(q: Queryable, key: string, bureau: string): 
     [key],
   ))[0];
   if (s === undefined) return null;
-  // An owner account key answers for every line of that owner (T1/T2 lines link to it).
-  const lineWhere = s.kind === 'account' ? 'l.owner = $1' : 'l.standing_key = $1';
-  const c = (await q.query<{ lines: string; open_lines: string; tabs: string; late: string; cures: string }>(
-    `SELECT (SELECT COUNT(*) FROM lines l WHERE ${lineWhere})::text AS lines,
-            (SELECT COUNT(*) FROM lines l WHERE ${lineWhere} AND l.view->>'status' = 'Active')::text AS open_lines,
-            (SELECT COUNT(*) FROM tabs t JOIN lines l ON l.line_id = t.line_id WHERE ${lineWhere})::text AS tabs,
+  const c = (await q.query<{
+    lines: string;
+    open_lines: string;
+    linked_lines: string;
+    tabs: string;
+    settlements: string;
+    cycles: string;
+    late: string;
+    unacked: string;
+    cures: string;
+    resolutions: string;
+  }>(
+    `WITH firsts AS (${FIRST_SETTLEMENTS}),
+          cured AS (SELECT EXISTS (SELECT 1 FROM events f WHERE f.source = 'bureau' AND f.kind = 'FlagCleared' AND f.tx_hash = e.tx_hash) AS resolved
+                    FROM events e WHERE e.source = 'bureau' AND e.kind = 'DefaultCured' AND e.standing_keys @> ARRAY[$1]::text[])
+     SELECT (SELECT COUNT(*) FROM lines l WHERE l.standing_key = $1)::text AS lines,
+            (SELECT COUNT(*) FROM lines l WHERE l.standing_key = $1 AND l.view->>'status' = 'Active')::text AS open_lines,
+            (SELECT COUNT(*) FROM lines l WHERE $2 AND l.owner = $1 AND l.standing_key <> $1)::text AS linked_lines,
+            (SELECT COUNT(*) FROM tabs t JOIN lines l ON l.line_id = t.line_id WHERE l.standing_key = $1)::text AS tabs,
             (SELECT COUNT(*) FROM settlements st JOIN tabs t ON t.tab_id = st.tab_id JOIN lines l ON l.line_id = t.line_id
-              WHERE ${lineWhere} AND NOT st.on_time)::text AS late,
-            (SELECT COUNT(*) FROM events e WHERE e.source = 'bureau' AND e.kind = 'DefaultCured' AND e.standing_keys @> ARRAY[$1]::text[])::text AS cures`,
-    [key],
-  ))[0] ?? { lines: '0', open_lines: '0', tabs: '0', late: '0', cures: '0' };
+              WHERE l.standing_key = $1)::text AS settlements,
+            (SELECT COUNT(*) FROM firsts)::text AS cycles,
+            (SELECT COUNT(*) FROM firsts WHERE NOT on_time)::text AS late,
+            (SELECT COUNT(*) FROM firsts WHERE on_time AND NOT acked)::text AS unacked,
+            (SELECT COUNT(*) FROM cured WHERE NOT resolved)::text AS cures,
+            (SELECT COUNT(*) FROM cured WHERE resolved)::text AS resolutions`,
+    [key, s.kind === 'account'],
+  ))[0] ?? { lines: '0', open_lines: '0', linked_lines: '0', tabs: '0', settlements: '0', cycles: '0', late: '0', unacked: '0', cures: '0', resolutions: '0' };
   const lastOf = async (kind: string): Promise<EventRow | undefined> =>
     (await q.query<EventRow>(
       `SELECT ${EVENT_COLUMNS} FROM events WHERE source = 'bureau' AND kind = $2 AND standing_keys @> ARRAY[$1]::text[]
        ORDER BY events.block_height DESC, events.tx_index DESC, events.event_index DESC LIMIT 1`,
       [key, kind],
     ))[0];
-  const settled = await lastOf('TabSettled');
+  // The last settlement on this key's own lines (an owner account's T1/T2 settlements count under their subject keys).
+  const settled = (await q.query<EventRow>(
+    `SELECT ${EVENT_COLUMNS} FROM events JOIN tabs t ON t.tab_id = events.tab_id JOIN lines l ON l.line_id = t.line_id
+     WHERE events.source = 'bureau' AND events.kind = 'TabSettled' AND l.standing_key = $1
+     ORDER BY events.block_height DESC, events.tx_index DESC, events.event_index DESC LIMIT 1`,
+    [key],
+  ))[0];
   const reported = await lastOf('DefaultReported');
   return {
     key: s.key,
@@ -327,9 +377,14 @@ export async function standingFacts(q: Queryable, key: string, bureau: string): 
     cap: s.cap === null ? null : BigInt(s.cap),
     lines: BigInt(c.lines),
     openLines: BigInt(c.open_lines),
+    linkedLines: s.kind === 'account' ? BigInt(c.linked_lines) : null,
     tabs: BigInt(c.tabs),
+    settlements: BigInt(c.settlements),
+    settledCycles: BigInt(c.cycles),
     lateCycles: BigInt(c.late),
+    onTimeUnackedCycles: BigInt(c.unacked),
     cures: BigInt(c.cures),
+    resolutions: BigInt(c.resolutions),
     lastSettlement:
       settled === undefined
         ? null
@@ -342,11 +397,6 @@ export async function standingFacts(q: Queryable, key: string, bureau: string): 
 
 export async function standingRecord(q: Queryable, f: StandingFacts): Promise<Standing> {
   const history = await bureauEvents(q, 'standing_keys @> ARRAY[$1]::text[]', [f.key]);
-  const settledCycles = (await q.query<{ n: string }>(
-    `SELECT COUNT(*)::text AS n FROM settlements st JOIN tabs t ON t.tab_id = st.tab_id JOIN lines l ON l.line_id = t.line_id
-     WHERE ${f.kind === 'account' ? 'l.owner = $1' : 'l.standing_key = $1'}`,
-    [f.key],
-  ))[0]?.n ?? '0';
   return {
     key: f.key,
     tier: f.tier,
@@ -357,12 +407,16 @@ export async function standingRecord(q: Queryable, f: StandingFacts): Promise<St
       openDefaults: f.openDefaults.toString(),
       defaultsTotal: f.defaultsTotal.toString(),
       onTimeCycles: f.onTimeCycles.toString(),
-      settledCycles,
+      settledCycles: f.settledCycles.toString(),
       lateCycles: f.lateCycles.toString(),
+      onTimeUnackedCycles: f.onTimeUnackedCycles.toString(),
+      settlements: f.settlements.toString(),
       cures: f.cures.toString(),
+      resolutions: f.resolutions.toString(),
       lines: f.lines.toString(),
       openLines: f.openLines.toString(),
       tabs: f.tabs.toString(),
+      ...(f.linkedLines === null ? {} : { linkedLines: f.linkedLines.toString() }),
     },
     history,
   };
@@ -370,6 +424,49 @@ export async function standingRecord(q: Queryable, f: StandingFacts): Promise<St
 
 export async function storeReview(q: Queryable, id: string, key: string, reason: string, contact: string | null, nowMs: number): Promise<void> {
   await q.query('INSERT INTO reviews (id, standing_key, reason, contact, created_at_ms) VALUES ($1::uuid, $2, $3, $4, $5)', [id, key, reason, contact, nowMs]);
+}
+
+/**
+ * Stores review request `id` unless `key` already has `perKey` requests stored since `sinceMs` and
+ * one of them is open: then nothing is stored and the key's newest open request is named instead.
+ * The count and the insert run in one transaction under a lock on the key (a transaction-scoped
+ * advisory lock), so concurrent requests cannot store more than `perKey`.
+ */
+export async function admitReview(
+  sql: Sql,
+  r: { readonly id: string; readonly key: string; readonly reason: string; readonly contact: string | null; readonly nowMs: number; readonly sinceMs: number; readonly perKey: number },
+): Promise<{ readonly stored: true } | { readonly stored: false; readonly openId: string }> {
+  return sql.transaction(async (q) => {
+    await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('opentab.review:' || $1, 0))::text AS locked`, [r.key]);
+    const recent = await recentReviews(q, r.key, r.sinceMs);
+    if (recent.count >= r.perKey && recent.openId !== null) return { stored: false, openId: recent.openId };
+    await storeReview(q, r.id, r.key, r.reason, r.contact, r.nowMs);
+    return { stored: true };
+  });
+}
+
+/** How many review requests `key` has stored since `sinceMs`, and its newest open request. */
+export async function recentReviews(q: Queryable, key: string, sinceMs: number): Promise<{ readonly count: number; readonly openId: string | null }> {
+  const r = (await q.query<{ n: string; open_id: string | null }>(
+    `SELECT (SELECT COUNT(*) FROM reviews WHERE standing_key = $1 AND created_at_ms > $2)::text AS n,
+            (SELECT id::text FROM reviews WHERE standing_key = $1 AND status = 'open' ORDER BY created_at_ms DESC LIMIT 1) AS open_id`,
+    [key, sinceMs],
+  ))[0];
+  return { count: Number(r?.n ?? '0'), openId: r?.open_id ?? null };
+}
+
+/**
+ * A review request's status and decision transaction, nothing else (no key, reason or contact):
+ * the id is the requester's reference, and anyone holding it learns only this. The runbook sets
+ * `resolved` or `declined`; a status that is not one lowercase word is shown as `unknown`.
+ */
+export async function reviewStatus(q: Queryable, id: string): Promise<ReviewStatus | null> {
+  const r = (await q.query<{ status: string; tx_hash: string | null }>('SELECT status, tx_hash FROM reviews WHERE id = $1::uuid', [id]))[0];
+  if (r === undefined) return null;
+  return {
+    status: /^[a-z_]{1,32}$/.test(r.status) ? r.status : 'unknown',
+    txHash: r.tx_hash !== null && /^[0-9a-f]{64}$/.test(r.tx_hash) ? r.tx_hash : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -404,11 +501,25 @@ export async function storedTx(q: Queryable, hash: string): Promise<TxDetail | n
   };
 }
 
-export async function listAnchors(q: Queryable): Promise<Anchors> {
-  const rows = await q.query<{ day: string; root: string; tx_hash: string | null; status: string }>(
-    `SELECT to_char(day, 'YYYY-MM-DD') AS day, root, tx_hash, status FROM anchors ORDER BY day DESC LIMIT 366`,
+/**
+ * The daily roots, newest first, each with the block its standing records are as of and their
+ * count; `anchoring` says whether this indexer has an anchor key at all (`off`: the roots are
+ * computed and served, and no RegisterData is ever sent, so `txHash` stays null).
+ */
+export async function listAnchors(q: Queryable, anchoring: boolean): Promise<Anchors> {
+  const rows = await q.query<{ day: string; root: string; tx_hash: string | null; status: string; as_of_height: string; leaves: number }>(
+    `SELECT to_char(day, 'YYYY-MM-DD') AS day, root, tx_hash, status, as_of_height::text AS as_of_height, leaves FROM anchors ORDER BY day DESC LIMIT 366`,
   );
-  return { items: rows.map((r) => ({ date: r.day, root: r.root, txHash: r.status === 'finalized' ? r.tx_hash : null })) };
+  return {
+    items: rows.map((r) => ({
+      date: r.day,
+      root: r.root,
+      txHash: r.status === 'finalized' ? r.tx_hash : null,
+      asOfHeight: r.as_of_height,
+      leaves: Number(r.leaves),
+    })),
+    anchoring: anchoring ? 'on' : 'off',
+  };
 }
 
 // ---------------------------------------------------------------------------

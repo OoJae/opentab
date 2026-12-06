@@ -25,14 +25,15 @@ import {
   zeroHash,
 } from '@opentab/codec';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type AuditRecord, type AuditSink, MemoryAuditLog, verifyAuditText } from '../src/audit/log.js';
+import { type AuditRecord, type AuditSink, MAX_AUDIT_BYTES, MemoryAuditLog, verifyAuditText } from '../src/audit/log.js';
 import { KeydCore } from '../src/core.js';
 import { KeydError } from '../src/errors.js';
 import { keyFromSeed } from '../src/keys/key.js';
 import type { LocalSigners } from '../src/local.js';
-import { MemoryStateStore } from '../src/policy/store.js';
+import { MAX_STATE_BYTES, MemoryStateStore } from '../src/policy/store.js';
 import { StaticTabDirectory } from '../src/policy/tabs.js';
 import { SIGNING_METHODS } from '../src/roles.js';
+import { MAX_ATTESTATION_TTL_MS } from '../src/validate.js';
 import {
   agreement,
   ATTESTOR_PUB,
@@ -303,6 +304,33 @@ describe('message checks', () => {
     expect(ConsentAttestationV1Codec.verify(t0, await s.attestor.signAttestation(t0), ATTESTOR_PUB)).toBe(true);
   });
 
+  it('attestation: valid for at most KEYD_MAX_ATTESTATION_TTL_MS (default 7 days), naming its proofs', async () => {
+    const week = BigInt(MAX_ATTESTATION_TTL_MS);
+    expect(MAX_ATTESTATION_TTL_MS).toBe(7 * 24 * 3_600_000);
+    // The default cap: 7 days, plus the clock skew.
+    const longest = attestation({ validUntil: NOW + week + 120_000n });
+    expect(ConsentAttestationV1Codec.verify(longest, await s.attestor.signAttestation(longest), ATTESTOR_PUB)).toBe(true);
+    await expectCode(s.attestor.signAttestation(attestation({ validUntil: NOW + week + 120_001n })), 'invalid_message');
+    await expectCode(s.attestor.signAttestation(attestation({ validUntil: 2n ** 63n })), 'invalid_message');
+    // A tighter operator cap.
+    const hour = await signersAt(clock, { maxAttestationTtlMs: 3_600_000 });
+    await expectCode(hour.attestor.signAttestation(attestation({ validUntil: NOW + 3_600_000n + 120_001n })), 'invalid_message');
+    const a = attestation({ validUntil: NOW + 3_600_000n });
+    expect(ConsentAttestationV1Codec.verify(a, await hour.attestor.signAttestation(a), ATTESTOR_PUB)).toBe(true);
+    await hour.keyring.close();
+    await expect(signersAt(clock, { maxAttestationTtlMs: MAX_ATTESTATION_TTL_MS + 1 })).rejects.toSatisfy(
+      (e: unknown) => e instanceof KeydError && e.code === 'invalid_params',
+    );
+    // Zero proof references are refused: the production attestor names the request and audit anchors.
+    await expectCode(s.attestor.signAttestation(attestation({ statementsHash: zeroHash() })), 'invalid_message');
+    await expectCode(s.attestor.signAttestation(attestation({ vraTx: zeroHash() })), 'invalid_message');
+    await expectCode(s.attestor.signAttestation(attestation({ vaaTx: zeroHash() })), 'invalid_message');
+    // A CI line has no ID proof to anchor, so the CI attestor may leave vra_tx and vaa_tx zero (never statements_hash).
+    const ci = attestation({ owner: CI_OWNER, vraTx: zeroHash(), vaaTx: zeroHash() });
+    expect(ConsentAttestationV1Codec.verify(ci, await s.ciAttestor.signAttestation(ci), CI_PUB)).toBe(true);
+    await expectCode(s.ciAttestor.signAttestation({ ...ci, statementsHash: zeroHash() }), 'invalid_message');
+  });
+
   it('applies the operator per-call price cap to vouchers', async () => {
     const capped = await signersAt(clock, { maxPricePerCall: 50n });
     capped.tabs.set(tabTerms(7n));
@@ -357,6 +385,119 @@ describe('audit', () => {
     await expectCode(core.signVoucher('buyer', voucher({ lane: 1 }), POLICY), 'persist_failed');
     expect(core.status().failure).toMatch(/audit log/);
     await core.close();
+  });
+
+  it('tells onFailure once when a persist or an audit append fails', async () => {
+    let failCommit = false;
+    class FailingStore extends MemoryStateStore {
+      override async commit(state: Parameters<MemoryStateStore['commit']>[0]): Promise<void> {
+        if (failCommit) throw new Error('EIO');
+        await super.commit(state);
+      }
+    }
+    const tabs = new StaticTabDirectory();
+    tabs.set(tabTerms(7n));
+    const told: string[] = [];
+    const core = await KeydCore.open({
+      keys: [keyFromSeed('buyer', 'buyer', BUYER_SEED)],
+      bureau: BUREAU,
+      tabs,
+      store: new FailingStore(),
+      audit: new MemoryAuditLog(),
+      now: clock.fn,
+      onFailure: (reason) => told.push(reason),
+    });
+    failCommit = true;
+    await expectCode(core.signVoucher('buyer', voucher(), POLICY), 'persist_failed');
+    await expectCode(core.signVoucher('buyer', voucher({ lane: 1 }), POLICY), 'persist_failed');
+    expect(told).toEqual([expect.stringMatching(/persisting the policy state failed \(EIO\)/)]);
+    expect(core.status().failure).toBe(told[0]);
+    await core.close();
+
+    // The audit log stops taking appends: the signature is withheld and onFailure is told, once.
+    let failAppend = false;
+    const inner = new MemoryAuditLog();
+    const audit: AuditSink = {
+      append: async (r) => {
+        if (failAppend) throw new Error('ENOSPC');
+        return inner.append(r);
+      },
+      head: () => inner.head(),
+      close: async () => undefined,
+    };
+    const auditTold: string[] = [];
+    const core2 = await KeydCore.open({
+      keys: [keyFromSeed('buyer', 'buyer', BUYER_SEED)],
+      bureau: BUREAU,
+      tabs,
+      store: new MemoryStateStore(),
+      audit,
+      now: clock.fn,
+      onFailure: (reason) => auditTold.push(reason),
+    });
+    failAppend = true;
+    await expectCode(core2.signVoucher('buyer', voucher(), POLICY), 'audit_failed');
+    await expectCode(core2.signVoucher('buyer', voucher({ lane: 1 }), POLICY), 'audit_failed');
+    failAppend = false;
+    await expectCode(core2.signVoucher('buyer', voucher({ lane: 2 }), POLICY), 'persist_failed');
+    await expectCode(core2.signHello('buyer', hello()), 'persist_failed');
+    expect(auditTold).toEqual([expect.stringMatching(/appending to the audit log failed \(ENOSPC\)/)]);
+    expect(core2.status().failure).toBe(auditTold[0]);
+    await core2.close();
+  });
+
+  it('reports state and audit sizes, and warns from half of the caps keyd reads at startup', async () => {
+    const st = s.keyring.core.status();
+    expect(st.storage).toMatchObject({ stateMaxBytes: MAX_STATE_BYTES, auditMaxBytes: MAX_AUDIT_BYTES, tabs: 0 });
+    expect(st.storage!.stateBytes).toBeGreaterThan(0);
+    expect(st.storage!.auditBytes).toBeGreaterThan(0);
+    expect(st.warnings).toEqual([]);
+    const big = (bytes: number): AuditSink => {
+      const inner = new MemoryAuditLog();
+      return { append: (r) => inner.append(r), head: () => inner.head(), close: async () => undefined, bytes: () => bytes };
+    };
+    const open = (audit: AuditSink, store = new MemoryStateStore()) =>
+      KeydCore.open({ keys: [keyFromSeed('buyer', 'buyer', BUYER_SEED)], bureau: BUREAU, tabs: new StaticTabDirectory(), store, audit, now: clock.fn });
+    const under = await open(big(MAX_AUDIT_BYTES / 2 - 1));
+    expect(under.status().warnings).toEqual([]);
+    const over = await open(big(MAX_AUDIT_BYTES / 2));
+    expect(over.status().warnings).toEqual([expect.stringMatching(/audit log is 256\.0 MiB, over half of the 512\.0 MiB/)]);
+    class BigState extends MemoryStateStore {
+      override bytes(): number {
+        return MAX_STATE_BYTES * 0.75;
+      }
+    }
+    const state = await open(big(0), new BigState());
+    expect(state.status().warnings).toEqual([expect.stringMatching(/policy state is 12\.0 MiB \(0 tabs\), over half of the 16\.0 MiB/)]);
+    for (const c of [under, over, state]) await c.close();
+  });
+
+  it('drops tabs that are Closed on chain from its state, and keeps every other tab', async () => {
+    const store = new MemoryStateStore();
+    const tabs = new StaticTabDirectory();
+    for (const id of [7n, 8n, 9n]) tabs.set(tabTerms(id));
+    const core = await KeydCore.open({ keys: [keyFromSeed('buyer', 'buyer', BUYER_SEED)], bureau: BUREAU, tabs, store, audit: new MemoryAuditLog(), now: clock.fn });
+    for (const id of [7n, 8n, 9n]) await core.signVoucher('buyer', voucher({ tabId: id }), POLICY);
+    expect(core.status().storage!.tabs).toBe(3);
+    const before = core.status().storage!.stateBytes!;
+    tabs.set(tabTerms(7n, { closed: true }));
+    tabs.set(tabTerms(9n, { closed: false }));
+    expect(await core.pruneClosed()).toEqual({ checked: 3, pruned: 1, failed: 0 });
+    const state = JSON.parse(store.snapshot()!) as { tabs: Record<string, unknown> };
+    expect(Object.keys(state.tabs).map((k) => k.split('#')[1]).sort()).toEqual(['8', '9']);
+    expect(core.status().storage!.tabs).toBe(2);
+    expect(core.status().storage!.stateBytes).toBeLessThan(before);
+    // A tab that cannot be read is kept.
+    const down: StaticTabDirectory = Object.assign(Object.create(tabs) as StaticTabDirectory, {
+      tabTerms: async () => {
+        throw new Error('UNAVAILABLE');
+      },
+    });
+    const core2 = await KeydCore.open({ keys: [keyFromSeed('buyer', 'buyer', BUYER_SEED)], bureau: BUREAU, tabs: down, store, audit: new MemoryAuditLog(), now: clock.fn });
+    expect(await core2.pruneClosed()).toEqual({ checked: 2, pruned: 0, failed: 2 });
+    await core.close();
+    await core2.close();
+    await expect(core2.pruneClosed()).rejects.toSatisfy((e: unknown) => e instanceof KeydError && e.code === 'unavailable');
   });
 
   it('a closed keyring refuses to sign', async () => {

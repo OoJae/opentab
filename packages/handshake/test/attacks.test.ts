@@ -15,6 +15,7 @@ import {
   type HandshakeHello,
   jcsString,
   signHello,
+  TESTNET_CIS8004,
   toHex,
   utf8,
   verifyAccept,
@@ -27,6 +28,7 @@ import {
   type HandshakeHttpResponse,
   type HandshakeResponder,
   type HandshakeTransport,
+  MemoryReplayStore,
 } from '../src/index.js';
 import {
   ATTACKER_SEED,
@@ -51,6 +53,7 @@ import {
   SELLER_SEED,
   SELLER_URL,
   STRANGER,
+  testSeed,
   type World,
 } from './fakes.js';
 
@@ -201,6 +204,64 @@ describe('replayed nonce', () => {
     const hello = baseHello(world);
     expectRefusal(await post(responder, signed(hello, ATTACKER_SEED)), 401, 'bad_signature');
     expect((await post(responder, helloBody(hello))).status).toBe(200);
+  });
+});
+
+describe('nonce store flood', () => {
+  /** A hello signed by a fresh key no line pins, for the victim's line. */
+  function throwaway(world: World, i: number): string {
+    const seed = testSeed(`throwaway key ${i}`);
+    const hello = baseHello(world);
+    return signed({ ...hello, iss: { ...hello.iss, sessionKey: toHex(ed25519PublicKey(seed)) } }, seed);
+  }
+
+  it('a hello from a key no line pins takes no place in the nonce store', async () => {
+    const world = makeWorld();
+    const replay = new MemoryReplayStore({ maxEntries: 2, now: world.clock.now });
+    const responder = makeResponder(world, { replay });
+    // Each is validly self-signed; before the nonce was taken after the line read, the first two
+    // filled the store and every later hello, honest ones too, was refused 503 replay_cache_full.
+    for (let i = 0; i < 5; i++) expectRefusal(await post(responder, throwaway(world, i)), 403, 'key_mismatch');
+    const otherBadge = baseHello(world, { iss: { ...baseHello(world).iss, badge: agentTokenAddress(TESTNET_CIS8004, 999n) } });
+    expectRefusal(await post(responder, helloBody(otherBadge)), 403, 'badge_line_mismatch');
+    expect(replay.size).toBe(0);
+    expect((await post(responder, helloBody(baseHello(world)))).status).toBe(200);
+    expect(replay.size).toBe(1);
+  });
+
+  it('a hello over its badge budget takes no place in the nonce store', async () => {
+    const world = makeWorld();
+    const replay = new MemoryReplayStore({ now: world.clock.now });
+    const responder = makeResponder(world, { replay, perBadgeLimit: { capacity: 1, refillPerSecond: 0.001 } });
+    expect((await post(responder, helloBody(baseHello(world)))).status).toBe(200);
+    expectRefusal(await post(responder, helloBody(baseHello(world))), 429, 'rate_limited');
+    expect(replay.size).toBe(1);
+  });
+
+  it("a replayed hello gives its badge's token back, so replays cannot use up an honest badge's budget", async () => {
+    const world = makeWorld();
+    const responder = makeResponder(world, { perBadgeLimit: { capacity: 2, refillPerSecond: 0.001 } });
+    const captured = helloBody(baseHello(world));
+    expect((await post(responder, captured)).status).toBe(200);
+    // Replays of a captured hello within its life: each is refused, none spends the badge's budget.
+    for (let i = 0; i < 5; i++) expectRefusal(await post(responder, captured), 409, 'replayed_nonce');
+    // The badge still has the token the replays took and gave back: its next fresh hello is accepted.
+    expect((await post(responder, helloBody(baseHello(world)))).status).toBe(200);
+    expectRefusal(await post(responder, helloBody(baseHello(world))), 429, 'rate_limited');
+  });
+
+  it('a replay starts no badge or credential read', async () => {
+    const world = makeWorld();
+    let badgeReads = 0;
+    let credentialReads = 0;
+    const responder = makeResponder(world, {
+      badges: { verifyBadge: async () => (badgeReads++, { valid: true, issues: [] }) },
+      credentials: { credentialExpiries: async () => (credentialReads++, [BigInt(world.clock.ms) + 365n * 86_400_000n]) },
+    });
+    const body = helloBody(baseHello(world));
+    expect((await post(responder, body)).status).toBe(200);
+    expectRefusal(await post(responder, body), 409, 'replayed_nonce');
+    expect({ badgeReads, credentialReads }).toEqual({ badgeReads: 1, credentialReads: 1 });
   });
 });
 
@@ -406,6 +467,8 @@ describe('small-order session keys', () => {
   // The identity point: under ZIP-215, R = identity and S = 0 "verify" for every message.
   const IDENTITY = Uint8Array.from([1, ...new Array<number>(31).fill(0)]);
   const FORGERY = toHex(Uint8Array.from([...IDENTITY, ...new Array<number>(32).fill(0)]));
+  // The contract's rules (ed25519-zebra); the codec verifies strictly unless told otherwise.
+  const ZIP215 = { strict: false } as const;
 
   it('the responder refuses a universal forgery that ZIP-215 would accept', async () => {
     const world = makeWorld();
@@ -413,7 +476,7 @@ describe('small-order session keys', () => {
     world.chain.updateLine({ sessionKey: weakKey });
     world.chain.setKey(registration(BUYER_OWNER, weakKey));
     const hello = baseHello(world, { iss: { ...baseHello(world).iss, sessionKey: toHex(IDENTITY) } });
-    expect(verifyHello(hello, fromHex(FORGERY), IDENTITY)).toBe(true);
+    expect(verifyHello(hello, fromHex(FORGERY), IDENTITY, ZIP215)).toBe(true);
     expectRefusal(await post(makeResponder(world), jcsString({ hello, sig: FORGERY })), 401, 'bad_signature');
   });
 
@@ -429,7 +492,7 @@ describe('small-order session keys', () => {
         const res = await honest.post(url, body, opts);
         const env = JSON.parse(new TextDecoder().decode(res.body)) as { accept: HandshakeAccept; sig: string };
         const accept = { ...env.accept, sellerSig: FORGERY };
-        expect(verifyAccept(accept, fromHex(FORGERY), IDENTITY)).toBe(true);
+        expect(verifyAccept(accept, fromHex(FORGERY), IDENTITY, ZIP215)).toBe(true);
         return { ...res, body: utf8(jcsString({ accept, sig: FORGERY })) };
       },
     };

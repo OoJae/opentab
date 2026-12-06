@@ -4,9 +4,9 @@
  *
  * During the burst there is no chain transaction and the buyer wallet's nonce does not move; every
  * voucher, receipt and lane chain is checked from the wire. Then one sponsored settleTab pays
- * exactly the total. The test prints calls per second and peak memory (`[load]` line, and the same
- * JSON to the file named by LOAD_REPORT when set); the figures depend on the machine, and every
- * service shares one event loop here.
+ * exactly the total. The test prints calls per second and peak memory (`[load] LOCAL SIMULATION`
+ * line, and the same JSON, with its `label`, to the file named by LOAD_REPORT when set); the figures
+ * depend on the machine, and every service shares one event loop here.
  */
 import { writeFile } from 'node:fs/promises';
 import { CloseVoucherV1Codec, decodeSettleTabParams } from '@opentab/codec';
@@ -17,6 +17,8 @@ import { burst, receiptedCalls, STRICT, verifyLanes } from './helpers.js';
 const CALLS = 2_000;
 const LANES = 16;
 const CYCLE_MS = 600_000n;
+/** What the figures are: one process on one machine, with a fake chain. */
+const LOAD_LABEL = 'LOCAL SIMULATION: every service in one process on one event loop, fake chain (FakeBureau); the figures vary with the machine and say little about a deployment';
 
 let loop: Loop;
 
@@ -97,6 +99,7 @@ describe('load: 2,000 calls on one tab', () => {
 
     const mib = (bytes: number): number => Math.round((bytes / 2 ** 20) * 10) / 10;
     const report = {
+      label: LOAD_LABEL,
       calls: CALLS,
       lanes: LANES,
       seconds: Math.round(seconds * 100) / 100,
@@ -106,7 +109,9 @@ describe('load: 2,000 calls on one tab', () => {
       heapUsedMiB: { before: mib(base.heapUsed), peak: mib(peak.heapUsed) },
       maxRssMiB: mib(process.resourceUsage().maxRSS * 1024),
     };
-    console.log(`[load] ${JSON.stringify(report)}`);
+    // Every figure the test prints or writes carries the label, so none is quoted as a deployment's.
+    expect(report.label.startsWith('LOCAL SIMULATION')).toBe(true);
+    console.log(`[load] LOCAL SIMULATION ${JSON.stringify(report)}`);
     const out = process.env['LOAD_REPORT'];
     if (out !== undefined && out !== '') await writeFile(out, `${JSON.stringify({ ...report, at: new Date().toISOString(), node: process.version }, null, 2)}\n`);
   }, 240_000);

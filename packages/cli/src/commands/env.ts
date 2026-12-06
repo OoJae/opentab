@@ -35,7 +35,7 @@ export interface CommandEnv {
   verifyChain(opts?: VerifyChainOptions): Promise<VerifyChain>;
   /** The CIS-8004 reads of `verify agents`, retried like the verify kit's (same options). */
   agentRegistry(opts?: VerifyChainOptions): Promise<AgentRegistryReader>;
-  /** null when INDEXER_URL is not set. */
+  /** null when OPENTAB_INDEXER_URL is not set. */
   indexer(): IndexerPort | null;
   onboardChain(): Promise<OnboardChain>;
   /** null when the hosted registry should not be used. */

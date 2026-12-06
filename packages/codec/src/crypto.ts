@@ -2,7 +2,9 @@
  * Hashes and ed25519 signatures.
  *
  * `H(x)` in the spec is SHA-256. Signatures are plain RFC 8032 ed25519 over the
- * exact message bytes (no prefix, no pre-hash).
+ * exact message bytes (no prefix, no pre-hash). Verification is strict RFC 8032 by
+ * default (spec/cis8-namespace-ccdtab.md: registrants MUST NOT bind a small-order point,
+ * and off-chain verifiers SHOULD verify strictly); ZIP-215 is opt-in.
  *
  * @noble/ed25519 v3 only ships a WebCrypto SHA-512 for its async API. The sync
  * API needs `hashes.sha512` wired, which we do once here with @noble/hashes.
@@ -53,14 +55,32 @@ export function ed25519Sign(message: Uint8Array, seed: Uint8Array): Uint8Array {
 
 export interface VerifyOptions {
   /**
-   * `false` (default): ZIP-215 rules, the same rules as the ed25519-zebra verifier behind
-   * Concordium's `verify_ed25519_signature` host function, so off-chain checks agree with the
-   * contract. `true`: noble's stricter RFC 8032 branch (canonical encodings, no small-order keys).
+   * `true` (default): noble's strict RFC 8032 branch: canonical encodings of the key and of `R`,
+   * and no small-order public key, so a small-order key cannot sign every message at once.
+   * `false`: ZIP-215 rules, the rules of the ed25519-zebra verifier behind Concordium's
+   * `verify_ed25519_signature` host function. Every signature that passes strictly also passes
+   * ZIP-215 (both check the cofactored equation), so a strict check never accepts what the contract
+   * would refuse; pass `false` only to reproduce exactly what the contract accepts.
    */
   strict?: boolean;
 }
 
-/** Verifies an ed25519 signature. Returns `false` (never throws) for malformed inputs. */
+/**
+ * Whether `publicKey` is a key strict verification can accept: 32 bytes that canonically encode a
+ * curve point that is not of small order. A small-order key (the identity, or one of the seven
+ * other torsion points) verifies a crafted signature over any message under ZIP-215, so no one
+ * should bind it. An honest key (a seed's public key) always passes.
+ */
+export function isStrictEd25519PublicKey(publicKey: Uint8Array): boolean {
+  if (!(publicKey instanceof Uint8Array) || publicKey.length !== ED25519_PUBLIC_KEY_LENGTH) return false;
+  try {
+    return !ed.Point.fromBytes(publicKey, false).isSmallOrder();
+  } catch {
+    return false;
+  }
+}
+
+/** Verifies an ed25519 signature (strict unless `options.strict` is false). Returns `false` (never throws) for malformed inputs. */
 export function ed25519Verify(
   signature: Uint8Array,
   message: Uint8Array,
@@ -77,7 +97,7 @@ export function ed25519Verify(
     return false;
   }
   try {
-    return ed.verify(signature, message, publicKey, { zip215: options.strict !== true });
+    return ed.verify(signature, message, publicKey, { zip215: options.strict === false });
   } catch {
     return false;
   }
@@ -95,7 +115,7 @@ export async function ed25519SignAsync(message: Uint8Array, seed: Uint8Array): P
   return ed.signAsync(message, seed);
 }
 
-/** Async variant using WebCrypto SHA-512. */
+/** Async variant of {@link ed25519Verify} using WebCrypto SHA-512 (strict unless `options.strict` is false). */
 export async function ed25519VerifyAsync(
   signature: Uint8Array,
   message: Uint8Array,
@@ -112,7 +132,7 @@ export async function ed25519VerifyAsync(
     return false;
   }
   try {
-    return await ed.verifyAsync(signature, message, publicKey, { zip215: options.strict !== true });
+    return await ed.verifyAsync(signature, message, publicKey, { zip215: options.strict === false });
   } catch {
     return false;
   }

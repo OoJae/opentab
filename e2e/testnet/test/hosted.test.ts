@@ -4,6 +4,7 @@ import {
   type BureauEvent,
   concatBytes,
   encodeOpenLineParams,
+  encodeReceiptV1,
   encodeReportDefaultParams,
   encodeSettleTabParams,
   type LineView,
@@ -15,6 +16,9 @@ import {
 } from '@opentab/codec';
 import { inferKind } from '@useopentab/cli';
 import { evidenceBundleSchema, type ReceiptLog, type TxKind } from '@useopentab/cli/bundle';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { TxFacts } from '../src/chain.js';
 import { BUREAU } from '../src/config.js';
@@ -34,9 +38,12 @@ import {
   type HostedSpec,
   hostedSpecSchema,
   lineAnchors,
+  receiptSplit,
   referencedIds,
   reportAnchorHash,
   settlementsByTab,
+  stagedTokensOf,
+  teamAccountNames,
 } from '../src/hosted.js';
 
 const hash = (s: string): string => toHex(sha256(utf8(s)));
@@ -322,6 +329,7 @@ function input(over: Partial<HostedInput> = {}): HostedInput {
     bureau: BUREAU,
     generatedAt: '2026-11-25T21:00:00.000Z',
     kindOf,
+    stagedTokens: new Set(),
     ...over,
   };
 }
@@ -402,7 +410,7 @@ describe('the hosted evidence bundle', () => {
     expect(bundle.run.ci).toBe(false);
     expect(bundle.run.id).toBe(hostedRunId(new Date(Number(CURE_8.blockTime))));
     expect(bundle.run.label).toBe(
-      'HOSTED (not CI): a test day; line 3 (production attestor); tabs 7, 8; 11 paid calls settled in 3 settlements (11 CCD); 1 default reported, 1 cured',
+      'HOSTED (not CI): a test day; line 3 (production attestor); tabs 7, 8; 11 receipted calls settled in 3 settlements (11 CCD); 1 default reported, 1 cured',
     );
     expect(bundle.transactions.map((t) => [t.kind, t.hash])).toEqual([
       ['anchorVRA', VRA.hash],
@@ -469,10 +477,10 @@ describe('the hosted evidence bundle', () => {
     const spec = { ...SPEC, transactions: SPEC.transactions.filter((t) => t.hash !== SETTLE_0.hash) };
     const { bundle, summary } = hostedEvidence(input({ spec }));
     expect(summary.settledCalls).toBeNull();
-    expect(bundle.run.label).toContain('2 settlements (6 CCD); paid calls not counted; 1 default reported, 1 cured');
+    expect(bundle.run.label).toContain('2 settlements (6 CCD); receipted calls not counted; 1 default reported, 1 cured');
     expect(bundle.run.label).not.toContain('calls not counted settled');
     const md = hostedMarkdown(hostedEvidence(input({ spec })), { bureau: BUREAU, accountNames: NAMES, agents: SPEC.agents });
-    expect(md).toContain("- Settled: 2 settlements, 6 CCD to sellers; paid calls not counted: a tab's earlier settlement is not in the record");
+    expect(md).toContain("- Settled: 2 settlements, 6 CCD to sellers; receipted calls not counted: a tab's earlier settlement is not in the record");
     expect(bundle.transactions.find((t) => t.hash === SETTLE_1.hash)?.label).not.toMatch(/ calls \|/);
   });
 
@@ -488,7 +496,7 @@ describe('the hosted evidence bundle', () => {
       settlementCount: 5,
       settledMicroCcd: 43_735_000n,
     });
-    expect(label).toBe('HOSTED (not CI): 25 Nov 2026, Scout buying from Meter and the STAGED Lapse-1 default drill; lines 3, 4 (production attestor); tabs 31, 32, 33; 5 settlements (43.735 CCD); paid calls not counted; 1 default reported, 1 cured');
+    expect(label).toBe('HOSTED (not CI): 25 Nov 2026, Scout buying from Meter and the STAGED Lapse-1 default drill; lines 3, 4 (production attestor); tabs 31, 32, 33; 5 settlements (43.735 CCD); receipted calls not counted; 1 default reported, 1 cured');
     expect(label.length).toBeLessThanOrEqual(256);
   });
 
@@ -510,7 +518,8 @@ describe('the hosted evidence bundle', () => {
     expect(md).toContain('This is not a CI run');
     for (const t of e.bundle.transactions) expect(md).toContain(explorerTx(t.hash));
     expect(md).toContain('| 3 | Scout (1492) | O2 [4s68H3Gk…](https://ccdexplorer.io/testnet/account/4s68H3GkZLJmAGUvjpc6oN7soAMqBTmkcxFcxPQDd5yNUXiS2X) | T0 | 100 CCD (25 CCD) |');
-    expect(md).toContain('- Settled: 11 paid calls in 3 settlements, 11 CCD to sellers');
+    expect(md).toContain('- Settled: 11 receipted calls in 3 settlements, 11 CCD to sellers. A close voucher proves every receipted call, charged or at 0; with no receipt log in the record, the two are not told apart here');
+    expect(md).not.toContain('paid calls');
     expect(md).toContain(`| [${REPORT.hash.slice(0, 8)}…](${explorerTx(REPORT.hash)}) | \`${toHex(REPORT_HASH)}\` |`);
     expect(md).toContain(`opentab verify demo --bundle "$PWD/e2e/runs/${e.summary.runId}.json"`);
   });
@@ -537,6 +546,7 @@ describe('hosted evidence: a burst with its receipt log, and refusals at public 
     nonceBefore: '12',
     nonceAfter: '12',
     where: "Scout's identity, line 3 and wallet, from the operator's machine, against the hosted Meter and facilitator.",
+    from: "the operator's machine",
   };
   const refusalAt = new Date(Number(DEFAULT_8.blockTime) + 2_200).toISOString();
   const refusal = {
@@ -556,10 +566,11 @@ describe('hosted evidence: a burst with its receipt log, and refusals at public 
     const e = hostedEvidence(input({ spec, receipts: [log('7')] }));
     expect(e.bundle.receipts.map((r) => r.tabId)).toEqual(['7']);
     expect(evidenceBundleSchema.safeParse(e.bundle).success).toBe(true);
-    expect(e.bundle.run.label).toContain('; 400 calls on 16 lanes in 5.5 s, wallet nonce unchanged; ');
+    // The label says where the burst ran, not only the companion (DOC-29).
+    expect(e.bundle.run.label).toContain("; 400 calls on 16 lanes in 5.5 s from the operator's machine, wallet nonce unchanged; ");
     expect(e.summary.refusals).toEqual([{ ...refusal, afterDefaultMs: 2_200, defaultTx: DEFAULT_8.hash }]);
     const md = hostedMarkdown(e, { bureau: BUREAU, accountNames: NAMES, agents: SPEC.agents });
-    expect(md).toContain('## Burst: paid calls with no chain transaction');
+    expect(md).toContain('## Burst: receipted calls with no chain transaction');
     expect(md).toContain('next account nonce before / after the burst | 12 / 12 |');
     expect(md).toContain('It holds the receipt log of tab 7');
     expect(md).toContain(`Notary refused Lapse-3 (STAGED) at \`${refusal.url}\` with **403 owner_defaulted**, 2.2 s after the block of DefaultReported`);
@@ -576,10 +587,132 @@ describe('hosted evidence: a burst with its receipt log, and refusals at public 
     expect(() => hostedEvidence(input({ spec: { ...SPEC, burst: { ...burst, tabId: '9' } }, receipts: [log('7')] }))).toThrow(/burst names tab 9/);
   });
 
+  it('keeps where the burst ran, what was settled and the defaults in a label at the size of the 28 Nov record', () => {
+    // scripts/evidence/hosted-2026-11-28-run.json: three lines, five tabs, 7,944 receipted calls in 11 settlements.
+    const spec = { ...SPEC, receipts: ['scripts/evidence/x.receipts.json'], burst: { ...burst, durationMs: 64_515 } };
+    const { summary } = hostedEvidence(input({ spec, receipts: [log('7')] }));
+    const real = {
+      ...summary,
+      title: 'Scout burst and run; STAGED refusal',
+      lines: [3n, 4n, 5n].map((lineId) => ({ ...summary.lines[0]!, lineId })),
+      tabs: [33n, 35n, 46n, 47n, 48n].map((tabId) => ({ ...summary.tabs[0]!, tabId })),
+      settledCalls: 7_944n,
+      settlementCount: 11,
+      settledMicroCcd: 43_310_000n,
+    };
+    const label = hostedLabel(real);
+    expect(label).toBe(
+      "HOSTED (not CI): Scout burst and run; STAGED refusal; 400 calls on 16 lanes in 64.5 s from the operator's machine, wallet nonce unchanged; 3 lines; 5 tabs; 7,944 receipted calls settled in 11 settlements (43.31 CCD); 1 default reported, 1 cured",
+    );
+    expect(label.length).toBeLessThanOrEqual(256);
+    // With room, the ids stay; with a little less, their counts with the attestor.
+    expect(hostedLabel({ ...real, title: 'S' })).toContain('; lines 3, 4, 5 (production attestor); tabs 33, 35, 46, 47, 48; ');
+    expect(hostedLabel({ ...real, title: 'Scout burst and run' })).toContain('; 3 lines (production attestor); 5 tabs; ');
+    // A title too long for the rest is cut last, after the ids are gone.
+    const long = hostedLabel({ ...real, title: 'x'.repeat(120) });
+    expect(long.length).toBe(256);
+    expect(long).not.toContain('tabs');
+    expect(long.endsWith('…')).toBe(true);
+  });
+
   it('accepts the new spec fields only in their strict shapes', () => {
     expect(hostedSpecSchema.safeParse({ ...SPEC, burst, refusals: [refusal], receipts: ['a.json'] }).success).toBe(true);
+    // Where the burst ran is required, in a few words.
+    expect(hostedSpecSchema.safeParse({ ...SPEC, burst: { ...burst, from: undefined } }).success).toBe(false);
+    expect(hostedSpecSchema.safeParse({ ...SPEC, burst: { ...burst, from: 'x'.repeat(33) } }).success).toBe(false);
     expect(hostedSpecSchema.safeParse({ ...SPEC, burst: { ...burst, lanes: 17 } }).success).toBe(false);
     expect(hostedSpecSchema.safeParse({ ...SPEC, refusals: [{ ...refusal, code: 'Owner Defaulted' }] }).success).toBe(false);
     expect(hostedSpecSchema.safeParse({ ...SPEC, refusals: [{ ...refusal, extra: 1 }] }).success).toBe(false);
+  });
+});
+
+describe('hosted evidence: staged parts are labelled STAGED', () => {
+  const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+  it('reads the staged agents from docs/deployments/testnet.json', () => {
+    const deployment = JSON.parse(readFileSync(path.join(ROOT, 'docs/deployments/testnet.json'), 'utf8')) as unknown;
+    expect([...stagedTokensOf(deployment)].sort()).toEqual([1497n, 1498n, 1513n]);
+    expect(stagedTokensOf({ agents: [{ tokenId: '7', staged: true }, { tokenId: '8' }] })).toEqual(new Set([7n]));
+    expect(() => stagedTokensOf({})).toThrow(HostedEvidenceError);
+    expect(() => stagedTokensOf({ agents: [{ tokenId: 7 }] })).toThrow(/without a token id/);
+  });
+
+  it('refuses a record that touches a staged agent the spec leaves out or does not name STAGED', () => {
+    // Meter (1494, every tab's seller) marked staged for the test.
+    const staged = new Set([1494n]);
+    expect(() => hostedEvidence(input({ stagedTokens: staged }))).toThrow(/agent 1494 is staged .* names it "Meter"; a staged agent's name must say STAGED/);
+    const unnamed = { ...SPEC, agents: { '1492': 'Scout' } };
+    expect(() => hostedEvidence(input({ spec: unnamed, stagedTokens: staged }))).toThrow(/agent 1494 is staged .* does not name it/);
+    // Named STAGED (any form with the word), the record builds and its labels say so.
+    const named = { ...SPEC, agents: { '1492': 'Scout', '1494': 'Meter-2 (STAGED)' } };
+    const e = hostedEvidence(input({ spec: named, stagedTokens: staged }));
+    expect(e.bundle.transactions.find((t) => t.hash === OPEN_TAB.hash)?.label).toMatch(/^openTab 7, line 3: Scout with Meter-2 \(STAGED\), /);
+    expect(() => hostedEvidence(input({ spec: { ...SPEC, agents: { '1492': 'Scout', '1494': 'Lapse-1 STAGED' } }, stagedTokens: staged }))).not.toThrow();
+    // A name that denies it does not count.
+    for (const name of ['Meter NOT STAGED', 'Meter (not STAGED)', 'Meter non-STAGED', 'Meter UNSTAGED']) {
+      expect(() => hostedEvidence(input({ spec: { ...SPEC, agents: { '1492': 'Scout', '1494': name } }, stagedTokens: staged })), name).toThrow(/must say STAGED/);
+    }
+    // A staged agent the record does not touch needs no name.
+    expect(() => hostedEvidence(input({ stagedTokens: new Set([1497n]) }))).not.toThrow();
+    // The buyer side counts too.
+    expect(() => hostedEvidence(input({ stagedTokens: new Set([1492n]) }))).toThrow(/agent 1492 is staged/);
+  });
+
+  it('labels the team accounts docs/provenance.md marks STAGED', () => {
+    const md = readFileSync(path.join(ROOT, 'docs/provenance.md'), 'utf8');
+    const accounts = new Map([
+      ['O2', O2],
+      ['O3', '3Fw584tp3KzMeNfpRwbzc9aMoURZfmCzghpXwgYb9fmptLMFbE'],
+      ['W_lapse1', '3zMY9CET3YZ2hRPsLKBCCybG84JzRAhJCBTQYMDNXWBD4Gq84E'],
+    ]);
+    const names = teamAccountNames(accounts, md);
+    expect(names.get(O2)).toBe('O2');
+    expect(names.get('3Fw584tp3KzMeNfpRwbzc9aMoURZfmCzghpXwgYb9fmptLMFbE')).toBe('O3 (STAGED)');
+    expect(names.get('3zMY9CET3YZ2hRPsLKBCCybG84JzRAhJCBTQYMDNXWBD4Gq84E')).toBe('W_lapse1 (STAGED)');
+    // Only rows of the account table count.
+    expect(teamAccountNames(accounts, '## Elsewhere\n| `O2` | x | STAGED |\n').get(O2)).toBe('O2');
+    // A row that says the account is not staged is not labelled STAGED.
+    expect(teamAccountNames(accounts, '## Team-controlled accounts\n| `O2` | x | not STAGED |\n').get(O2)).toBe('O2');
+  });
+});
+
+describe('hosted evidence: receipted calls, charged and at 0', () => {
+  const receipt = (seq: bigint, charged: bigint, cumulative: bigint): string =>
+    toHex(
+      encodeReceiptV1({
+        genesis,
+        bureau: BUREAU,
+        tabId: 7n,
+        lane: 0,
+        seq,
+        voucherHash: bytes(`voucher ${seq}`),
+        responseHash: bytes(`response ${seq}`),
+        charged,
+        chargedCumulative: cumulative,
+        issuedAt: T0,
+      }),
+    );
+  const call = (seq: bigint, charged: bigint, cumulative: bigint) => ({ voucher: '00', voucherSig: '00', receipt: receipt(seq, charged, cumulative), receiptSig: '00' });
+  const log: ReceiptLog = {
+    format: 'opentab-receipts/v1',
+    genesis: toHex(genesis),
+    bureau: '<13064,0>',
+    tabId: '7',
+    buyerKey: toHex(bytes('session key')),
+    sellerKey: toHex(bytes('seller key')),
+    calls: [call(1n, 1_000_000n, 1_000_000n), call(2n, 0n, 1_000_000n), call(3n, 2_000_000n, 3_000_000n), call(4n, 0n, 3_000_000n)],
+  };
+
+  it('splits a receipt log by what each receipt charged', () => {
+    expect(receiptSplit(log)).toEqual({ tabId: '7', calls: 4, charged: 2, chargedMicroCcd: 3_000_000n, free: 2 });
+  });
+
+  it('says in the companion that the settled count is of receipted calls, and splits the logged tab', () => {
+    const e = hostedEvidence(input({ spec: { ...SPEC, receipts: ['scripts/evidence/x.receipts.json'] }, receipts: [log] }));
+    const md = hostedMarkdown(e, { bureau: BUREAU, accountNames: NAMES, agents: SPEC.agents });
+    expect(md).toContain('- Settled: 11 receipted calls in 3 settlements, 11 CCD to sellers. A close voucher proves every receipted call, charged or at 0; the receipt logs below split them for their tabs');
+    expect(md).toContain('- Receipt log of tab 7: 4 calls, 2 charged (3 CCD) and 2 receipted at 0');
+    expect(e.bundle.run.label).toContain('11 receipted calls settled in 3 settlements');
+    expect(e.bundle.run.label).not.toContain('paid calls');
   });
 });

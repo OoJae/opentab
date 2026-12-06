@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { SellerView } from '@opentab/codec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TabGateDeps } from '../src/app.js';
 import { loadEnv } from '../src/config.js';
 import { buildLiveGate } from '../src/main.js';
 import { IdempotentFacilitator } from './exactFacilitator.js';
@@ -20,6 +21,20 @@ vi.mock('@opentab/registry', async (importOriginal) => ({
   createTestnetGrpcClient: () => ({}),
   assertTestnet: async () => undefined,
 }));
+
+/** The deps of every gate `buildLiveGate` creates, to check its wiring. */
+const created = vi.hoisted(() => ({ deps: [] as unknown[] }));
+
+vi.mock('../src/app.js', async (importOriginal) => {
+  const app = await importOriginal<typeof import('../src/app.js')>();
+  return {
+    ...app,
+    createTabGate: (deps: TabGateDeps) => {
+      created.deps.push(deps);
+      return app.createTabGate(deps);
+    },
+  };
+});
 
 vi.mock('@opentab/seller', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@opentab/seller')>()),
@@ -61,6 +76,41 @@ afterEach(() => {
 });
 
 describe('buildLiveGate', () => {
+  const ENV = {
+    PUBLIC_URL: 'https://api.seller.example',
+    UPSTREAM_URL: UPSTREAM,
+    SELLER_TOKEN: SELLER_TOKEN.toString(),
+    BUREAU: '<5150,0>',
+    PRICES: '{"GET /v1/quote": "1000"}',
+    FACILITATOR_URL: FACILITATOR,
+    HANDSHAKE_CARD_CHECK: 'off',
+  };
+
+  it('hands the responder the local policy on new tabs: by default no tab under 1 CCD, 3 a line owner a UTC day', async () => {
+    const logged: Record<string, unknown>[] = [];
+    const log = (_level: string, msg: string, fields: Record<string, unknown> = {}): void => void logged.push({ msg, ...fields });
+    const cases = [
+      [{}, { minTabLimit: 1_000_000n, maxNewTabsPerOwnerPerDay: 3 }, 100n],
+      [{ HANDSHAKE_MIN_TAB_LIMIT_MICROCCD: '0', HANDSHAKE_NEW_TABS_PER_OWNER_PER_DAY: '5', MAX_TAB_ID_AHEAD: '250' }, { maxNewTabsPerOwnerPerDay: 5 }, 250n],
+    ] as const;
+    for (const [i, [over, policy, ahead]] of cases.entries()) {
+      created.deps.length = 0;
+      const env = loadEnv({ ...ENV, ...over, KEYD_SOCKET: path.join(dir, 'keyd.sock'), STORE_PATH: path.join(dir, `policy-${i}.sqlite`) });
+      const built = await buildLiveGate(env, log);
+      try {
+        expect((created.deps.at(-1) as TabGateDeps).localPolicy).toEqual(policy);
+        // The tab id bound reaches the gate too.
+        expect((created.deps.at(-1) as TabGateDeps).config.maxTabIdAhead).toBe(ahead);
+      } finally {
+        built.close();
+      }
+    }
+    expect(logged.filter((l) => l.msg === 'handshake checks').map((l) => [l.minTabLimitMicroCcd, l.newTabsPerOwnerPerDay])).toEqual([
+      ['1000000', 3],
+      [null, 5],
+    ]);
+  });
+
   it('keeps the exact delivery state in the STORE_PATH file, so a restarted gate refuses a delivered payment', async () => {
     const env = loadEnv({
       PUBLIC_URL: 'https://api.seller.example',

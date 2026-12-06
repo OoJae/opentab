@@ -70,8 +70,35 @@ on `lapse` (the minimum) brings the window to 11 min 6 s. The 10 minutes are the
 nightly's too), and the freeze forbids it from 8 Dec, so this drill does not ask for it. With three
 redeploys the whole drill takes about 25 minutes.
 
-Do not let the report land between 03:15 and 03:45 UTC: the nightly run relays through the same
-SPONSOR2 ([freeze.md](freeze.md)). Start step 1 no later than 02:55 UTC, or after 03:45 UTC.
+Do not let the report land while the nightly testnet run is running: its local facilitator relays
+through the same SPONSOR2 ([freeze.md](freeze.md)), and two relays race for its nonce. The
+workflow's schedule says 03:17 UTC, but GitHub started it between about 11:20 and 14:00 UTC on
+22–28 Nov 2026, so no fixed window is safe. Before step 1, and again before the report window opens,
+check that none is running:
+
+```sh
+gh run list --workflow nightly-testnet.yml --status in_progress
+```
+
+Scheduled nightly runs skip the UTC dates 8 to 11 Dec 2026 by themselves; one started by hand still
+runs.
+
+### Settings the drill relies on
+
+- `infra/railway/topology.ts` declares the drill's standing settings, so a rebuilt service runs as
+  the live one: `TAB_LIMIT_MICROCCD=10000000` and `SWITCH_AFTER_CALLS=6` on `lapse`, and
+  `TAB_LIMIT_MICROCCD=1000000` on `lapse-3`. `DRILL_ID` changes with every drill, so it is declared
+  by name only (`operatorVariables` in `services.json`) and set by hand.
+  `scripts/ops/railway-drift.ts` lists it when set and does not count it as drift. Variables a drill
+  sets for a while (`PROBE_WAIT_MS`, `METER_QUERIES` on `lapse-3`) show as drift until step 5
+  removes them.
+- Every drill command refuses a `METER_SELLER_TOKEN` that is not one of the team's sellers:
+  `DRILL_SELLER_TOKENS`, default `1494,1495` (Meter and Notary), so step 3 at Notary is allowed and
+  a drill cannot be pointed at another team's seller by mistake.
+- `KEYD_TIMEOUT_MS` (how long Lapse waits for its keyd) defaults to 60000 and cannot be set lower.
+- `evidence.provableMicroCcd` in the run report counts as `reportDefault` does: per lane the larger
+  of what the chain recorded and what the vouchers acknowledge, summed and capped at the settled
+  total plus the limit, less the settled total, over the tab as read at the end of the run.
 
 ### Before the drill (once)
 
@@ -103,7 +130,7 @@ SPONSOR2 ([freeze.md](freeze.md)). Start step 1 no later than 02:55 UTC, or afte
    says, so a tab that opened anyway would hold 1 CCD of line 5's 25 CCD with Meter.
 4. **Preflight** (read-only: node reads and HTTPS GETs, no key), with the `DRILL_ID` you will set:
    ```sh
-   rtk proxy pnpm --dir agents/lapse preflight --drill-id 2026-11-27
+   pnpm --dir agents/lapse preflight --drill-id 2026-11-27
    ```
    Every check must say `ok`: Lapse-3's line exists and shares O3's standing key, O3 is not flagged,
    Meter would admit line 4 and it has room for two calls, Lapse-1's state opens a fresh tab under
@@ -149,7 +176,7 @@ From `timeline.reportOpensAt`, Meter's tab-gate relays `reportDefault` through t
   `view.reportedTotal: "25000"`, and a `DefaultReported` event (`txHash`, `data.evidenceHash`).
 - Check: `https://index.useopentab.com/v1/standing/3Fw584tp3KzMeNfpRwbzc9aMoURZfmCzghpXwgYb9fmptLMFbE`:
   `flagUntil` about 24 h after the report, `counters.openDefaults: "1"`; `…/explain` says "Flagged until".
-- Check: `rtk proxy pnpm --dir agents/lapse preflight --phase probe`: every check ok, including
+- Check: `pnpm --dir agents/lapse preflight --phase probe`: every check ok, including
   `lapse3-refused-owner-defaulted: lineSpendDecision: OwnerDefaulted (Meter answers 403 owner_defaulted)`.
 
 **Step 3. Lapse-3 is refused** (`lapse-3`; one handshake once the service is up, nothing goes on chain)
@@ -211,7 +238,7 @@ receipted (0.03 CCD), forwarded to Meter's agentWallet.
 - Check: the standing URL above: `flagUntil: null`, `counters.openDefaults: "0"`, `counters.cures`
   one more; `…/explain` says "Not flagged."
 - Check: `opentab verify tx <cure>` and `opentab verify settlement <cure>` pass, and
-  `rtk proxy pnpm --dir agents/lapse preflight --phase cured` says every check ok.
+  `pnpm --dir agents/lapse preflight --phase cured` says every check ok.
 
 **Step 5. Both services back to `off`**
 
@@ -284,15 +311,17 @@ window opens (then the volunteer settles at once and nothing is reported).
 ### What the volunteer must understand (put this in the consent)
 
 - A `DefaultReported` event naming their tab will be on Concordium testnet permanently. Chain
-  history is permanent; flags stop affecting decisions after the TTL (currently 24 hours, the
-  bureau's `flag_ttl_ms`), or at once when they cure.
+  history is permanent; the flag stops affecting decisions 24 hours after the last default report
+  (the bureau's `flag_ttl_ms`), or at once when they cure.
 - While the flag is in effect, every seller that reads the bureau refuses new credit for that owner
   account (and, for a T1/T2 line, that verified subject). Exact pay-as-you-go payments stay possible.
 - Their owner account and agent token appear as transaction senders and in the event's tab; the
-  bureau's events carry ids and keyed commitments only. No directly identifying data goes on chain.
+  bureau's events carry ids, counters, flags and unkeyed hashes of bytes that are public on chain,
+  and never the keyed standing key of a T1/T2 line. No directly identifying data goes on chain.
 - They cure by settling the Defaulted tab (one `settleTab`, which forwards the CCD to Meter's
-  wallet). If they cannot, they may request a human review; the operator's `resolveDefault` or
-  `clearFlag` is published on chain with its evidence hash.
+  wallet). If they cannot, they may request a human review ([`review.md`](review.md)); a decision
+  that changes the record is an admin `resolveDefault` or `clearFlag`, whose only trace on chain is
+  the SHA-256 of the written decision. The decision itself stays off chain.
 - The drill is testnet only; testnet identities are test-grade; no real money moves.
 - They may withdraw at any time before the report window opens.
 

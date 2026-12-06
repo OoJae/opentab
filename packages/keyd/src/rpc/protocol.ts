@@ -89,7 +89,12 @@ export const METHOD_PARAMS = {
   signLimit: signed({ limit: limitWire.schema }),
   // The card as JSON; keyd's card checks (card.ts) decide what it signs.
   signCard: signed({ card: z.record(z.string(), z.unknown()) }),
-  resyncLane: signed({ receipt: receiptWire.schema, signature: bytesWire(64) }),
+  // `answered`: the buyer-signed voucher the receipt answers (absent from older clients).
+  resyncLane: signed({
+    receipt: receiptWire.schema,
+    signature: bytesWire(64),
+    answered: z.strictObject({ voucher: voucherWire.schema, signature: bytesWire(64) }).optional(),
+  }),
 } as const;
 
 export type RpcMethod = keyof typeof METHOD_PARAMS;
@@ -138,6 +143,17 @@ export const statusSchema = z.strictObject({
   unsyncedLanes: z.number().int().min(0),
   audit: z.strictObject({ seq: z.number().int().min(0), hash: hex(32) }),
   failure: z.string().max(1024).nullable(),
+  // Absent from daemons older than these fields.
+  storage: z
+    .strictObject({
+      stateBytes: z.number().int().min(0).nullable(),
+      stateMaxBytes: z.number().int().min(0),
+      auditBytes: z.number().int().min(0).nullable(),
+      auditMaxBytes: z.number().int().min(0),
+      tabs: z.number().int().min(0),
+    })
+    .optional(),
+  warnings: z.array(z.string().max(1024)).max(16).optional(),
 });
 
 export const resyncResultSchema = z.strictObject({

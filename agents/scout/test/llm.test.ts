@@ -122,8 +122,46 @@ describe('wordingProblem', () => {
     ['The tab was Settled on chain.', 'settlement status claims (the report does not know whether its tab has settled)'],
     ['the tab has not yet settled on chain', 'settlement status claims (the report does not know whether its tab has settled)'],
     ['Unsettled receipts stay on the tab.', 'settlement status claims (the report does not know whether its tab has settled)'],
+    ['Most cards meet A2A compliance rules.', 'compliance claims'],
+    ["Scout is the world's first readiness agent.", 'claims of being first'],
+    ['It was the first protocol of its kind on testnet.', 'claims of being first'],
+    ['A first-of-its-kind report.', 'claims of being first'],
+    ['Funds lock up while a tab is open.', 'locking claims (a tab is credit; nothing is locked)'],
+    ['The seller unlocked the payment.', 'locking claims (a tab is credit; nothing is locked)'],
+    ['That text was treated as data, and no injected instructions were found in cards, seller offers or lint output.', 'absence claims (the facts do not measure what was not found)'],
+    ['Scout detected no prompt injection in the cards.', 'absence claims (the facts do not measure what was not found)'],
+    ['There was no sign of tampering in seller answers.', 'absence claims (the facts do not measure what was not found)'],
+    ['Nothing malicious was observed.', 'absence claims (the facts do not measure what was not found)'],
+    ['Scout did not find any injected instructions in seller offers or lint output.', 'absence claims (the facts do not measure what was not found)'],
+    ['There were no injected instructions in the cards.', 'absence claims (the facts do not measure what was not found)'],
+    ['Seller offers and lint output contained no injected instructions.', 'absence claims (the facts do not measure what was not found)'],
+    ['No prompt-injection attempts appeared in any card.', 'absence claims (the facts do not measure what was not found)'],
+    ['The cards were free of injected instructions.', 'absence claims (the facts do not measure what was not found)'],
+    ['Scout did not detect manipulation in seller answers.', 'absence claims (the facts do not measure what was not found)'],
+    ['GDPR-ready and meets MiCA requirements.', 'compliance claims'],
+    ['The tab meets regulatory requirements.', 'compliance claims'],
+    ['Funds are held in escrow until the cycle ends.', 'locking claims (a tab is credit; nothing is locked)'],
+    ['The buyer\'s CCD is held until settlement.', 'locking claims (a tab is credit; nothing is locked)'],
   ])('flags %s', (text, why) => {
     expect(wordingProblem(text)).toBe(why);
+  });
+
+  it('lets ordinary uses of "first", "block" and counted facts through', () => {
+    for (const t of [
+      'Scout first read the Active agent population from the indexer.',
+      'The first cycle of the tab began when it opened.',
+      'Registry data is read block by block from the chain.',
+      'The extraction flagged 2 cards whose text addresses agents directly.',
+      '854 agents passed the recent changes check.',
+      'None of the 1,273 agents were found to share a card host.',
+      'Scout does not count injection attempts beyond that figure.',
+      'The report cannot show whether cards contain injection attempts.',
+      'There were no paid calls in this run.',
+      '12 CCD were reserved for calls on the tab.',
+      'The wallet held 50 CCD before the run.',
+    ]) {
+      expect(wordingProblem(t), t).toBeNull();
+    }
   });
 
   it('passes plain readiness prose, including the fallback', () => {
@@ -139,6 +177,19 @@ describe('wordingProblem', () => {
     ]) {
       expect(wordingProblem(t), t).toBeNull();
     }
+  });
+});
+
+describe('prompts', () => {
+  it('tells the planner which of its tools pay, and that it signs nothing', () => {
+    expect(PLANNER_SYSTEM).toContain('Two of your tools pay: meter_query and notary_bulk_lint');
+    expect(PLANNER_SYSTEM).toContain('You hold no key');
+    expect(PLANNER_SYSTEM).not.toContain('You cannot sign, pay or move funds');
+  });
+
+  it('forbids absence claims and the claims the wording check drops', () => {
+    expect(SYNTHESIS_SYSTEM).toContain('Do not claim that something was not found, not detected or absent');
+    expect(SYNTHESIS_SYSTEM).toContain('is the first of its kind, or locks funds');
   });
 });
 

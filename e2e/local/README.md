@@ -9,9 +9,13 @@ The OpenTab loop in one process, with real code everywhere except the chain:
   upstream API;
 - the buyer client (`@opentab/client`) for two lines.
 
-The chain is `FakeBureau` (the subset of `tab_bureau` the loop needs: `openTab`, `settleTab` passing
-the attached CCD straight to the snapshot seller wallet, `reportDefault`, and the views including
-`check_spend`) behind `FakeNode`, which implements the facilitator's `ChainPort`, the client's
+The chain is `FakeBureau` (the subset of `tab_bureau` the loop needs, with the contract's checks,
+reject codes, effects and event order: `openTab` with the seller's daily budget of new tabs,
+`settleTab` passing the attached CCD straight to the snapshot seller wallet and applying the
+contract's standing effects (on-time cycles, the ladder step and `CapStepped`, the cure), then
+`reportDefault`, `closeTab` from the seller side or in two steps from the buyer side, and the views
+including `check_spend`; `test/fakeBureau.test.ts` pins each against `contract.rs`) behind
+`FakeNode`, which implements the facilitator's `ChainPort`, the client's
 `ClientChain`, the seller's `BureauPort` and event source, the handshake's `HandshakeChain` and
 keyd's `TabDirectory` (with the tab's on-chain bound `settled_total + limit`, which keyd clamps
 every voucher policy to). `FakeNode` verifies every sender and sponsor signature and nonce of each
@@ -69,10 +73,10 @@ One tab, 2,000 calls on 16 lanes, through the same real services:
 - then one sponsored `settleTab` pays exactly 2,000 × the price, and the facilitator ledger records
   one redemption for 2,000 paid calls.
 
-The test prints its measurements as one `[load] {...}` line (calls per second, settle time, RSS
-and heap before and at peak, max RSS) and writes the same JSON to the file named by `LOAD_REPORT`
-when it is set. CI runs it with the rest of the suite (`pnpm -r test`) and keeps that file as the
-`e2e-local-load` artifact. Every service shares one event loop here, so the figures say little
+The test prints its measurements as one `[load] LOCAL SIMULATION {...}` line (calls per second,
+settle time, RSS and heap before and at peak, max RSS) and writes the same JSON, whose `label`
+starts `LOCAL SIMULATION`, to the file named by `LOAD_REPORT` when it is set. CI runs it with the
+rest of the suite (`pnpm -r test`) and keeps that file as the `e2e-local-load` artifact. Every service shares one event loop here, so the figures say little
 about a deployment, where each service is its own process; they vary with the machine's load.
 
 Measured on a macOS laptop shared with other jobs, Node 26, 20 Nov 2026 (LOCAL SIMULATION; the
@@ -185,11 +189,12 @@ run's evidence bundle passes the CLI's receipt checks. This package exports its 
 ## Run
 
 ```sh
-rtk proxy pnpm --dir e2e/local exec vitest run         # the loop, load, chaos, exact and A2A suites
-rtk proxy pnpm --dir e2e/local test:load               # the 2,000-call burst only
-rtk proxy pnpm --dir e2e/local test:chaos              # the chaos suite only
+pnpm --dir e2e/local exec vitest run         # the loop, load, chaos, exact and A2A suites
+pnpm --dir e2e/local test:load               # the 2,000-call burst only
+pnpm --dir e2e/local test:chaos              # the chaos suite only
 pnpm --dir e2e/local typecheck
 ```
 
-Everything is local and TEST ONLY (keys derive from public labels). Nothing talks to a chain; the
-testnet run of the same loop needs funded accounts and the deployed contract.
+Everything is local and TEST ONLY (keys derive from public labels). Nothing talks to a chain. The
+same loop runs on testnet, against the deployed contract with funded CI accounts, as the golden path
+([`e2e/testnet`](../testnet/README.md)); its records are in `e2e/runs/`.

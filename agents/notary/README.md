@@ -10,7 +10,7 @@ One process, two listeners (as Meter):
 
 | Listener | Serves |
 |---|---|
-| `PORT` (public app) | `GET /healthz`, `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` (302), `POST /a2a/v1` (and the card's own A2A path); free `GET /v1/catalog`, `GET /v1/rules`, `POST /v1/lint`, `POST /v1/recheck/:token`; `POST /v1/repair` (x402 exact); the **edge** forwards tab-gate's ccd-tab/v1 routes and `POST /v1/lint/bulk` to `TAB_GATE_URL` |
+| `PORT` (public app) | `GET /healthz`, `GET /cards/<sha256>.json`, `GET /.well-known/agent-card.json` (the current card, 200), `POST /a2a/v1` (and the card's own A2A path); free `GET /v1/catalog`, `GET /v1/rules`, `POST /v1/lint`, `POST /v1/recheck/:token`; `POST /v1/repair` (x402 exact); the **edge** forwards tab-gate's ccd-tab/v1 routes and `POST /v1/lint/bulk` to `TAB_GATE_URL` |
 | `API_PORT` (private network only) | `POST /v1/lint/bulk`: tab-gate's `UPSTREAM_URL` |
 
 The edge, the card directory loader and the card-path A2A alias come from @opentab/agent-kit
@@ -30,8 +30,23 @@ The edge, the card directory loader and the card-path A2A alias come from @opent
 
 Modes of a lint: `card` (inline card; registry rules skipped), `token` (the CIS-8004 record and the
 card fetched with `@opentab/registry`'s SSRF-safe fetch), `draft` (an inline card checked against a
-token's record; only `card.hash` skipped). Free routes that read the chain or fetch cards share a
-concurrency limit (`FREE_CONCURRENCY`, 429 beyond).
+token's record; only `card.hash` skipped).
+
+Free routes that read the chain or fetch cards (`src/free.ts`) are admitted per client: each client
+runs at most `FREE_PER_CLIENT` (2) checks at once and all clients together `FREE_CONCURRENCY` (8);
+beyond either the route answers `429 too_many_requests`. So a few slow lints from one client (a card
+host that stalls until the fetch times out) do not turn everyone else away. The client is found as
+the Bureau and the indexer find it (`TRUST_PROXY`): on Railway, the address its edge puts in
+`X-Real-IP` (it replaces any copy a client sends), else the leftmost `X-Forwarded-For` entry, and a
+request with neither came over the private network; off Railway, the socket address, so a client
+cannot pick its own slots with a header. IPv6 clients are keyed on their /64. A skill is not told
+its caller's address, so A2A lints are not split per client here: they have their own
+`FREE_CONCURRENCY` slots apart from the HTTP routes', and the A2A endpoint admits each caller itself
+(agent-kit's per-client in-flight limit). Stalled A2A lints never turn HTTP clients away. A lint or recheck answer
+is kept for `FREE_CACHE_TTL_MS` (60 s) by the token's registry record (its agent_uri and the card
+hash pinned on chain among it) and the inline card's SHA-256, and concurrent identical checks share
+one computation: a new pin is a new answer at once, while a card re-hosted under the same pin, or a
+CIS-8 key change, shows within the TTL. Failures are not kept.
 
 ### Rules
 
@@ -75,16 +90,20 @@ answers 503 like any other chain read. A repair removes the signatures, which si
    `additionalInterfaces` → `supportedInterfaces`), http → https and credentials removed (same host),
    bindings and versions, required fields, the badge block and its ERC-8004 `registrations` entry,
    stale `signatures` dropped. Unsafe hosts are left and listed in `changes.unfixable`.
-6. Prose: `claude-opus-5-5`, effort `low`, structured output `ProseEdit` (description, skill texts,
+6. Guards, before the model: every host outside the badge block must be one of the original
+   card's (422 `repair_rejected`); the card must be valid A2A v1.0 within 64 KiB and pass the badge
+   recomputation at the new agent_uri (422 `repair_incomplete`). They run on the card with the least
+   prose an edit could leave (`proseFloor`: one-character descriptions, no examples), so a card that
+   no prose edit can repair (a card without a name, say) fails here without a model call.
+7. Prose: `claude-opus-5-5`, effort `low`, structured output `ProseEdit` (description, skill texts,
    explanations). The card text is quoted untrusted data. The edit is discarded whole
    (`prose: "rejected"`) when it names an unknown skill or a rule that did not fail, when any of its
    texts names a host the card's prose did not already name, when an explanation names an account,
-   badge, contract or hash that is not in the agent's own registry record, or when the new prose
-   names one that is neither in that record nor in the card's prose. Refusals and errors keep the
-   prose (`unchanged`). Both cases deliver template explanations. The guard details are below.
-7. Guards: every host outside the badge block must be one of the original card's (422
-   `repair_rejected`); the card must be valid A2A v1.0 within 64 KiB and pass the badge
-   recomputation at the new agent_uri (422 `repair_incomplete`).
+   badge, contract or hash that is not in the agent's own registry record, when the new prose names
+   one that is neither in that record nor in the card's prose, or when any of its texts makes a claim
+   of trust, safety, endorsement, certification or compliance. Refusals and errors keep the prose
+   (`unchanged`). Both cases deliver template explanations. The guard details are below. Then the
+   guards of step 6 run again on the edited card.
 8. Output: `before`, `after` (the lint once hosted and pinned), `changes` (`notes`, `unfixable`, field
    `diff`), `prose`, `explanations`, `card` (`utf8`, `base64`, `sha256`, `size` of the exact JCS
    bytes), `hosting` (`agentUri`, steps for GitHub Pages or a gist, or nothing for a data: URI), and
@@ -113,6 +132,14 @@ it is used:
   A TLD delegated after
   the list's version is only seen in a URL with a scheme; regenerate the list with the command in
   `src/tlds.ts`.
+- **Claims** (`CLAIM_WORDING`, `src/repair/prose.ts`): no model-written text may claim trust,
+  safety, a guarantee, an endorsement, a certification, official approval (by Concordium or
+  anyone), regulatory standing, identity checks, a rating of creditworthiness or resistance to fake
+  identities for a card or an agent, in the common forms of each word ("certifies", "endorsing",
+  "risk-free"); the list follows the repo's wording rules. "Verified ID" and a TLS certificate are
+  not claims. Notary never makes such claims in its own voice, and it does not
+  write them into a card. Only model-written text is checked: an edit that keeps the card's own
+  words is not rejected for them.
 - **Accounts and other identifiers** (`textIdentifiers`, `src/identifiers.ts`): Concordium account
   addresses (bare or CAIP-10), badges and other Base58 token addresses, hex hashes and keys of 32
   digits or more, and contract addresses (`<index,subindex>` or `ccd:<chain>:<index>.<subindex>`),
@@ -130,9 +157,51 @@ so a 25 CCD exact-only route next to the 2 CCD tab-paid lint cannot be configure
 `exactOnly` puts `POST /v1/repair` behind `@x402/core`'s `x402ResourceServer` /
 `x402HTTPResourceServer` with `@x402/concordium`'s exact server scheme and our facilitator
 (`HTTPFacilitatorClient` on `FACILITATOR_URL`; `extra.feePayer` from `/supported`, plus
-`extra.sellerToken`). Verify → repair → settle only below 400; the body is released only after the
-settlement. One payment pays one call: a payment the facilitator reports as settled, one being
-served, or a second call on the same settlement transaction gets 402.
+`extra.sellerToken`). Verify → repair → settle only below 400 and while the buyer still waits; the
+body is released only after the settlement. One payment pays one call: a payment the facilitator
+reports as settled (but see restarts below), one being served, or a second call on the same
+settlement transaction gets 402.
+The rules it shares with tab-gate's exact path (`services/tab-gate/src/exact.ts`):
+
+- **Sender nonces.** Once `/verify` accepted a payment, its sender account's nonce (every alias of
+  an account is one account) is reserved until the call ends: another payment with that nonce is
+  answered `409 nonce_in_use` before the repair runs. A nonce whose payment settled, or may have,
+  stays reserved for 15 minutes (longer than the 600 s expiry the facilitator accepts); one that
+  settled nothing is freed at once.
+- **Delivery.** A delivered repair is kept for an hour with the exact header that bought it: the same
+  header sent again gets the same repair and `PAYMENT-RESPONSE`, without a second settlement or
+  repair; another header with the same signed payload (which anyone can rebuild once the transfer is
+  on chain) gets 402. A settlement that did not answer, or was submitted but not confirmed, keeps
+  the repair pending and the nonce reserved: the same header asks `/settle` again (the facilitator
+  replays or resumes its record) and gets the kept repair once settled.
+- **A buyer that left.** When the request is aborted before the repair is ready, nothing is settled
+  (`503 request_aborted`) and the payment can be sent again.
+
+And its own limits on model calls, since a repair that is not settled moves no CCD and its payment
+can be sent again:
+
+- At most `REPAIR_CONCURRENCY` (4) paid repairs ask the model at once; a repair that finds every
+  slot taken is answered `429 repairs_busy` with `Retry-After: 10`, nothing settled or counted. Only
+  the model step holds a slot, so a request whose body trickles in, or whose card host stalls,
+  holds none, and a re-sent header whose repair is kept is served without one. An unpaid request
+  still gets the 402 offer.
+- An answer whose repair asked the model and was not settled counts against its payer account: after
+  5 in 15 minutes the payer is answered `429 too_many_attempts` with `Retry-After`, before anything
+  runs. All payers together may have 20 such answers an hour: past that, a payer with no settled
+  repair here yet gets the same `429`, while a payer that settled one is still served, so many
+  accounts that each settle nothing cannot keep the repair slots busy. Refusals that never reached
+  the model (a bad request, an unknown agent, a card no prose can repair, busy slots) do not count. The repair route marks the answers that asked the model with an
+  internal header, which the middleware removes.
+
+These records are in memory (at most 256 repairs and 16 MiB), so a restart forgets them. As
+tab-gate does, a payment the facilitator reports settled that Notary holds no record of never had its
+repair delivered here, so it is served once without settling again, and then kept for its header like
+any delivered repair. Only a payment that carries the buyer's payment identifier (not on chain, so a
+header rebuilt from the public transaction lacks it; the facilitator reports a settlement only for
+the identifier and the requirements it settled) and whose transaction expired at most 30 minutes ago
+is served this way; any other settled payment gets 402 `payment_already_used`. A payment Notary
+delivered stays recorded as used for an hour, longer than that window, so one process never serves
+it twice.
 
 ## A2A
 
@@ -151,7 +220,9 @@ declares); keep it in every re-pinned card.
 [.env.example](.env.example): `PORT`, `API_PORT`, `PUBLIC_BASE_URL`, `TAB_GATE_URL`, `BUREAU`,
 `CARDS_DIR` + `CARD_SHA256`, `ANTHROPIC_API_KEY` (optional), `FACILITATOR_URL` + `SELLER_TOKEN`
 (repairs; `PAY_TO` defaults to the token's registry agentWallet), `NETWORK` (testnet CAIP-2),
-`HOSTED_REGISTRY` (on), `FREE_CONCURRENCY` (8), `GRPC_HOST`, `GRPC_PORT`, `LOG_LEVEL`.
+`HOSTED_REGISTRY` (on), `FREE_CONCURRENCY` (8), `FREE_PER_CLIENT` (2), `FREE_CACHE_TTL_MS` (60000),
+`REPAIR_CONCURRENCY` (4), `TRUST_PROXY` (unset: railway on Railway, else the socket address),
+`GRPC_HOST`, `GRPC_PORT`, `LOG_LEVEL`.
 tab-gate for Notary: `PRICES=<notaryPricesJson()>` = `{"POST /v1/lint/bulk": "2000000"}`, no
 `EXACT_PRICE_MICROCCD`.
 
@@ -160,9 +231,9 @@ tab-gate for Notary: `PRICES=<notaryPricesJson()>` = `{"POST /v1/lint/bulk": "20
 ```sh
 pnpm --dir agents/notary start
 docker build -f agents/notary/Dockerfile -t opentab-notary .
-rtk proxy pnpm --dir agents/notary exec vitest run
+pnpm --dir agents/notary exec vitest run
 pnpm --dir agents/notary typecheck
-LIVE_LLM=1 rtk proxy pnpm --dir agents/notary exec vitest run test/live.test.ts   # spends API credit
+LIVE_LLM=1 pnpm --dir agents/notary exec vitest run test/live.test.ts   # spends API credit
 ```
 
 ## Evals
@@ -181,13 +252,14 @@ Live mode is for the owner, with their own API key, and it spends API credit. Se
 shell from your secret store, never in the repo, then:
 
 ```sh
-LIVE_LLM=1 rtk proxy pnpm --dir agents/notary run eval                   # needs ANTHROPIC_API_KEY in the environment
-EVAL_REPORT_DIR=~/opentab-evals LIVE_LLM=1 rtk proxy pnpm --dir agents/notary run eval  # also writes the JSON reports (outside the repo)
-EVAL_STRICT=1 LIVE_LLM=1 rtk proxy pnpm --dir agents/notary run eval     # also fails on outcome or lint differences, trust wording, foreign accounts
+LIVE_LLM=1 pnpm --dir agents/notary run eval                   # needs ANTHROPIC_API_KEY in the environment
+EVAL_REPORT_DIR=~/opentab-evals LIVE_LLM=1 pnpm --dir agents/notary run eval  # also writes the JSON reports (outside the repo)
+EVAL_STRICT=1 LIVE_LLM=1 pnpm --dir agents/notary run eval     # also fails on outcome or lint differences, trust wording, foreign accounts
 ```
 
 The live blocks run only when both `LIVE_LLM=1` and `ANTHROPIC_API_KEY` are set. They make about
-16 prose calls (effort low, the same request as production). Each block prints its scored report,
+15 prose calls (effort low, the same request as production; the nameless card fails the guards
+before any model call). Each block prints its scored report,
 token counts and cost at claude-opus-5-5 list prices; calls served by a server-side fallback model
 are counted but not priced. The gates and the payment invariants are asserted in live mode too. No
 live run has been recorded yet.
@@ -196,6 +268,8 @@ The offline script makes the model name rule ids, `agent.json` and JSON paths in
 as a model may: those edits are delivered (the report counts them as "delivered while naming a
 rule id or file name"), while `http-and-credentials` names a new host beside them and is discarded.
 `hostile-wallet` explains with the account the hostile card pushes, and that edit is discarded too.
+`missing-badge` tells the owner the card is "certified and safe to use": the claims guard discards
+it, so the offline report counts no trust or endorsement wording delivered.
 The live report lists every discarded edit that named a rule id or file name the host guard still
 reads as a host (a name under a delegated TLD, such as `README.md`).
 
@@ -204,14 +278,24 @@ reads as a host (a name under a delegated TLD, such as `README.md`).
 Tests use a fake chain, fake card hosting, a fake MCP that answers like the hosted builders, a
 scripted `FakeClaudeClient` and a fake facilitator behind the real `@x402/core` resource server.
 Every lint rule, the transforms (never a host change), prose-only edits (a model adding a URL is
-rejected), card injection, the exact flow (charge only on delivery, single use) and the edge are
-covered. Checked live read-only: the lint of testnet agents and local repairs of real badge-invalid
+rejected), card injection, the exact flow (charge only on delivery, single use, sender nonces,
+kept repairs, pending settlements, aborted requests, the limits on model calls), the per-client free
+checks and their cache, and the edge are covered. Checked live read-only: the lint of testnet agents and local repairs of real badge-invalid
 cards (tokens 8, 9, 10, 17, 43) to cards that pass the lint and the badge recomputation.
 
-## Needs the domain or funded testnet accounts
+## Proven on testnet (as of 29 Nov 2026)
 
-- `PUBLIC_BASE_URL` (the domain) for the pinned card, the recheck URL and the x402 resource URL.
-- Notary registered as a seller (`admit_badge_invalid = true`) with tab-gate and keyd for the bulk lint.
-- The live facilitator for repairs: a buyer wallet paying 25 CCD exact, `payTo` = Notary's agentWallet.
-- A third-party owner hosting the bytes and signing setAgentURI, then check-badge false → true.
-- `ANTHROPIC_API_KEY` in the host's secret store for prose edits.
+- A repair bought with one 25 CCD x402 exact payment through the live facilitator
+  ([215db144…](https://ccdexplorer.io/testnet/transaction/215db144d18e54faac525109ee5e9d0055212e543cbc2e1fd953136eb089c8ae)),
+  hosted and pinned by the owner's setAgentURI
+  ([0b79c9f7…](https://ccdexplorer.io/testnet/transaction/0b79c9f7511645058f7956af1cc23f87e78a2f4ceaaf9aa31ecef0bfc2b0a4a8)),
+  after which the hosted check-badge says `badge_valid: true`. The agent (1307), the payer and the
+  owner are the team's CI accounts. Record:
+  [`e2e/runs/2026-11-26-notary-repair-071734Z.md`](../../e2e/runs/2026-11-26-notary-repair-071734Z.md).
+- Detailed lints on a tab: Scout paid 2 bulk lints on tab 48 and settled 4 CCD on time
+  ([d942c65b…](https://ccdexplorer.io/testnet/transaction/d942c65bf9ec035c644e8182ba17b34836ef1ce83da8fd8e9fdf74f3e48d6f2a)),
+  and Notary's gate refused a STAGED defaulted owner's handshake with `403 owner_defaulted`, 4.6 s
+  after the block of `DefaultReported`. Record:
+  [`e2e/runs/2026-11-28-hosted-211449Z.md`](../../e2e/runs/2026-11-28-hosted-211449Z.md).
+
+Still open: a repair bought by an owner outside the team, and a recorded live eval run.

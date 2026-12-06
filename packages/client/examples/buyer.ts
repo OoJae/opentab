@@ -11,8 +11,9 @@
  *   BUYER_TOKEN=<agent token> LINE_ID=<line id> KEYD_BUYER_KEY=<key name from init> \
  *   WALLET_KEY_FILE=<agent wallet export> pnpm --dir packages/client exec tsx examples/buyer.ts
  *
- * Each call costs what the seller's receipt says (at most the offer's maxPricePerCall); the tab
- * settles in CCD from the agent wallet. Nothing here signs with the owner's account.
+ * Each call costs what the seller's receipt says, at most this buyer's own ceiling (MAX_PRICE_PER_CALL,
+ * never the seller's offer); the tab settles in CCD from the agent wallet. Nothing here signs with the
+ * owner's account.
  */
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
 import { GrpcClientChain, HttpFacilitator, OpenTabClient } from '@opentab/client';
@@ -27,6 +28,9 @@ function required(name: string): string {
 }
 
 const bureau = contractAddress(13064n, 0n); // tab_bureau on testnet
+// The buyer's own caps, in microCCD: the most one call may charge and the most one cycle may.
+const MAX_PRICE_PER_CALL = 10_000n; // 0.01 CCD
+const CYCLE_BUDGET = 2_000_000n; // 2 CCD
 const seller = process.env.SELLER_URL ?? 'https://meter.useopentab.com'; // Meter: registry data, 0.005 CCD a call
 const grpc = new ConcordiumGRPCNodeClient('grpc.testnet.concordium.com', 20000, credentials.createSsl(), { timeout: 15_000 });
 const keyd = new KeydClient({ socketPath: process.env.KEYD_SOCKET ?? `${process.env.HOME}/.opentab/run/keyd.sock` });
@@ -44,14 +48,16 @@ const client = new OpenTabClient({
   handshakeChain: handshake.chain,
   cards: handshake.cards, // the seller's card must hash to its on-chain metadata_hash
   badges: handshake.badges, // and its badge must recompute valid, before the handshake
+  cycleBudget: CYCLE_BUDGET, // keyd refuses vouchers past it
 });
 
-// 1. The seller's 402 offer: its token, its agentWallet (payTo) and the most one call may cost.
+// 1. The seller's 402 offer: its token, its agentWallet (payTo) and the most it says one call costs.
 const url = `${seller}/v1/agents/1492`;
 const offer = await client.discover(url);
 
 // 2. Open a tab of up to 5 CCD, one-hour cycles, 4 lanes, within the room the line leaves for this
-//    seller (a starter line allows 25 CCD per seller, shared by sellers with the same owner).
+//    seller (a starter line allows 25 CCD per seller, shared by sellers with the same owner). The
+//    handshake refuses a seller that quotes more per call than this buyer's caps (price_above_cap).
 const { tab, openTx } = await client.openTab({
   url,
   sellerToken: offer.sellerToken,
@@ -59,7 +65,8 @@ const { tab, openTx } = await client.openTab({
   limit: 5_000_000n,
   cycleMs: 3_600_000n,
   maxLanes: 4,
-  maxPricePerCall: offer.maxPricePerCall,
+  maxPricePerCall: MAX_PRICE_PER_CALL,
+  offeredPricePerCall: offer.maxPricePerCall,
 });
 console.log(`tab ${tab.tabId} opened in ${openTx.txHash} with a limit of ${tab.status().limit} microCCD`);
 

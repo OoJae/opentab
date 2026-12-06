@@ -11,7 +11,11 @@
  * (httpRetry.ts): after the service's Retry-After (at most 10 s), else after a short backoff, four
  * requests at most, each within 15 s. With `deadlineAt` (the command's start + `--timeout`), every
  * request and every wait ends by then, and a check the deadline ended throws an OutOfTimeError
- * (deadline.ts): the agent is then "not checked", not failed.
+ * (deadline.ts): the agent is then "not checked", not failed. When the retries end any other way on
+ * such failures (four attempts, the 60 s budget, a Retry-After over 10 s), it throws a
+ * HostedUnavailableError: the service never answered, and `verify agents` reports the badge check
+ * "not checked" while the agent's other checks still decide it. An answer that is not a verdict
+ * for this badge (another network or agent, not JSON, a 404) is an Error, and fails the check.
  *
  * The verdict is parsed here, not with @opentab/registry's parseHostedBadgeCheck: that parser lives
  * in hosted.ts, beside the MCP client, and importing it puts hosted.ts and its top-level
@@ -25,7 +29,7 @@ import { agentBadge, HOSTED_NETWORK, HOSTED_REST_BASE, parseRetryAfter } from '@
 import { z } from 'zod';
 import { OutOfTimeError } from './deadline.js';
 import { fetchErrorText, type HttpAttempt, type HttpRetryOptions, retryHttp } from './httpRetry.js';
-import type { HostedBadgeVerdict } from './hostedVerdict.js';
+import { type HostedBadgeVerdict, HostedUnavailableError } from './hostedVerdict.js';
 
 /** Largest verdict accepted, bytes (a verdict is about 2 KiB). */
 const MAX_VERDICT_BYTES = 256 * 1024;
@@ -159,6 +163,6 @@ export async function hostedCheckBadge(fetchImpl: typeof fetch, tokenId: bigint,
     ...(opts.sleep === undefined ? {} : { sleep: opts.sleep }),
     ...(opts.random === undefined ? {} : { random: opts.random }),
   });
-  if (!r.ok) throw r.outOfTime === true ? new OutOfTimeError(r.error) : new Error(r.error);
+  if (!r.ok) throw r.outOfTime === true ? new OutOfTimeError(r.error) : r.unavailable === true ? new HostedUnavailableError(r.error) : new Error(r.error);
   return r.value;
 }

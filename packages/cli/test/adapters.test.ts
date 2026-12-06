@@ -307,6 +307,20 @@ describe('HttpIndexer', () => {
     const indexer = new HttpIndexer('https://indexer.opentab.example', (async () => new Response(body, { status, headers: { 'content-type': 'application/json' } })) as typeof fetch);
     await expect(indexer.events('tabs', 7n)).rejects.toThrow(expect.objectContaining({ code }));
   });
+
+  it('gives up by the time left before the command’s deadline, under its own 15 s', async () => {
+    // An indexer that never answers: the request is abandoned when its signal fires.
+    const silent = (async (_u: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const indexer = new HttpIndexer('https://indexer.opentab.example', silent);
+    const started = Date.now();
+    await expect(indexer.events('lines', 3n, { timeoutMs: 50 })).rejects.toThrow(
+      expect.objectContaining({ code: 'indexer_error', message: 'https://indexer.opentab.example/v1/bureau/lines/3: timeout (indexer request timed out)' }),
+    );
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
 });
 
 describe('reports', () => {

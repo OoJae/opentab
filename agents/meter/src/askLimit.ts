@@ -64,7 +64,7 @@ function base64Json(value: string): unknown {
 }
 
 /** Aliases share an account's first 29 bytes: the alias whose last three bytes are zero names them all. Null for no account address. */
-function accountKey(address: string): string | null {
+export function accountKey(address: string): string | null {
   let bytes: Uint8Array;
   try {
     bytes = Uint8Array.from(accountAddressFromBase58(address));
@@ -73,6 +73,13 @@ function accountKey(address: string): string | null {
   }
   bytes.fill(0, 29);
   return accountAddressToBase58(bytes);
+}
+
+/** Whether two account addresses are one account: equal, or aliases of each other (the same first 29 bytes). */
+export function sameAccount(a: string, b: string): boolean {
+  if (a === b) return true;
+  const k = accountKey(a);
+  return k !== null && k === accountKey(b);
 }
 
 /**

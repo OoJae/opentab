@@ -14,7 +14,8 @@
  *   that stands for the owner);
  * - the hosted check-badge's verdict.
  *
- * Bounded: 3 agents at a time and one deadline (45 s) for every read and retry wait of a refresh.
+ * Bounded: 3 agents at a time and one deadline (45 s) for every read and retry wait of a refresh;
+ * a card fetch that deadline cut says so (`outOfTime`), so the page leaves the card unchecked.
  * Cached: one refresh at a time; a complete answer is served for 2 minutes, one with a failed read
  * for 15 s; after that the last answer is still served while the next refresh runs, so a request
  * waits only for the first one. The page re-checks everything it can (lib/agentChecks.ts) and
@@ -123,7 +124,12 @@ async function readAgent(registry: AgentRegistryReader, ports: AgentReadPorts, a
   // The CLI's fetch takes https only; any other agent_uri (none, a data: URI) is left to the page's checks.
   if (view?.agentUri?.startsWith('https://') === true) {
     const fetched = await ports.fetchCard(view.agentUri, deadlineAt);
-    card = fetched.ok ? { ok: true, url: view.agentUri, body: base64urlEncode(fetched.body) } : failed(fetched.error);
+    // A fetch the deadline cut is passed on as such: the page leaves the card "not checked", not failed.
+    card = fetched.ok
+      ? { ok: true, url: view.agentUri, body: base64urlEncode(fetched.body) }
+      : fetched.outOfTime === true
+        ? { ...failed(fetched.error), outOfTime: true }
+        : failed(fetched.error);
     if (fetched.ok && view.metadataHash !== null && toHex(sha256(fetched.body)) === view.metadataHash.toLowerCase()) {
       signers = await readSigners(registry, view.ownerAccount, fetched.body);
     }

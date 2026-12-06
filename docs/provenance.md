@@ -1,15 +1,23 @@
 # Provenance
 
 - We had **no agent before this hackathon**. All code and agents in this repository were written
-  from **18 Nov 2026** onwards, during the Concordium Trusted Agents Hackathon.
+  from **18 Nov 2026** onwards, for the Concordium Trusted Agents Hackathon.
 - Agents built here: Scout (buyer), Meter and Notary (sellers), Bureau (eligibility attestor), and
   Lapse-1/Lapse-2/Lapse-3 (a staged defaulter and its owner's other agents, always labelled STAGED).
-- The LLM steps use Anthropic's Claude (`claude-opus-5-5`).
+- The agents' LLM steps use Anthropic's Claude (`claude-opus-5-5`).
+
+## How this repository was made
+
+- **From the git history.** The first commit is `b0b711c` ("tab_bureau contract, ccd-tab/v1 codec
+  and registry reads"), dated 18 Nov 2026 at 12:54 UTC, and every commit has the same author.
+  `git log --reverse --date=iso` shows when each part was written.
+- **AI coding assistants.** Development used AI coding assistants (Anthropic's Claude) to write and
+  review code, tests and documentation. <!-- owner: review wording -->
 
 ## Team-controlled accounts
 
 Every account we control is listed here, so that usage metrics can separate our activity from
-external activity. External metrics exclude all of these accounts.
+external activity. The usage metrics count these accounts' activity as ours, never as external.
 
 All are testnet accounts created by `scripts/testnet/accounts.ts` (see
 `docs/runbooks/testnet-accounts.md`) under four test identities from IdP 0 ("Concordium testnet IP"),

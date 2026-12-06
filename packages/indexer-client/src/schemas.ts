@@ -274,8 +274,24 @@ export const reviewRequestSchema = z.strictObject({
   contact: z.string().trim().min(1).max(200).optional(),
 });
 export type ReviewRequest = z.infer<typeof reviewRequestSchema>;
-export const reviewAcceptedSchema = z.object({ reviewId: z.uuid() });
+/**
+ * `existing: true` (HTTP 200): the key already had the most review requests a day allows, so the
+ * request was not stored and `reviewId` names the key's latest open request instead. Absent on a new
+ * request (202) and from indexers that predate it.
+ */
+export const reviewAcceptedSchema = z.object({ reviewId: z.uuid(), existing: z.literal(true).optional() });
 export type ReviewAccepted = z.infer<typeof reviewAcceptedSchema>;
+
+/**
+ * `GET /v1/review/:id`: the request's status and, once a decision was sent on chain, its
+ * transaction; nothing else about the request. `status` is `open`, `resolved` or `declined` (set
+ * by the operator who closes it; another lowercase word if the operator used one).
+ */
+export const reviewStatusSchema = z.strictObject({
+  status: z.string().regex(/^[a-z_]{1,32}$/),
+  txHash: hash32Schema.nullable(),
+});
+export type ReviewStatus = z.infer<typeof reviewStatusSchema>;
 
 // ---------------------------------------------------------------------------
 // Transactions
@@ -308,7 +324,14 @@ export const metricsSchema = z.object({
   /** Paid calls the settlements' close vouchers proved (the sum of `TabSettled` calls). */
   settledCalls: decimalSchema,
   defaults: decimalSchema,
+  /** Defaults cured by a settlement. */
   cures: decimalSchema,
+  /**
+   * Defaults the bureau's admin resolved after a human review, without payment (`resolveDefault`:
+   * a `DefaultCured` that a `FlagCleared` follows in the same transaction); not in `cures`. Absent
+   * from indexers before 29 Nov 2026, which counted them as cures.
+   */
+  resolutions: decimalSchema.optional(),
   vouchersReported: decimalSchema,
   /** Sponsored exact payments into Notary's agentWallet: repairs paid for, whatever came of them. */
   notaryPaidRepairs: decimalSchema,
@@ -387,8 +410,14 @@ export const anchorsSchema = z.object({
       date: z.iso.date(),
       root: hash32Schema,
       txHash: hash32Schema.nullable(),
+      /** The block of the latest standing change the root includes: the root covers the records as they stood after it. Absent from indexers that predate it. */
+      asOfHeight: decimalSchema.optional(),
+      /** Standing records in the tree; absent from indexers that predate it. */
+      leaves: z.number().int().min(0).optional(),
     }),
   ),
+  /** `off`: this indexer has no anchor key, so roots are computed and served but never anchored. Absent from indexers that predate it. */
+  anchoring: z.enum(['on', 'off']).optional(),
 });
 export type Anchors = z.infer<typeof anchorsSchema>;
 
@@ -400,6 +429,8 @@ export const healthSchema = z.object({
     tip: decimalSchema.nullable(),
     lag: decimalSchema.nullable(),
     halted: z.string().max(500).nullable(),
+    /** When the node last answered the follower's tip read (null: never); absent from indexers that predate it. */
+    tipReadAt: isoTimeSchema.nullable().optional(),
   }),
   bootstrap: z.object({ cis8004: z.string().max(64), cis8: z.string().max(64) }),
   /**

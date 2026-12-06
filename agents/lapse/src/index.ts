@@ -7,7 +7,7 @@
 export { clientTabs, type ClientTabsOptions } from './adapters/client.js';
 export { createLapseApp, type LapseAppOptions, type LapseStatus, LapseStatusSchema, lapseStatus } from './app.js';
 export { type LapseCardInput, lapseCard, STATUS_SKILL_ID } from './card.js';
-export { type DrillCommand, type DrillConfig, drillSettingsProblems, loadDrillConfig, loadServeConfig, type ServeConfig } from './config.js';
+export { type DrillCommand, type DrillConfig, drillSettingsProblems, KEYD_TIMEOUT_MS, loadDrillConfig, loadServeConfig, type ServeConfig, TEAM_SELLER_TOKENS } from './config.js';
 export { type CureOptions, type CureReport, cureLapse } from './cure.js';
 export { curlOf, HANDSHAKE_REQUEST_HEADERS, type HandshakeExchange, recordingTransport, shellQuote } from './exchange.js';
 export { DrillError, type DrillRefusal, type DrillStart, isNewDrill, planDrillStart, previousTabToRead, usedBy } from './drill.js';

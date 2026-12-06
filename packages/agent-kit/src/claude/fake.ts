@@ -24,11 +24,19 @@ export interface FakeRequest {
   readonly options: ClaudeRequestOptions | undefined;
 }
 
+/** What a step function of a stream request can do besides answer. */
+export interface FakeStreamControl {
+  /** One stream event arrived (as the SDK's `streamEvent`): the wrapper's idle deadline restarts. */
+  event(): void;
+}
+
 /**
  * A scripted answer: a message to return, an error to throw, or a function of the request (which
- * may return a promise that never settles, to exercise timeouts; the fake rejects it on abort).
+ * may return a promise that never settles, to exercise timeouts; the fake rejects it on abort). For
+ * a stream request the function also gets a {@link FakeStreamControl}, to emit stream events while
+ * it runs.
  */
-export type FakeStep = BetaMessage | Error | ((req: FakeRequest) => BetaMessage | Error | Promise<BetaMessage>);
+export type FakeStep = BetaMessage | Error | ((req: FakeRequest, stream?: FakeStreamControl) => BetaMessage | Error | Promise<BetaMessage>);
 
 /** Wildcard route key. */
 export const ANY_ROUTE = '*';
@@ -45,8 +53,16 @@ export class FakeClaudeClient implements ClaudeClientLike {
       messages: {
         create: (params, options) => this.#answer({ route: currentRoute(), params, stream: false, options }),
         stream: (params, options) => {
-          const answer = this.#answer({ route: currentRoute(), params, stream: true, options });
-          return { finalMessage: () => answer };
+          const listeners: (() => void)[] = [];
+          const control: FakeStreamControl = { event: () => listeners.forEach((l) => l()) };
+          const answer = this.#answer({ route: currentRoute(), params, stream: true, options }, control);
+          return {
+            finalMessage: () => answer,
+            on(event: 'connect' | 'streamEvent', listener: () => void) {
+              if (event === 'streamEvent') listeners.push(listener);
+              return this;
+            },
+          };
         },
       },
     };
@@ -81,7 +97,7 @@ export class FakeClaudeClient implements ClaudeClientLike {
     return step;
   }
 
-  #answer(req: FakeRequest): Promise<BetaMessage> {
+  #answer(req: FakeRequest, control?: FakeStreamControl): Promise<BetaMessage> {
     this.requests.push(req);
     let step: FakeStep;
     try {
@@ -99,7 +115,7 @@ export class FakeClaudeClient implements ClaudeClientLike {
         fn();
       };
       Promise.resolve()
-        .then(() => (typeof step === 'function' ? step(req) : step))
+        .then(() => (typeof step === 'function' ? step(req, control) : step))
         .then(
           (out) => settle(() => (out instanceof Error ? reject(out) : resolve(structuredClone(out)))),
           (err: unknown) => settle(() => reject(err)),

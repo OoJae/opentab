@@ -64,6 +64,12 @@ export interface VerifyChain {
   transaction(hash: string): Promise<TxLookup>;
   /** A contract's CCD balance at the end of `blockHash`. */
   instanceBalance(contract: ContractAddress, blockHash: string): Promise<bigint>;
+  /**
+   * The module reference (lowercase hex) a contract instance runs at the end of `blockHash`: the
+   * code whose views answered there. Optional: a chain without it cannot check which module the
+   * bureau ran, and the verifier then leaves that check out.
+   */
+  instanceModule?(contract: ContractAddress, blockHash: string): Promise<string>;
   /** Raw return value of a tab_bureau view, at `blockHash` (default: last finalized). */
   bureauView(entrypoint: string, parameter: Uint8Array, blockHash?: string): Promise<Uint8Array>;
   /**

@@ -11,9 +11,11 @@ import { createApp } from './app.js';
 import { AuditCipher, AuditLog } from './audit.js';
 import { loadConfig, type VerifierConfig } from './config.js';
 import type { VerifierDeps } from './deps.js';
+import { anchorsLeftToday } from './flows/common.js';
 import { jsonLogger } from './logger.js';
 import { Metrics } from './metrics.js';
 import { FixedWindowLimiter } from './rateLimit.js';
+import { keydProbe, Readiness } from './readiness.js';
 import { readSecretFile } from './secrets.js';
 import { KeydClient } from '@opentab/keyd';
 import { type AttestorSigner, SeedAttestorSigner } from './signer.js';
@@ -21,6 +23,7 @@ import { VerifierStore } from './store.js';
 import { SubjectKeyer } from './subjectKey.js';
 
 const PURGE_INTERVAL_MS = 3_600_000;
+const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 
 async function main(): Promise<void> {
@@ -28,12 +31,15 @@ async function main(): Promise<void> {
   const config = loadConfig(process.env);
   const now = Date.now;
 
-  const { production, ci } = attestorSigners(config);
+  const { production, ci, keyd } = attestorSigners(config);
   if (ci !== null && bytesEqual(await ci.publicKey(), await production.publicKey())) {
     throw new Error('the CI attestor key must differ from the production attestor key');
   }
   if (ci === null && (config.ciTokenSha256 !== null || config.ciOwners.length > 0)) {
     logger.warn('ci_attestation_disabled', { reason: 'no CI attestor key is configured' });
+  }
+  if (config.commit === null && (process.env['OPENTAB_COMMIT'] ?? '').trim() !== '') {
+    logger.warn('commit_not_reported', { reason: 'OPENTAB_COMMIT is not 7 to 64 hex characters' });
   }
   // Every secret is read and checked before the first network call.
   const auditCipher = new AuditCipher(readSecretFile(config.keyFiles.audit, 'AUDIT_KEY_FILE'));
@@ -45,21 +51,24 @@ async function main(): Promise<void> {
   const store = VerifierStore.open(config.dbPath);
   const audit = new AuditLog(store, auditCipher, now, config.auditRetentionMs);
 
+  const chain = new GrpcChain(grpc, new RegistryReader(grpc), config.anchorAccount, ANCHOR_FINALITY_WAIT, (read, e) =>
+    logger.warn('chain_read_failed', chainFailureFields(read, e)),
+  );
+  const cvs = new HttpVerificationService({ baseUrl: config.cvsUrl, timeoutMs: config.cvsTimeoutMs, healthUrl: config.cvsHealthUrl });
   const deps: VerifierDeps = {
     settings: {
       genesis: testnetGenesis(),
       bureau: config.bureau,
       anchorAccount: config.anchorAccount,
       policy: config.policy,
+      offeredTiers: config.offeredTiers,
       requestTtlMs: config.requestTtlMs,
       attestationTtlMs: config.attestationTtlMs,
       maxVerifyAttempts: config.maxVerifyAttempts,
       ci: { tokenSha256: config.ciTokenSha256, owners: new Set(config.ciOwners) },
     },
-    chain: new GrpcChain(grpc, new RegistryReader(grpc), config.anchorAccount, ANCHOR_FINALITY_WAIT, (read, e) =>
-      logger.warn('chain_read_failed', chainFailureFields(read, e)),
-    ),
-    cvs: new HttpVerificationService({ baseUrl: config.cvsUrl, timeoutMs: config.cvsTimeoutMs }),
+    chain,
+    cvs,
     store,
     audit,
     signers: { production, ci },
@@ -69,14 +78,32 @@ async function main(): Promise<void> {
     metrics: new Metrics(),
     inFlight: new Set(),
     anchorBudget: new FixedWindowLimiter(config.anchorsPerDay, DAY_MS, now),
+    newOwnerAnchors: { reserved: config.anchorsReservedForNewOwners, owners: new FixedWindowLimiter(1, DAY_MS, now) },
+    createQuotas: {
+      perOwner: new FixedWindowLimiter(config.createPerOwnerPerHour, HOUR_MS, now),
+      perTerms: new FixedWindowLimiter(config.createPerTermsPerHour, HOUR_MS, now),
+    },
   };
+
+  const readiness = new Readiness(
+    {
+      cvs: () => cvs.health(),
+      keyd: keyd === null || config.keyd === null ? null : keydProbe(keyd, config.keyd.attestorKey),
+      anchorBalance: () => chain.accountBalance(config.anchorAccount),
+      anchorsLeftToday: () => anchorsLeftToday(deps),
+    },
+    { anchorAccount: config.anchorAccount, lowFloatMicroCcd: config.anchorLowFloatMicroCcd, now },
+  );
 
   const app = createApp(deps, {
     corsOrigins: config.corsOrigins,
-    trustProxy: config.trustProxy,
+    proxyMode: config.proxyMode,
     createPerClientPerHour: config.createPerClientPerHour,
+    createPerClientPerDay: config.createPerClientPerDay,
     callsPerClientPerHour: config.callsPerClientPerHour,
-    reownProjectId: config.reownProjectId,
+    readiness,
+    metricsTokenSha256: config.metricsTokenSha256,
+    commit: config.commit,
   });
 
   const purge = (): void => logger.info('audit_purged', { deleted: audit.purge() });
@@ -86,7 +113,14 @@ async function main(): Promise<void> {
 
   const attestorKey = toHex(await production.publicKey());
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) =>
-    logger.info('listening', { port: info.port, attestorKey, ci: ci !== null }),
+    logger.info('listening', {
+      port: info.port,
+      attestorKey,
+      ci: ci !== null,
+      proxyMode: config.proxyMode,
+      offeredTiers: config.offeredTiers.join(','),
+      commit: config.commit,
+    }),
   );
   const shutdown = (): void => {
     clearInterval(timer);
@@ -100,18 +134,20 @@ async function main(): Promise<void> {
 }
 
 /** keyd's attestor keys over its socket (production), or seed files read now (dev and CI). */
-function attestorSigners(config: VerifierConfig): { production: AttestorSigner; ci: AttestorSigner | null } {
+function attestorSigners(config: VerifierConfig): { production: AttestorSigner; ci: AttestorSigner | null; keyd: KeydClient | null } {
   if (config.keyd !== null) {
     const keyd = new KeydClient({ socketPath: config.keyd.socketPath });
     return {
       production: keyd.attestor(config.keyd.attestorKey),
       ci: config.keyd.ciAttestorKey === null ? null : keyd.attestor(config.keyd.ciAttestorKey),
+      keyd,
     };
   }
   if (config.keyFiles.attestor === null) throw new Error('no attestor key is configured');
   return {
     production: new SeedAttestorSigner(readSecretFile(config.keyFiles.attestor, 'ATTESTOR_SEED_FILE')),
     ci: config.keyFiles.ciAttestor === null ? null : new SeedAttestorSigner(readSecretFile(config.keyFiles.ciAttestor, 'CI_ATTESTOR_SEED_FILE')),
+    keyd: null,
   };
 }
 

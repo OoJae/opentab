@@ -1,15 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { probeMethod, type SellerConfig, SellerConfigSchema, sellerApi, tabPriceCap } from '../src/config.js';
 import { readOffer } from '../src/money/offers.js';
-import { ExactGuard, probeSeller, ProbeOnlyPayments, TabStateFile } from '../src/money/payments.js';
+import { ClientError } from '@opentab/client';
+import { ClientPayments, ExactGuard, probeSeller, ProbeOnlyPayments, TabStateFile } from '../src/money/payments.js';
 import { decidePayment, type HeldTab, SpendLedger, tabCredit, type VetResult } from '../src/money/policy.js';
 import { runPool } from '../src/money/pool.js';
 import { vetSeller } from '../src/money/vetting.js';
 import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { SettlementGate } from '../src/money/settlement.js';
+import { scoutHealth } from '../src/service.js';
 import { addr, CCD, NETWORK, T0 } from './support/fixtures.js';
-import { FakeChain, indexerApp, indexerClient, offerFor, runConfig } from './support/fakes.js';
+import { FakeChain, indexerApp, indexerClient, memoryLog, offerFor, runConfig } from './support/fakes.js';
 import { makeAgent } from './support/fixtures.js';
 
 const SELLER_WALLET = addr('meter wallet');
@@ -337,6 +340,18 @@ describe('seller allow-list entries', () => {
 });
 
 describe('TabStateFile', () => {
+  it('applies concurrent changes one at a time, so none fails or is lost', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'scout-tabs-'));
+    const state = new TabStateFile(dir);
+    const rec = (i: number) => ({ sellerId: `s${i}`, origin: meter.origin, sellerToken: '201', tabId: String(i), maxPricePerCall: '1000000' });
+    await Promise.all(Array.from({ length: 40 }, (_, i) => state.update((tabs) => [...tabs, rec(i)])));
+    expect((await state.load()).map((r) => Number(r.tabId)).sort((a, b) => a - b)).toEqual(Array.from({ length: 40 }, (_, i) => i));
+    // A failed change does not stop the next one.
+    await expect(state.update(() => { throw new Error('bad change'); })).rejects.toThrow('bad change');
+    await state.update((tabs) => tabs.slice(0, 1));
+    expect(await state.load()).toHaveLength(1);
+  });
+
   it('round-trips with owner-only permissions and fails closed on corruption', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'scout-tabs-'));
     const state = new TabStateFile(dir);
@@ -366,5 +381,453 @@ describe('runPool', () => {
     expect(peak).toBe(2);
     expect(await runPool([], 3, async () => 1)).toEqual([]);
     await expect(runPool([1], 0, async () => 1)).rejects.toThrow(RangeError);
+  });
+});
+
+/** A Tab as ClientPayments sees it (TEST ONLY): its view, its buyer status, lane 0's head, fetch and settle(). */
+class FakeTab {
+  readonly tabId: bigint;
+  view: {
+    status: 'Active' | 'Defaulted' | 'Closed';
+    limit: bigint;
+    settledTotal: bigint;
+    openedAt: bigint;
+    cycleMs: bigint;
+    graceMs: bigint;
+    settleWindowMs: bigint;
+    lastSettledCycle: number | null;
+    lineId: bigint;
+    maxLanes: number;
+    lanes: { seq: bigint; chargedCumulative: bigint }[];
+  };
+  outstanding = 2n * CCD;
+  /** Lane 0's last receipt: its cumulative and the issued_at of the voucher it answers (null: unknown, as after a snapshot resync). */
+  head: { cumulative: bigint; voucherIssuedAt: bigint | null } = { cumulative: 0n, voucherIssuedAt: null };
+  /** The clock a paid call dates its voucher with. */
+  clock: () => number = () => T0;
+  readonly settles: string[] = [];
+  settleImpl: (() => Promise<{ cycle: number; amount: bigint; acked: boolean; txHash: string } | null>) | null = null;
+
+  constructor(tabId: bigint, status: 'Active' | 'Defaulted' | 'Closed' = 'Active') {
+    this.tabId = tabId;
+    this.view = {
+      status,
+      limit: 20n * CCD,
+      settledTotal: 0n,
+      openedAt: BigInt(T0),
+      cycleMs: 1_800_000n,
+      graceMs: 180_000n,
+      settleWindowMs: 600_000n,
+      lastSettledCycle: null,
+      lineId: 3n,
+      maxLanes: 2,
+      lanes: [
+        { seq: 0n, chargedCumulative: 0n },
+        { seq: 0n, chargedCumulative: 0n },
+      ],
+    };
+  }
+
+  status() {
+    return { tabId: this.tabId, limit: this.view.limit, settledTotal: this.view.settledTotal, receiptedTotal: this.outstanding, outstanding: this.outstanding, calls: 0, lanes: [] };
+  }
+
+  laneHead(lane: number) {
+    const h = lane === 0 ? this.head : { cumulative: 0n, voucherIssuedAt: null };
+    return { seq: h.cumulative > 0n ? 1n : 0n, cumulative: h.cumulative, receiptHash: new Uint8Array(32), issuedAt: h.voucherIssuedAt ?? 0n, voucherIssuedAt: h.voucherIssuedAt };
+  }
+
+  /** One paid call of 1 CCD on lane 0, its voucher dated by `clock`. */
+  async fetch(): Promise<Response> {
+    this.outstanding += CCD;
+    this.head = { cumulative: this.view.settledTotal + this.outstanding, voucherIssuedAt: BigInt(this.clock()) };
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+
+  async settle(opts: { through: string }) {
+    this.settles.push(opts.through);
+    if (this.settleImpl !== null) return this.settleImpl();
+    return { cycle: 1, amount: this.outstanding, acked: true, txHash: 'ab'.repeat(32) };
+  }
+
+  /** Settles everything receipted through `cycle`, as the chain would record it. */
+  settleAll(cycle: number) {
+    const amount = this.outstanding;
+    this.view = { ...this.view, settledTotal: this.view.settledTotal + amount, lastSettledCycle: cycle, lanes: [{ seq: 1n, chargedCumulative: this.head.cumulative }, { seq: 0n, chargedCumulative: 0n }] };
+    this.outstanding = 0n;
+    return { cycle, amount, acked: true, txHash: 'ab'.repeat(32) };
+  }
+}
+
+/** The buyer client's attach/tabAt/openTab over FakeTabs (TEST ONLY). `attachErrors` are thrown first, in order; `attachErrorsFor` and `stall` per tab. */
+class FakeBuyer {
+  readonly byId = new Map<bigint, FakeTab>();
+  readonly #at = new Map<string, FakeTab>();
+  readonly attachErrors: unknown[] = [];
+  readonly attachErrorsFor = new Map<bigint, unknown[]>();
+  /** An attach of this tab waits for the promise first. */
+  readonly stall = new Map<bigint, Promise<void>>();
+  attachCalls = 0;
+  #opened = 100n;
+
+  async attach(tabId: bigint, opts: { url: string; maxPricePerCall: bigint }): Promise<FakeTab> {
+    this.attachCalls += 1;
+    const stalled = this.stall.get(tabId);
+    if (stalled !== undefined) await stalled;
+    const err = this.attachErrorsFor.get(tabId)?.shift() ?? this.attachErrors.shift();
+    if (err !== undefined) throw err;
+    const tab = this.byId.get(tabId);
+    if (tab === undefined) throw new ClientError('unknown_tab', `tab ${tabId} does not exist`);
+    if (tab.view.lineId !== 3n) throw new ClientError('wrong_line', `tab ${tabId} belongs to line ${tab.view.lineId}`);
+    this.#at.set(new URL(opts.url).origin, tab);
+    return tab;
+  }
+
+  tabAt(url: string): FakeTab | undefined {
+    return this.#at.get(new URL(url).origin);
+  }
+
+  /** The next openTab opens its tab on chain, then fails with this error naming it (COR-15). */
+  failAfterOpen: ((tabId: bigint) => unknown) | null = null;
+
+  async openTab(opts: { url: string; limit: bigint }) {
+    await new Promise((r) => setTimeout(r, 0));
+    if (this.failAfterOpen !== null) {
+      const fail = this.failAfterOpen;
+      this.failAfterOpen = null;
+      this.#opened += 1n;
+      const lost = new FakeTab(this.#opened);
+      lost.outstanding = 0n;
+      this.byId.set(lost.tabId, lost);
+      throw fail(lost.tabId);
+    }
+    this.#opened += 1n;
+    const tab = new FakeTab(this.#opened);
+    tab.outstanding = 0n;
+    this.byId.set(tab.tabId, tab);
+    this.#at.set(new URL(opts.url).origin, tab);
+    return { tab, limit: opts.limit, openTx: { txHash: 'ef'.repeat(32) } };
+  }
+
+  async payExact(): Promise<never> {
+    throw new Error('unused');
+  }
+}
+
+const unavailable = (): Error => Object.assign(new Error('14 UNAVAILABLE: Received HTTP status code 429'), { code: 'UNAVAILABLE' });
+
+describe('ClientPayments with saved tabs', () => {
+  const notary: SellerConfig = { id: 'notary', origin: 'https://notary.opentab.example', token: 202n, probePath: '/v1/lint/bulk', api: 'notary' };
+  const rec = (seller: SellerConfig, tabId: bigint) => ({ sellerId: seller.id, origin: seller.origin, sellerToken: seller.token.toString(), tabId: tabId.toString(), maxPricePerCall: '1000000' });
+
+  async function setup(records: ReturnType<typeof rec>[], opts: { attempts?: number; chain?: Map<bigint, FakeTab['view'] | null>; now?: () => number } = {}) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'scout-pay-'));
+    const state = new TabStateFile(dir);
+    await state.save(records);
+    const buyer = new FakeBuyer();
+    const sleeps: number[] = [];
+    const log = memoryLog();
+    const payments = new ClientPayments({
+      client: buyer as never,
+      guard: new ExactGuard(fetch, NETWORK),
+      fetch,
+      network: NETWORK,
+      state,
+      retry: { attempts: opts.attempts ?? 3, baseDelayMs: 10, sleep: async (ms) => void sleeps.push(ms) },
+      ...(opts.chain === undefined ? {} : { chain: { tabOf: async (id: bigint) => (opts.chain?.get(id) ?? null) as never } }),
+      ...(opts.now === undefined ? {} : { now: opts.now }),
+      log,
+    });
+    return { state, buyer, payments, sleeps, log };
+  }
+
+  it('keeps a saved tab through one UNAVAILABLE at restore and attaches it on the retry', async () => {
+    const { state, buyer, payments, sleeps } = await setup([rec(meter, 33n)]);
+    buyer.byId.set(33n, new FakeTab(33n));
+    buyer.attachErrors.push(unavailable());
+    expect(await payments.restore([meter])).toEqual({ attached: 1, defaulted: 0, pending: 0, dropped: 0, unmatched: 0 });
+    expect(buyer.attachCalls).toBe(2);
+    expect(sleeps).toEqual([10]);
+    expect(await state.load()).toEqual([rec(meter, 33n)]);
+    expect(payments.held(meter)).toMatchObject({ tabId: 33n, outstanding: 2n * CCD });
+  });
+
+  it('saves and attaches a tab its failed openTab opened on chain, and opens no second one (COR-15)', async () => {
+    const { state, buyer, payments } = await setup([]);
+    buyer.failAfterOpen = (tabId) =>
+      new ClientError('submitted_unconfirmed', `tab ${tabId} with this agreement is open on chain: attach it`, { details: { agreementHash: 'aa'.repeat(32), tabId: tabId.toString() } });
+    await expect(payments.openTab(meter, offerFor('meter', 201n, SELLER_WALLET).tab as never, policy.tab)).rejects.toMatchObject({ code: 'submitted_unconfirmed' });
+    expect(payments.held(meter)).toMatchObject({ tabId: 101n });
+    expect((await state.load()).map((r) => r.tabId)).toEqual(['101']);
+    // An error that names no tab changes nothing.
+    buyer.failAfterOpen = () => new ClientError('handshake_failed', 'refused', { details: {} });
+    await expect(payments.openTab(notary, offerFor('notary', 202n, SELLER_WALLET).tab as never, policy.tab)).rejects.toMatchObject({ code: 'handshake_failed' });
+    expect(payments.held(notary)).toBeNull();
+    expect((await state.load()).map((r) => r.tabId)).toEqual(['101']);
+  });
+
+  it('keeps a tab it cannot attach yet, refuses to open another or settle it, and attaches it on the next try', async () => {
+    const { state, buyer, payments } = await setup([rec(meter, 33n)]);
+    buyer.byId.set(33n, new FakeTab(33n));
+    buyer.attachErrors.push(unavailable(), unavailable(), unavailable());
+    expect(await payments.restore([meter])).toEqual({ attached: 0, defaulted: 0, pending: 1, dropped: 0, unmatched: 0 });
+    // The record stays: before the fix, one error rewrote tabs.json without it.
+    expect(await state.load()).toEqual([rec(meter, 33n)]);
+    expect(payments.held(meter)).toBeNull();
+    expect(payments.pending()).toEqual([{ sellerId: 'meter', tabId: 33n, failures: 3, error: 'UNAVAILABLE' }]);
+    await expect(payments.openTab(meter, offerFor('meter', 201n, SELLER_WALLET).tab as never, policy.tab)).rejects.toMatchObject({ code: 'tab_pending' });
+    await expect(payments.settle(meter, 'previous')).rejects.toMatchObject({ code: 'tab_pending' });
+
+    await payments.reattach();
+    expect(payments.pending()).toEqual([]);
+    expect(payments.held(meter)).toMatchObject({ tabId: 33n });
+    expect(await payments.settle(meter, 'previous')).toMatchObject({ sellerId: 'meter', tabId: 33n, amount: 2n * CCD });
+  });
+
+  it('drops a record only when the chain says the tab is gone: unknown, Closed or on another line', async () => {
+    const other: SellerConfig = { ...meter, id: 'old', origin: 'https://old.opentab.example' };
+    const closed = new FakeTab(40n, 'Closed');
+    const foreign = new FakeTab(41n);
+    foreign.view.lineId = 9n;
+    const chain = new Map<bigint, FakeTab['view'] | null>([
+      [40n, closed.view],
+      [41n, foreign.view],
+      [33n, new FakeTab(33n).view],
+    ]);
+    const { state, buyer, payments } = await setup([rec(meter, 39n), rec(notary, 40n), { ...rec(meter, 41n), sellerId: 'third' }, rec(other, 33n), rec(other, 40n)], { chain });
+    buyer.byId.set(41n, foreign);
+    const third: SellerConfig = { ...meter, id: 'third' };
+    expect(await payments.restore([meter, notary, third])).toEqual({ attached: 0, defaulted: 0, pending: 0, dropped: 4, unmatched: 1 });
+    // The tab of a seller no longer configured the same way stays saved (it may still owe), and is
+    // listed for /healthz; one the chain shows Closed is dropped.
+    expect(await state.load()).toEqual([rec(other, 33n)]);
+    expect(payments.unmatched()).toEqual([{ sellerId: 'old', tabId: 33n }]);
+  });
+
+  it("keeps a tab the chain shows Active when the seller answers 404 unknown_tab: a seller's answer never drops a record", async () => {
+    const live = new FakeTab(33n);
+    const { state, buyer, payments } = await setup([rec(meter, 33n)], { chain: new Map([[33n, live.view]]) });
+    buyer.byId.set(33n, live);
+    // The seller refuses the tab (a tab-gate that cannot see it yet, a stale cache, or a hostile seller).
+    const refused = () => new ClientError('unknown_tab', 'no such tab', { status: 404 });
+    buyer.attachErrors.push(refused(), refused(), refused());
+    expect(await payments.restore([meter])).toEqual({ attached: 0, defaulted: 0, pending: 1, dropped: 0, unmatched: 0 });
+    expect(await state.load()).toEqual([rec(meter, 33n)]);
+    expect(payments.pending()).toEqual([{ sellerId: 'meter', tabId: 33n, failures: 3, error: 'unknown_tab' }]);
+    // Once the seller answers again, the tab attaches and settles.
+    await payments.reattach();
+    expect(payments.held(meter)).toMatchObject({ tabId: 33n });
+    expect(await payments.settle(meter, 'previous')).toMatchObject({ sellerId: 'meter', tabId: 33n, amount: 2n * CCD });
+  });
+
+  it('attaches a Defaulted tab and settles it through the current cycle, which cures it', async () => {
+    const { buyer, payments } = await setup([rec(meter, 48n)]);
+    const tab = new FakeTab(48n, 'Defaulted');
+    tab.settleImpl = async () => {
+      tab.view = { ...tab.view, status: 'Active', settledTotal: tab.outstanding };
+      return { cycle: 3, amount: tab.outstanding, acked: false, txHash: 'cd'.repeat(32) };
+    };
+    buyer.byId.set(48n, tab);
+    expect(await payments.restore([meter])).toEqual({ attached: 1, defaulted: 1, pending: 0, dropped: 0, unmatched: 0 });
+    expect(payments.held(meter)).toMatchObject({ tabId: 48n, defaulted: true });
+    expect(await payments.settle(meter, 'previous')).toMatchObject({ tabId: 48n, cycle: 3 });
+    expect(tab.settles).toEqual(['current']);
+    expect(payments.held(meter)?.defaulted).toBeUndefined();
+  });
+
+  it('answers settle_in_flight while an earlier settlement with the seller still runs', async () => {
+    const { buyer, payments } = await setup([rec(meter, 33n)]);
+    const tab = new FakeTab(33n);
+    let finish!: () => void;
+    tab.settleImpl = () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ cycle: 1, amount: 1n, acked: true, txHash: 'ab'.repeat(32) });
+      });
+    buyer.byId.set(33n, tab);
+    await payments.restore([meter]);
+    const first = payments.settle(meter, 'previous');
+    await expect(payments.settle(meter, 'previous')).rejects.toMatchObject({ code: 'settle_in_flight' });
+    finish();
+    expect(await first).toMatchObject({ tabId: 33n });
+    tab.settleImpl = null;
+    expect(await payments.settle(meter, 'previous')).toMatchObject({ tabId: 33n });
+  });
+
+  it('reports each attached tab\'s next settlement deadline, due when a lane holds a receipt of a finished cycle', async () => {
+    const { buyer, payments } = await setup([rec(meter, 33n)]);
+    const tab = new FakeTab(33n);
+    // 2 CCD outstanding on lane 0, its last receipt answering a voucher of cycle 0.
+    tab.head = { cumulative: 2n * CCD, voucherIssuedAt: BigInt(T0 + 60_000) };
+    buyer.byId.set(33n, tab);
+    await payments.restore([meter]);
+    const cycle = 1_800_000;
+    // 31 minutes in: cycle 0 finished with its receipt unsettled.
+    expect(payments.deadlines(T0 + cycle + 60_000)).toEqual([
+      { sellerId: 'meter', tabId: 33n, status: 'Active', cycle: 1, settledThrough: null, due: true, dueCycle: 0, onTimeUntil: T0 + cycle + 180_000, reportableFrom: T0 + cycle + 180_000 + 600_000 },
+    ]);
+    // Inside cycle 0 nothing is due yet; the next deadline is cycle 0's end plus grace.
+    expect(payments.deadlines(T0 + 60_000)[0]).toMatchObject({ cycle: 0, due: false, dueCycle: null, onTimeUntil: T0 + cycle + 180_000 });
+  });
+
+  it('does not call receipts of the current cycle due, however old the last settlement, and raises no alarm for them', async () => {
+    const cycleMs = 1_800_000;
+    const cycleStart = (c: number): number => T0 + c * cycleMs;
+    let now = cycleStart(200) + 5 * 60_000;
+    const { buyer, payments } = await setup([rec(meter, 33n)], { now: () => now });
+    const tab = new FakeTab(33n);
+    // Settled a week ago (cycle 155), nothing outstanding at restore; the run calls at minute 5 of cycle 200.
+    tab.outstanding = 0n;
+    tab.view.lastSettledCycle = 155;
+    tab.clock = () => now;
+    tab.settleImpl = async () => tab.settleAll(200);
+    buyer.byId.set(33n, tab);
+    await payments.restore([meter]);
+    expect((await payments.pay(meter, 'tab', '/v1/agents/1')).status).toBe(200);
+    const health = (at: number) => {
+      const gate = new SettlementGate();
+      gate.record({ at: new Date(at - 1_000).toISOString(), settled: 0, failed: 0, timedOut: 0 });
+      return scoutHealth({ runner: { state: 'ready', error: null, since: at - 60_000 }, settleEveryMs: 15_000, gate, tabs: { deadlines: (n) => payments.deadlines(n), pending: () => payments.pending(), unmatched: () => payments.unmatched() } }, at);
+    };
+    // Minute 13 of cycle 200: before the fix this was settlement_overdue (and the uptime check failed).
+    now = cycleStart(200) + 13 * 60_000;
+    expect(payments.deadlines(now)).toEqual([
+      { sellerId: 'meter', tabId: 33n, status: 'Active', cycle: 200, settledThrough: 155, due: false, dueCycle: null, onTimeUntil: cycleStart(201) + 180_000, reportableFrom: cycleStart(201) + 780_000 },
+    ]);
+    expect(health(now)).toMatchObject({ status: 'ok', alarms: [] });
+    // Once cycle 200 ends its receipt is due, on time until the grace period ends.
+    now = cycleStart(201) + 60_000;
+    expect(payments.deadlines(now)[0]).toMatchObject({ cycle: 201, due: true, dueCycle: 200, onTimeUntil: cycleStart(201) + 180_000 });
+    expect(health(now)).toMatchObject({ status: 'ok' });
+    expect(health(cycleStart(201) + 200_000).alarms).toEqual(['settlement_late']);
+    // The check settles it: nothing is due any more.
+    expect(await payments.settle(meter, 'previous')).toMatchObject({ cycle: 200, amount: CCD });
+    expect(payments.deadlines(now)[0]).toMatchObject({ due: false, dueCycle: null });
+  });
+
+  it('marks receipts it cannot date after a restart as unknown, raising no alarm, until a lane shows a finished cycle', async () => {
+    const cycleMs = 1_800_000;
+    const now = T0 + 200 * cycleMs + 13 * 60_000;
+    const { buyer, payments } = await setup([rec(meter, 33n)], { now: () => now });
+    const tab = new FakeTab(33n);
+    tab.view.lastSettledCycle = 155;
+    tab.head = { cumulative: 2n * CCD, voucherIssuedAt: null };
+    buyer.byId.set(33n, tab);
+    await payments.restore([meter]);
+    expect(payments.deadlines(now)[0]).toMatchObject({ cycle: 200, due: null, dueCycle: null, onTimeUntil: T0 + 200 * cycleMs + 180_000 });
+    const gate = new SettlementGate();
+    gate.record({ at: new Date(now).toISOString(), settled: 0, failed: 0, timedOut: 0 });
+    const tabs = { deadlines: (n: number) => payments.deadlines(n), pending: () => payments.pending(), unmatched: () => payments.unmatched() };
+    expect(scoutHealth({ runner: { state: 'ready', error: null, since: now }, settleEveryMs: 15_000, gate, tabs }, now).alarms).toEqual([]);
+    // The snapshot dates lane 0's last receipt in cycle 190: due, and long past its deadline.
+    tab.head = { cumulative: 2n * CCD, voucherIssuedAt: BigInt(T0 + 190 * cycleMs + 1) };
+    expect(payments.deadlines(now)[0]).toMatchObject({ due: true, dueCycle: 190 });
+    expect(scoutHealth({ runner: { state: 'ready', error: null, since: now }, settleEveryMs: 15_000, gate, tabs }, now).alarms).toEqual(['settlement_overdue']);
+  });
+
+  it('settles an attached seller at once while another seller\'s saved tab is still being attached', async () => {
+    const { buyer, payments } = await setup([rec(meter, 33n), rec(notary, 48n)]);
+    buyer.byId.set(33n, new FakeTab(33n));
+    buyer.byId.set(48n, new FakeTab(48n));
+    buyer.attachErrorsFor.set(48n, [unavailable(), unavailable(), unavailable()]);
+    expect(await payments.restore([meter, notary])).toMatchObject({ attached: 1, pending: 1 });
+    let release!: () => void;
+    buyer.stall.set(48n, new Promise<void>((r) => (release = r)));
+    const reattaching = payments.reattach();
+    let notaryDone = false;
+    const notarySettled = payments.settle(notary, 'previous').finally(() => (notaryDone = true));
+    // Meter does not wait for Notary's attach.
+    expect(await payments.settle(meter, 'previous')).toMatchObject({ sellerId: 'meter', tabId: 33n });
+    expect(notaryDone).toBe(false);
+    // Notary's settlement waits for its own tab's attach, then settles it.
+    release();
+    expect(await notarySettled).toMatchObject({ sellerId: 'notary', tabId: 48n });
+    await reattaching;
+    expect(payments.pending()).toEqual([]);
+  });
+
+  it('keeps every tabs.json change when a settlement forgets a Closed tab while a run opens another', async () => {
+    for (let i = 0; i < 20; i++) {
+      const { state, buyer, payments } = await setup([rec(meter, 33n)]);
+      const tab = new FakeTab(33n);
+      tab.settleImpl = async () => {
+        tab.view = { ...tab.view, status: 'Closed' };
+        return { cycle: 1, amount: tab.outstanding, acked: true, txHash: 'ab'.repeat(32) };
+      };
+      buyer.byId.set(33n, tab);
+      await payments.restore([meter]);
+      const [settled, opened] = await Promise.all([payments.settle(meter, 'previous'), payments.openTab(notary, offerFor('notary', 202n, SELLER_WALLET).tab as never, policy.tab)]);
+      expect(settled).toMatchObject({ tabId: 33n });
+      expect(await state.load()).toEqual([{ ...rec(notary, opened.tabId), maxPricePerCall: CCD.toString() }]);
+    }
+  });
+
+  it('retries a saved tab after a referenced wait, so a CLI restore is not cut short by an empty event loop', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'scout-pay-'));
+    const state = new TabStateFile(dir);
+    await state.save([rec(meter, 33n)]);
+    const buyer = new FakeBuyer();
+    buyer.byId.set(33n, new FakeTab(33n));
+    buyer.attachErrors.push(unavailable());
+    const timers: NodeJS.Timeout[] = [];
+    const real = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      const t = real(fn, ms);
+      if (ms === 7) timers.push(t);
+      return t;
+    }) as typeof setTimeout);
+    try {
+      const payments = new ClientPayments({ client: buyer as never, guard: new ExactGuard(fetch, NETWORK), fetch, network: NETWORK, state, retry: { attempts: 2, baseDelayMs: 7 } });
+      expect(await payments.restore([meter])).toMatchObject({ attached: 1 });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(timers).toHaveLength(1);
+    expect(timers[0]?.hasRef()).toBe(true);
+  });
+
+  it('runs openTab and exact payments through the wallet coordination it is given', async () => {
+    const { buyer } = await setup([]);
+    const dir = await mkdtemp(path.join(tmpdir(), 'scout-pay-'));
+    const tasks: string[] = [];
+    const payments = new ClientPayments({
+      client: buyer as never,
+      guard: new ExactGuard(fetch, NETWORK),
+      fetch,
+      network: NETWORK,
+      state: new TabStateFile(dir),
+      walletTask: async (task) => {
+        tasks.push('wallet');
+        return task();
+      },
+    });
+    await payments.openTab(notary, offerFor('notary', 202n, SELLER_WALLET).tab as never, policy.tab);
+    expect(tasks).toEqual(['wallet']);
+    await expect(payments.pay(meter, 'exact', '/v1/agents/1')).rejects.toThrow('unused');
+    expect(tasks).toEqual(['wallet', 'wallet']);
+  });
+
+  it('returns a settlement that went through even when tabs.json cannot be updated after it, and logs it', async () => {
+    const { state, buyer, payments, log } = await setup([rec(meter, 33n)]);
+    const tab = new FakeTab(33n);
+    tab.settleImpl = async () => {
+      tab.view = { ...tab.view, status: 'Closed' };
+      return { cycle: 1, amount: tab.outstanding, acked: true, txHash: 'ab'.repeat(32) };
+    };
+    buyer.byId.set(33n, tab);
+    await payments.restore([meter]);
+    state.update = () => Promise.reject(Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }));
+    expect(await payments.settle(meter, 'previous')).toMatchObject({ tabId: 33n, amount: 2n * CCD });
+    expect(log.lines.find((l) => l.msg === 'closed tab not removed from tabs.json')?.fields).toMatchObject({ seller: 'meter', error: 'ENOSPC' });
+    expect(payments.held(meter)).toBeNull();
+  });
+});
+
+describe('decidePayment with a Defaulted tab', () => {
+  it('refuses new calls, on the tab and exact, until a settlement cures it', () => {
+    const held: HeldTab = { tabId: 48n, maxPricePerCall: CCD, limit: 5n * CCD, outstanding: 0n, defaulted: true };
+    const base = { seller: meter, offer: offerFor('meter', 201n, SELLER_WALLET), vet: okVet, held, policy, ledger: new SpendLedger(policy) } as const;
+    expect(decidePayment({ ...base, requested: 'tab' }).policy).toMatch(/^tab_defaulted: tab 48 is Defaulted/);
+    expect(decidePayment({ ...base, requested: 'exact' }).policy).toMatch(/^tab_defaulted/);
+    expect(decidePayment({ ...base, held: { ...held, defaulted: undefined } as never, requested: 'tab' })).toMatchObject({ outcome: 'accepted', action: 'use_tab' });
   });
 });

@@ -72,9 +72,10 @@ export type RunReport = Staged<{
   readonly settledMicroCcd: string;
   readonly outstandingMicroCcd: string;
   /**
-   * What the seller can prove from the vouchers of this run's answered calls (at least: receipts of
-   * an earlier run are not counted), and whether that is a default at all. Null when this run
-   * answered no call (a restart after the switch tripped).
+   * What the seller can prove from the vouchers of this run's answered calls, as the contract counts
+   * it ({@link provableFrom}, over the tab as read on chain at the end of the run), less what is
+   * settled, and whether that is a default at all. Null when this run answered no call (a restart
+   * after the switch tripped).
    */
   readonly evidence: { readonly provableMicroCcd: string; readonly defaultProvable: boolean } | null;
   readonly timeline: { readonly openedAt: string; readonly cycleEndsAt: string; readonly graceEndsAt: string; readonly reportOpensAt: string };
@@ -123,13 +124,22 @@ async function startTab(o: RunOptions, sw: PaymentSwitch, log: Logger): Promise<
 }
 
 /**
- * The seller's proof from this run's vouchers: per lane, the cumulative its last answered voucher
- * acknowledged (the receipts before that call), summed, less what is settled.
+ * What a default report from this run's vouchers proves, less what is settled: the contract's proven
+ * total (spec §3.7 reportDefault, check 6; @opentab/seller's `provenTotal`, which Lapse does not
+ * depend on). Per lane, the larger of the cumulative recorded on chain and the one the lane's last
+ * answered voucher acknowledged (the receipts before that call); summed over every lane, lanes this
+ * run did not move included, and capped at settled + limit.
  */
-export function provableFrom(acknowledged: ReadonlyMap<number, bigint>, settledTotal: bigint): bigint {
-  let total = 0n;
-  for (const v of acknowledged.values()) total += v;
-  return total > settledTotal ? total - settledTotal : 0n;
+export function provableFrom(tab: Pick<TabView, 'lanes' | 'settledTotal' | 'limit'>, acknowledged: ReadonlyMap<number, bigint>): bigint {
+  const perLane = tab.lanes.map((l) => l.chargedCumulative);
+  for (const [lane, acked] of acknowledged) {
+    const recorded = perLane[lane];
+    if (recorded !== undefined && acked > recorded) perLane[lane] = acked;
+  }
+  const total = perLane.reduce((a, b) => a + b, 0n);
+  const cap = tab.settledTotal + tab.limit;
+  const proven = total < cap ? total : cap;
+  return proven > tab.settledTotal ? proven - tab.settledTotal : 0n;
 }
 
 /** The head a call moved its lane from (the lane whose seq advanced), or null when none did. */
@@ -226,7 +236,17 @@ export async function runLapse(o: RunOptions): Promise<RunReport> {
   }
   const status = tab.status();
   const t = drillTimeline(tab.view);
-  const provable = answered === 0 ? null : provableFrom(acknowledged, status.settledTotal);
+  let provable: bigint | null = null;
+  if (answered > 0) {
+    // The proof counts every lane as recorded on chain, so read the tab now (its view at open otherwise).
+    let view = tab.view;
+    try {
+      view = await tab.refresh();
+    } catch (e) {
+      log('warn', 'the tab could not be read again; the provable amount uses its view at open', { error: (e as { code?: unknown }).code ?? (e instanceof Error ? e.name : 'error') });
+    }
+    provable = provableFrom(view, acknowledged);
+  }
   if (provable === 0n) {
     log('error', 'the seller cannot prove a default from this run: a voucher acknowledges only the receipts before it, so a lane needs two charged calls', {
       tabId: tab.tabId.toString(),

@@ -10,8 +10,11 @@ The OpenTab command line, for Concordium **testnet**.
 - `opentab init` onboards an agent wallet-first through `@opentab/onboard`.
 - `opentab line`, `opentab tab`, `opentab notary repair` and `opentab gate up`.
 
-Every command prints a report (`PASS`/`FAIL` per check, then facts); `--json` prints it as JSON.
-`init` marks a step that waits for someone `WAIT` (in JSON `ok: false` and `waiting: true`).
+Every command prints a report: `PASS` or `FAIL` for each subject, `ok` or `FAIL` for each of its
+checks, then facts; `--json` prints it as JSON. `init` marks a step that waits for someone `WAIT`
+(in JSON `ok: false` and `waiting: true`). Text that comes from a bundle, the chain or a remote
+answer is printed with every control and bidirectional character escaped (ESC as `\u001b`), so it
+cannot move the cursor or rewrite a line.
 Exit codes: `0` passed, `1` a check failed or an error, `2` usage, `3` run again (`init` is waiting
 for a signature or for the card to be hosted).
 
@@ -39,11 +42,16 @@ OpenTab" (`https://app.useopentab.com/build`) and the agentWallet guide
 
 `verify demo` with no argument downloads the evidence bundle of OpenTab's latest recorded run from
 its web app and re-checks every transaction, line, tab, settlement and receipt log in it on chain.
-The bundle only says what to look at: a bundle that claims something the chain does not show fails.
-`OPENTAB_EVIDENCE_URL` (or `--bundle`) points it at another bundle.
+The bundle says what to look at and what each item must show (its `expect`), and a bundle whose
+items claim something the chain does not show fails. Its free text is not checked: the run's label
+and time and each transaction's label are printed as `(claimed: …)`, and a transaction of kind
+`other` (for example a Scout report anchor) is only checked to be finalized and successful, so the
+counts, timings or nonces its label states are claims too. `OPENTAB_EVIDENCE_URL` (or `--bundle`)
+points it at another bundle.
 
-`verify agents` checks each of OpenTab's seven production agents (Scout 1492, Meter 1494, Notary 1495,
-Bureau 1496, and the STAGED demo agents Lapse-1 1497, Lapse-2 1498 and Lapse-3 1513; the list is
+`verify agents` checks each of OpenTab's seven agents, four production agents (Scout 1492, Meter
+1494, Notary 1495 and Bureau 1496) and three STAGED demo agents (Lapse-1 1497, Lapse-2 1498 and
+Lapse-3 1513; the list is
 `agents` in [docs/deployments/testnet.json](https://github.com/OoJae/opentab/blob/main/docs/deployments/testnet.json),
 built into the package): registered in the CIS-8004 registry `<12802,0>` and Active, its
 agentWallet set and not its owner, the card served at its `agent_uri` hashing to the on-chain
@@ -53,7 +61,11 @@ agentWallet set and not its owner, the card served at its `agent_uri` hashing to
 spec §2.12), verifying with a key CIS-8 `<12801,0>` binds Active to the agent's owner (the kid names
 the exact key id). An unsigned card is reported as `unsigned` and passes, and so does a card
 signed only by keys outside CIS-8 (a stock A2A SDK's, reported as `unverifiable`, not checked),
-unless the agent's entry says `cardSigned: true`. Exit code 0 means every check of every agent passed.
+unless the agent's entry says `cardSigned: true`. The hosted check-badge is a third party's service:
+when it never answers (failures in transit, HTTP 429 or 5xx until its retries end), an agent's report
+says `hosted check-badge: not checked: …`, the summary counts those agents, and each passes or fails
+on its other checks. A verdict it does give, `badge_valid: false` included, still decides the check.
+Exit code 0 means every check that ran, of every agent, passed.
 
 It needs Node.js 22.19 or later (the floor of its dependency `undici` 8). The package is bundled
 JavaScript, `dist/bin.js` and the chunks each command loads when it runs: the OpenTab workspace
@@ -66,22 +78,22 @@ published package exports no library entry points.
 
 | Command | What it does |
 |---|---|
-| `verify tx <hash>` | Decodes any transaction (calls, events, transfers, anchors) and runs the checks of its kind (inferred from the entrypoint; a DRP-1 anchor, `"OTDRP1" ‖ root` from the anchor account, is `anchorDRP`) |
-| `verify settlement <txHash>` | settleTab on this bureau; close signed by the line key; `TabSettled`; attached = total − settled before; exactly one transfer of that amount to the tab's snapshot seller wallet; bureau balance 0 after the block; `acked` matches the CloseAck signature |
-| `verify line <id> [--tx <openLine>]` | `LineOpened` commitment = H(terms_hash ‖ H(attestation)); terms pin the session key; attestation signed by an allow-listed attestor (CI attestor flagged); CCDVRA/CCDVAA anchors are RegisterData from the anchor account, decode, and precede the line (a line attested by the flagged CI attestor that names no anchors, both hashes zero, is reported as "no anchored identity proof" instead); lineOf matches |
+| `verify tx <hash>` | Decodes any transaction (calls, events, transfers, anchors) and runs the checks of its kind (inferred from the entrypoint; a DRP-1 anchor, `"OTDRP1" ‖ root` from the anchor account, is `anchorDRP`). A reportDefault is re-derived with the contract's rules: each voucher names this network, bureau and tab, is signed by the line key and was issued between the tab's opening and the end of the reported cycle (both included, so a later cycle's report may carry an earlier cycle's voucher); proven = Σ over the tab's lanes of max(recorded, acked), capped at settled total + limit, more than the settled total and earlier reports before the block; the tab Defaulted with that reported total after it; the block no earlier than the cycle's report window (its end, plus grace and settle window); sent by the seller's owner or wallet, or carrying the seller's signed report. A setAgentWallet fails when the wallet is the owner or an alias of it. Each bureau transaction's block must run a module pinned for `<13064,0>`, at its start and at its end (below) |
+| `verify settlement <txHash>` | settleTab on this bureau; close signed by the line key; `TabSettled`; attached = total − settled before; exactly one transfer of that amount to the tab's snapshot seller wallet; bureau balance 0 after the block; `acked` matches the CloseAck signature. Who sent it is reported (`sent by`), not checked: the contract accepts a settleTab from any account |
+| `verify line <id> [--tx <openLine>]` | `LineOpened` commitment = H(terms_hash ‖ H(attestation)); terms name this network and bureau and pin the session key; attestation for the same owner, network, bureau and terms, signed by an allow-listed attestor (CI attestor flagged); CCDVRA/CCDVAA anchors are RegisterData from the anchor account, decode, and precede the line (a line attested by the flagged CI attestor that names no anchors, both hashes zero, is reported as "no anchored identity proof" instead); lineOf matches. The report names both anchors and says that their binding to the line is attested, not re-derived: the anchors hold hashes only, so the kit cannot recompute that the proof is about these terms |
 | `verify tab <id> [--tx <openTab>] [--settlement <hash>]…` | `TabOpened`; agreement hash = tab's; buyer and seller signatures; tabOf matches the agreement; then each settlement |
 | `verify receipts <file> [--offline]` | Every voucher (buyer key) and receipt (seller key) signature; receipt answers its voucher; charged ≤ max_price; cumulative arithmetic; per-lane seq 1, 2, 3…, ack and `prev_receipt_hash` chain; request/response hashes; on chain: the keys are the line's and the tab's, settled lanes are covered |
-| `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `OPENTAB_EVIDENCE_URL`, else `<PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below). A bundle can also expect an on-chain rejection (`expect.rejectCode`: failed, rejected by that entrypoint with that code; for a `Flagged` openLine, the owner flagged at the block before), a ladder step or none (`expect.capStepped`), a DRP-1 anchor's root (`expect.drpRoot`), an exact payment to an agent's registry agentWallet (`expect.payeeAgent`), and a setAgentURI's agent, URI, card hash and pinned badge (`agentToken`, `agentUri`, `metadataHash`, `badgeValid`); see [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md) |
+| `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `OPENTAB_EVIDENCE_URL`, else `<OPENTAB_PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below). Two lines of one bundle (its `lines` entries and the lines its openLine transactions open) may not name the same identity-proof anchor; a check across bundles would need an index of every line, which the kit does not keep. A bundle can also expect an on-chain rejection (`expect.rejectCode`: failed, rejected by that entrypoint with that code; for a `Flagged` openLine, the owner flagged at the block before), a ladder step or none (`expect.capStepped`), a DRP-1 anchor's root (`expect.drpRoot`), an exact payment to an agent's registry agentWallet (`expect.payeeAgent`), and a setAgentURI's agent, URI, card hash and pinned badge (`agentToken`, `agentUri`, `metadataHash`, `badgeValid`); see [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md) |
 | `verify agents [--token <id>] [--timeout <s>]` | For each agent listed in `docs/deployments/testnet.json` (built in), or for the one agent `--token` names (any team's; not in 0.1.0): `agentOf` on the CIS-8004 registry `<12802,0>` (both registries' module refs checked against the pinned ones) finds it, Active; agentWallet set, not the owner and not an alias of it; the card at the on-chain `agent_uri` (SSRF-safe fetch, https only) hashes to the on-chain `metadata_hash`; the hosted check-badge answers `badge_valid: true`; a card signature, when present, verifies with a CIS-8 key the owner bound (`unsigned`, and `unverifiable` for signatures by keys outside CIS-8, pass unless the agent is listed with `cardSigned: true`). 3 agents at a time within `--timeout` (default 60 s) from the command's start; node reads, card fetches and check-badge requests are retried as below |
-| `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. `--base-url` is where the cards will be served (a seller's: an origin with no path, the one tab-gate answers on). Checks the owner's balance (in CCD) and prompts for the faucet before any transaction; with `--owner-key` it then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`. Without `--owner-key` it sends nothing: each owner call is printed as a link to the web app's onboarding companion (`<web>/init#p=…`), with the payload and the `--step <s> --tx <hash>` to resume with; without `--wallet-key`, the 162 bytes the agent wallet signs (then `--wallet-signature <hex>`). The plan file wins over the options: options naming another agent are refused (`plan_mismatch`). A finished seller is shown its `gate up` command, with `FACILITATOR_URL` and its price table |
-| `line open --token --owner --session-key` | Prints the web consent URL (`<web>/line/<token>#p=<LineProposalV1>`, where `<web>` is `PUBLIC_BASE_URL`, else `https://app.useopentab.com`; default terms 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days); the owner signs openLine in Browser Wallet there |
+| `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. `--base-url` is where the cards will be served (a seller's: an origin with no path, the one tab-gate answers on). Checks the owner's balance (in CCD) and prompts for the faucet before any transaction; with `--owner-key` it then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`. Without `--owner-key` it sends nothing: each owner call is printed as a link to the web app's onboarding companion (`<web>/init#p=…`), with the payload and the `--step <s> --tx <hash>` to resume with; without `--wallet-key`, the 162 bytes the agent wallet signs (then `--wallet-signature <hex>`). The plan file wins over the options: options naming another agent are refused (`plan_mismatch`). A finished seller is shown its `gate up` command, with `OPENTAB_FACILITATOR_URL` and its price table |
+| `line open --token --owner --session-key` | Prints the web consent URL (`<web>/line/<token>#p=<LineProposalV1>`, where `<web>` is `OPENTAB_PUBLIC_BASE_URL`, else `https://app.useopentab.com`; default terms 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days); the owner signs openLine in Browser Wallet there |
 | `line status <id>` | lineOf and the standing of its key |
 | `line close <id> --owner <acct> [--owner-key <export>]` | closeLine from the owner (key file), or the unsigned payload |
 | `tab status <id>` | tabOf: status, totals, cycle, lanes |
-| `tab settle <id> --url <seller> --wallet-key <export> --key <keyd buyer key>` | Resyncs lanes from the seller (`GET /tab/:id`), signs the close through keyd, collects the CloseAck and sends one sponsored settleTab through the facilitator (`@opentab/client`) |
-| `notary repair <badge> [--host-at <url>] [--out <file>]` | Calls Notary's `POST /v1/repair {token, hostAt?}` and re-checks the answer: bytes hash to the stated SHA-256, A2A v1.0, badge valid for the on-chain owner and agent wallet; prints the field diff, what could not be fixed, the hosting steps and the setAgentURI parameter. The repair is an x402 exact payment: a 402 is reported with its price |
+| `tab settle <id> --url <seller> --wallet-key <export> --key <keyd buyer key>` | Resyncs lanes from the seller (`GET /tab/:id`), signs the close through keyd (waiting up to 60 s for keyd, past its 45 s worst case), collects the CloseAck and sends one sponsored settleTab through the facilitator (`@opentab/client`) |
+| `notary repair <badge> [--host-at <url>] [--out <file>]` | A probe of Notary's `POST /v1/repair {token, hostAt?}`. The repair is an x402 exact payment and this command cannot pay, so a paid Notary's 402 is reported with its price, for a paying agent to make the call. An answer it does get is re-checked: bytes hash to the stated SHA-256, A2A v1.0, badge valid for the on-chain owner and agent wallet, the hosting URI is `--host-at` when given, and the setAgentURI parameter, decoded, pins this agent, that URI and the card's hash. Only then are the parameter (for the owner to sign) and, with `--out`, the card written; the field diff, what could not be fixed and the hosting steps are printed either way |
 | `gate up --seller-token --upstream [--public-url] [--key] [--prices] [--mode]` | Prints the tab-gate env file and `docker run` line (no secrets). `--key` is the seller key's name in keyd (default `seller`; `init` names it after the agent). `--prices` defaults to `{"GET /*":"1000000"}`, as `init` does; give both the same table. The line mounts keyd's socket: tab-gate runs as uid 1000 in the image, so the socket (and a passthrough secret file) must belong to uid 1000 on a Linux host. 0.1.0 wrote `PRICES` in single quotes, which `--env-file` keeps: delete them |
-| `mcp --seller <origin> …` | A local MCP server over stdio for an MCP host (`claude mcp add`): lists the seller's paid tools (its `POST /mcp`) and pays each call from your tab, the voucher signed through keyd in `_meta["x402/payment"]` and the receipt verified before the answer is returned; attaches `--tab` or the tab it recorded, or opens one with `--open-limit`, and settles finished cycles while it runs. Its options and setup: [packages/mcp/README.md](https://github.com/OoJae/opentab/blob/main/packages/mcp/README.md) (`opentab mcp --help`). Prints no report: stdout is the MCP stream |
+| `mcp --seller <origin> …` | A local MCP server over stdio for an MCP host (`claude mcp add`): lists the seller's paid tools (its `POST /mcp`) and pays each call from your tab, the voucher signed through keyd in `_meta["x402/payment"]` and the receipt verified before the answer is returned; records every tab it opens or attaches per seller, agent and line (or opens one with `--open-limit`), settles the finished cycles of every recorded tab no other running proxy holds (at start, on a timer and at exit), and warns at exit with the command that settles a tab by hand; `opentab mcp tab list` prints the records. Its options and setup: [packages/mcp/README.md](https://github.com/OoJae/opentab/blob/main/packages/mcp/README.md) (`opentab mcp --help`). Prints no report: stdout is the MCP stream |
 
 ## Configuration (environment)
 
@@ -91,18 +103,51 @@ published package exports no library entry points.
 | `OPENTAB_BUREAU` | `13064,0` | everything |
 | `OPENTAB_ANCHOR_ACCOUNT` | ANCHOR from docs/provenance.md | `verify line`, CCDVRA/CCDVAA anchors |
 | `OPENTAB_DRP_ANCHOR_ACCOUNTS` | ANCHOR_DRP,ANCHOR (comma-separated) | DRP-1 anchors (`anchorDRP`) |
-| `OPENTAB_EVIDENCE_URL` | `<PUBLIC_BASE_URL>/evidence/latest.json` when `PUBLIC_BASE_URL` is set, else `https://app.useopentab.com/evidence/latest.json` | `verify demo` without `--bundle` |
-| `INDEXER_URL` | none | `verify line`/`tab` without `--tx` (locator only, read with @opentab/indexer-client) |
-| `PUBLIC_BASE_URL` | none (links: `https://app.useopentab.com`) | `verify demo` default bundle (when `OPENTAB_EVIDENCE_URL` is unset); the web app the links of `line open` and `init` point at (consent page, onboarding companion, guides) |
-| `NOTARY_URL` | none | `notary repair` |
-| `FACILITATOR_URL` | none | `tab settle`, `gate up`, `mcp` |
-| `KEYD_SOCKET` | `~/.opentab/run/keyd.sock` | `tab settle`, `gate up`, `mcp` |
-| `KEYD_KEY_DIR` | `~/.opentab/keyd` | `init` (session keys) |
+| `OPENTAB_EVIDENCE_URL` | `<OPENTAB_PUBLIC_BASE_URL>/evidence/latest.json` when `OPENTAB_PUBLIC_BASE_URL` is set, else `https://app.useopentab.com/evidence/latest.json` | `verify demo` without `--bundle` |
+| `OPENTAB_INDEXER_URL` | none | `verify line`/`tab` without `--tx` (locator only, read with @opentab/indexer-client) |
+| `OPENTAB_PUBLIC_BASE_URL` | none (links: `https://app.useopentab.com`) | `verify demo` default bundle (when `OPENTAB_EVIDENCE_URL` is unset); the web app the links of `line open` and `init` point at (consent page, onboarding companion, guides) |
+| `OPENTAB_NOTARY_URL` | none | `notary repair` |
+| `OPENTAB_FACILITATOR_URL` | none | `tab settle`, `gate up` |
+| `OPENTAB_KEYD_SOCKET` | `~/.opentab/run/keyd.sock` | `tab settle`, `gate up` |
+| `OPENTAB_KEYD_KEY_DIR` | `~/.opentab/keyd` | `init` (session keys) |
+
+Only these `OPENTAB_` variables configure the CLI (and `HOME`, for the default paths): a
+`PUBLIC_BASE_URL`, `INDEXER_URL` or `FACILITATOR_URL` another project set in the shell changes
+nothing. 0.1.3 and earlier read six of them without the prefix; from 0.1.4 set the `OPENTAB_`
+names. A command that needs one and finds only the old name set says so (`set
+OPENTAB_FACILITATOR_URL (FACILITATOR_URL is set, but from 0.1.4 the CLI reads only
+OPENTAB_FACILITATOR_URL)`). keyd itself reads `KEYD_SOCKET` and `KEYD_KEY_DIR`, so while one of them
+names another path than the CLI would use, and its `OPENTAB_` name is unset, `tab settle` and `gate
+up` (the socket) and `init` (the key directory) refuse to run: they never use another keyd than the
+shell names. Each variable is read and checked when a command first uses it, so a malformed
+`OPENTAB_NOTARY_URL` stops `notary repair` and not `verify demo`. `opentab mcp` takes its own
+options and variables ([packages/mcp/README.md](https://github.com/OoJae/opentab/blob/main/packages/mcp/README.md)).
 
 Every URL, from the environment or `--bundle`, must be https; http only to this machine (`localhost`,
-`127.0.0.1`), for a service run locally. Built in: the public testnet node, the default evidence
-bundle above, and for `verify agents` the hosted Agent Registry's check-badge and the agent list.
-Every other address comes from the environment.
+`127.0.0.1`), for a service run locally. A URL with a space or a control character in it is refused
+(`new URL()` would drop a line break silently). A bundle download follows at most five redirects by
+hand, and an https URL may redirect only to https, and not to this machine (`localhost`,
+`127.0.0.0/8`, `[::1]`, `0.0.0.0`) unless it is on this machine itself. Its body is read as it
+streams and refused once it passes 16 MiB, whatever size it declared. Built in:
+the public testnet node, the default evidence bundle above, the modules the bureau has run (below),
+and for `verify agents` the hosted Agent Registry's check-badge and the agent list. Every other
+address comes from the environment.
+
+## The bureau module
+
+The verify kit trusts tab_bureau's own views (tabOf, lineOf, standingOf, config), which answer with
+whatever code the instance runs. So for each bureau transaction it reads, from the node, the module
+`<13064,0>` held at the end of the block before and at the end of the transaction's block (the kit
+reads views at both), and fails the transaction unless both are among the three the instance has
+run (docs/deployments/testnet.json `moduleRef` and `previousModuleRefs`):
+
+- `1d75944d…0ab0`, the verifiable build with its source link, since 26 Nov 2026;
+- `0e9c4127…1229`, the same verifiable build before the link was added, 20 to 26 Nov 2026;
+- `cca64e76…a93d`, a host build with no build info, so not checkable as a verifiable build, 18 to 20
+  Nov 2026.
+
+The report names the module each item ran. With `OPENTAB_BUREAU` set to another instance, no module
+is pinned and the check is left out.
 
 ## When the node is busy (`verify …`)
 
@@ -115,15 +160,19 @@ LB pick"). Every chain read of the verify kit (`src/verify/grpc.ts`, with `retry
   view or check fails at once);
 - waits of 0.25–0.5 s doubling up to 4–8 s, random within each range; at most 12 attempts and 60 s
   per read;
-- `verify demo` and `verify agents` have one deadline, `--timeout` seconds from the command's
-  start: no retry or wait starts past it, and a read still waiting then is abandoned and its gRPC
-  call cancelled. The report shows `node reads retried: N` when there were retries;
+- every verify command has one deadline, `--timeout` seconds from the command's start (default
+  60 s; from 0.1.4 for `verify tx`, `settlement`, `line`, `tab` and `receipts` too, which 0.1.3 left
+  unbounded): no retry or wait starts past it, and a read still waiting then is abandoned and its
+  gRPC call cancelled. The report of `verify demo` and `verify agents` shows `node reads retried: N`
+  when there were retries;
 - when retries run out: `opentab: node_unavailable: <read>: gave up after 12 attempts in 50.1 s; last
   error: Received HTTP status code 429 (UNAVAILABLE)` (exit 1). The kit only reads; run it again.
 
 The same deadline bounds every HTTP request of these commands, and the time `verify agents` waits
 between them:
 
+- `verify line` and `verify tab` without `--tx` ask the indexer within 15 s or the time left,
+  whichever is shorter;
 - `verify demo` downloads its bundle once, within 20 s or the time left, whichever is shorter. When
   the download fails in transit, it says why and what to do, for example `opentab: bundle_unavailable:
   cannot download https://app.useopentab.com/evidence/latest.json: fetch failed (getaddrinfo ENOTFOUND
@@ -136,16 +185,17 @@ between them:
   up to 4 requests of up to 15 s each. Each attempt gets at most the time left, and a wait that would
   reach the deadline is not started. A card or verdict the deadline cut that way was not answered,
   so the agent is "not checked" with the last error, for example `not checked: card at https://…:
-  TIMEOUT: no complete response within 9500 ms; out of time after 2 attempts in 25.0 s`. A request
-  whose 4 attempts, or whose own 60 s, ran out before the deadline fails its check. A request that
+  TIMEOUT: no complete response within 9500 ms; out of time after 2 attempts in 25.0 s`. A card
+  request whose 4 attempts, or whose own 60 s, ran out before the deadline fails its check; a
+  check-badge request that ran out that way leaves the check "not checked" (above). A request that
   has not ended a quarter of a second after its own time limit is aborted and counted as a timeout.
 
 So the deadline is hard (from 0.1.2; 0.1.1 gives up each read at the deadline
 but can leave its gRPC call open for up to 30 s more): whatever the node or a host does (accepts the connection and never answers,
 stops halfway through an answer, resets every connection, answers after the deadline), the command
 reports and exits by `--timeout` plus one second. Anything still pending a second after the deadline
-is abandoned: before the items, the command fails with `opentab: timeout: no result within the 60 s
-limit while <step>`; an item still running is reported `not checked: still running at the 60 s limit,
+is abandoned: before the items (or in a one-subject command such as `verify tx`), the command fails
+with `opentab: timeout: no result within the 60 s limit while <step>`; an item still running is reported `not checked: still running at the 60 s limit,
 abandoned`. Items not started are "not checked" too, and so is an item one of whose node reads ran
 out of time, or one of whose card fetches or check-badge requests the deadline cut (in `verify
 agents`, the agent's CIS-8 signer read included; in `verify demo`, a pinned badge's card). A read
@@ -176,16 +226,16 @@ agents in 5.4–21.9 s, with 0–12 node reads retried. So 60 s stays the defaul
 
 ```sh
 pnpm --dir packages/cli opentab verify tx <hash>          # tsx src/bin.ts
-rtk proxy pnpm --dir packages/cli exec vitest run
-LIVE=1 rtk proxy pnpm --dir packages/cli exec vitest run test/live.test.ts   # read-only testnet
+pnpm --dir packages/cli exec vitest run
+LIVE=1 pnpm --dir packages/cli exec vitest run test/live.test.ts   # read-only testnet
 pnpm --dir packages/cli typecheck
 ```
 
 ## Build and publish
 
 ```sh
-rtk proxy pnpm --dir packages/cli build      # dist/bin.js (tsx build/run.ts); `prepack` runs it too
-pnpm --dir packages/cli publish              # prepublishOnly: build, then every test of this package
+pnpm --dir packages/cli build      # dist/bin.js (tsx build/run.ts); `prepack` runs it too
+pnpm --dir packages/cli publish    # prepublishOnly: build, then every test of this package
 ```
 
 Publishing needs the npm account that owns `@useopentab/cli` and its two-factor code (`--otp`).
@@ -204,12 +254,30 @@ into `dist/bin.js`, with a `#!/usr/bin/env node` line, no source map and no mini
 `build/build.test.ts` builds the bundle and runs it with plain `node`, so it resolves its imports
 only from this package's own dependencies.
 
+A tarball pins more than the direct dependencies. `prepack` (`tsx build/run.ts --pack`) writes
+`npm-shrinkwrap.json` from the repository's `pnpm-lock.yaml` (`build/shrinkwrap.ts`): every
+package npm installs for the CLI, transitive ones included (184 on 29 Nov 2026), at the version,
+registry tarball and integrity the lockfile resolved, laid out as npm resolves modules. Installed
+from the registry, which marks a version whose tarball holds a shrinkwrap (`_hasShrinkwrap`), npm
+installs exactly that tree under the package, so `npx @useopentab/cli` runs the versions the tests
+ran rather than a fresh resolve. A tarball installed from a file (`npm install ./x.tgz`) is not
+marked, and npm then resolves afresh. On 29 Nov 2026 a 0.1.3 tarball with the shrinkwrap, served by
+a local registry that marked it, installed all 184 packages at the locked versions
+(`@concordium/rust-bindings` 4.0.1); from the file, npm resolved 11 of them to other versions. The
+build fails when package.json and the lockfile disagree, and `build/build.test.ts` checks the tree
+with `npm ls --package-lock-only` (offline).
+`prepack` also puts a packed package.json in place, without the devDependencies (the `@opentab/*`
+workspace packages bundled into `dist`, which pnpm would otherwise publish as `0.0.0` ranges) and
+the scripts, and `postpack` puts the development one back (any later build does too, should a pack
+stop half-way). `pnpm pack --dry-run` runs `prepack` but not `postpack`, so it leaves the packed
+package.json in place: run `pnpm --dir packages/cli build` after it to put the development one back.
+
 In this repository the package's `exports` point at the TypeScript source, for the workspace
-(`e2e/*`, `apps/web`). `publishConfig.exports` replaces them with `./package.json` only, and pnpm
-replaces the `workspace:` ranges of the bundled `@opentab/*` devDependencies. Only `pnpm publish`
-or `pnpm pack` does both, so `prepublishOnly` refuses `npm publish` in this directory. To publish
-with npm, pack with pnpm first: `pnpm pack`, then `npm publish useopentab-cli-<version>.tgz`. `npm pack` also
-yields a working CLI, but its manifest keeps the development `exports`.
+(`e2e/*`, `apps/web`). `publishConfig.exports` replaces them with `./package.json` only. Only
+`pnpm publish` or `pnpm pack` applies it and reads package.json again after `prepack`, so
+`prepublishOnly` refuses `npm publish` in this directory. To publish with npm, pack with pnpm
+first: `pnpm pack`, then `npm publish useopentab-cli-<version>.tgz`. `npm pack` also yields a
+working CLI, but its manifest keeps the development `exports`.
 
 A fresh checkout prints `Failed to create bin … packages/cli/dist/bin.js` warnings during
 `pnpm install` for the workspace packages that depend on `opentab`, because `dist/` is built and
@@ -219,16 +287,21 @@ not committed. They are harmless. In development, run the source with
 ## Mocked vs live
 
 Unit tests build a fully signed history (seller, line with attestation and anchors, tab, settlement,
-receipts on two lanes, a default report) with the codec and real ed25519 signatures, served by a fake
-chain, and tamper with it to hit every failing check. `test/expectations.test.ts` adds an openLine
+receipts on two lanes, a default report the contract would accept) with the codec and real ed25519
+signatures, served by a fake chain that also says which module the bureau ran, and tamper with it
+to hit every failing check: signatures by other keys and terms, attestations and agreements for
+another network or bureau included. `test/reportDefault.test.ts` replays the contract's own report
+cases (a later cycle's report after a cure, evidence added to a Defaulted tab), the voucher window,
+lane and cap rules, the report window and the seller's signed report; `test/moduleRef.test.ts` the module pins; `test/bundle.test.ts` and
+`test/report.test.ts` the refusal and escaping of control and bidirectional characters. `test/expectations.test.ts` adds an openLine
 refused with `Flagged`, settlements with and without `CapStepped`, and a DRP-1 anchor, each with the
 ways it can fail. An injected flaky node client (HTTP 429,
 deadline exceeded, NOT_FOUND, a failed view) tests the retries, the final `node_unavailable` error
 and the `verify demo` deadline. `init` runs end to end against the onboarding
 fake node with real key files. `test/agents.test.ts` runs `verify agents` over a fake registry, card
 host and check-badge (a revoked agent, a wallet equal to or an alias of the owner, a swapped or
-missing card, an invalid or rate-limited badge, the time limit, a card host that never answers in
-time on a fake clock), its registry reads over recorded testnet answers, and the check-badge client
+missing card, an invalid badge, a hosted check-badge that never answers (not checked), the time
+limit, a card host that never answers in time on a fake clock), its registry reads over recorded testnet answers, and the check-badge client
 over a fake fetch. `test/httpRetry.test.ts` proves the HTTP retries on a fake clock: what is retried,
 the waits, and that no attempt or wait passes the deadline. `test/deadline.test.ts` holds both
 commands to `--timeout` plus a second over real transports: the verify kit's reads through a web-sdk
@@ -253,7 +326,7 @@ check-badge.
   the caller gives) and `listedAgents`, which the web app's `/agents` and `/verify` pages run in the
   browser, and `@useopentab/cli/agents` exports the live reads of `verify agents` (registry reader,
   SSRF-safe card fetch, hosted check-badge), which the web server makes for them (`/agents.json`).
-- `verify line`/`tab` without `--tx` need the indexer (`INDEXER_URL`).
+- `verify line`/`tab` without `--tx` need the indexer (`OPENTAB_INDEXER_URL`).
 - `tab settle` needs a live tab, keyd serving the line key, the buyer wallet's key export and the
   facilitator; `line close` and `init` need funded owners; `notary repair` needs the Notary API.
 

@@ -1,7 +1,10 @@
 # Every push and pull request: install from the lockfile, typecheck, the generated deployment files,
 # every test suite (e2e/local's load and chaos suites included, LOCAL SIMULATION), the web build, the
-# CCDExplorer links of committed runs, the contract tests, and a secret scan. Nothing here touches a
-# chain or the Claude API.
+# CCDExplorer links of committed runs (and their .md companions), the bureau deploy and upgrade script
+# tests, the contract tests (with the committed Cargo.lock, and spec/vectors as they write them), the
+# registry fetch guard and the CLI bundle on Node 22 and 24, a secret scan, a check that no tracked file carries a personal shell-wrapper
+# prefix, and dependency audits that report without failing the run (pnpm audit --prod, cargo
+# audit). Nothing here touches a chain or the Claude API. The images are built in images.yml.
 name: ci
 
 on:
@@ -22,10 +25,18 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Commands in the docs must run as written: no personal shell-wrapper prefix (the pattern is
+      # written with a bracket so this file does not match itself).
+      - name: No personal command prefixes in tracked files
+        run: |
+          if git grep -n -E 'rtk[ ]proxy '; then
+            echo "::error::Remove the prefix from the lines above: it is a personal shell wrapper, not part of the command."
+            exit 1
+          fi
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (pnpm from packageManager)
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26.0.0
+          node-version: 26.13.1
           cache: pnpm
       - name: Install (frozen lockfile)
         run: pnpm install --frozen-lockfile
@@ -48,10 +59,35 @@ jobs:
           name: e2e-local-load
           path: ${{ runner.temp }}/e2e-local-load.json
           if-no-files-found: ignore
+      - name: Bureau deploy and upgrade script tests (scripts/testnet/test)
+        run: pnpm exec vitest run scripts/testnet/test
       - name: Web build
         run: pnpm --dir apps/web build
       - name: CCDExplorer links in e2e/runs
         run: pnpm exec tsx scripts/ci/check-explorer-links.ts
+
+  # The Node versions the published CLI allows (engines: >=22.23.4) bundle older undici releases:
+  # the registry client's fetch-dispatcher guard and the CLI bundle are tested on each of them too.
+  node-compat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22.x, 24.x]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (pnpm from packageManager)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: The registry client's fetch guard (needs openssl, present on the runner)
+        run: pnpm --dir packages/registry exec vitest run test/nodeFetchFirst.test.ts
+      - name: The CLI bundle
+        run: pnpm --dir packages/cli exec vitest run test/bundle.test.ts
 
   contract:
     runs-on: ubuntu-24.04
@@ -68,8 +104,15 @@ jobs:
           workspaces: |
             . -> target
             contracts/tab_bureau_props -> target
-      - name: cargo test -p tab_bureau
-        run: cargo test -p tab_bureau
+      - name: cargo test --locked -p tab_bureau
+        run: cargo test --locked -p tab_bureau
+      # The vector tests rewrite spec/vectors from the contract: the committed files must match, and
+      # no file may be left over that is not committed.
+      - name: spec/vectors match the contract
+        run: |
+          git diff --exit-code spec/vectors
+          untracked="$(git ls-files --others --exclude-standard spec/vectors)"
+          if [ -n "$untracked" ]; then echo "::error::Files in spec/vectors not committed: $untracked"; exit 1; fi
       # Seeded random call sequences against a build with overflow-checks on, and TransferFailed.
       - name: cargo test (contracts/tab_bureau_props)
         working-directory: contracts/tab_bureau_props
@@ -93,3 +136,49 @@ jobs:
           tar -xzf "${archive}" gitleaks
       - name: Scan the history (config .gitleaks.toml; findings are redacted)
         run: ./gitleaks git . --config .gitleaks.toml --redact --no-banner --exit-code 1
+
+  # Known advisories in the dependencies, reported in the job log and summary. Non-blocking: an
+  # advisory published overnight must not stop unrelated work; read the summary and act on it.
+  audits:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    env:
+      CARGO_AUDIT_VERSION: 0.23.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (pnpm from packageManager)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: pnpm audit --prod (the lockfile; no install)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm audit --prod 2>&1 | tee pnpm-audit.txt
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.96.0
+      - name: Install cargo-audit (exact version, its own lockfile)
+        run: cargo install --locked cargo-audit --version "${CARGO_AUDIT_VERSION}"
+      - name: cargo audit (the workspace and contracts/tab_bureau_props)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          status=0
+          cargo audit --file Cargo.lock 2>&1 | tee cargo-audit.txt || status=1
+          cargo audit --file contracts/tab_bureau_props/Cargo.lock 2>&1 | tee -a cargo-audit.txt || status=1
+          exit "$status"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Dependency audits'
+            for f in pnpm-audit.txt cargo-audit.txt; do
+              [ -f "$f" ] || continue
+              echo "#### ${f%.txt}"
+              echo '```'
+              tail -n 60 "$f"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

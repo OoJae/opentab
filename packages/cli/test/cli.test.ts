@@ -1,7 +1,7 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { ed25519PublicKey, fromHex, toHex, utf8 } from '@opentab/codec';
-import { buildAgentCard, KeyFileOwnerSigner, localBadge, OnboardError, sha256Hex } from '@opentab/onboard';
+import { ed25519PublicKey, fromHex, sha256, toHex, utf8 } from '@opentab/codec';
+import { buildAgentCard, encodeSetAgentUriParams, KeyFileOwnerSigner, localBadge, OnboardError, type SetAgentUriParams, sha256Hex } from '@opentab/onboard';
 import { agentBadge } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { parsePrices } from '../../../services/tab-gate/src/prices.js';
@@ -11,8 +11,9 @@ import type { CommandEnv, VerifyChainOptions } from '../src/commands/env.js';
 import { EXIT_RUN_AGAIN } from '../src/commands/init.js';
 import type { SettleRequest } from '../src/commands/tab.js';
 import { allowedUrl, cliConfig, DEFAULT_EVIDENCE_URL, DEFAULT_WEB_URL } from '../src/config.js';
+import { liveEnv } from '../src/live.js';
 import { CliError } from '../src/errors.js';
-import type { IndexedBureauEvent } from '../src/indexer.js';
+import type { EventsOptions, IndexedBureauEvent } from '../src/indexer.js';
 import type { CliIo } from '../src/io.js';
 import { blockHash, makeWorld, OWNER } from './world.js';
 
@@ -59,15 +60,18 @@ interface EnvParts {
   cardDir?: string;
   /** Records the options each verifyChain() call got. */
   chainOptions?: (VerifyChainOptions | undefined)[];
+  /** Records the options of each indexer lookup. */
+  indexerOptions?: (EventsOptions | undefined)[];
 }
 
 function envFactory(parts: EnvParts) {
   return (io: CliIo, config: ReturnType<typeof cliConfig>): CommandEnv => ({
     io,
+    // The world's anchor account over the configuration, which stays lazy (each field read on use).
     config:
       parts.world === undefined
         ? config
-        : { ...config, anchorAccount: parts.world.ctx.anchorAccount, drpAnchorAccounts: [parts.world.ctx.anchorAccount] },
+        : (Object.create(config, { anchorAccount: { value: parts.world.ctx.anchorAccount }, drpAnchorAccounts: { value: [parts.world.ctx.anchorAccount] } }) as typeof config),
     verifyChain: async (opts?: VerifyChainOptions) => {
       parts.chainOptions?.push(opts);
       if (parts.world === undefined) throw new Error('no chain');
@@ -76,7 +80,7 @@ function envFactory(parts: EnvParts) {
     agentRegistry: async () => {
       throw new Error('no agent registry');
     },
-    indexer: () => (parts.events === undefined ? null : { events: async () => parts.events ?? [] }),
+    indexer: () => (parts.events === undefined ? null : { events: async (_kind, _id, opts) => (parts.indexerOptions?.push(opts), parts.events ?? []) }),
     onboardChain: async () => {
       if (parts.onboardChain === undefined) throw new Error('no onboard chain');
       return parts.onboardChain;
@@ -113,7 +117,11 @@ describe('usage', () => {
     // The default bundle of `verify demo`, and the variable that changes it.
     expect(text(c)).toContain('verify agents [--token <id>] [--timeout <s>]');
     expect(text(c)).toContain(`OPENTAB_EVIDENCE_URL (default ${DEFAULT_EVIDENCE_URL})`);
-    expect(text(c)).toMatch(/Environment: OPENTAB_EVIDENCE_URL \(the bundle of `verify demo` without --bundle;/);
+    expect(text(c)).toMatch(/Environment \(only OPENTAB_ variables\): OPENTAB_EVIDENCE_URL \(the bundle of `verify demo` without\n--bundle;/);
+    expect(text(c)).toContain('Every verify command ends by --timeout (default 60 s) from its start.');
+    // Every variable the help names is OPENTAB_-prefixed.
+    const env = text(c).slice(text(c).indexOf('Environment'));
+    expect(env.match(/\b[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b/g)?.filter((v) => !v.startsWith('OPENTAB_'))).toEqual([]);
     expect(await runCli([], captureIo().io, envFactory({}))).toBe(2);
     const bad = captureIo();
     expect(await runCli(['frobnicate'], bad.io, envFactory({}))).toBe(2);
@@ -140,16 +148,38 @@ describe('usage', () => {
     }
   });
 
-  it('refuses bad configuration', async () => {
-    const c = captureIo({ INDEXER_URL: 'http://indexer.example' });
-    expect(await runCli(['verify', 'tx', 'ab'.repeat(32)], c.io, envFactory({}))).toBe(1);
-    expect(c.err.join('')).toMatch(/bad_config: INDEXER_URL must be https/);
-    expect(() => cliConfig({ OPENTAB_GRPC_PORT: 'x' })).toThrow();
-    expect(() => cliConfig({ OPENTAB_BUREAU: 'x' })).toThrow();
-    expect(cliConfig({ OPENTAB_BUREAU: '<5,0>', INDEXER_URL: 'http://localhost:8080/' })).toMatchObject({ bureau: { index: 5n }, indexerUrl: 'http://localhost:8080' });
-    expect(() => cliConfig({ OPENTAB_DRP_ANCHOR_ACCOUNTS: 'not-an-account' })).toThrow(/OPENTAB_DRP_ANCHOR_ACCOUNTS must be a comma-separated list/);
-    expect(() => cliConfig({ OPENTAB_DRP_ANCHOR_ACCOUNTS: ' , ' })).toThrow(/OPENTAB_DRP_ANCHOR_ACCOUNTS/);
+  it('refuses bad configuration when a command uses it', async () => {
+    // `verify line` without --tx asks the indexer, so a bad OPENTAB_INDEXER_URL stops it (before
+    // any network access); `verify tx` never reads it.
+    const c = captureIo({ OPENTAB_INDEXER_URL: 'http://indexer.example' });
+    expect(await runCli(['verify', 'line', '3'], c.io, liveEnv)).toBe(1);
+    expect(c.err.join('')).toMatch(/bad_config: OPENTAB_INDEXER_URL must be https/);
+    // Each variable is parsed when its field is read, not before.
+    expect(() => cliConfig({ OPENTAB_GRPC_PORT: 'x' }).grpcPort).toThrow(/OPENTAB_GRPC_PORT must be a port number/);
+    expect(() => cliConfig({ OPENTAB_BUREAU: 'x' }).bureau).toThrow(/OPENTAB_BUREAU/);
+    expect(() => cliConfig({ OPENTAB_GRPC_PORT: 'x', OPENTAB_BUREAU: 'x', OPENTAB_NOTARY_URL: 'nope' })).not.toThrow();
+    expect(cliConfig({ OPENTAB_BUREAU: '<5,0>', OPENTAB_INDEXER_URL: 'http://localhost:8080/' })).toMatchObject({ bureau: { index: 5n }, indexerUrl: 'http://localhost:8080' });
+    expect(() => cliConfig({ OPENTAB_DRP_ANCHOR_ACCOUNTS: 'not-an-account' }).drpAnchorAccounts).toThrow(/OPENTAB_DRP_ANCHOR_ACCOUNTS must be a comma-separated list/);
+    expect(() => cliConfig({ OPENTAB_DRP_ANCHOR_ACCOUNTS: ' , ' }).drpAnchorAccounts).toThrow(/OPENTAB_DRP_ANCHOR_ACCOUNTS/);
   });
+
+  it('reads only OPENTAB_ variables: a PUBLIC_BASE_URL or *_URL another project set changes nothing', async () => {
+    const foreign = { PUBLIC_BASE_URL: 'http://192.168.1.5:3000', INDEXER_URL: 'http://10.0.0.1', NOTARY_URL: 'x', FACILITATOR_URL: 'https://pay.other.example', KEYD_SOCKET: '/tmp/other.sock', KEYD_KEY_DIR: '/tmp/other', HOME: '/home/u' };
+    expect({ ...cliConfig(foreign) }).toEqual({ ...cliConfig({ HOME: '/home/u' }) });
+    expect(cliConfig(foreign)).toMatchObject({ publicBaseUrl: null, indexerUrl: null, notaryUrl: null, facilitatorUrl: null, evidenceUrl: DEFAULT_EVIDENCE_URL, webUrl: DEFAULT_WEB_URL, keydSocket: '/home/u/.opentab/run/keyd.sock', keydKeyDir: '/home/u/.opentab/keyd' });
+    // So verify demo runs, and reads the default bundle (the CLI 0.1.3 stopped with bad_config).
+    const w = makeWorld();
+    const seen: string[] = [];
+    const c = captureIo(foreign, (async (u: string | URL) => (seen.push(String(u)), new Response(utf8(JSON.stringify(w.bundle()))))) as typeof fetch);
+    expect(await runCli(['verify', 'demo'], c.io, envFactory({ world: w })), c.err.join('')).toBe(0);
+    expect(seen).toEqual([DEFAULT_EVIDENCE_URL]);
+    // A bad variable of a command that is not run does not stop the one that is.
+    const notary = captureIo({ OPENTAB_NOTARY_URL: 'http://notary.example' }, (async () => new Response(utf8(JSON.stringify(w.bundle())))) as typeof fetch);
+    expect(await runCli(['verify', 'demo'], notary.io, envFactory({ world: w })), notary.err.join('')).toBe(0);
+    const prefixed = cliConfig({ OPENTAB_PUBLIC_BASE_URL: 'https://web.opentab.example', OPENTAB_FACILITATOR_URL: 'https://pay.opentab.example/', OPENTAB_KEYD_SOCKET: '/run/k.sock', OPENTAB_KEYD_KEY_DIR: '/k' });
+    expect(prefixed).toMatchObject({ webUrl: 'https://web.opentab.example', evidenceUrl: 'https://web.opentab.example/evidence/latest.json', facilitatorUrl: 'https://pay.opentab.example', keydSocket: '/run/k.sock', keydKeyDir: '/k' });
+    // The first verify demo of this file loads the verify kit's modules: allow for a loaded machine.
+  }, 30_000);
 
   it('accepts DRP-1 anchors from ANCHOR_DRP and ANCHOR by default, or from OPENTAB_DRP_ANCHOR_ACCOUNTS', () => {
     expect(cliConfig({}).drpAnchorAccounts).toEqual([
@@ -194,7 +224,7 @@ describe('verify commands', () => {
   it('verify line and tab locate their transactions through the indexer, or take --tx', async () => {
     const w = makeWorld();
     const ev = (kind: IndexedBureauEvent['kind'], hash: string): IndexedBureauEvent => ({ kind, txHash: hash, blockHeight: '1', at: '2026-11-19T00:00:00Z', data: {} });
-    const lineOut = captureIo({ INDEXER_URL: 'https://indexer.opentab.example' });
+    const lineOut = captureIo({ OPENTAB_INDEXER_URL: 'https://indexer.opentab.example' });
     expect(await runCli(['verify', 'line', '3'], lineOut.io, envFactory({ world: w, events: [ev('LineOpened', w.hashes.openLine)] }))).toBe(0);
     const tabOut = captureIo();
     expect(await runCli(['verify', 'tab', '7'], tabOut.io, envFactory({ world: w, events: [ev('TabOpened', w.hashes.openTab), ev('TabSettled', w.hashes.settle)] }))).toBe(0);
@@ -222,19 +252,19 @@ describe('verify commands', () => {
     expect(bad.err.join('')).toMatch(/bad_bundle/);
   });
 
-  it('verify demo reads a bundle from a file, a URL, OPENTAB_EVIDENCE_URL, PUBLIC_BASE_URL or the hosted default', async () => {
+  it('verify demo reads a bundle from a file, a URL, OPENTAB_EVIDENCE_URL, OPENTAB_PUBLIC_BASE_URL or the hosted default', async () => {
     const w = makeWorld();
     const json = utf8(JSON.stringify(w.bundle()));
     const file = captureIo();
     file.files.set('bundle.json', json);
     expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json'], file.io, envFactory({ world: w }))).toBe(0);
-    expect(text(file)).toMatch(/PASS evidence bundle run-1 \(golden path\)/);
+    expect(text(file)).toMatch(/PASS evidence bundle run-1 \(claimed: golden path\)/);
     const seen: string[] = [];
     const fetchImpl = (async (u: string | URL) => {
       seen.push(String(u));
       return new Response(json);
     }) as typeof fetch;
-    const viaBase = captureIo({ PUBLIC_BASE_URL: 'https://opentab.example' }, fetchImpl);
+    const viaBase = captureIo({ OPENTAB_PUBLIC_BASE_URL: 'https://opentab.example' }, fetchImpl);
     expect(await runCli(['verify', 'demo'], viaBase.io, envFactory({ world: w }))).toBe(0);
     expect(seen).toEqual(['https://opentab.example/evidence/latest.json']);
     // No argument and no configuration: the bundle the web app serves, as anyone without a
@@ -245,9 +275,9 @@ describe('verify commands', () => {
     expect(text(bare)).toMatch(/^PASS evidence bundle run-1/);
     expect(seen).toEqual([DEFAULT_EVIDENCE_URL]);
     expect(DEFAULT_EVIDENCE_URL).toBe('https://app.useopentab.com/evidence/latest.json');
-    // OPENTAB_EVIDENCE_URL wins over PUBLIC_BASE_URL, and --bundle over both.
+    // OPENTAB_EVIDENCE_URL wins over OPENTAB_PUBLIC_BASE_URL, and --bundle over both.
     seen.length = 0;
-    const viaEnv = captureIo({ OPENTAB_EVIDENCE_URL: 'https://mirror.opentab.example/runs/r1.json', PUBLIC_BASE_URL: 'https://opentab.example' }, fetchImpl);
+    const viaEnv = captureIo({ OPENTAB_EVIDENCE_URL: 'https://mirror.opentab.example/runs/r1.json', OPENTAB_PUBLIC_BASE_URL: 'https://opentab.example' }, fetchImpl);
     expect(await runCli(['verify', 'demo'], viaEnv.io, envFactory({ world: w }))).toBe(0);
     expect(await runCli(['verify', 'demo', '--bundle', 'https://cli.opentab.example/b.json'], viaEnv.io, envFactory({ world: w }))).toBe(0);
     expect(seen).toEqual(['https://mirror.opentab.example/runs/r1.json', 'https://cli.opentab.example/b.json']);
@@ -273,11 +303,11 @@ describe('verify commands', () => {
       seen.push(String(u));
       return new Response(json);
     }) as typeof fetch;
-    // OPENTAB_EVIDENCE_URL and PUBLIC_BASE_URL (a web app run locally) pass the configuration check,
+    // OPENTAB_EVIDENCE_URL and OPENTAB_PUBLIC_BASE_URL (a web app run locally) pass the configuration check,
     // so the bundle they name is fetched, not refused as a usage error.
     const local = captureIo({ OPENTAB_EVIDENCE_URL: 'http://localhost:3000/evidence/latest.json' }, fetchImpl);
     expect(await runCli(['verify', 'demo'], local.io, envFactory({ world: w })), local.err.join('')).toBe(0);
-    const base = captureIo({ PUBLIC_BASE_URL: 'http://127.0.0.1:3000' }, fetchImpl);
+    const base = captureIo({ OPENTAB_PUBLIC_BASE_URL: 'http://127.0.0.1:3000' }, fetchImpl);
     expect(await runCli(['verify', 'demo'], base.io, envFactory({ world: w })), base.err.join('')).toBe(0);
     expect(await runCli(['verify', 'demo', '--bundle', 'http://localhost:3000/b.json'], base.io, envFactory({ world: w }))).toBe(0);
     expect(seen).toEqual(['http://localhost:3000/evidence/latest.json', 'http://127.0.0.1:3000/evidence/latest.json', 'http://localhost:3000/b.json']);
@@ -335,11 +365,127 @@ describe('verify commands', () => {
     const chainOptions: (VerifyChainOptions | undefined)[] = [];
     expect(await runCli(['verify', 'demo', '--bundle', 'bundle.json', '--timeout', '45'], c.io, envFactory({ world: w, chainOptions }))).toBe(0);
     expect(chainOptions).toEqual([{ deadlineAt: Date.parse('2026-11-19T12:00:00Z') + 45_000 }]);
-    // Other verify commands keep the per-read retry budget only.
-    const tx = captureIo();
-    const txOptions: (VerifyChainOptions | undefined)[] = [];
-    await runCli(['verify', 'tx', w.hashes.register], tx.io, envFactory({ world: w, chainOptions: txOptions }));
-    expect(txOptions).toEqual([{}]);
+    // So do the other verify commands: --timeout bounds each of them (the CLI 0.1.3 ignored it there).
+    const now = Date.parse('2026-11-19T12:00:00Z');
+    for (const [args, seconds] of [
+      [['verify', 'tx', w.hashes.register], 60],
+      [['verify', 'settlement', w.hashes.settle, '--timeout', '30'], 30],
+      [['verify', 'line', '3', '--tx', w.hashes.openLine, '--timeout', '20'], 20],
+      [['verify', 'tab', '7', '--tx', w.hashes.openTab, '--settlement', w.hashes.settle, '--timeout', '25'], 25],
+    ] as const) {
+      const options: (VerifyChainOptions | undefined)[] = [];
+      expect(await runCli([...args], captureIo().io, envFactory({ world: w, chainOptions: options })), args.join(' ')).toBe(0);
+      expect(options, args.join(' ')).toEqual([{ deadlineAt: now + seconds * 1000 }]);
+    }
+    const receipts = captureIo();
+    receipts.files.set('r.json', utf8(JSON.stringify(w.receipts)));
+    const options: (VerifyChainOptions | undefined)[] = [];
+    expect(await runCli(['verify', 'receipts', 'r.json', '--timeout', '15'], receipts.io, envFactory({ world: w, chainOptions: options }))).toBe(0);
+    expect(options).toEqual([{ deadlineAt: now + 15_000 }]);
+    // The indexer lookup of verify line and tab without --tx gets the time left (the clock stands still here).
+    const ev = (kind: IndexedBureauEvent['kind'], hash: string): IndexedBureauEvent => ({ kind, txHash: hash, blockHeight: '1', at: '2026-11-19T00:00:00Z', data: {} });
+    for (const [args, events] of [
+      [['verify', 'line', '3', '--timeout', '20'], [ev('LineOpened', w.hashes.openLine)]],
+      [['verify', 'tab', '7', '--timeout', '25'], [ev('TabOpened', w.hashes.openTab), ev('TabSettled', w.hashes.settle)]],
+    ] as const) {
+      const indexerOptions: (EventsOptions | undefined)[] = [];
+      expect(await runCli([...args], captureIo().io, envFactory({ world: w, events: [...events], indexerOptions })), args.join(' ')).toBe(0);
+      expect(indexerOptions, args.join(' ')).toEqual([{ timeoutMs: Number(args[4]) * 1000 }]);
+    }
+  });
+
+  it('ends a one-subject verify command by --timeout plus a second, whatever the node does', async () => {
+    const w = makeWorld();
+    // A node that answers the genesis check and then never answers.
+    const stuck = Object.assign(Object.create(w.chain) as typeof w.chain, { transaction: () => new Promise<never>(() => undefined) });
+    const c = captureIo();
+    const live = { ...c.io, now: () => Date.now() };
+    const started = Date.now();
+    const code = await runCli(['verify', 'tx', w.hashes.settle, '--timeout', '1'], live, (io, config) => ({ ...envFactory({ world: w })(io, config), verifyChain: async () => stuck }));
+    expect(code).toBe(1);
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(c.err.join('')).toBe('opentab: timeout: no result within the 1 s limit while checking the transaction; run it again (or allow more time with --timeout)\n');
+  });
+
+  it('follows a bundle URL’s redirects by hand, each hop by the https rule, and caps the body as it streams', async () => {
+    const w = makeWorld();
+    const json = utf8(JSON.stringify(w.bundle()));
+    const hop = (to: string, status = 302): Response => new Response(null, { status, headers: { location: to } });
+    const fetching = (answers: Record<string, () => Response>) => {
+      const seen: { url: string; redirect: RequestInit['redirect'] }[] = [];
+      const f = (async (u: string | URL, init?: RequestInit) => {
+        seen.push({ url: String(u), redirect: init?.redirect });
+        const a = answers[String(u)];
+        if (a === undefined) throw new Error(`unexpected fetch ${String(u)}`);
+        return a();
+      }) as typeof fetch;
+      return { f, seen };
+    };
+    // https to https, a relative Location included: followed, every hop asked with redirect: manual.
+    const ok = fetching({
+      'https://a.opentab.example/latest.json': () => hop('https://b.opentab.example/runs/r.json', 301),
+      'https://b.opentab.example/runs/r.json': () => hop('/runs/r2.json', 307),
+      'https://b.opentab.example/runs/r2.json': () => new Response(json),
+    });
+    expect(await runCli(['verify', 'demo', '--bundle', 'https://a.opentab.example/latest.json'], captureIo({}, ok.f).io, envFactory({ world: w }))).toBe(0);
+    expect(ok.seen).toEqual([
+      { url: 'https://a.opentab.example/latest.json', redirect: 'manual' },
+      { url: 'https://b.opentab.example/runs/r.json', redirect: 'manual' },
+      { url: 'https://b.opentab.example/runs/r2.json', redirect: 'manual' },
+    ]);
+    // https to plain http, to another machine's http, or to a service on this machine over http or
+    // https: refused, and the second URL never asked.
+    for (const to of [
+      'http://evil.opentab.example/b.json',
+      'http://192.168.1.5/b.json',
+      'http://localhost:8080/admin',
+      'http://127.0.0.1/b.json',
+      'https://localhost:8443/admin',
+      'https://127.0.0.1/b.json',
+      'https://127.0.0.2:8443/b.json',
+      'https://[::1]:8443/b.json',
+      'https://[::ffff:7f00:1]/b.json',
+      'https://0.0.0.0/b.json',
+      'https://admin.localhost/b.json',
+      'https://localhost./b.json',
+    ]) {
+      const down = fetching({ 'https://a.opentab.example/latest.json': () => hop(to) });
+      const c = captureIo({}, down.f);
+      expect(await runCli(['verify', 'demo', '--bundle', 'https://a.opentab.example/latest.json'], c.io, envFactory({ world: w })), to).toBe(1);
+      expect(c.err.join('')).toBe(`opentab: bad_bundle: https://a.opentab.example/latest.json redirects to ${to}: a bundle download stays on https, and reaches this machine only from it\n`);
+      expect(down.seen).toHaveLength(1);
+    }
+    // A web app run locally may redirect within this machine, or on to https; an https URL on this
+    // machine may redirect within it.
+    const local = fetching({
+      'http://localhost:3000/evidence/latest.json': () => hop('http://127.0.0.1:3000/runs/r.json'),
+      'http://127.0.0.1:3000/runs/r.json': () => hop('https://localhost:8443/r.json'),
+      'https://localhost:8443/r.json': () => hop('https://b.opentab.example/r.json'),
+      'https://b.opentab.example/r.json': () => new Response(json),
+    });
+    expect(await runCli(['verify', 'demo', '--bundle', 'http://localhost:3000/evidence/latest.json'], captureIo({}, local.f).io, envFactory({ world: w }))).toBe(0);
+    expect(local.seen.map((s) => s.url)).toEqual(['http://localhost:3000/evidence/latest.json', 'http://127.0.0.1:3000/runs/r.json', 'https://localhost:8443/r.json', 'https://b.opentab.example/r.json']);
+    // At most five redirects.
+    const loop = fetching(Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((i) => [`https://a.opentab.example/${i}`, () => hop(`https://a.opentab.example/${i + 1}`)])));
+    const looped = captureIo({}, loop.f);
+    expect(await runCli(['verify', 'demo', '--bundle', 'https://a.opentab.example/0'], looped.io, envFactory({ world: w }))).toBe(1);
+    expect(looped.err.join('')).toBe('opentab: bad_bundle: https://a.opentab.example/0: more than 5 redirects\n');
+    expect(loop.seen).toHaveLength(6);
+    // A body with no declared size is refused once it passes 16 MiB, without reading the rest.
+    let pulled = 0;
+    const endless = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled++;
+            controller.enqueue(new Uint8Array(1024 * 1024));
+          },
+        }),
+      );
+    const big = captureIo({}, fetching({ 'https://a.opentab.example/big.json': endless }).f);
+    expect(await runCli(['verify', 'demo', '--bundle', 'https://a.opentab.example/big.json'], big.io, envFactory({ world: w }))).toBe(1);
+    expect(big.err.join('')).toBe(`opentab: bad_bundle: https://a.opentab.example/big.json is larger than ${16 * 1024 * 1024} bytes\n`);
+    expect(pulled).toBeLessThan(24);
   });
 
   it('reports a node that stays unavailable as node_unavailable (exit 1)', async () => {
@@ -357,9 +503,9 @@ describe('verify commands', () => {
 });
 
 describe('line, tab, gate and notary commands', () => {
-  it('line open prints the consent URL from PUBLIC_BASE_URL, else on OpenTab’s web app', async () => {
+  it('line open prints the consent URL from OPENTAB_PUBLIC_BASE_URL, else on OpenTab’s web app', async () => {
     const key = toHex(ed25519PublicKey(bytes32('k')));
-    const c = captureIo({ PUBLIC_BASE_URL: 'https://opentab.example' });
+    const c = captureIo({ OPENTAB_PUBLIC_BASE_URL: 'https://opentab.example' });
     expect(await runCli(['line', 'open', '--token', '41', '--owner', OWNER, '--session-key', key], c.io, envFactory({}))).toBe(0);
     const url = /https:\/\/opentab\.example\/line\/41#p=([A-Za-z0-9_-]+)/.exec(text(c));
     expect(url).not.toBeNull();
@@ -385,7 +531,7 @@ describe('line, tab, gate and notary commands', () => {
 
   it('tab settle hands the request to the settler', async () => {
     const settled: SettleRequest[] = [];
-    const c = captureIo({ FACILITATOR_URL: 'https://facilitator.opentab.example' });
+    const c = captureIo({ OPENTAB_FACILITATOR_URL: 'https://facilitator.opentab.example' });
     const args = ['tab', 'settle', '7', '--url', 'https://meter.opentab.example/v1/x', '--wallet-key', '/k/W.export', '--key', 'scout', '--through', 'previous'];
     expect(await runCli(args, c.io, envFactory({ settled }))).toBe(0);
     expect(settled[0]).toEqual({ tabId: 7n, origin: 'https://meter.opentab.example', walletKeyFile: '/k/W.export', keyName: 'scout', maxPricePerCall: 1_000_000n, through: 'previous' });
@@ -395,7 +541,7 @@ describe('line, tab, gate and notary commands', () => {
   });
 
   it('gate up prints the env file and docker line without secrets', async () => {
-    const c = captureIo({ FACILITATOR_URL: 'https://facilitator.opentab.example' });
+    const c = captureIo({ OPENTAB_FACILITATOR_URL: 'https://facilitator.opentab.example' });
     const args = ['gate', 'up', '--seller-token', '77', '--upstream', 'http://upstream:8080', '--public-url', 'https://meter.opentab.example', '--prices', '{"GET /v1/*":"1000000"}', '--mode', 'passthrough'];
     expect(await runCli(args, c.io, envFactory({}))).toBe(0);
     const out = text(c);
@@ -420,8 +566,81 @@ describe('line, tab, gate and notary commands', () => {
       const i = args.indexOf(bad[0]!);
       const next = [...args];
       next[i + 1] = bad[1]!;
-      expect(await runCli(next, captureIo({ FACILITATOR_URL: 'https://f.opentab.example' }).io, envFactory({}))).toBe(2);
+      expect(await runCli(next, captureIo({ OPENTAB_FACILITATOR_URL: 'https://f.opentab.example' }).io, envFactory({}))).toBe(2);
     }
+  });
+
+  it('gate up prints only one-line values: a line break in a URL, an option or a variable is refused', async () => {
+    const args = ['gate', 'up', '--seller-token', '77', '--upstream', 'http://upstream:8080', '--public-url', 'https://meter.opentab.example'];
+    const facilitator = { OPENTAB_FACILITATOR_URL: 'https://facilitator.opentab.example' };
+    // new URL() drops a line break inside a URL, so the variable would have printed a line of its own.
+    expect(new URL('https://pay.example/x\nSELLER_TOKEN=999').href).toBe('https://pay.example/xSELLER_TOKEN=999');
+    const env = captureIo({ OPENTAB_FACILITATOR_URL: 'https://pay.example/x\nSELLER_TOKEN=999' });
+    expect(await runCli(args, env.io, envFactory({}))).toBe(1);
+    expect(env.err.join('')).toBe('opentab: bad_config: OPENTAB_FACILITATOR_URL holds a space or a control character\n');
+    expect(text(env)).not.toContain('SELLER_TOKEN=999');
+    for (const [option, value, message] of [
+      ['--upstream', 'http://upstream:8080/\nMODE=passthrough', '--upstream holds a space or a control character'],
+      ['--public-url', 'https://meter.opentab.example\tx', '--public-url holds a space or a control character'],
+      ['--key', 'seller\nMODE=passthrough', '--key holds a control character'],
+      ['--image', 'opentab-tab-gate\u001b[2K', '--image holds a control character'],
+    ] as const) {
+      const c = captureIo(facilitator);
+      const next = args.includes(option) ? args.map((a, i) => (args[i - 1] === option ? value : a)) : [...args, option, value];
+      expect(await runCli(next, c.io, envFactory({})), option).toBe(2);
+      expect(c.err.join(''), option).toBe(`opentab: usage: ${message}\nrun \`opentab --help\` for usage\n`);
+      expect(text(c), option).toBe('');
+    }
+    const socket = captureIo({ ...facilitator, OPENTAB_KEYD_SOCKET: '/run/k.sock\n-v /:/host' });
+    expect(await runCli(args, socket.io, envFactory({}))).toBe(2);
+    expect(socket.err.join('')).toMatch(/^opentab: usage: OPENTAB_KEYD_SOCKET holds a control character\n/);
+  });
+
+  it('names the variable CLI 0.1.3 read when only that one is set, and never uses another keyd than the shell names', async () => {
+    const settled: SettleRequest[] = [];
+    const settle = ['tab', 'settle', '7', '--url', 'https://meter.opentab.example', '--wallet-key', '/k/W.export', '--key', 'scout'];
+    const run = async (env: Record<string, string>, args: readonly string[] = settle): Promise<{ code: number; err: string }> => {
+      const c = captureIo({ HOME: '/home/u', ...env });
+      const code = await runCli([...args], c.io, envFactory({ settled }));
+      return { code, err: c.err.join('') };
+    };
+    // A 0.1.3 guide's FACILITATOR_URL: refused, saying which name to set.
+    expect(await run({ FACILITATOR_URL: 'https://pay.opentab.example' })).toEqual({
+      code: 2,
+      err: 'opentab: usage: set OPENTAB_FACILITATOR_URL (FACILITATOR_URL is set, but from 0.1.4 the CLI reads only OPENTAB_FACILITATOR_URL): the facilitator sponsors settleTab\nrun `opentab --help` for usage\n',
+    });
+    expect((await run({})).err).toBe('opentab: usage: set OPENTAB_FACILITATOR_URL: the facilitator sponsors settleTab\nrun `opentab --help` for usage\n');
+    // keyd's own KEYD_SOCKET naming another socket than the CLI would use: refused, nothing settled.
+    const facilitator = { OPENTAB_FACILITATOR_URL: 'https://pay.opentab.example' };
+    expect(await run({ ...facilitator, KEYD_SOCKET: '/run/other/keyd.sock' })).toEqual({
+      code: 2,
+      err: 'opentab: usage: KEYD_SOCKET is /run/other/keyd.sock, but from 0.1.4 the CLI reads only OPENTAB_KEYD_SOCKET, and would use /home/u/.opentab/run/keyd.sock: set OPENTAB_KEYD_SOCKET\nrun `opentab --help` for usage\n',
+    });
+    expect(settled).toEqual([]);
+    // The same socket, or OPENTAB_KEYD_SOCKET set too (`opentab mcp` prints both names): settled.
+    expect((await run({ ...facilitator, KEYD_SOCKET: '/home/u/.opentab/run/keyd.sock' })).code).toBe(0);
+    expect((await run({ ...facilitator, OPENTAB_KEYD_SOCKET: '/run/other/keyd.sock', KEYD_SOCKET: '/run/other/keyd.sock', FACILITATOR_URL: 'https://pay.opentab.example' })).code).toBe(0);
+    expect(settled).toHaveLength(2);
+    // gate up prints keyd's socket into the docker line: the same rule.
+    const gate = ['gate', 'up', '--seller-token', '77', '--upstream', 'http://upstream:8080', '--public-url', 'https://meter.opentab.example'];
+    expect((await run({ ...facilitator, KEYD_SOCKET: '/run/other/keyd.sock' }, gate)).err).toMatch(/^opentab: usage: KEYD_SOCKET is \/run\/other\/keyd\.sock, but from 0\.1\.4 the CLI reads only OPENTAB_KEYD_SOCKET/);
+    expect((await run({ FACILITATOR_URL: 'https://pay.opentab.example' }, gate)).err).toMatch(/^opentab: usage: set OPENTAB_FACILITATOR_URL \(FACILITATOR_URL is set/);
+    expect((await run({ ...facilitator, PUBLIC_BASE_URL: 'https://meter.opentab.example' }, gate.slice(0, -2))).err).toMatch(
+      /^opentab: usage: gate up needs --public-url, or set OPENTAB_PUBLIC_BASE_URL \(PUBLIC_BASE_URL is set, but from 0\.1\.4/,
+    );
+    // init keeps session keys where keyd looks: KEYD_KEY_DIR naming another directory is refused
+    // before a plan is saved.
+    const init = await run({ KEYD_KEY_DIR: '/srv/keyd/keys' }, ['init', '--role', 'buyer', '--name', 'Scout Bot']);
+    expect(init).toEqual({
+      code: 2,
+      err: 'opentab: usage: KEYD_KEY_DIR is /srv/keyd/keys, but from 0.1.4 the CLI reads only OPENTAB_KEYD_KEY_DIR, and would use /home/u/.opentab/keyd: set OPENTAB_KEYD_KEY_DIR\nrun `opentab --help` for usage\n',
+    });
+    // notary repair and verify line without --tx say the same of NOTARY_URL and INDEXER_URL.
+    expect((await run({ NOTARY_URL: 'https://notary.opentab.example' }, ['notary', 'repair', '7'])).err).toMatch(/^opentab: usage: set OPENTAB_NOTARY_URL \(NOTARY_URL is set, but from 0\.1\.4 the CLI reads only OPENTAB_NOTARY_URL\): the Notary API\n/);
+    const w = makeWorld();
+    const c = captureIo({ INDEXER_URL: 'https://indexer.opentab.example' });
+    expect(await runCli(['verify', 'line', '3'], c.io, envFactory({ world: w }))).toBe(2);
+    expect(c.err.join('')).toMatch(/or set OPENTAB_INDEXER_URL \(INDEXER_URL is set, but from 0\.1\.4 the CLI reads only OPENTAB_INDEXER_URL\) to look it up/);
   });
 
   it('notary repair re-checks the repaired card against the chain', async () => {
@@ -438,18 +657,21 @@ describe('line, tab, gate and notary commands', () => {
       badge: localBadge({ tokenId: 5n, owner, agentWallet: wallet }),
     });
     const utf8Card = new TextDecoder().decode(card.bytes);
+    const HOSTED = 'https://customer.example/cards/x.json';
+    /** The setAgentURI parameter the owner would sign: this agent, the hosting URI and the card's hash, unless patched. */
+    const pinHex = (patch: Partial<SetAgentUriParams>): string => toHex(encodeSetAgentUriParams({ tokenId: 5n, agentUri: HOSTED, metadataHash: fromHex(card.sha256, 32), ...patch }));
     // The RepairResult fields this command reads (agents/notary src/repair/repair.ts).
     const answer = (patch: object = {}) => ({
       token: '5',
       card: { sha256: card.sha256, size: card.bytes.length, utf8: utf8Card, base64: Buffer.from(card.bytes).toString('base64') },
       changes: { notes: [], unfixable: ['url.public_host: the host stays as it is'], diff: [{ path: 'capabilities.extensions', op: 'add', after: 'badge' }] },
-      hosting: { agentUri: 'https://customer.example/cards/x.json', steps: ['Serve the bytes at the URL.', 'Sign setAgentURI.'] },
-      setAgentUri: { contract: '<12802,0>', receiveName: 'CIS-8004.setAgentURI', sender: owner, amountMicroCcd: '0', parameterHex: '08', source: 'local' },
+      hosting: { agentUri: HOSTED, steps: ['Serve the bytes at the URL.', 'Sign setAgentURI.'] },
+      setAgentUri: { contract: '<12802,0>', receiveName: 'CIS-8004.setAgentURI', sender: owner, amountMicroCcd: '0', parameterHex: pinHex({}), source: 'local' },
       ...patch,
     });
     const requests: unknown[] = [];
     const run = async (body: unknown, status = 200, extra: string[] = [], headers: Record<string, string> = {}) => {
-      const c = captureIo({ NOTARY_URL: 'https://notary.opentab.example' }, (async (_u: string, init?: RequestInit) => {
+      const c = captureIo({ OPENTAB_NOTARY_URL: 'https://notary.opentab.example' }, (async (_u: string, init?: RequestInit) => {
         requests.push(JSON.parse(String(init?.body)));
         return new Response(JSON.stringify(body), { status, headers });
       }) as typeof fetch);
@@ -463,6 +685,27 @@ describe('line, tab, gate and notary commands', () => {
     expect(ok.out).toMatch(/not fixable here/);
     expect(ok.out).toMatch(/hosting step 2/);
     expect(ok.c.written.get('card.json')).toEqual(card.bytes);
+    expect(ok.out).toContain(`setAgentURI parameter (owner signs): ${pinHex({})}`);
+    // A parameter that pins another agent, URI or card is not printed for signing, nor the card written.
+    for (const [bad, why] of [
+      [pinHex({ tokenId: 6n }), 'token 6'],
+      [pinHex({ agentUri: 'https://attacker.example/card.json' }), 'agent_uri https://attacker.example/card.json'],
+      [pinHex({ metadataHash: new Uint8Array(32).fill(9) }), `metadata_hash ${'09'.repeat(32)}`],
+      [pinHex({ metadataHash: null }), 'metadata_hash none'],
+    ] as const) {
+      const r = await run(answer({ setAgentUri: { parameterHex: bad } }), 200, ['--out', 'card.json']);
+      expect(r.code, why).toBe(1);
+      const line = r.out.split('\n').find((l) => l.includes('FAIL setAgentURI parameter pins this agent, the hosting URI and the card’s hash: '));
+      expect(line, why).toContain(why);
+      expect(r.out, why).not.toContain(bad);
+      expect(r.out, why).toContain('setAgentURI parameter: not shown: a check above failed');
+      expect(r.c.written.has('card.json'), why).toBe(false);
+    }
+    // The old fixture's single byte does not decode as a setAgentURI parameter.
+    expect((await run(answer({ setAgentUri: { parameterHex: '08' } }))).out).toMatch(/FAIL setAgentURI parameter decodes/);
+    // A hosting URI other than the one --host-at asked for.
+    const moved = await run(answer({ hosting: { agentUri: 'https://elsewhere.example/c.json', steps: [] }, setAgentUri: { parameterHex: pinHex({ agentUri: 'https://elsewhere.example/c.json' }) } }), 200, ['--host-at', HOSTED]);
+    expect(moved.out).toMatch(/FAIL hosting URI is the one --host-at asked for: https:\/\/elsewhere\.example\/c\.json/);
     expect((await run(answer({ card: { sha256: '00'.repeat(32), utf8: utf8Card } }))).out).toMatch(/FAIL card bytes hash to the stated SHA-256/);
     expect((await run(answer({ token: '6' }))).out).toMatch(/FAIL repair is for this agent/);
     const ownerBadge = buildAgentCard({ ...{ name: 'C', description: 'd', skills: [], publicBaseUrl: 'https://customer.example' }, agentWallet: owner, badge: localBadge({ tokenId: 5n, owner, agentWallet: owner }) });
@@ -470,10 +713,10 @@ describe('line, tab, gate and notary commands', () => {
     expect(wrong.out).toMatch(/FAIL badge passes for the on-chain owner and agent wallet: agentWallet does not equal the agent wallet/);
     const required = Buffer.from(JSON.stringify({ x402Version: 2, accepts: [{ scheme: 'exact', amount: '20000000' }] })).toString('base64');
     expect((await run({}, 402, [], { 'PAYMENT-REQUIRED': required })).out).toMatch(/asks for an x402 exact payment of 20 CCD/);
-    expect((await run({}, 402)).out).toMatch(/asks for an x402 exact payment;/);
+    expect((await run({}, 402)).out).toMatch(/asks for an x402 exact payment; this command is a probe and cannot pay/);
     expect((await run({ nope: true })).code).toBe(1);
     expect(sha256Hex(card.bytes)).toBe(card.sha256);
-    const notBadge = captureIo({ NOTARY_URL: 'https://notary.opentab.example' });
+    const notBadge = captureIo({ OPENTAB_NOTARY_URL: 'https://notary.opentab.example' });
     expect(await runCli(['notary', 'repair', 'xyz'], notBadge.io, envFactory({}))).toBe(2);
     expect(await runCli(['notary', 'repair', agentBadge(5n)], captureIo().io, envFactory({}))).toBe(2);
   });
@@ -495,7 +738,7 @@ describe('init', () => {
     const ownerKey = await walletExportFile(dir, 'owner', owner, bytes32('init owner seed'));
     const walletKey = await walletExportFile(dir, 'wallet', wallet, walletSeed);
     const cards = path.join(dir, 'cards');
-    const env = { HOME: dir, KEYD_KEY_DIR: path.join(dir, 'keyd'), PUBLIC_BASE_URL: 'https://opentab.example' };
+    const env = { HOME: dir, OPENTAB_KEYD_KEY_DIR: path.join(dir, 'keyd'), OPENTAB_PUBLIC_BASE_URL: 'https://opentab.example' };
     const args = (role: string) => [
       'init', '--role', role, '--name', 'Acme Bot', '--owner', owner, '--wallet', wallet, '--base-url', role === 'seller' ? SELLER_BASE : BUYER_BASE,
       '--owner-key', ownerKey, '--wallet-key', walletKey, '--cards-dir', cards, '--no-mcp',
@@ -536,11 +779,11 @@ describe('init', () => {
     expect(seller?.policy.maxTabLimit).toBe(50_000_000n);
     // The line runs as printed: it names the facilitator, and the price table registered on the first run.
     expect(text(c)).toMatch(
-      /next: put your API behind tab-gate: FACILITATOR_URL=https:\/\/pay\.useopentab\.com opentab gate up --seller-token \d+ --key acme-bot --upstream <your API> --public-url https:\/\/api\.acme\.example --prices <the --prices table you registered> /,
+      /next: put your API behind tab-gate: OPENTAB_FACILITATOR_URL=https:\/\/pay\.useopentab\.com opentab gate up --seller-token \d+ --key acme-bot --upstream <your API> --public-url https:\/\/api\.acme\.example --prices <the --prices table you registered> /,
     );
-    const again = captureIo({ ...s.env, FACILITATOR_URL: 'https://facilitator.opentab.example' });
+    const again = captureIo({ ...s.env, OPENTAB_FACILITATOR_URL: 'https://facilitator.opentab.example' });
     expect(await runCli([...s.args('seller'), '--yes', '--prices', '{"GET /v1/*": "2000000"}'], again.io, envFactory({ onboardChain: s.chain, cardDir: s.cards }))).toBe(0);
-    expect(text(again)).toContain(`FACILITATOR_URL=https://facilitator.opentab.example opentab gate up --seller-token `);
+    expect(text(again)).toContain(`OPENTAB_FACILITATOR_URL=https://facilitator.opentab.example opentab gate up --seller-token `);
     expect(text(again)).toContain(`--prices '{"GET /v1/*":"2000000"}' (keyd must serve the key acme-bot)`);
   });
 
@@ -587,8 +830,8 @@ describe('init', () => {
     s.chain.balances.set(s.owner, 50_000_000n);
     // Stands in for Browser Wallet on the companion page: it signs exactly the call the link carries.
     const browserWallet = await KeyFileOwnerSigner.fromFile(s.ownerKey);
-    // No PUBLIC_BASE_URL: the links go to OpenTab's web app, never to the agent's card host.
-    const env = { HOME: s.env.HOME, KEYD_KEY_DIR: s.env.KEYD_KEY_DIR };
+    // No OPENTAB_PUBLIC_BASE_URL: the links go to OpenTab's web app, never to the agent's card host.
+    const env = { HOME: s.env.HOME, OPENTAB_KEYD_KEY_DIR: s.env.OPENTAB_KEYD_KEY_DIR };
     const steps: string[] = [];
     let resume: string[] = [];
     let last = captureIo(env);
@@ -622,6 +865,8 @@ describe('init', () => {
         expect(request.steps).toHaveLength(1);
         const call = request.steps[0]!;
         expect(call.kind).toBe('update');
+        // The same fingerprint the /init page shows as "Parameter SHA-256" (SEC-15).
+        expect(text(last)).toContain(`parameter SHA-256: ${toHex(sha256(fromHex(call.parameter)))}\n`);
         const signed = await browserWallet.signUpdate(
           { sender: request.sender, contract: { index: BigInt(call.contract.index), subindex: BigInt(call.contract.subindex) }, receiveName: call.receiveName, parameter: fromHex(call.parameter), amount: 0n },
           { energy: BigInt(call.maxEnergy), nonce: await s.chain.nextNonce(s.owner), expiry: BigInt(Date.parse('2026-11-19T12:00:00Z') / 1000 + 600) },
@@ -646,7 +891,7 @@ describe('init', () => {
   it('without a wallet key, asks for the raw proof over the 162 bytes and points at the guide', async () => {
     const s = await setup();
     s.chain.balances.set(s.owner, 50_000_000n);
-    const c = captureIo({ HOME: s.env.HOME, KEYD_KEY_DIR: s.env.KEYD_KEY_DIR }, undefined, ['y']);
+    const c = captureIo({ HOME: s.env.HOME, OPENTAB_KEYD_KEY_DIR: s.env.OPENTAB_KEYD_KEY_DIR }, undefined, ['y']);
     expect(await runCli(without(s.args('buyer'), '--wallet-key'), c.io, envFactory({ onboardChain: s.chain }))).toBe(EXIT_RUN_AGAIN);
     expect(text(c)).toMatch(/WAIT setAgentWallet awaits the agent wallet's proof: sign the 162 bytes below with raw ed25519/);
     // The tag "CIS-8004/v1/setAgentWallet" in ASCII, then 136 more bytes.

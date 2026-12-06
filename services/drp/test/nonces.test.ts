@@ -81,6 +81,18 @@ describe('a DRP-1 request replayed across a restart', () => {
     expect((err as DrpError).code).toBe('replayed');
   });
 
+  it('is refused at the last fresh instant of a request dated 60 s ahead, after a restart', async () => {
+    const header = signedHeader(body, { issuedAt: NOW + 60_000, nonce: new Uint8Array(16).fill(8) });
+    const accept = { ...input(header, start()), now: NOW };
+    expect(await authorizeDrpRequest(accept)).toBe(SELLER_TOKEN);
+    open[0]?.close();
+    // 120 s after acceptance the request is still fresh (|issued_at - now| = 60 s): the store,
+    // whose clock is now, must still hold the nonce.
+    const last = NOW + 120_000;
+    const err = await authorizeDrpRequest({ ...input(header, start({ now: () => last })), now: last }).catch((e: unknown) => e);
+    expect((err as DrpError).code).toBe('replayed');
+  });
+
   it('is answered 409 by a new handler over the same file, within the freshness window', async () => {
     const { chain, caseFile } = world();
     const bytes = utf8(JSON.stringify(caseFile));

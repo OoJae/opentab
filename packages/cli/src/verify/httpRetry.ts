@@ -45,6 +45,12 @@ export type HttpOutcome<T> =
       readonly attempts: number;
       /** Set when `deadlineAt` ended the retries: no time was left for an attempt or the next wait. */
       readonly outOfTime?: true;
+      /**
+       * Set when the retries ended on a failure in transit or a 429 or 5xx (attempts, budget or a
+       * long Retry-After used up, or the deadline): the service never answered, which is not an
+       * answer either. Unset for an answer (a 404, a body that does not parse).
+       */
+      readonly unavailable?: true;
     };
 
 export interface HttpRetryOptions {
@@ -122,7 +128,7 @@ export async function retryHttp<T>(attempt: HttpAttemptFn<T>, opts: HttpRetryOpt
   // Stopped for time: by the command's deadline (out of time, see the module comment), or by this
   // request's own budget (a host that did not answer for that long: a failure).
   const timeUp = (attempts: number, error: string): HttpOutcome<T> =>
-    opts.deadlineAt !== undefined && opts.deadlineAt <= budgetEnd ? { ok: false, attempts, error, outOfTime: true } : { ok: false, attempts, error };
+    opts.deadlineAt !== undefined && opts.deadlineAt <= budgetEnd ? { ok: false, attempts, error, outOfTime: true, unavailable: true } : { ok: false, attempts, error, unavailable: true };
 
   let last = 'not attempted: no time left before the deadline';
   for (let n = 1; ; n++) {
@@ -140,10 +146,10 @@ export async function retryHttp<T>(attempt: HttpAttemptFn<T>, opts: HttpRetryOpt
     if (r.ok) return { ok: true, value: r.value, attempts: n };
     last = r.error;
     if (!r.transient) return { ok: false, attempts: n, error: n === 1 ? r.error : `${r.error}; after ${tally(n)}` };
-    if (n >= attempts) return { ok: false, attempts: n, error: `${r.error}; gave up after ${tally(n)}` };
+    if (n >= attempts) return { ok: false, attempts: n, error: `${r.error}; gave up after ${tally(n)}`, unavailable: true };
     let delayMs: number;
     if (r.retryAfterMs !== undefined) {
-      if (r.retryAfterMs > maxRetryAfterMs) return { ok: false, attempts: n, error: `${r.error}; the server asks to wait ${Math.max(1, Math.ceil(r.retryAfterMs / 1000))} s: run again then` };
+      if (r.retryAfterMs > maxRetryAfterMs) return { ok: false, attempts: n, error: `${r.error}; the server asks to wait ${Math.max(1, Math.ceil(r.retryAfterMs / 1000))} s: run again then`, unavailable: true };
       delayMs = r.retryAfterMs;
     } else {
       const ceiling = Math.min(max, base * 2 ** (n - 1));

@@ -4,7 +4,7 @@
  */
 import type { BadgeResult } from '@opentab/indexer-client';
 import { agentBadge, type AgentView, type HostedRegistry, recomputeBadge, type RegistryReader, type SafeFetchOptions } from '@opentab/registry';
-import type { BadgeCheck } from './badges.js';
+import type { BadgeCheck, ChainAgentView } from './badges.js';
 import { DataError } from './data/port.js';
 
 const MAX_REASONS = 64;
@@ -29,16 +29,17 @@ export function localBadgeCheck(reader: Pick<RegistryReader, 'agentOf'>, opts: {
       throw new DataError('unavailable', 'registry: badge recomputation failed');
     }
     if (verdict.onChain === null) return null;
-    return { badge: result(verdict.badgeValid, 'local', now(), verdict.issues), agentWallet: verdict.onChain.agentWallet };
+    const { ownerAccount: owner, agentWallet, status } = verdict.onChain;
+    return { badge: result(verdict.badgeValid, 'local', now(), verdict.issues), agentWallet, view: { owner, agentWallet, status } };
   };
 }
 
 /**
- * The agent's current `agent_wallet` on chain (CIS-8004 `agentOf`), null when it has none or the
- * agent does not exist; `DataError` when the chain cannot be read. The payment check reads it before
- * answering ok from a cached badge.
+ * The agent's current record on chain (CIS-8004 `agentOf`): its owner, `agent_wallet` and status
+ * from one read; null when the agent does not exist; `DataError` when the chain cannot be read. The
+ * payment check reads it before answering ok from a cached badge and decides on it.
  */
-export function chainAgentWallet(reader: Pick<RegistryReader, 'agentOf'>): (token: bigint) => Promise<string | null> {
+export function chainAgentView(reader: Pick<RegistryReader, 'agentOf'>): (token: bigint) => Promise<ChainAgentView | null> {
   return async (token) => {
     let view: AgentView | null;
     try {
@@ -46,7 +47,7 @@ export function chainAgentWallet(reader: Pick<RegistryReader, 'agentOf'>): (toke
     } catch {
       throw new DataError('unavailable', 'registry: agentOf failed');
     }
-    return view?.agentWallet ?? null;
+    return view === null ? null : { owner: view.ownerAccount, agentWallet: view.agentWallet, status: view.status };
   };
 }
 

@@ -1,8 +1,9 @@
 /**
  * `/init`: the onboarding companion for `opentab init`. The CLI hands over an unsigned
- * InitRequestV1 in the URL fragment; the page shows exactly what each step will sign (decoded where
- * the codec can, always the raw bytes and their SHA-256) and asks Browser Wallet to sign and send
- * the steps one at a time, in order.
+ * InitRequestV1 in the URL fragment; the page shows exactly what each step will sign (decoded for
+ * every onboarding call but setMetadata, always the raw bytes and their SHA-256) and asks Browser
+ * Wallet to sign and send the steps one at a time, in order. Each step is titled by its call, not by
+ * the link: the link's own label is shown only as the link's words.
  */
 import { contractAddress, formatContractAddress, toHex } from '@opentab/codec';
 import { useMemo, useState } from 'react';
@@ -11,7 +12,7 @@ import { ErrorNotice, Facts, Hex, Notice, Progress, TxLink } from '../components
 import { useTitle } from '../hooks.js';
 import { fragmentParam, PayloadError } from '../lib/base64url.js';
 import { formatCcd, formatUtc } from '../lib/format.js';
-import { type PreparedInit, type PreparedStep, prepareInit } from '../lib/initPayload.js';
+import { agentText, callTitle, type PreparedInit, type PreparedStep, prepareInit } from '../lib/initPayload.js';
 import { sponsoredCall, walletTxHash } from '../lib/sponsoredCall.js';
 import { Link } from '../router.js';
 import { useServices } from '../services.js';
@@ -102,13 +103,20 @@ function InitSteps({ init }: { init: PreparedInit }) {
 
   return (
     <>
+      <Notice tone="warning" title="Use only a link your own opentab init printed.">
+        <p>
+          Everything below comes from the link. The page names each step by the call it sends and decodes what it signs, but it cannot
+          know who made the link: check the decoded values (the agent, the card URI and hash, the wallet) against what your terminal
+          shows before you sign.
+        </p>
+      </Notice>
       <section className="card" aria-labelledby="who-title">
         <h2 id="who-title">Who signs</h2>
         <Facts
           items={[
             ['Role', init.role === 'buyer' ? 'Buyer (an agent that pays sellers)' : 'Seller (an agent that is paid)'],
             ['Signing account', <span key="s" className="mono">{init.sender}</span>],
-            ['Agent', init.agent === null ? 'registered in step 1' : `#${init.agent}`],
+            ['Agent', agentText(init)],
             ['Steps', String(init.steps.length)],
           ]}
         />
@@ -121,8 +129,13 @@ function InitSteps({ init }: { init: PreparedInit }) {
           return (
             <li key={`${i}-${step.label}`} className="card">
               <h2>
-                Step {i + 1}: {step.label}
+                Step {i + 1}: {callTitle(step)}
               </h2>
+              {step.label === callTitle(step) ? null : (
+                <p className="muted small" data-testid="step-label">
+                  The link calls this step “<bdi>{step.label}</bdi>”.
+                </p>
+              )}
               <StepDetails step={step} />
               {step.kind === 'openLine' ? (
                 <p>
@@ -191,7 +204,7 @@ function StepDetails({ step }: { step: PreparedStep }) {
         ]}
       />
       {decoded === null ? (
-        <Notice tone="info" title="This page has no decoder for this call, so it shows the raw parameter only." />
+        <Notice tone="warning" title="This page has no decoder for this call, so it shows the raw parameter only." />
       ) : (
         <>
           <table className="table fields">

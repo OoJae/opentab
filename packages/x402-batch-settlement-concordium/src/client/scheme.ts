@@ -25,6 +25,7 @@ import {
   ClientError,
   errorCodeOf,
   headOf,
+  type LaneReceipt,
   Lanes,
   parseLaneSnapshot,
   parsePaymentResponse,
@@ -34,7 +35,6 @@ import {
   type Tab,
   type TabSigner,
   verifyReceipt,
-  verifySnapshotReceipt,
 } from '@opentab/client';
 import {
   caip2FromGenesis,
@@ -89,6 +89,8 @@ interface TabState {
   exclusive: Promise<void> | null;
   /** A lane ended in an unknown state; resync from the seller's snapshot before the next call. */
   needsResync: boolean;
+  /** The issued_at of the last voucher signed on each lane: keyd signs only later ones. */
+  readonly lastIssued: Map<number, bigint>;
 }
 
 interface PendingCall {
@@ -147,6 +149,7 @@ export class BatchSettlementConcordiumClientScheme implements SchemeNetworkClien
       idle: [],
       exclusive: null,
       needsResync: false,
+      lastIssued: new Map(),
     });
   }
 
@@ -219,6 +222,11 @@ export class BatchSettlementConcordiumClientScheme implements SchemeNetworkClien
     try {
       lane = await state.lanes.acquire();
       const head = state.lanes.head(lane);
+      // issued_at strictly increases on a lane (keyd refuses another voucher at the same instant).
+      const previous = state.lastIssued.get(lane);
+      let issuedAt = BigInt(this.#now());
+      if (previous !== undefined && issuedAt <= previous) issuedAt = previous + 1n;
+      state.lastIssued.set(lane, issuedAt);
       const voucher: VoucherV1 = {
         genesis: this.#o.genesis,
         bureau: this.#o.bureau,
@@ -229,7 +237,7 @@ export class BatchSettlementConcordiumClientScheme implements SchemeNetworkClien
         maxPrice,
         requestHash: requestHash(scope.method, scope.url.pathname + scope.url.search, scope.body),
         prevReceiptHash: head.receiptHash,
-        issuedAt: BigInt(this.#now()),
+        issuedAt,
       };
       const tabLimit = state.view.settledTotal + state.view.limit;
       const sig = await this.#o.signer.signVoucher(voucher, this.#o.cycleBudget === undefined ? { tabLimit } : { tabLimit, cycleBudget: this.#o.cycleBudget });
@@ -288,14 +296,19 @@ export class BatchSettlementConcordiumClientScheme implements SchemeNetworkClien
         const json = jsonOf(bytes);
         const retained =
           decoded.retained ?? !(res.status === 409 && errorCodeOf(json)?.error === 'response_not_retained');
-        if (bytes === null && retained) throw new ClientError('response_too_large', 'the paid response exceeds maxResponseBytes');
+        // A replay whose response the seller did not keep can only answer a resend of the same
+        // voucher bytes. This scheme sends each voucher once, so on it the seller would charge for
+        // a response the buyer never got.
+        if (!retained) throw new ClientError('bad_receipt', 'the seller answered the first send of this voucher as a replay whose response it did not keep');
+        if (bytes === null) throw new ClientError('response_too_large', 'the paid response exceeds maxResponseBytes');
         const receipt = verifyReceipt({
           voucher: call.voucher,
           commitmentId: call.commitmentId,
           receipt: pr.receipt,
           sig: pr.sig,
-          sellerKeys: [call.state.view.sellerKey],
-          ...(retained && bytes !== null ? { body: bytes } : {}),
+          // The openTab snapshot key and, after a seller key rotation, its current key (COR-14).
+          sellerKeys: await call.state.tab.sellerKeysFor(pr.sig, pr.receipt),
+          body: bytes,
         });
         if (toHex(pr.commitmentId) !== toHex(call.commitmentId) || pr.charged !== receipt.charged) {
           throw new ClientError('bad_receipt', 'PAYMENT-RESPONSE disagrees with its receipt');
@@ -375,16 +388,27 @@ export class BatchSettlementConcordiumClientScheme implements SchemeNetworkClien
 
   // -- resync -------------------------------------------------------------------
 
-  /** Checks a snapshot lane against the tab's seller key and moves keyd's and the scheme's lane to it. */
-  async #resyncLane(state: TabState, lane: number, snapshot: readonly { lane: number; receipt: Uint8Array; sig: Uint8Array }[]): Promise<void> {
+  /**
+   * Moves keyd's and the scheme's lane to a snapshot lane, as @opentab/client's Tab does: the
+   * seller-signed receipt (under the tab's seller keys) and the buyer-signed voucher it answers must
+   * both verify, and keyd is given both (after a restore keyd takes no receipt without its voucher).
+   * A lane never moves back to a receipt older than its head, and moves only when keyd's answer is
+   * the receipt itself. Throws when the lane cannot move.
+   */
+  async #resyncLane(state: TabState, lane: number, snapshot: readonly LaneReceipt[]): Promise<void> {
     const entry = snapshot.find((e) => e.lane === lane);
     if (entry === undefined) throw new ClientError('no_snapshot', `the seller has no receipt on lane ${lane}`);
-    const scope = { genesis: this.#o.genesis, bureau: this.#o.bureau, tabId: state.tab.tabId, maxLanes: state.lanes.count, sellerKeys: [state.view.sellerKey] };
-    const receipt = verifySnapshotReceipt(scope, lane, entry.receipt, entry.sig);
+    const { receipt, answered } = await state.tab.verifyLaneEntry(entry);
+    if (receipt.seq < state.lanes.head(lane).seq) throw new ClientError('stale_snapshot', `the seller's receipt on lane ${lane} is older than the lane's head`);
     const resync = this.#o.signer.resyncLane;
     if (resync === undefined) throw new ClientError('no_resync', 'the signer cannot resync lanes');
-    await resync.call(this.#o.signer, receipt, entry.sig);
-    state.lanes.reset(lane, headOf(receipt, entry.sig));
+    const at = syncedAt(await resync.call(this.#o.signer, receipt, entry.sig, answered));
+    if (at !== null && (at.seq !== receipt.seq || at.chargedCumulative !== receipt.chargedCumulative)) {
+      throw new ClientError('lane_not_moved', `keyd kept lane ${lane} at seq ${at.seq}, not the seller's receipt`);
+    }
+    state.lanes.reset(lane, headOf(receipt, entry.sig, answered.voucher.issuedAt));
+    const previous = state.lastIssued.get(lane);
+    if (previous === undefined || answered.voucher.issuedAt > previous) state.lastIssued.set(lane, answered.voucher.issuedAt);
   }
 
   /**
@@ -444,6 +468,13 @@ export class BatchSettlementConcordiumClientScheme implements SchemeNetworkClien
     if (s === undefined) throw new ClientError('unknown_tab', `tab ${tabId} is not registered with this scheme`);
     return s;
   }
+}
+
+/** keyd's answer to a resync (its `LaneSyncResult`), when the signer returns one. */
+function syncedAt(result: unknown): { seq: bigint; chargedCumulative: bigint } | null {
+  if (result === null || typeof result !== 'object') return null;
+  const { seq, chargedCumulative } = result as { seq?: unknown; chargedCumulative?: unknown };
+  return typeof seq === 'bigint' && typeof chargedCumulative === 'bigint' ? { seq, chargedCumulative } : null;
 }
 
 function jsonOf(bytes: Uint8Array | null): unknown {

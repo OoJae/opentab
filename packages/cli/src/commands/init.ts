@@ -7,7 +7,7 @@
  *
  * Without `--owner-key` nothing is sent from here: each owner call is printed as a link to the web
  * app's onboarding companion (`/init`), where Browser Wallet signs and sends it, and the run resumes
- * with that transaction's hash. The links point at PUBLIC_BASE_URL, else at OpenTab's web app.
+ * with that transaction's hash. The links point at OPENTAB_PUBLIC_BASE_URL, else at OpenTab's web app.
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -33,10 +33,11 @@ import {
   STEP_NAMES,
   type StepName,
 } from '@opentab/onboard';
+import { fromHex, sha256, toHex } from '@opentab/codec';
 import { agentBadge } from '@opentab/registry';
 import { CliError } from '../errors.js';
 import { type Report, ReportBuilder } from '../report.js';
-import { DEFAULT_FACILITATOR_URL } from '../config.js';
+import { DEFAULT_FACILITATOR_URL, keydPath } from '../config.js';
 import type { CommandEnv } from './env.js';
 import { DEFAULT_PRICES } from './gate.js';
 import { companionLabel, companionUrl } from './initLink.js';
@@ -266,7 +267,7 @@ function describe(env: CommandEnv, a: InitArgs, r: RunResult, plan: Plan, rb: Re
         rb.fact(
           'next',
           // gate up needs the facilitator and the registered price table: as printed, the line runs.
-          `put your API behind tab-gate: FACILITATOR_URL=${env.config.facilitatorUrl ?? DEFAULT_FACILITATOR_URL} opentab gate up --seller-token ${plan.tokenId} --key ${plan.spec.sessionKey.name} --upstream <your API> --public-url ${plan.spec.publicBaseUrl}${gatePricesOption(plan, a.prices)} (keyd must serve the key ${plan.spec.sessionKey.name})`,
+          `put your API behind tab-gate: OPENTAB_FACILITATOR_URL=${env.config.facilitatorUrl ?? DEFAULT_FACILITATOR_URL} opentab gate up --seller-token ${plan.tokenId} --key ${plan.spec.sessionKey.name} --upstream <your API> --public-url ${plan.spec.publicBaseUrl}${gatePricesOption(plan, a.prices)} (keyd must serve the key ${plan.spec.sessionKey.name})`,
         );
       }
       return 0;
@@ -289,6 +290,8 @@ function describe(env: CommandEnv, a: InitArgs, r: RunResult, plan: Plan, rb: Re
           'companion link',
           companionUrl(env.config.webUrl, { role, agent: plan.tokenId, label: companionLabel(r.payload.receiveName), payload: r.payload }),
         );
+        // The page shows the same "Parameter SHA-256": compare them before approving (SEC-15).
+        rb.fact('parameter SHA-256', toHex(sha256(fromHex(r.payload.parameterHex))));
         rb.fact('payload', JSON.stringify(r.payload));
       }
       if (r.walletMessageHex !== undefined) {
@@ -317,6 +320,8 @@ export async function init(env: CommandEnv, a: InitArgs): Promise<{ report: Repo
   const home = env.io.env.HOME ?? homedir();
   const key = a.keyName ?? (a.name === undefined ? null : slug(a.name));
   if (key === null && a.plan === undefined) throw new CliError('usage', NEEDED);
+  // Before anything is saved or sent: the session key goes where keyd looks (config.ts keydPath).
+  const keyDir = keydPath(env.io.env, 'OPENTAB_KEYD_KEY_DIR', env.config.keydKeyDir);
   const planPath = a.plan ?? join(home, '.opentab', 'onboard', 'plans', `${key ?? ''}.plan.json`);
   const store = new FilePlanStore(planPath);
   const saved = await store.load();
@@ -338,7 +343,7 @@ export async function init(env: CommandEnv, a: InitArgs): Promise<{ report: Repo
       mcp: a.noMcp ? null : await env.mcp(),
       signer,
       walletProver,
-      keys: new KeydSessionKeys(env.io.env.KEYD_KEY_DIR ?? join(home, '.opentab', 'keyd')),
+      keys: new KeydSessionKeys(keyDir),
       cards: new DirCardStore(a.cardsDir ?? join(home, '.opentab', 'onboard', 'cards', keyName)),
       fetchCard: env.cardFetcher(),
       store,

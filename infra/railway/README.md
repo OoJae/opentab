@@ -42,8 +42,35 @@ health check path there, and logs JSON lines without secrets. Railway probes the
 on `PORT` and routes a public domain to it. The verifier (`VERIFIER_PORT`) and `cvs` (its own
 address variables) do not read `PORT`; it is set for Railway only. Ports a service listens on for
 other services only are its `privatePorts` in `services.json`: Meter's and Notary's paid API (8081,
-for their tab-gates) and the `cvs` API (8000, for the verifier). Services with a volume, and the
-indexer, facilitator and Notary (in-process state), run **one replica**.
+for their tab-gates) and the `cvs` API (8000, for the verifier). The facilitator answers `/metrics`
+only to callers on the private network, such as the indexer's scrape of its ledger figures; a
+request through the public edge (it carries `X-Real-IP`) gets 404. Services with a volume, and the
+indexer, facilitator, Notary and Meter (in-process state: Meter's per-buyer `ask` limit), run
+**one replica**.
+
+Every service's restart policy is **ALWAYS** (`restartPolicyType` in `services.json`). Railway
+probes the health check path only while a deployment goes live, not afterwards, and ON_FAILURE
+stops restarting after its retry limit (10), so a long crash loop (a public-node outage, say)
+would leave a service down until someone redeployed it. ALWAYS has no limit. The setting is a
+Railway service setting, not a variable: set it on each service (Settings > Deploy > Restart
+Policy) and check it there; the Railway CLI does not show it.
+
+The variables a service runs with are declared in `topology.ts`, including the ones a person
+chose for production (Scout's schedule, tab size and limits on 29 Nov 2026; Lapse-1's and
+Lapse-3's drill tab limits and Lapse-1's switch, as `docs/runbooks/lapse-drill.md` keeps them), so
+a service rebuilt from this repository runs as the live one does. The one exception is a drill
+variable whose value changes with every drill (Lapse-1's `DRILL_ID`): it is declared by name only
+(`operatorVariables` in `services.json`) and a person sets it for the drill. Values a person
+chooses at setup, such as `LINE_ID`, are placeholders here and set on Railway.
+
+`scripts/ops/railway-drift.ts` compares the variable names on Railway with `services.json`, names
+only, and exits 1 on any difference: a name set by hand and never declared, or a declared name that
+is missing. Optional secrets that are not set, and drill variables that are, are listed but are not
+drift. Variables a drill sets and the runbook removes afterwards (Lapse-3's `PROBE_WAIT_MS` and
+`METER_QUERIES`) show as drift until they are removed. A person runs it, logged in to the Railway
+CLI (`pnpm exec tsx scripts/ops/railway-drift.ts`); it prints no value and changes nothing. It does
+not compare values, so a value changed by hand on Railway (a tab limit, say) is not caught: check
+those against `services.json` when a service is redeployed.
 
 ## How secrets reach a container
 
@@ -79,10 +106,11 @@ a file before anything else starts:
   nightly workflow does, on its non-root runner). When keyd
   or the service exits, the entrypoint stops the other, deletes the secrets directory and exits,
   and Railway restarts the container.
-- On SIGTERM (a redeploy or `docker stop`) keyd stops first, which is expected: the entrypoint waits
-  up to `OPENTAB_STOP_GRACE_MS` (default 8000) for the service to finish its own shutdown and exits
-  with the service's status. keyd exiting by itself is a failure: the service is stopped and the
-  container exits 1.
+- On SIGTERM (a redeploy or `docker stop`) the entrypoint stops the service first and keeps keyd
+  running until the service has exited, so the calls in flight still get their receipts signed
+  (a tab-gate signs them through keyd). Then keyd gets SIGTERM, the entrypoint waits up to
+  `OPENTAB_STOP_GRACE_MS` (default 8000) for it, and exits with the service's status. keyd exiting
+  by itself is a failure: the service is stopped and the container exits 1.
 
 Bad input fails closed: a malformed base64 value, a variable that would also be set directly, a
 protected target (`PATH`, `NODE_*`, `LD_*` and so on) or a key file without a valid name stops the
@@ -108,13 +136,14 @@ with the value on stdin, so no secret is ever in argv, output or a log. Files mu
 
 ```sh
 railway login && railway link             # once, to the opentab project
-pnpm exec tsx scripts/deploy/railway-secrets.ts --dry-run           # names and sizes only
-pnpm exec tsx scripts/deploy/railway-secrets.ts                     # every service
-pnpm exec tsx scripts/deploy/railway-secrets.ts --service scout     # one service
+pnpm exec tsx scripts/deploy/railway-secrets.ts                                # dry run: names and sizes only
+pnpm exec tsx scripts/deploy/railway-secrets.ts --execute --service scout      # set one service
+pnpm exec tsx scripts/deploy/railway-secrets.ts --execute --service facilitator --service cvs   # several
 ```
 
-It never sets the variables a person sets by hand (`ANTHROPIC_API_KEY`, `OPERATOR_TOKEN`,
-`REOWN_PROJECT_ID`); the dry run lists them. With Railway CLI 5.54.x, `--skip-deploys` sets each
+Nothing is set without `--execute`, and in production (the default environment) `--execute` also
+needs each service named with `--service` (since 29 Nov 2026). It never sets the variables a person
+sets by hand (`ANTHROPIC_API_KEY`, `OPERATOR_TOKEN`, `ALERT_WEBHOOK`); the dry run lists them. With Railway CLI 5.54.x, `--skip-deploys` sets each
 variable at once (it does not become a staged change in the dashboard) and starts no deployment:
 the running deployment keeps its old environment until the service is redeployed. The script ends
 by printing `railway redeploy --service <name> --yes` for each service it set; run those (or let
@@ -150,7 +179,7 @@ key. To turn its anchoring on (one RegisterData transaction a day, paid by ANCHO
 holds its 20,000 CCD faucet drop):
 
 ```sh
-pnpm exec tsx scripts/deploy/railway-secrets.ts --service indexer --opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE
+pnpm exec tsx scripts/deploy/railway-secrets.ts --execute --service indexer --opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE
 railway redeploy --service indexer --yes
 ```
 
@@ -264,7 +293,7 @@ nothing on Railway, creates no DNS record, sends no transaction and writes no fi
 | `cards-committed` | e | stops (exit 3) until the pinned cards are committed: deployments are archives of HEAD | 1 min (you commit and push) |
 | `services-2` | f | creates `tab-gate-meter`, `tab-gate-notary`, `meter`, `notary`, `scout`, `bureau`, `lapse`; health check path, restart policy, `/data` volumes | 1–2 min |
 | `vars-2` | f | their variables, with every `<set after register-agents: …>` filled from the plans; `LINE_ID` stays unset | under 1 min |
-| `secrets-2` | f | `railway-secrets.ts --service <name>` for each (skipped when the names are already set) | 1 min |
+| `secrets-2` | f | `railway-secrets.ts --execute --service <name>` for each (skipped when the names are already set) | 1 min |
 | `domains-2`, `dns-2` | f | `meter`, `notary`, `scout`, `bureau`, `lapse`, as in b | as in b |
 | `deploy-agents` | f | deploys Meter, Notary, Scout, the Bureau and Lapse | 5–10 min |
 | `live-2` | f | DNS, TLS, `/healthz` and each pinned card served at its URL with its hash | 5–60 min |
@@ -300,7 +329,7 @@ first tier; run `register-agents.ts --domain <domain> --execute`, copy
 second-tier services with the `variables` of their `services.json` entries (fill each
 `<set after register-agents: <agent> <field>>` from `~/.opentab/onboard/plans/<agent>.plan.json`:
 `tokenId`, and `cards.badged.sha256` for `CARD_SHA256`; leave `LINE_ID` unset), their health check
-path and volume, run `railway-secrets.ts --service <name>`, attach their domains, deploy the
+path and volume, run `railway-secrets.ts --execute --service <name>`, attach their domains, deploy the
 agents, run `register-agents.ts` again, deploy the tab-gates, then set the indexer's
 `TAB_GATE_URLS` and redeploy it.
 
@@ -338,6 +367,12 @@ agents, run `register-agents.ts` again, deploy the tab-gates, then set the index
 
 ## Staging status (RAILWAY, 20 Nov 2026)
 
+**A record of the first-tier deployment on 20 Nov 2026, kept as it was measured then.** Since then
+`useopentab.com` is registered and every service in the table at the top runs on Railway with its
+public role (the hosted record `e2e/runs/2026-11-28-hosted-211449Z.md`); the defects this section
+names are fixed in the code, as noted in place. For what runs now, read the table at the top and
+`docs/runbooks/freeze.md`, "Pinned commits".
+
 The first tier runs on Railway: `facilitator`, `cvs`, `verifier`, `indexer` and `web`, with
 `Postgres`, in project `opentab`, environment `production`, region `sfo`, one replica each. It has
 sent no transactions. No service has a public or Railway domain, so nothing outside Railway reaches
@@ -373,8 +408,9 @@ does not read it yet. Secrets were set with `scripts/deploy/railway-secrets.ts -
   `subject-hmac.key` unlinks T1/T2 standing from past lines, and without `audit.key` the audit
   records cannot be read.
 
-Not set: the indexer's opt-in anchor key (above), the verifier's optional `REOWN_PROJECT_ID`, and
-`ANTHROPIC_API_KEY`, which the first tier does not use. The project's sealed shared
+Not set: the indexer's opt-in anchor key (above), the verifier's optional `REOWN_PROJECT_ID` (no
+longer declared since 29 Nov 2026: nothing reads it), and `ANTHROPIC_API_KEY`, which the first tier
+does not use. The project's sealed shared
 `ANTHROPIC_API_KEY` is still a staged change that has not been deployed (added 19 Nov).
 
 **The verifier's first deployment** (03:25 UTC) built, then failed its health check 11 times in 5
@@ -408,7 +444,8 @@ network.
   51,005,514, 44,504 blocks behind the tip. It followed 23,859 blocks in its first 3 h 45 min
   (about 1.8 per second) while the tip moved about 0.5 per second, so at that rate it needs about
   10 more hours. Its badge checks get HTTP 429 from the public node (536 warnings in 3 h 45 min).
-- Code defect, not fixed here: the indexer's CIS-8 backfill cannot finish. From 04:18 UTC it failed
+- Code defect (fixed on 25 Nov 2026 in `beba4ec`: `@opentab/codec` now decodes CIS-8 `Upgraded`,
+  tag 234): the indexer's CIS-8 backfill could not finish. From 04:18 UTC it failed
   every few minutes (64 times by 07:08) on `tx fe8958103e0b…6eb90b4d: undecodable cis8 event #0:
   unknown CIS-8 event tag 234`, a transaction that upgraded `<12801,0>` (block 46,650,578, 10 Aug
   2026). `@opentab/codec` (`packages/codec/src/registry-events.ts`) decodes the CIS-8 tags 231, 232,
@@ -441,8 +478,10 @@ usage is billed. Watch the indexer's memory.
 
 **Left before the domain:**
 
-- Back up `~/opentab-keys/verifier/subject-hmac.key` and `audit.key`.
-- The CIS-8 backfill defect (above).
+- Back up `~/opentab-keys/verifier/subject-hmac.key` and `audit.key`: `scripts/ops/backup.ts`
+  (from 29 Nov 2026) copies them with the database dump and the volumes
+  ([`docs/runbooks/backup.md`](../../docs/runbooks/backup.md)). Not yet run against the project.
+- The CIS-8 backfill defect (above). Done since (25 Nov 2026).
 - Done since: `register-agents.ts` and `docs/runbooks/onboarding.md` name the Bureau's attestor key
   `bureau-attestor` (and `--execute` checks it before sending anything); the indexer's anchoring is
   opt-in from its own account, ANCHOR_INDEX, and the Bureau anchors DRP-1 roots from ANCHOR_DRP
@@ -575,7 +614,8 @@ Nothing went to Railway or to the chain; the services only read the public testn
   deadline exceeded, dropped connections) with backoff and jitter, up to 10 attempts within 2
   minutes (`startupRead` in `@opentab/registry`), and logs each retry (`node read retry`). A wrong
   genesis still stops the start at once. The Bureau retries for 30 s and then starts without the
-  node, as before. tab-gate's genesis check is not changed yet.
+  node, as before. tab-gate's genesis check now retries the same way (`startupRead` in
+  `services/tab-gate/src/main.ts`).
 - **`cvs` health check.** Set in `topology.ts` (above).
 
 ## Files
@@ -589,6 +629,8 @@ Nothing went to Railway or to the chain; the services only read the public testn
 | `infra/cvs/` | the credential-verification-service image and its entrypoint |
 | `infra/cards/<role>/` | onboarding's pinned agent cards, served by each agent (`CARDS_DIR`) |
 | `scripts/deploy/railway-secrets.ts` | sets the secret variables from the local key files |
+| `scripts/ops/railway-drift.ts` | names-only check of Railway's variables against `services.json` (a person runs it) |
+| `scripts/ops/backup.ts` | the backup a person runs: Postgres (`pg_dump` through `railway run`), each volume (without keyd's generation marker) and the verifier's two key files |
 | `scripts/deploy/domain-day.ts`, `scripts/deploy/domain-day/` | the domain-day orchestrator: steps (`orchestrator.ts`), ports, the Railway CLI, DNS and Vercel adapters, state file |
 | `infra/test/` | tests of the topology, the generated files, the entrypoint, the secrets script, register-agents.ts, domain day (with fakes), the uptime check and the re-pin decision |
 | `services/uptime` | the uptime monitor (Railway): those checks once a minute, every round kept, `/v1/uptime` reports (time-weighted, gaps apart) |

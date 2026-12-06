@@ -14,7 +14,7 @@ import {
   type Upward,
 } from '@concordium/web-sdk';
 import { type ContractAddress, decodeBureauEvent, decodeCis8004Event, decodeCis8Event } from '@opentab/codec';
-import type { ChainEvent, ChainEventHandler, ChainEventSource } from '../ports.js';
+import type { ChainEvent, ChainEventHandler, ChainEventSource, ChainEventSourceStats } from '../ports.js';
 
 export type WatcherGrpcClient = Pick<ConcordiumGRPCClient, 'getFinalizedBlocks' | 'getBlockTransactionEvents'>;
 
@@ -98,8 +98,21 @@ export interface FinalizedWatcherOptions {
   readonly retryDelayMs?: number;
   /** Default 30 000 ms. */
   readonly maxRetryDelayMs?: number;
-  /** Called with stream errors before each reconnect. */
+  /**
+   * Called with stream errors before each reconnect. Default: none, but every error is counted in
+   * {@link FinalizedBlockWatcher.stats} either way. A throwing callback is ignored.
+   */
   readonly onError?: (e: unknown) => void;
+  /** Clock of `stats.lastBlockAtMs`. Default `Date.now`. */
+  readonly now?: () => number;
+}
+
+interface MutableStats {
+  streams: number;
+  errors: number;
+  blocks: number;
+  lastBlockHeight: bigint | null;
+  lastBlockAtMs: number | null;
 }
 
 export class FinalizedBlockWatcher implements ChainEventSource {
@@ -108,6 +121,8 @@ export class FinalizedBlockWatcher implements ChainEventSource {
   readonly #retry: number;
   readonly #maxRetry: number;
   readonly #onError: (e: unknown) => void;
+  readonly #now: () => number;
+  readonly #stats: MutableStats = { streams: 0, errors: 0, blocks: 0, lastBlockHeight: null, lastBlockAtMs: null };
 
   constructor(client: WatcherGrpcClient, contracts: WatchedContracts, opts: FinalizedWatcherOptions = {}) {
     this.#client = client;
@@ -115,6 +130,16 @@ export class FinalizedBlockWatcher implements ChainEventSource {
     this.#retry = opts.retryDelayMs ?? 1_000;
     this.#maxRetry = opts.maxRetryDelayMs ?? 30_000;
     this.#onError = opts.onError ?? (() => {});
+    this.#now = opts.now ?? Date.now;
+  }
+
+  /**
+   * Streams started and failed, and the last finalized block delivered: a stream stuck
+   * reconnecting shows as a growing `errors` and a `lastBlockAtMs` that stops moving, while the
+   * check_spend cache falls back on its TTL alone.
+   */
+  get stats(): ChainEventSourceStats {
+    return { ...this.#stats };
   }
 
   subscribe(handler: ChainEventHandler): () => void {
@@ -127,6 +152,7 @@ export class FinalizedBlockWatcher implements ChainEventSource {
     let delay = this.#retry;
     while (!signal.aborted) {
       // Blocks finalized while disconnected were not seen: start every stream with a resync.
+      this.#stats.streams++;
       handler({ source: 'resync', reason: 'finalized-block stream started' });
       const stream = linkedSignal(signal);
       try {
@@ -139,11 +165,19 @@ export class FinalizedBlockWatcher implements ChainEventSource {
           } finally {
             read.release();
           }
+          this.#stats.blocks++;
+          this.#stats.lastBlockHeight = block.height;
+          this.#stats.lastBlockAtMs = this.#now();
           delay = this.#retry;
         }
       } catch (e) {
         if (signal.aborted) return;
-        this.#onError(e);
+        this.#stats.errors++;
+        try {
+          this.#onError(e);
+        } catch {
+          // A failing log must not stop the watcher.
+        }
       } finally {
         stream.release();
       }

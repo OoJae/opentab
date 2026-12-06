@@ -44,7 +44,7 @@ export {
   standingFacts,
   type StandingSource,
 } from './facts.js';
-export { HourlyBucket, TtlCache } from './limits.js';
-export { BureauService, type BureauServiceOptions, type DraftView, type ExplainAnswer, type MemoAnswer, MemoRequestSchema, type Outcome } from './service.js';
+export { HourlyBucket, KeyedHourlyBucket, TtlCache } from './limits.js';
+export { BureauService, type BureauServiceOptions, type CallClient, draftShareKey, type DraftView, type ExplainAnswer, type MemoAnswer, MemoRequestSchema, type Outcome } from './service.js';
 export { bureauSkills, SKILL_IDS } from './skills.js';
 export { classify, explainStanding, factLines, formatCcd, STANDING_STATES, type StandingState, type TemplateExplanation } from './templates.js';

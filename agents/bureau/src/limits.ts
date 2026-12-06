@@ -1,6 +1,7 @@
 /**
  * Spend and abuse limits for the Bureau's open endpoints: a token bucket (model drafts, review
- * intake) and a small TTL cache (one draft per distinct set of facts).
+ * intake, for all callers together), the same per client, and a small TTL cache (one draft per
+ * distinct set of facts).
  */
 
 /** A token bucket of `capacity` tokens refilled evenly over an hour. */
@@ -26,6 +27,41 @@ export class HourlyBucket {
     if (this.#tokens < 1) return false;
     this.#tokens -= 1;
     return true;
+  }
+}
+
+/**
+ * An {@link HourlyBucket} per key (a client), so one client cannot use what all of them share. At
+ * most `maxKeys` keys are kept; beyond that the least recently used one is forgotten (it starts
+ * full again), which the shared bucket in front still bounds.
+ */
+export class KeyedHourlyBucket {
+  readonly #perHour: number;
+  readonly #maxKeys: number;
+  readonly #now: () => number;
+  readonly #buckets = new Map<string, HourlyBucket>();
+
+  constructor(perHour: number, opts: { readonly maxKeys?: number; readonly now?: () => number } = {}) {
+    if (!Number.isInteger(perHour) || perHour < 0) throw new RangeError('perHour must be a non-negative integer');
+    this.#perHour = perHour;
+    this.#maxKeys = opts.maxKeys ?? 10_000;
+    this.#now = opts.now ?? Date.now;
+  }
+
+  /** Takes one token from `key`'s bucket; false when it has none left. */
+  take(key: string): boolean {
+    let b = this.#buckets.get(key);
+    if (b === undefined) {
+      if (this.#buckets.size >= this.#maxKeys) {
+        const oldest = this.#buckets.keys().next().value;
+        if (oldest !== undefined) this.#buckets.delete(oldest);
+      }
+      b = new HourlyBucket(this.#perHour, this.#now);
+    } else {
+      this.#buckets.delete(key);
+    }
+    this.#buckets.set(key, b);
+    return b.take();
   }
 }
 

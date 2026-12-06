@@ -164,7 +164,15 @@ export class BureauTabDirectory implements TabDirectory {
     ) {
       sellerKeys.push(seller.sessionKey.publicKey);
     }
-    return { tabId, maxLanes: tab.maxLanes, openedAt: tab.openedAt, cycleMs: tab.cycleMs, sellerKeys, onChainLimit: tab.settledTotal + tab.limit };
+    return {
+      tabId,
+      maxLanes: tab.maxLanes,
+      openedAt: tab.openedAt,
+      cycleMs: tab.cycleMs,
+      sellerKeys,
+      onChainLimit: tab.settledTotal + tab.limit,
+      closed: tab.status === 'Closed',
+    };
   }
 
   async #view(entrypoint: string, parameter: Uint8Array, deadline: number): Promise<Uint8Array> {

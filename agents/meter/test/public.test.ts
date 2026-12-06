@@ -63,7 +63,11 @@ describe('Meter public app', () => {
     expect(await (await app.request('/healthz')).json()).toMatchObject({ status: 'ok', name: 'meter', card: sha(card) });
     const served = await app.request(`/cards/${sha(card)}.json`);
     expect(new Uint8Array(await served.arrayBuffer())).toEqual(card);
-    expect((await app.request('/.well-known/agent-card.json')).status).toBe(302);
+    // The well-known path answers the current card itself (no redirect) and names its hash URL.
+    const wellKnown = await app.request('/.well-known/agent-card.json');
+    expect(wellKnown.status).toBe(200);
+    expect(wellKnown.headers.get('content-location')).toBe(`${BASE}/cards/${sha(card)}.json`);
+    expect(new Uint8Array(await wellKnown.arrayBuffer())).toEqual(card);
   });
 
   it('answers A2A skills with how to buy, never with paid data', async () => {

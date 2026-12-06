@@ -2,8 +2,11 @@
  * Usage metrics, split ours vs external by docs/provenance.md, and the three-line EUR ledger.
  *
  * Split rules (CI lines, opened with a flagged CI attestor, are excluded from usage metrics):
- * - sellers by the seller owner; buyers, lines, tabs, settlements (cycles, CCD and the calls their
- *   close vouchers proved), defaults, cures and reported vouchers by the line owner;
+ * - sellers by the seller owner; buyers, lines, tabs, settlements (settleTab transactions, CCD and
+ *   the calls their close vouchers proved), defaults, cures, resolutions and reported vouchers by
+ *   the line owner. A cure is a default cured by a settlement; a resolution is the admin's
+ *   `resolveDefault` after a human review (a `DefaultCured` that a `FlagCleared` follows in the same
+ *   transaction), which is not counted as a cure;
  * - sponsored transactions, sponsor spend and Notary repairs by the transaction sender, over the
  *   finalized transactions a team sponsor paid for. A paid Notary repair is a sponsored exact
  *   payment (CCD transfer) into Notary's agentWallet. It counts as a completed repair only when,
@@ -136,11 +139,14 @@ export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: 
     q,
     `SELECT COUNT(*) FILTER (WHERE kind = 'DefaultReported' AND o)::text AS defaults_o,
             COUNT(*) FILTER (WHERE kind = 'DefaultReported' AND NOT o)::text AS defaults_e,
-            COUNT(*) FILTER (WHERE kind = 'DefaultCured' AND o)::text AS cures_o,
-            COUNT(*) FILTER (WHERE kind = 'DefaultCured' AND NOT o)::text AS cures_e,
+            COUNT(*) FILTER (WHERE kind = 'DefaultCured' AND NOT resolved AND o)::text AS cures_o,
+            COUNT(*) FILTER (WHERE kind = 'DefaultCured' AND NOT resolved AND NOT o)::text AS cures_e,
+            COUNT(*) FILTER (WHERE kind = 'DefaultCured' AND resolved AND o)::text AS resolutions_o,
+            COUNT(*) FILTER (WHERE kind = 'DefaultCured' AND resolved AND NOT o)::text AS resolutions_e,
             COALESCE(SUM((data->>'vouchers')::numeric) FILTER (WHERE kind = 'DefaultReported' AND o), 0)::text AS vouchers_o,
             COALESCE(SUM((data->>'vouchers')::numeric) FILTER (WHERE kind = 'DefaultReported' AND NOT o), 0)::text AS vouchers_e
-     FROM (SELECT e.kind, e.data, l.owner = ANY($1::text[]) AS o
+     FROM (SELECT e.kind, e.data, l.owner = ANY($1::text[]) AS o,
+                  EXISTS (SELECT 1 FROM events f WHERE f.source = 'bureau' AND f.kind = 'FlagCleared' AND f.tx_hash = e.tx_hash) AS resolved
            FROM events e JOIN tabs t ON t.tab_id = e.tab_id JOIN lines l ON l.line_id = t.line_id
            WHERE e.source = 'bureau' AND e.kind IN ('DefaultReported', 'DefaultCured') AND NOT l.ci) x`,
     [team],
@@ -166,6 +172,7 @@ export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: 
     settledCalls: pick(settled, 'calls', side),
     defaults: pick(defaults, 'defaults', side),
     cures: pick(defaults, 'cures', side),
+    resolutions: pick(defaults, 'resolutions', side),
     vouchersReported: pick(defaults, 'vouchers', side),
     notaryPaidRepairs: pick(repairs, 'paid', side),
     notaryRepairs: pick(repairs, 'done', side),
@@ -176,12 +183,11 @@ export async function metricsSummary(q: Queryable, cfg: MetricsConfig, reading: 
   let oursRatio: string | null = null;
   let source: PaidCallsSource | null = null;
   if (reading !== null) {
+    // Only the facilitator's own counters: the tab-gates' paid-call counters reset on every gate
+    // restart, so over the chain's all-time sponsored count they gave no meaningful ratio (DOC-19).
     if (reading.facilitatorPaidCalls !== null && reading.facilitatorTransactions !== null) {
       oursRatio = ratio(reading.facilitatorPaidCalls, reading.facilitatorTransactions);
       source = 'facilitator';
-    } else if (reading.gatePaidCalls !== null) {
-      oursRatio = ratio(reading.gatePaidCalls, BigInt(pick(sponsored, 'tx', 'ours')));
-      source = 'tabGates';
     }
   }
   return {

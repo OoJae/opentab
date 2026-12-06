@@ -2,6 +2,10 @@
  * A fake chain for DRP-1 tests: one claimant seller, two owner accounts (TEST ONLY, derived from
  * public labels) with three defaulted tabs between them, their credentials and the
  * DefaultReported transactions.
+ *
+ * Every value is synthetic (TEST FIXTURE). The bureau index and the CIS-8004 token ids are above
+ * 9 × 10^18, so they cannot name a real contract or agent (testnet has thousands of each): a pack
+ * built from this chain never points at a real operator.
  */
 import {
   accountAddressToBase58,
@@ -20,12 +24,17 @@ import type { AccountEvidence } from '@opentab/registry';
 import type { AnchorReader, BureauTx, DrpChain, RegisteredData } from '../src/index.js';
 import { type DrpCase, DRP_NONCE_LENGTH, encodeDrpAuthHeader, encodeDrpRequestV1 } from '../src/index.js';
 
-export const BUREAU = contractAddress(13064n, 0n);
+/** Synthetic ids start here: no testnet contract index or agent token comes near it. */
+export const SYNTHETIC_ID = 9_000_000_000_000_000_000n;
+export const BUREAU = contractAddress(SYNTHETIC_ID, 0n);
 export const GENESIS = testnetGenesis();
 /** 2026-11-19T12:00:00Z */
 export const NOW = Date.UTC(2026, 10, 19, 12, 0, 0);
-export const SELLER_TOKEN = 12n;
-export const OTHER_SELLER_TOKEN = 13n;
+export const SELLER_TOKEN = SYNTHETIC_ID + 12n;
+export const OTHER_SELLER_TOKEN = SYNTHETIC_ID + 13n;
+/** The buyer agents of owner A's line 10 and owner B's line 11. */
+export const BUYER_A = SYNTHETIC_ID + 100n;
+export const BUYER_B = SYNTHETIC_ID + 101n;
 
 const seed = (label: string): Uint8Array => sha256(utf8(`opentab test-only seed: drp ${label}`));
 export const SELLER_SEED = seed('seller key');
@@ -222,21 +231,21 @@ export function reportTx(label: string, tabId: bigint, height: bigint): BureauTx
 }
 
 /**
- * Seller 12 has three defaulted tabs: 1 and 2 on owner A's line 10, 3 on owner B's line 11.
- * Tab 4 belongs to seller 13.
+ * The claimant seller (SELLER_TOKEN) has three defaulted tabs: 1 and 2 on owner A's line 10, 3 on
+ * owner B's line 11. Tab 4 belongs to OTHER_SELLER_TOKEN.
  */
 export function world(): { chain: FakeChain; caseFile: DrpCase } {
   const chain = new FakeChain();
   chain.sellers.set(SELLER_TOKEN, sellerView());
   chain.sellers.set(OTHER_SELLER_TOKEN, sellerView(ACCOUNTS.walletB, ed25519PublicKey(OTHER_SEED)));
-  chain.lines.set(10n, lineView(ACCOUNTS.ownerA, ACCOUNTS.walletA, 100n));
-  chain.lines.set(11n, lineView(ACCOUNTS.ownerB, ACCOUNTS.walletB, 101n));
+  chain.lines.set(10n, lineView(ACCOUNTS.ownerA, ACCOUNTS.walletA, BUYER_A));
+  chain.lines.set(11n, lineView(ACCOUNTS.ownerB, ACCOUNTS.walletB, BUYER_B));
   chain.tabs.set(1n, tabView(10n));
   chain.tabs.set(2n, tabView(10n, { reported: 20_000_000n, settled: 5_000_000n }));
   chain.tabs.set(3n, tabView(11n));
   chain.tabs.set(4n, tabView(11n, { sellerToken: OTHER_SELLER_TOKEN }));
-  chain.agents.set(100n, { owner: B58.ownerA, status: 'Active' });
-  chain.agents.set(101n, { owner: B58.ownerB, status: 'Revoked' });
+  chain.agents.set(BUYER_A, { owner: B58.ownerA, status: 'Active' });
+  chain.agents.set(BUYER_B, { owner: B58.ownerB, status: 'Revoked' });
   chain.evidence.set(B58.ownerA, evidence(B58.ownerA, 'A'));
   chain.evidence.set(B58.ownerB, evidence(B58.ownerB, 'B'));
   for (const [label, tab, height] of [

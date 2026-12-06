@@ -1,7 +1,8 @@
 /**
  * A small, fully signed OpenTab history for the verify kit: a seller, a credit line with its
  * attestation and CCDVRA/CCDVAA anchors, a tab, two settlements, receipts on two lanes and a
- * default report, held by a fake chain that serves transactions, views at blocks and balances.
+ * default report the contract would accept (it proves more than was settled), held by a fake chain
+ * that serves transactions, views at blocks, balances and the bureau's module.
  */
 import {
   accountAddressFromBase58,
@@ -64,6 +65,7 @@ import {
 import type { EvidenceBundle, ReceiptLog } from '../src/bundle.js';
 import type { ContractCall, TxLookup, TxRecord, VerifyChain } from '../src/verify/chain.js';
 import type { VerifyContext } from '../src/verify/common.js';
+import { TESTNET_BUREAU_MODULES } from '../src/verify/expectRules.js';
 
 export const BUREAU = contractAddress(13064n, 0n);
 export const GENESIS = fromHex(TESTNET_GENESIS_HEX, 32);
@@ -124,6 +126,8 @@ export class FakeVerifyChain implements VerifyChain {
   readonly balances = new Map<string, bigint>();
   /** CIS-8004 agents by `token:block` (`*` = every block). */
   readonly agents = new Map<string, AgentView | null>();
+  /** The bureau's module by block (`*` = every block): the verifiable build of 26 Nov by default. */
+  readonly modules = new Map<string, string>([['*', TESTNET_BUREAU_MODULES[0]!.ref]]);
   genesisHex = TESTNET_GENESIS_HEX;
   calls = 0;
 
@@ -138,6 +142,12 @@ export class FakeVerifyChain implements VerifyChain {
 
   async instanceBalance(contract: ContractAddress, block: string): Promise<bigint> {
     return this.balances.get(`${contract.index}:${block}`) ?? 0n;
+  }
+
+  async instanceModule(_contract: ContractAddress, block: string): Promise<string> {
+    const ref = this.modules.get(block) ?? this.modules.get('*');
+    if (ref === undefined) throw new Error(`no module at ${block}`);
+    return ref;
   }
 
   async bureauView(entrypoint: string, parameter: Uint8Array, block?: string): Promise<Uint8Array> {
@@ -176,6 +186,10 @@ export interface World {
   lineId: bigint;
   tabId: bigint;
   hashes: { vra: string; vaa: string; openLine: string; openTab: string; settle: string; register: string; setWallet: string; bindKey: string; report: string; exact: string };
+  /** The lane heads the default report carries: lane 0 acked to 7 CCD, lane 1 to 4 CCD, past the 8 CCD settled. */
+  reportVouchers: { voucher: VoucherV1; sig: Uint8Array }[];
+  /** What the report proves: Σ max(recorded, acked) = 7 + 4 CCD. */
+  proven: bigint;
   receipts: ReceiptLog;
   bundle(): EvidenceBundle;
   /** Rebuilds a transaction with a patch (tampering in tests). */
@@ -238,6 +252,28 @@ export function makeCalls(tabId: bigint): { calls: ReceiptLog['calls']; lastByLa
     vouchers.push({ voucher, sig: vSig });
   }
   return { calls, lastByLane, vouchers };
+}
+
+/** When the contract opens the report of `cycle` (rules.rs `report_opens_at`): its end, plus grace and settle window. */
+export function reportOpensAt(tab: Pick<TabView, 'openedAt' | 'cycleMs' | 'graceMs' | 'settleWindowMs'>, cycle: number): bigint {
+  return tab.openedAt + (BigInt(cycle) + 1n) * tab.cycleMs + tab.graceMs + tab.settleWindowMs;
+}
+
+/** A buyer-signed voucher for the default report (its receipt chain is not part of the receipt log). */
+export function reportVoucher(tabId: bigint, lane: number, seq: bigint, ackedCumulative: bigint, issuedAt: bigint): { voucher: VoucherV1; sig: Uint8Array } {
+  const voucher: VoucherV1 = {
+    genesis: GENESIS,
+    bureau: BUREAU,
+    tabId,
+    lane,
+    seq,
+    ackedCumulative,
+    maxPrice: 3n * CCD,
+    requestHash: requestHash('POST', '/v1/agents', utf8(`{"lane":${lane},"seq":${seq}}`)),
+    prevReceiptHash: sha256(utf8(`receipt ${lane}:${seq - 1n}`)),
+    issuedAt,
+  };
+  return { voucher, sig: ed25519Sign(encodeVoucherV1(voucher), BUYER_SEED) };
 }
 
 export function makeWorld(): World {
@@ -480,15 +516,21 @@ export function makeWorld(): World {
   );
   chain.setTx(baseTx(hashes.exact, 41, BUYER_WALLET, { type: 'transfer', accountTransfer: { to: SELLER_WALLET, amount: 19n * CCD }, sponsor: account('sponsor') }));
 
-  // reportDefault (block 50) with the lane heads of cycle 0.
-  const heads = [vouchers[3]!, vouchers[4]!];
+  // reportDefault (block 50): after the settlement the buyer went on calling on both lanes and paid
+  // nothing more. The seller reports cycle 0 with the lane heads that acknowledge its later receipts
+  // (lane 0 to 7 CCD, lane 1 to 4 CCD), so the vouchers prove 11 CCD against 8 settled. Its block
+  // comes 10 s after cycle 0's report window opened (the cycle's end, plus grace and settle window).
+  const heads = [reportVoucher(tabId, 0, 5n, 7n * CCD, 1_795_000_300_000n), reportVoucher(tabId, 1, 4n, 4n * CCD, 1_795_000_301_000n)];
+  const proven = 11n * CCD;
   const report = encodeReportDefaultParams({ tabId, cycle: 0, vouchers: heads, reportSig: null });
   chain.setTx(
     baseTx(hashes.report, 50, SELLER_OWNER, {
       calls: [call('tab_bureau.reportDefault', report, [encodeBureauEvent({ type: 'DefaultReported', tabId, evidenceHash: vouchersHash(heads) })])],
+      blockTime: reportOpensAt(tabAfter, 0) + 10_000n,
     }),
   );
-  chain.setView('tabOf', encodeTabOfParams(tabId), encodeTabOfResult({ ...tabAfter, status: 'Defaulted' }), blockHash(50));
+  chain.setView('tabOf', encodeTabOfParams(tabId), encodeTabOfResult(tabAfter), blockHash(49));
+  chain.setView('tabOf', encodeTabOfParams(tabId), encodeTabOfResult({ ...tabAfter, status: 'Defaulted', reportedTotal: proven }), blockHash(50));
 
   const receipts: ReceiptLog = {
     format: 'opentab-receipts/v1',
@@ -499,7 +541,7 @@ export function makeWorld(): World {
     sellerKey: toHex(sellerPub),
     calls,
   };
-  const ctx: VerifyContext = { chain, bureau: BUREAU, anchorAccount: ANCHOR, genesis: GENESIS };
+  const ctx: VerifyContext = { chain, bureau: BUREAU, anchorAccount: ANCHOR, genesis: GENESIS, bureauModules: TESTNET_BUREAU_MODULES };
   return {
     chain,
     ctx,
@@ -514,6 +556,8 @@ export function makeWorld(): World {
     lineId,
     tabId,
     hashes,
+    reportVouchers: heads,
+    proven,
     receipts,
     bundle: () => ({
       format: 'opentab-evidence/v1',

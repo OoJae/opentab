@@ -23,8 +23,12 @@
  * (lib/nodeChecks.ts). So is each line the bundle lists (`lines`): its attestation is only in the
  * openLine parameter, which the indexer does not decode.
  *
- * A record need not carry receipt logs: the hosted, repair and CI contract-operation records list
- * none, so no voucher or receipt of theirs is checked here, and the page says so.
+ * A record need not carry receipt logs: the repair and CI contract-operation records, and the hosted
+ * records of 25 and 26 Nov 2026, list none, so no voucher or receipt of theirs is checked here, and
+ * the page says so. The golden-path records and the hosted records from 28 Nov 2026 on carry them.
+ *
+ * The signatures are checked a chunk at a time ({@link checkSignaturesInChunks}), each chunk in its
+ * own task, so a record near the browser limit does not hold the page still while it is checked.
  */
 import { bytesEqual, contractAddressEqual, ed25519Verify, formatContractAddress, fromHex, MESSAGE_CODECS, parseContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { EVIDENCE_FORMAT, evidenceBundleSchema, MAX_BUNDLE_BYTES, type TxKind } from '@useopentab/cli/bundle';
@@ -40,6 +44,8 @@ export type SignedKind = (typeof SIGNED_KINDS)[number];
 export const MAX_BUNDLE_CHARS = MAX_BUNDLE_BYTES;
 /** Signed messages checked in the browser; the rest are counted and left to `opentab verify receipts`. */
 export const MAX_BROWSER_SIGNATURES = 2_000;
+/** Signed messages checked per task on the page (about 25 ms of ed25519 on a laptop). */
+export const SIGNATURE_CHUNK = 50;
 
 /** Values a bundle says a transaction must show (`expect` of opentab-evidence/v1). */
 export interface TxExpectation {
@@ -316,6 +322,46 @@ export function verifySignature(item: BundleSignature, bundle: Pick<EvidenceBund
   return ok
     ? { status: 'valid', reason: 'The signature verifies over these exact bytes.', fields }
     : { status: 'invalid', reason: 'The signature does not verify: the bytes, the signature or the key were changed.', fields };
+}
+
+/** Runs `task` in a later task of its own; returns a function that cancels it. */
+export type Scheduler = (task: () => void) => () => void;
+
+const nextTask: Scheduler = (task) => {
+  const timer = setTimeout(task, 0);
+  return () => clearTimeout(timer);
+};
+
+/**
+ * Re-verifies the bundle's signed messages `chunk` at a time, each chunk in its own task
+ * (`schedule`, a zero-delay timeout by default), so rendering and input go on between chunks.
+ * `onProgress` gets the checks made so far after each chunk, in the bundle's order, and `done` once
+ * all are checked (at once, in the first task, for a bundle without signatures). Returns a
+ * function that stops the checks.
+ */
+export function checkSignaturesInChunks(
+  bundle: Pick<EvidenceBundle, 'signatures' | 'genesis' | 'bureau'>,
+  onProgress: (checks: readonly SignatureCheck[], done: boolean) => void,
+  opts: { readonly chunk?: number; readonly schedule?: Scheduler } = {},
+): () => void {
+  const chunk = Math.max(1, opts.chunk ?? SIGNATURE_CHUNK);
+  const schedule = opts.schedule ?? nextTask;
+  const checks: SignatureCheck[] = [];
+  let stopped = false;
+  let cancel = (): void => undefined;
+  const step = (): void => {
+    if (stopped) return;
+    const end = Math.min(checks.length + chunk, bundle.signatures.length);
+    for (let i = checks.length; i < end; i++) checks.push(verifySignature(bundle.signatures[i] as BundleSignature, bundle));
+    const done = end >= bundle.signatures.length;
+    onProgress(checks.slice(), done);
+    if (!done) cancel = schedule(step);
+  };
+  cancel = schedule(step);
+  return () => {
+    stopped = true;
+    cancel();
+  };
 }
 
 export interface EventCheck {

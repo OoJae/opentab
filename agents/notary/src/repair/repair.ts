@@ -7,21 +7,28 @@
  *    the registry wallet), cross-checked field by field against the local builder (the local block
  *    is used when the MCP is down; a disagreement fails the repair).
  * 4. Deterministic transforms (field names, A2A v1.0, URLs, interfaces, required fields, badge).
- * 5. The model edits prose only and explains the failed rules (`editProse`); its explanations may
- *    name no account, badge, contract or hash outside this agent's registry record.
- * 6. Guards: no host outside the badge block may differ from the original card's; the card must
+ * 5. Guards: no host outside the badge block may differ from the original card's; the card must
  *    be a valid A2A v1.0 card of at most 64 KiB; and the local badge recomputation over the new bytes
- *    at the new agent_uri must pass (badge valid, wallet matches).
+ *    at the new agent_uri must pass (badge valid, wallet matches). They run first on the card with
+ *    the least prose a model edit could leave ({@link proseFloor}), so a card that no prose edit can
+ *    repair fails before the model is asked.
+ * 6. The model edits prose only and explains the failed rules (`editProse`); its explanations may
+ *    name no account, badge, contract or hash outside this agent's registry record. The guards of
+ *    step 5 then run again on the edited card.
  * 7. Output: the field diff, the exact canonical bytes and their SHA-256, hosting steps, and the
  *    owner-signable setAgentURI parameter (MCP `build_set_agent_uri`, cross-checked against the
  *    local encoder).
  *
- * Every failure is an error status, so the x402 exact payment is never settled for it.
+ * Every failure is an error status, so the x402 exact payment is never settled for it. Every
+ * outcome says whether the model was asked (`modelCalled`), which the repair route passes on to the
+ * exact middleware's limit on unsettled model calls. At most `modelSlots` repairs ask the model at
+ * once; a repair that finds them all taken is refused `429 repairs_busy` (nothing asked, nothing
+ * settled). Only step 6 holds a slot, so a slow card host or a slow request body holds none.
  */
-import { type Claude, type ClaudeClientLike, encodeAgentCard, type Logger, parseAgentCard, silentLogger } from '@opentab/agent-kit';
+import { type AgentCard, type Claude, type ClaudeClientLike, encodeAgentCard, type Logger, parseAgentCard, silentLogger } from '@opentab/agent-kit';
 import { fromHex, toHex } from '@opentab/codec';
 import { type Badge, badgeDifferences, badgeFromMcpCard, encodeSetAgentUriParams, localBadge, type McpBuilders, RECEIVE } from '@opentab/onboard';
-import { CIS8004, evaluateBadge, formatContractAddress } from '@opentab/registry';
+import { type AgentView, CIS8004, evaluateBadge, formatContractAddress } from '@opentab/registry';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { type LintReport, lintSubject } from '../lint.js';
@@ -39,6 +46,17 @@ export const RepairRequest = z.strictObject({
 });
 export type RepairRequest = z.infer<typeof RepairRequest>;
 
+/** Admission for the model step: at most so many repairs ask the model at once (`Limiter`). */
+export interface ModelSlots {
+  /** Every slot is taken. */
+  readonly busy: boolean;
+  /** Runs `fn` if a slot is free; null when all are taken. */
+  run<T>(fn: () => Promise<T>): Promise<T | null>;
+}
+
+/** Seconds a buyer is asked to wait when every model slot is taken. */
+export const REPAIRS_BUSY_RETRY_S = 10;
+
 export interface RepairDeps {
   readonly chain: NotaryChain;
   readonly fetchCard: CardFetcher;
@@ -46,6 +64,8 @@ export interface RepairDeps {
   readonly mcp: Pick<McpBuilders, 'buildAgentBadge' | 'buildSetAgentUri'> | null;
   /** Null: no prose edit, template explanations. */
   readonly claude: Claude<ClaudeClientLike> | null;
+  /** Bounds the repairs asking the model at once; beyond, `429 repairs_busy`. Default: no bound. */
+  readonly modelSlots?: ModelSlots;
   /** Notary's public origin, for the recheck URL. */
   readonly publicBaseUrl: string;
   readonly log?: Logger;
@@ -80,11 +100,12 @@ export interface RepairResult {
   readonly recheckUrl: string;
 }
 
+/** `modelCalled`: the prose model was asked (absent: it was not). */
 export type RepairOutcome =
-  | { readonly ok: true; readonly result: RepairResult }
-  | { readonly ok: false; readonly status: 404 | 422 | 502 | 503; readonly error: string; readonly message: string; readonly details?: readonly string[] };
+  | { readonly ok: true; readonly result: RepairResult; readonly modelCalled?: boolean }
+  | { readonly ok: false; readonly status: 404 | 422 | 429 | 502 | 503; readonly error: string; readonly message: string; readonly details?: readonly string[]; readonly modelCalled?: boolean };
 
-const fail = (status: 404 | 422 | 502 | 503, error: string, message: string, details?: readonly string[]): RepairOutcome => ({
+const fail = (status: 404 | 422 | 429 | 502 | 503, error: string, message: string, details?: readonly string[]): RepairOutcome => ({
   ok: false,
   status,
   error,
@@ -100,8 +121,66 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+/**
+ * The card with the least prose a model edit could leave (`applyEdit`): a one-character
+ * description, and for every skill the edit may name (a string id) a one-character description and
+ * no examples where it has some. A card that fails the guards this way cannot be repaired by prose.
+ */
+export function proseFloor(card: Record<string, unknown>): Record<string, unknown> {
+  const out = structuredClone(card);
+  out['description'] = '.';
+  if (Array.isArray(out['skills'])) {
+    for (const s of out['skills']) {
+      if (!isRecord(s) || typeof s['id'] !== 'string') continue;
+      s['description'] = '.';
+      if (s['examples'] !== undefined) s['examples'] = [];
+    }
+  }
+  return out;
+}
+
+interface Guarded {
+  readonly card: AgentCard;
+  readonly bytes: Uint8Array;
+  readonly sha: string;
+  readonly base64: string;
+  readonly agentUri: string;
+  readonly pinned: AgentView;
+}
+
+type HostingTarget = { kind: 'data' } | { kind: 'url'; url: string };
+
+/** Step 5's guards over `candidate`: the hosts, the A2A v1.0 card of at most 64 KiB, and the badge recomputation. */
+function guard(
+  token: bigint,
+  agent: AgentView,
+  original: unknown,
+  candidate: Record<string, unknown>,
+  target: HostingTarget,
+  unfixable: readonly string[],
+): { readonly ok: true; readonly value: Guarded } | { readonly ok: false; readonly outcome: RepairOutcome } {
+  const originalHosts = cardHosts(original);
+  const newHosts = [...cardHosts(candidate)].filter((h) => !originalHosts.has(h));
+  if (newHosts.length > 0) return { ok: false, outcome: fail(422, 'repair_rejected', 'the repair would change a host; it was rejected', newHosts) };
+  const parsed = parseAgentCard(candidate);
+  if (!parsed.ok) return { ok: false, outcome: fail(422, 'repair_incomplete', 'the card still is not a valid A2A v1.0 card; fix these fields first', [...unfixable, ...parsed.issues]) };
+  let bytes: Uint8Array;
+  try {
+    bytes = encodeAgentCard(parsed.card);
+  } catch {
+    return { ok: false, outcome: fail(422, 'repair_incomplete', 'the repaired card exceeds 64 KiB') };
+  }
+  const sha = sha256Hex(bytes);
+  const base64 = Buffer.from(bytes).toString('base64');
+  const agentUri = target.kind === 'data' ? `data:application/json;base64,${base64}` : target.url;
+  const pinned = { ...agent, agentUri, metadataHash: sha };
+  const verdict = evaluateBadge(token, pinned, { ok: true, uri: agentUri, body: bytes });
+  if (!verdict.badgeValid || !verdict.walletMatches) return { ok: false, outcome: fail(422, 'repair_incomplete', 'the badge recomputation over the repaired card does not pass', [...verdict.issues]) };
+  return { ok: true, value: { card: parsed.card, bytes, sha, base64, agentUri, pinned } };
+}
+
 /** Where the repaired bytes will live: `hostAt`, else the current agent_uri when it is usable. */
-function hostingTarget(hostAt: string | undefined, current: string | null): { kind: 'data' } | { kind: 'url'; url: string } | null {
+function hostingTarget(hostAt: string | undefined, current: string | null): HostingTarget | null {
   if (hostAt === 'data') return { kind: 'data' };
   if (hostAt !== undefined) return urlProblems(hostAt).length === 0 ? { kind: 'url', url: hostAt } : null;
   if (current === null) return null;
@@ -126,9 +205,13 @@ function hostingSteps(sha: string, agentUri: string, owner: string, recheckUrl: 
   ];
 }
 
+const repairsBusy = (): RepairOutcome => fail(429, 'repairs_busy', `every repair slot is taken; send the same payment again after ${REPAIRS_BUSY_RETRY_S} s (this answer is not charged)`);
+
 /** Runs one repair. Chain failures throw `ChainUnavailableError` (answered 503). */
 export async function repairCard(req: RepairRequest, deps: RepairDeps, signal?: AbortSignal): Promise<RepairOutcome> {
   const log = deps.log ?? silentLogger;
+  // Cheap first: a repair that would wait for the model is refused before any read.
+  if (deps.claude !== null && deps.modelSlots?.busy === true) return repairsBusy();
   const token = BigInt(req.token);
   const agent = await readAgent(deps.chain, token);
   if (agent === null) return fail(404, 'agent_not_found', `no agent ${token} in the CIS-8004 registry`);
@@ -176,29 +259,21 @@ export async function repairCard(req: RepairRequest, deps: RepairDeps, signal?: 
   }
 
   const transformed = transformCard(original, badge);
+  // Prose cannot fix what fails here, so such a card never reaches the model.
+  const floor = guard(token, agent, original, proseFloor(transformed.card), target, transformed.unfixable);
+  if (!floor.ok) return floor.outcome;
+
   const facts = { token, owner: agent.ownerAccount, agentWallet: agent.agentWallet, metadataHash: agent.metadataHash };
-  const prose = await editProse(deps.claude, transformed.card, before.failed, { agent: facts, ...(signal === undefined ? {} : { signal }) });
-  const repaired = prose.card;
+  const modelCalled = deps.claude !== null;
+  const edit = () => editProse(deps.claude, transformed.card, before.failed, { agent: facts, ...(signal === undefined ? {} : { signal }) });
+  // Only the model step holds a slot: a slow card host or a slow request body holds none.
+  const prose = deps.claude === null || deps.modelSlots === undefined ? await edit() : await deps.modelSlots.run(edit);
+  if (prose === null) return repairsBusy();
+  const afterModel = (o: RepairOutcome): RepairOutcome => (modelCalled ? { ...o, modelCalled } : o);
 
-  const originalHosts = cardHosts(original);
-  const newHosts = [...cardHosts(repaired)].filter((h) => !originalHosts.has(h));
-  if (newHosts.length > 0) return fail(422, 'repair_rejected', 'the repair would change a host; it was rejected', newHosts);
-
-  const parsed = parseAgentCard(repaired);
-  if (!parsed.ok) return fail(422, 'repair_incomplete', 'the card still is not a valid A2A v1.0 card; fix these fields first', [...transformed.unfixable, ...parsed.issues]);
-  let bytes: Uint8Array;
-  try {
-    bytes = encodeAgentCard(parsed.card);
-  } catch {
-    return fail(422, 'repair_incomplete', 'the repaired card exceeds 64 KiB');
-  }
-  const sha = sha256Hex(bytes);
-  const base64 = Buffer.from(bytes).toString('base64');
-  const agentUri = target.kind === 'data' ? `data:application/json;base64,${base64}` : target.url;
-
-  const pinned = { ...agent, agentUri, metadataHash: sha };
-  const verdict = evaluateBadge(token, pinned, { ok: true, uri: agentUri, body: bytes });
-  if (!verdict.badgeValid || !verdict.walletMatches) return fail(422, 'repair_incomplete', 'the badge recomputation over the repaired card does not pass', [...verdict.issues]);
+  const guarded = guard(token, agent, original, prose.card, target, transformed.unfixable);
+  if (!guarded.ok) return afterModel(guarded.outcome);
+  const { card: parsedCard, bytes, sha, base64, agentUri, pinned } = guarded.value;
   const after = lintSubject({ mode: 'token', token, agent: pinned, bytes });
 
   const localParam = toHex(encodeSetAgentUriParams({ tokenId: token, agentUri, metadataHash: fromHex(sha, 32) }));
@@ -212,20 +287,20 @@ export async function repairCard(req: RepairRequest, deps: RepairDeps, signal?: 
       log('warn', 'build_set_agent_uri unavailable; using the local encoder', { error: e instanceof Error ? e.name : 'error' });
     }
     if (fromMcp !== null) {
-      if (fromMcp.toLowerCase() !== localParam) return fail(502, 'mcp_mismatch', 'the hosted MCP setAgentURI parameter disagrees with the local encoding');
+      if (fromMcp.toLowerCase() !== localParam) return afterModel(fail(502, 'mcp_mismatch', 'the hosted MCP setAgentURI parameter disagrees with the local encoding'));
       parameterHex = fromMcp.toLowerCase();
       paramSource = 'mcp';
     }
   }
 
   const recheckUrl = `${deps.publicBaseUrl.replace(/\/+$/, '')}/v1/recheck/${token}`;
-  return {
+  return afterModel({
     ok: true,
     result: {
       token: token.toString(),
       before: summary(before),
       after: summary(after),
-      changes: { notes: transformed.notes, unfixable: transformed.unfixable, diff: fieldDiff(original, parsed.card) },
+      changes: { notes: transformed.notes, unfixable: transformed.unfixable, diff: fieldDiff(original, parsedCard) },
       prose: prose.prose,
       explanations: prose.explanations,
       explanationsBy: prose.explanationsBy,
@@ -242,5 +317,5 @@ export async function repairCard(req: RepairRequest, deps: RepairDeps, signal?: 
       },
       recheckUrl,
     },
-  };
+  });
 }

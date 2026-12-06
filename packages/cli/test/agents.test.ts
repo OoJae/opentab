@@ -48,12 +48,14 @@ import {
   CHECK_REGISTERED,
   CHECK_SIGNATURE,
   CHECK_WALLET,
+  BADGE_NOT_CHECKED,
   type CardResult,
   verifyAgent,
   verifyAgents,
 } from '../src/verify/agents.js';
 import { OutOfTimeError, ranOutOfTime } from '../src/verify/deadline.js';
 import { chainLookupFailure, hostedCheckBadge, type HostedBadgeVerdict } from '../src/verify/hostedBadge.js';
+import { HostedUnavailableError, hostedUnavailable } from '../src/verify/hostedVerdict.js';
 import { account } from './world.js';
 
 const REPO = path.resolve(import.meta.dirname, '..', '..', '..');
@@ -62,7 +64,7 @@ const OUR_TOKENS = [1492n, 1494n, 1495n, 1496n, 1497n, 1498n, 1513n];
 describe('the committed agent list', () => {
   const agents = listedAgents();
 
-  it("names OpenTab's seven production agents by token id", () => {
+  it("names OpenTab's seven agents (four production, three STAGED) by token id", () => {
     expect(agents.map((a) => a.tokenId)).toEqual(OUR_TOKENS);
     expect(agents.map((a) => a.slug)).toEqual(['scout', 'meter', 'notary', 'bureau', 'lapse-1', 'lapse-2', 'lapse-3']);
     expect(agents.filter((a) => a.staged).map((a) => a.slug)).toEqual(['lapse-1', 'lapse-2', 'lapse-3']);
@@ -163,6 +165,12 @@ describe('hostedCheckBadge', () => {
       throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND agent-registry-mcp.concordium.com') });
     }));
     await expect(hostedCheckBadge(offline.fetch, 1492n, { sleep })).rejects.toThrow(/: fetch failed \(getaddrinfo ENOTFOUND agent-registry-mcp\.concordium\.com\); gave up after 4 attempts/);
+    // The service never answered: that says nothing about the badge (verify agents: not checked).
+    for (const f of [fakeFetch([json({}, 500), json({}, 502), json({}, 504), json({}, 500)]), fakeFetch([0, 1, 2, 3].map(() => json({}, 429, { 'retry-after': '0' })))]) {
+      const err = await hostedCheckBadge(f.fetch, 1492n, { sleep }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(HostedUnavailableError);
+      expect(hostedUnavailable(err)).toBe(true);
+    }
   });
 
   it("asks again when the service could not read the chain itself, and says so if it never could", async () => {
@@ -203,6 +211,8 @@ describe('hostedCheckBadge', () => {
       const f = fakeFetch([answer]);
       await expect(hostedCheckBadge(f.fetch, 1492n), String(why)).rejects.toThrow(why);
       expect(f.urls, String(why)).toHaveLength(1);
+      // An answer: it fails the check, it is not the service being down.
+      expect(hostedUnavailable(await hostedCheckBadge(fakeFetch([answer]).fetch, 1492n).catch((e: unknown) => e)), String(why)).toBe(false);
     }
   });
 });
@@ -416,6 +426,18 @@ describe('verifyAgent', () => {
     expect(check(r, CHECK_BADGE)).toEqual({ name: CHECK_BADGE, ok: false, detail: 'the hosted registry is rate limiting (HTTP 429); run again in 60 s' });
     // The chain's own checks still ran and passed.
     expect(r.checks.filter((c) => c.ok).map((c) => c.name)).toEqual([CHECK_REGISTERED, CHECK_ACTIVE, CHECK_WALLET, CHECK_CARD, CHECK_SIGNATURE]);
+  });
+
+  it('reports the check-badge "not checked", not failed, when the hosted service never answered', async () => {
+    const w = makeAgents();
+    w.badges.set(1492n, new HostedUnavailableError('https://agent-registry-mcp.concordium.com/v1/check-badge/x?network=testnet: HTTP 502; gave up after 4 attempts in 3.0 s'));
+    const r = await verifyAgent(w.ports, scout(w));
+    expect(r.ok).toBe(true);
+    expect(r.checks.map((c) => c.name)).toEqual([CHECK_REGISTERED, CHECK_ACTIVE, CHECK_WALLET, CHECK_CARD, CHECK_SIGNATURE]);
+    expect(r.facts[BADGE_NOT_CHECKED]).toBe('not checked: the hosted service did not answer (https://agent-registry-mcp.concordium.com/v1/check-badge/x?network=testnet: HTTP 502; gave up after 4 attempts in 3.0 s)');
+    // An agent that fails a chain check still fails.
+    w.patch(1492n, { status: 'Revoked' });
+    expect((await verifyAgent(w.ports, scout(w))).ok).toBe(false);
   });
 
   it("passes a card signed by a key CIS-8 binds to the owner, naming the signer", async () => {
@@ -707,11 +729,15 @@ describe('opentab verify agents', () => {
     const failed = run(['verify', 'agents'], w);
     expect(await failed.code).toBe(1);
     expect(failed.out.join('')).toMatch(/FAIL agent 1496 Bureau \(operator\)\n.*\n.*\n {4}FAIL agentWallet is set and is not the owner: it is the owner/);
-    // A 502 is asked again (Retry-After 0: no wait in this test), then fails the badge check.
+    // A 502 is asked again (Retry-After 0: no wait in this test). A hosted service that never
+    // answers is not checked: every agent passes on its chain and card checks, and the report says so.
     let asked = 0;
     const hostedDown = run(['verify', 'agents'], makeAgents({ signed: true }), (async () => (asked++, new Response('down', { status: 502, headers: { 'retry-after': '0' } }))) as typeof fetch);
-    expect(await hostedDown.code).toBe(1);
-    expect(hostedDown.out.join('')).toMatch(/FAIL hosted check-badge answers badge_valid true: .*HTTP 502; gave up after 4 attempts/);
+    expect(await hostedDown.code).toBe(0);
+    const downText = hostedDown.out.join('');
+    expect(downText).not.toMatch(/FAIL/);
+    expect(downText).toMatch(/· {4}hosted check-badge: not checked: the hosted service did not answer \(.*HTTP 502; gave up after 4 attempts/);
+    expect(downText).toContain(`·    hosted check-badge not checked: ${OUR_TOKENS.length} of ${OUR_TOKENS.length}: the Concordium Agent Registry's hosted service did not answer;`);
     expect(asked).toBe(4 * OUR_TOKENS.length);
     const mainnet = makeAgents({ signed: true });
     mainnet.registry.genesisHex = '00'.repeat(32);

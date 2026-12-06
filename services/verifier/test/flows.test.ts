@@ -1,6 +1,8 @@
+import { AccountAddress } from '@concordium/web-sdk';
 import { statementsHash, termsHash, toHex } from '@opentab/codec';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { VerifierError } from '../src/errors.js';
+import { attest } from '../src/flows/attest.js';
 import { createVerificationRequest } from '../src/flows/createRequest.js';
 import { verifyPresentation } from '../src/flows/verify.js';
 import { DEFAULT_POLICY, requestedClaims } from '../src/policy.js';
@@ -194,5 +196,74 @@ describe('anchor budget', () => {
     expect(env.cvs.created).toHaveLength(1);
     env.clock.now += 86_400_000;
     await expect(createVerificationRequest(env.deps, { ...BODY, terms: termsHex(makeTerms({ nonce: 3n, expiry: BigInt(NOW + 2 * 86_400_000) })) }, undefined)).resolves.toBeDefined();
+  });
+});
+
+describe('anchors kept for new owners', () => {
+  it("junk requests stop at the budget less the reserve; an owner's first request of the day may use it", async () => {
+    const env = makeEnv({ anchorsPerDay: 3, anchorsReservedForNewOwners: 1 });
+    const other = 43n;
+    env.chain.agents.set(other, agent({ tokenId: other, ownerAccount: OTHER_OWNER }));
+    env.chain.evidenceByAccount.set(OTHER_OWNER, evidence({ address: OTHER_OWNER }));
+    const forOwner = (nonce: bigint) => ({ ...BODY, terms: termsHex(makeTerms({ nonce })) });
+    const forOther = (nonce: bigint) => ({
+      ...BODY,
+      terms: termsHex(makeTerms({ nonce, buyerToken: other, owner: AccountAddress.fromBase58(OTHER_OWNER).decodedAddress })),
+    });
+    // Junk naming one owner takes the two anchors open to everyone.
+    await createVerificationRequest(env.deps, forOwner(1n), undefined, 'attacker');
+    await createVerificationRequest(env.deps, forOwner(2n), undefined, 'attacker');
+    expect((await refusal(() => createVerificationRequest(env.deps, forOwner(3n), undefined, 'attacker'))).code).toBe('anchor_budget_exhausted');
+    // An owner with no request today still gets one.
+    await expect(createVerificationRequest(env.deps, forOther(4n), undefined, 'honest')).resolves.toBeDefined();
+    expect((await refusal(() => createVerificationRequest(env.deps, forOther(5n), undefined, 'honest'))).code).toBe('anchor_budget_exhausted');
+    expect(env.cvs.created).toHaveLength(3);
+  });
+});
+
+describe('offered tiers', () => {
+  it('refuses a tier the attestor does not offer before anchoring', async () => {
+    const env = makeEnv({ settings: { offeredTiers: [0] } });
+    const e = await refusal(() => createVerificationRequest(env.deps, { ...BODY, tier: 1 }, undefined));
+    expect([e.code, e.status]).toEqual(['tier_not_offered', 422]);
+    const company = await refusal(() => createVerificationRequest(env.deps, { ...BODY, credentialType: 'company', tier: 2 }, undefined));
+    expect(company.code).toBe('tier_not_offered');
+    expect(env.cvs.created).toHaveLength(0);
+    expect(env.chain.calls).toEqual([]);
+  });
+
+  it('a request made while its tier was offered is not verified or attested once the tier is withdrawn', async () => {
+    const env = makeEnv();
+    const withdrawn = { ...env.deps, settings: { ...env.deps.settings, offeredTiers: [0] as const } };
+    // Created, not yet verified: verify anchors nothing.
+    const created = await createVerificationRequest(env.deps, { ...BODY, terms: termsHex(makeTerms({ nonce: 9n })), tier: 1 }, undefined);
+    const vr = created.verificationRequest;
+    const presentation = makePresentation(vr, env.cvs.vraBlocks.get(vr.transactionRef)!);
+    const verified = await refusal(() => verifyPresentation(withdrawn, { presentation, verificationRequest: vr }));
+    expect(verified.code).toBe('tier_not_offered');
+    expect(env.cvs.verified).toHaveLength(0);
+    // Verified: attest issues nothing.
+    const line = await prepareLine(env, { tier: 1 });
+    expect((await refusal(() => attest(withdrawn, line.body, undefined))).code).toBe('tier_not_offered');
+    // Still issued where the tier is offered.
+    await expect(attest(env.deps, line.body, undefined)).resolves.toMatchObject({ tier: 1 });
+  });
+});
+
+describe('per-owner and per-terms quotas', () => {
+  it('are taken after the request passed its checks, terms first', async () => {
+    const env = makeEnv({ createPerOwnerPerHour: 2, createPerTermsPerHour: 1 });
+    // Refused before the quotas: nothing spent.
+    for (let i = 0; i < 3; i++) await refusal(() => createVerificationRequest(env.deps, { ...BODY, tier: 2 }, undefined));
+    await createVerificationRequest(env.deps, BODY, undefined);
+    const again = await refusal(() => createVerificationRequest(env.deps, BODY, undefined));
+    expect([again.code, again.status, again.message]).toEqual(['rate_limited', 429, expect.stringContaining('line terms')]);
+    await createVerificationRequest(env.deps, { ...BODY, terms: termsHex(makeTerms({ nonce: 3n })) }, undefined);
+    const owner = await refusal(() => createVerificationRequest(env.deps, { ...BODY, terms: termsHex(makeTerms({ nonce: 4n })) }, undefined));
+    expect([owner.code, owner.message]).toEqual(['rate_limited', expect.stringContaining('owner account')]);
+    expect(env.cvs.created).toHaveLength(2);
+    env.clock.now += 3_600_000;
+    const later = termsHex(makeTerms({ nonce: 4n, expiry: BigInt(NOW + 2 * 3_600_000) }));
+    await expect(createVerificationRequest(env.deps, { ...BODY, terms: later }, undefined)).resolves.toBeDefined();
   });
 });

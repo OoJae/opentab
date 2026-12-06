@@ -5,8 +5,15 @@
  * and refuses terms the contract would reject. It then signs a hello whose `aud` names the seller's
  * badge and the exact URL dialled, POSTs it, and verifies the accept: the seller's pinned session
  * key signed both the accept and the agreement, the transcript hash is bound into the agreement,
- * the agreement pays the seller's snapshot agentWallet, and every term is the one proposed. Only
- * then does it sign the agreement itself, so the result is ready for `openTab`.
+ * the agreement pays the seller's snapshot agentWallet, every term is the one proposed, and the
+ * grace period is at least the buyer's floor. Only then does it sign the agreement itself, so the
+ * result is ready for `openTab`.
+ *
+ * Prices: the buyer names its own per-call ceiling and per-cycle budget for the tab (never the
+ * seller's), and refuses a seller whose quoted price is above them. The agreement's
+ * `price_schedule_hash` is compared with the seller's on-chain policy only; no price is checked
+ * against a schedule. Each call's charge is bounded by the buyer's own ceiling, which the outcome
+ * carries for the tab's vouchers.
  */
 import {
   type AgentView,
@@ -77,6 +84,13 @@ export interface InitiatorConfig {
   readonly maxClockSkewSec?: number;
   /** The agreement must leave at least this long to land `openTab`. Default 60 s. */
   readonly minOpenWindowMs?: number;
+  /**
+   * The least grace period this buyer accepts for a cycle length, ms, clamped to `0..cycleMs`; an
+   * agreement with a shorter `grace_ms` is refused `agreement_mismatch`. A seller that signed
+   * `grace_ms = 0` would make every settlement after cycle 0 late unless it lands on the boundary.
+   * Default: a tenth of the cycle, the responder's default grace.
+   */
+  readonly minGraceMs?: (cycleMs: bigint) => bigint;
   /** The bureau's `Config.max_lanes`. Default 16. */
   readonly maxLanes?: number;
   /** Default 10 s. */
@@ -103,10 +117,29 @@ export interface HandshakeRequest {
   readonly limit: bigint;
   readonly cycleMs: bigint;
   readonly maxLanes: number;
+  /**
+   * The buyer's own ceiling on what one call of this tab may charge, microCCD (at least 1): the
+   * `maxPrice` of its vouchers. Set by the buyer, never copied from the seller's offer, which is
+   * checked against it (`offeredPricePerCall`). The outcome carries it for the tab.
+   */
+  readonly maxPricePerCall: bigint;
+  /** The buyer's own cap on the sum of `maxPrice` over one cycle of this tab, microCCD (at least 1). */
+  readonly cycleBudget: bigint;
+  /**
+   * The most the seller says one call costs (for example its 402's `maxPricePerCall`); above
+   * `maxPricePerCall` or `cycleBudget` the handshake is refused `price_above_cap` before any read.
+   */
+  readonly offeredPricePerCall?: bigint;
   /** The `payTo` the buyer was offered (e.g. from a 402); it must be the seller's snapshot wallet. */
   readonly expectedPayTo?: Uint8Array;
   /** `H(seller terms document)` the buyer fetched and accepts; the agreement must carry it. */
   readonly expectedTermsHash?: Uint8Array;
+}
+
+/** The buyer's own price caps for a tab, from its {@link HandshakeRequest}. */
+export interface BuyerPriceCaps {
+  readonly maxPricePerCall: bigint;
+  readonly cycleBudget: bigint;
 }
 
 /** A verified handshake: everything `openTab` needs, and the transcript for audit. */
@@ -125,6 +158,8 @@ export interface HandshakeOutcome {
   /** The bureau records the checks used. */
   readonly seller: SellerView;
   readonly line: LineView;
+  /** The buyer's caps the request named, for the tab's vouchers. */
+  readonly caps: BuyerPriceCaps;
 }
 
 interface Preflight {
@@ -161,6 +196,17 @@ function base64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url');
 }
 
+const U64_MAX = (1n << 64n) - 1n;
+
+function isPositiveU64(v: unknown): v is bigint {
+  return typeof v === 'bigint' && v >= 1n && v <= U64_MAX;
+}
+
+/** A grace floor clamped to `0..cycleMs`. */
+function clampGrace(grace: bigint, cycleMs: bigint): bigint {
+  return grace < 0n ? 0n : grace > cycleMs ? cycleMs : grace;
+}
+
 function canonicalUrl(url: string): string {
   if (!isCanonicalHttpUrl(url)) fail('invalid_url', 'url must be an absolute http(s) URL in canonical form');
   return url;
@@ -174,6 +220,7 @@ export class HandshakeInitiator {
   readonly #randomBytes: (n: number) => Uint8Array;
   readonly #helloTtlSec: number;
   readonly #skewSec: number;
+  readonly #minGraceMs: (cycleMs: bigint) => bigint;
 
   constructor(config: InitiatorConfig) {
     if (config.genesis.length !== 32) throw new RangeError('genesis must be 32 bytes');
@@ -188,6 +235,7 @@ export class HandshakeInitiator {
     this.#randomBytes = config.randomBytes ?? ((n) => crypto.getRandomValues(new Uint8Array(n)));
     this.#helloTtlSec = ttl;
     this.#skewSec = skew;
+    this.#minGraceMs = config.minGraceMs ?? ((c) => c / 10n);
   }
 
   /** Runs the handshake with one seller. Throws {@link HandshakeError}. */
@@ -198,6 +246,7 @@ export class HandshakeInitiator {
     if (!Number.isInteger(request.maxLanes) || request.cycleMs > BigInt(Number.MAX_SAFE_INTEGER)) {
       fail('invalid_request', 'maxLanes must be an integer and cycleMs a safe integer');
     }
+    const caps = buyerCaps(request);
 
     const pre = await this.#preflight(request, sellerToken);
     const nowSec = Math.floor(this.#now() / 1000);
@@ -219,7 +268,7 @@ export class HandshakeInitiator {
       'transport_error',
       'POST to the seller',
     );
-    return this.#verify(request, sellerToken, pre, hello, helloSig, response);
+    return this.#verify(request, sellerToken, pre, hello, helloSig, response, caps);
   }
 
   async #preflight(request: HandshakeRequest, sellerToken: bigint): Promise<Preflight> {
@@ -240,11 +289,15 @@ export class HandshakeInitiator {
       checkBinding
         ? sellerP.then((s) => (s === null ? null : guard(chain.ownerOfKey(s.sessionKey), 'chain_unavailable', 'ownerOfKey(seller key)')))
         : undefined,
-      cards === undefined ? undefined : guard(cards.verifiedCard(sellerToken), 'card_unavailable', 'seller card fetch'),
+      // Settled, not thrown, like the badge check below: a card fetch that failed first must not end
+      // this wait while the badge check's own fetch of that card is still under way, or the next
+      // handshake would join that stale fetch (the checks share in-flight loads) after the host recovered.
+      cards === undefined ? undefined : guard(cards.verifiedCard(sellerToken), 'card_unavailable', 'seller card fetch').catch((e: unknown) => ({ failed: e })),
       // Settled, not thrown: the badge check fetches the seller's card too, so when that card's host
       // is down both fail, and the card's `card_unavailable` must win whichever fetch failed first.
       badges === undefined ? undefined : badges.verifyBadge(sellerToken).catch((e: unknown) => ({ failed: e })),
     ]);
+    if (card !== undefined && card !== null && 'failed' in card) throw card.failed;
 
     if (sessionPublicKey(keyId) === null || !bytesEqual(keyId.publicKey, publicKey)) {
       fail('signer_key_invalid', 'the signer key is not a ccdtab:session-v1 ed25519 key');
@@ -306,6 +359,7 @@ export class HandshakeInitiator {
     hello: HandshakeHello,
     helloSig: Uint8Array,
     response: TransportResponse,
+    caps: BuyerPriceCaps,
   ): Promise<HandshakeOutcome> {
     if (response.status !== 200) throw rejection(response);
     const json = parseCanonicalJson(response.body);
@@ -354,6 +408,7 @@ export class HandshakeInitiator {
       openTab: { agreement, buyerSig, sellerSig },
       seller: pre.seller,
       line: pre.line,
+      caps,
     };
   }
 
@@ -374,12 +429,36 @@ export class HandshakeInitiator {
     if (a.limit !== request.limit) mismatch('limit');
     if (a.cycleMs !== request.cycleMs) mismatch('cycleMs');
     if (a.graceMs > a.cycleMs) mismatch('graceMs');
+    const graceFloor = clampGrace(this.#minGraceMs(a.cycleMs), a.cycleMs);
+    if (a.graceMs < graceFloor) {
+      fail('agreement_mismatch', `agreement.graceMs ${a.graceMs} is below this buyer's floor of ${graceFloor} ms for a ${a.cycleMs} ms cycle`);
+    }
     if (a.maxLanes !== request.maxLanes) mismatch('maxLanes');
     if (!bytesEqual(a.priceScheduleHash, seller.policy.priceScheduleHash)) mismatch('priceScheduleHash');
     if (request.expectedTermsHash !== undefined && !bytesEqual(a.termsHash, request.expectedTermsHash)) mismatch('termsHash');
     if (!bytesEqual(a.handshakeHash, transcript)) mismatch('handshakeHash');
     if (a.expiry < BigInt(this.#now()) + BigInt(this.#c.minOpenWindowMs ?? 60_000)) mismatch('expiry');
   }
+}
+
+/**
+ * The buyer's caps of `request`: both required, at least 1 microCCD; a seller's quoted price above
+ * either is refused `price_above_cap`.
+ */
+function buyerCaps(request: HandshakeRequest): BuyerPriceCaps {
+  const { maxPricePerCall, cycleBudget, offeredPricePerCall } = request;
+  if (!isPositiveU64(maxPricePerCall)) fail('invalid_request', 'maxPricePerCall (the buyer\'s own per-call ceiling, microCCD) must be 1..2^64-1');
+  if (!isPositiveU64(cycleBudget)) fail('invalid_request', 'cycleBudget (the buyer\'s own per-cycle budget, microCCD) must be 1..2^64-1');
+  if (offeredPricePerCall !== undefined) {
+    if (typeof offeredPricePerCall !== 'bigint' || offeredPricePerCall < 0n) fail('invalid_request', 'offeredPricePerCall must be a microCCD amount');
+    if (offeredPricePerCall > maxPricePerCall) {
+      fail('price_above_cap', `the seller quotes up to ${offeredPricePerCall} microCCD a call, above this buyer's ${maxPricePerCall}`);
+    }
+    if (offeredPricePerCall > cycleBudget) {
+      fail('price_above_cap', `the seller quotes up to ${offeredPricePerCall} microCCD a call, above this buyer's cycle budget of ${cycleBudget}`);
+    }
+  }
+  return { maxPricePerCall, cycleBudget };
 }
 
 /** A non-200 answer, with the seller's error body when it is readable. */

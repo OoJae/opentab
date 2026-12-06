@@ -7,7 +7,7 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { accountAddressToBase58, type SellerView, TESTNET_CIS8, TESTNET_CIS8004, testnetGenesis } from '@opentab/codec';
+import { accountAddressToBase58, type ContractAddress, type SellerView, TESTNET_CIS8, TESTNET_CIS8004, testnetGenesis } from '@opentab/codec';
 import { type CardSource, HANDSHAKE_PATH, isUrlDeclared, registryAdapters } from '@opentab/handshake';
 import { defaultSocketPath, KeydClient } from '@opentab/keyd';
 import {
@@ -18,12 +18,13 @@ import {
   retryLogFields,
   startupRead,
 } from '@opentab/registry';
-import { type BureauPort, FinalizedBlockWatcher, GrpcBureauReader, HttpRelayClient, SqliteSellerStore } from '@opentab/seller';
+import { type BureauPort, FinalizedBlockWatcher, GrpcBureauReader, HttpRelayClient, SqliteSellerStore, type WatcherGrpcClient } from '@opentab/seller';
 import { z } from 'zod';
 import { createTabGate, type TabGate } from './app.js';
 import { loadEnv, type TabGateEnv } from './config.js';
 import { ExactPaymentLog, exactFloorMicroCcd } from './exact.js';
 import { SqliteExactDeliveryStore } from './exactStore.js';
+import { SqliteOwnerBudgetStore } from './ownerBudgetStore.js';
 import { handshakeChecks, handshakeLimits } from './handshake.js';
 
 /**
@@ -120,6 +121,27 @@ async function feePayer(facilitatorUrl: string): Promise<string> {
 /** The process log: one JSON line per event on stdout. */
 export type GateLog = (level: 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
 
+/**
+ * The finalized-block watcher of the check_spend cache, its stream errors logged: each is followed
+ * by a reconnect, and while it reconnects the cache relies on its 30 s TTL alone. Its counters reach
+ * `/metrics` (`tabgate_watcher_*`).
+ */
+export function finalizedWatcher(client: WatcherGrpcClient, bureau: ContractAddress, log: GateLog): FinalizedBlockWatcher {
+  const watcher: FinalizedBlockWatcher = new FinalizedBlockWatcher(
+    client,
+    { bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 },
+    {
+      onError: (e) =>
+        log('warn', 'finalized-block stream failed; reconnecting (check_spend answers live up to 30 s meanwhile)', {
+          error: e instanceof Error ? e.message.slice(0, 256) : String(e).slice(0, 256),
+          errors: watcher.stats.errors,
+          lastBlockHeight: watcher.stats.lastBlockHeight?.toString() ?? null,
+        }),
+    },
+  );
+  return watcher;
+}
+
 const stdoutLog: GateLog = (level, msg, fields = {}) => {
   process.stdout.write(`${JSON.stringify({ level, msg, time: new Date().toISOString(), ...fields })}\n`);
 };
@@ -171,7 +193,16 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
     card: checks.cards !== undefined,
     perBadgeLimit: env.handshake.perBadgeLimit,
     perSourceLimit: env.handshake.perSourceLimit,
-    trustProxy: env.handshake.trustProxy,
+    proxy: env.handshake.proxy,
+    minTabLimitMicroCcd: env.localPolicy.minTabLimit?.toString() ?? null,
+    newTabsPerOwnerPerDay: env.localPolicy.maxNewTabsPerOwnerPerDay ?? null,
+  });
+  log('info', 'call limits', {
+    upstreamTimeoutMs: env.upstreamTimeoutMs,
+    pendingTimeoutMs: env.pendingTimeoutMs,
+    maxUnprovenMicroCcd: env.maxUnprovenMicroCcd?.toString() ?? null,
+    paidRefusalLimit: env.paidRefusalLimit,
+    maxTabIdAhead: env.maxTabIdAhead.toString(),
   });
   if (checks.cards !== undefined) {
     await checkOwnCard(checks.cards, env.sellerToken, `${env.publicUrl}${HANDSHAKE_PATH}`, log);
@@ -193,7 +224,9 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
   const keyd = new KeydClient({ socketPath: env.keydSocket ?? defaultSocketPath() });
   const store = new SqliteSellerStore(env.storePath);
   const deliveries = exact === null ? null : new SqliteExactDeliveryStore(env.storePath);
+  const ownerTabs = new SqliteOwnerBudgetStore(env.storePath);
   const close = (): void => {
+    ownerTabs.close();
     deliveries?.close();
     store.close();
     keyd.close();
@@ -210,8 +243,12 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
         prices: env.prices,
         mode: env.mode,
         upstreamTimeoutMs: env.upstreamTimeoutMs,
+        pendingTimeoutMs: env.pendingTimeoutMs,
+        maxUnprovenMicroCcd: env.maxUnprovenMicroCcd,
+        maxTabIdAhead: env.maxTabIdAhead,
         maxRequestBytes: env.maxRequestBytes,
         handshake: handshakeLimits(env.handshake),
+        ...(env.paidRefusalLimit === null ? {} : { paidRefusalLimit: env.paidRefusalLimit }),
         ...(env.handshakeA2aUrl === null ? {} : { handshakeA2aUrl: env.handshakeA2aUrl }),
         ...(env.mcpTools === null ? {} : { mcp: { tools: env.mcpTools } }),
         ...(env.passthroughSecretFile === null ? {} : { passthroughSecret: readSecret(env.passthroughSecretFile) }),
@@ -222,8 +259,12 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
       relay: new HttpRelayClient({ baseUrl: env.facilitatorUrl }),
       handshakeChain: adapters.chain,
       handshakeChecks: checks,
+      // No tab under the floor, and a cap on one line owner's new tabs a day (SEC-5), counted in
+      // the store file so a restart does not reset it.
+      localPolicy: env.localPolicy,
+      ownerBudgetStore: ownerTabs,
       // Its own client: a stream on `grpc` would be cut at every GRPC_TIMEOUT_MS deadline.
-      events: new FinalizedBlockWatcher(createTestnetGrpcClient(env.grpcStream), { bureau: env.bureau, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }),
+      events: finalizedWatcher(createTestnetGrpcClient(env.grpcStream), env.bureau, log),
       ...(exact === null || deliveries === null ? {} : { exact, exactPayments: new ExactPaymentLog({ store: deliveries }) }),
     });
     return { gate, close };

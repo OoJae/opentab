@@ -164,8 +164,18 @@ describe('exact payments that fail after settling', () => {
     extra: { feePayer: PAY_TO, sellerToken: '77' },
   };
 
-  /** A payment ledger that breaks after the facilitator settled (an unexpected fault in the gate). */
+  /**
+   * A payment ledger that breaks after the facilitator settled (an unexpected fault in the gate),
+   * when the gate checks the payment may be delivered, before anything of the answer is written.
+   */
   class BrokenLedger extends ExactPaymentLog {
+    override deliverable(): boolean {
+      throw new Error('ledger fault');
+    }
+  }
+
+  /** A payment ledger that cannot record a delivery, once the answer has been written. */
+  class UnrecordingLedger extends ExactPaymentLog {
     override consume(): boolean {
       throw new Error('ledger fault');
     }
@@ -185,6 +195,21 @@ describe('exact payments that fail after settling', () => {
       ['error', 'exact payment settled but the call was not delivered'],
     ]);
     expect(fac.logs[1]!.fields).toMatchObject({ transaction: TX, error: 'ledger fault' });
+  });
+
+  it('delivers the answer and logs an error when the delivery cannot be recorded after it was written', async () => {
+    const fac = facilitator();
+    const app = new Hono();
+    app.use(exactPayment(fac.offer, () => requirement, new UnrecordingLedger()));
+    app.get('/x', () => new Response('paid body'));
+    const res = await app.request('/x', { headers: { 'PAYMENT-SIGNATURE': exactHeader } });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('paid body');
+    expect(decodeB64<Record<string, unknown>>(res.headers.get('PAYMENT-RESPONSE'))).toMatchObject({ success: true, transaction: TX });
+    expect(fac.logs.map((l) => [l.level, l.msg])).toEqual([
+      ['info', 'exact payment settled'],
+      ['error', 'exact payment answer written but not recorded delivered; the same payment sent again would be served again'],
+    ]);
   });
 
   it('settles nothing when the upstream body fails before settlement, so the payment can be retried', async () => {
@@ -292,12 +317,12 @@ describe('the proxy keeps the upstream body after the fetch Response is dropped'
 });
 
 describe('a payment that settled but was not delivered', () => {
-  /** A payment ledger whose first delivery fails (an unexpected fault in the gate after settling). */
+  /** A payment ledger whose first delivery fails (an unexpected fault in the gate after settling, before the answer is written). */
   class FailingOnceLedger extends ExactPaymentLog {
     failures = 1;
-    override consume(id: string): boolean {
+    override deliverable(id: string): boolean {
       if (this.failures-- > 0) throw new Error('ledger fault');
-      return super.consume(id);
+      return super.deliverable(id);
     }
   }
 

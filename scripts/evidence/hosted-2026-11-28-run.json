@@ -110,7 +110,8 @@
     "durationMs": 64515,
     "nonceBefore": "20",
     "nonceAfter": "20",
-    "where": "Scout's identity (agent 1492, line 3, W_scout) against Meter's public gate and the hosted facilitator, from the operator's machine (e2e/testnet/scout-burst.ts), not Railway. 320 calls charged 0.005 CCD; 80 registry-fallback answers at 0."
+    "where": "Scout's identity (agent 1492, line 3, W_scout) against Meter's public gate and the hosted facilitator, from the operator's machine (e2e/testnet/scout-burst.ts), not Railway. 320 calls charged 0.005 CCD; 80 registry-fallback answers at 0.",
+    "from": "the operator's machine"
   },
   "refusals": [
     {

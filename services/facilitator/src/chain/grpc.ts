@@ -28,23 +28,31 @@ import {
   BUREAU_CONTRACT_NAME,
   BUREAU_ENTRYPOINTS,
   decodeLineOfResult,
+  decodeSellerOfResult,
+  decodeStandingOfResult,
   decodeTabOfResult,
   encodeLineOfParams,
+  encodeSellerOfParams,
+  encodeStandingOfParams,
   encodeTabOfParams,
   type ContractAddress,
   type LineView,
+  type SellerView,
+  type Standing,
+  type StandingKey,
   type TabView,
 } from '@opentab/codec';
 import type { RegistryReader } from '@opentab/registry';
-import type {
-  AccountTokenState,
-  ChainPort,
-  ChainRates,
-  DryRunRequest,
-  DryRunResult,
-  TokenState,
-  TxNodeStatus,
-  TxOutcome,
+import {
+  isNotFound,
+  type AccountTokenState,
+  type ChainPort,
+  type ChainRates,
+  type DryRunRequest,
+  type DryRunResult,
+  type TokenState,
+  type TxNodeStatus,
+  type TxOutcome,
 } from './port.js';
 import { arrayBuffer } from '../tx/wire.js';
 
@@ -67,12 +75,6 @@ export interface GrpcChainOptions {
   readonly registry: Pick<RegistryReader, 'getAgentWallet'>;
   /** Energy ceiling for bureau view calls. Default 100 000 NRG. */
   readonly viewEnergy?: bigint;
-}
-
-/** A gRPC NOT_FOUND (the node does not know the hash). */
-function isNotFound(e: unknown): boolean {
-  const code = (e as { code?: unknown } | null)?.code;
-  return code === 'NOT_FOUND' || code === 5;
 }
 
 /** web-sdk 12 adapter for {@link ChainPort}. */
@@ -151,6 +153,14 @@ export class GrpcChain implements ChainPort {
 
   async lineOf(lineId: bigint): Promise<LineView | null> {
     return decodeLineOfResult(await this.#view(BUREAU_ENTRYPOINTS.lineOf, encodeLineOfParams(lineId)));
+  }
+
+  async standingOf(key: StandingKey): Promise<Standing> {
+    return decodeStandingOfResult(await this.#view(BUREAU_ENTRYPOINTS.standingOf, encodeStandingOfParams(key)));
+  }
+
+  async sellerOf(tokenId: bigint): Promise<SellerView | null> {
+    return decodeSellerOfResult(await this.#view(BUREAU_ENTRYPOINTS.sellerOf, encodeSellerOfParams(tokenId)));
   }
 
   async getTokenState(tokenId: string): Promise<TokenState | null> {

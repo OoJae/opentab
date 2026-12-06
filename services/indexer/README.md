@@ -192,6 +192,57 @@ refuses reads closer together than 40 ms (no read refused with the gate below th
 still gets a result when the node is stricter than the gate), and `packages/registry/test/readGate.test.ts`
 covers concurrency, rate, the shared pause, an outside pause and the final error.
 
+## Clients and limits
+
+Every limit is per client, in memory (one replica). How the client of a request is found depends
+on `TRUST_PROXY` (`clientAddress` in `@opentab/indexer-client`, which the Bureau uses too):
+
+- `railway` (and `true` when Railway's own `RAILWAY_ENVIRONMENT_ID` or `RAILWAY_PRIVATE_DOMAIN` is
+  set): Railway's public edge sets `X-Real-IP` to the client's address and replaces any copy the
+  client sent; its `X-Forwarded-For` handling varies (sometimes appended, sometimes stripped). The
+  client is `X-Real-IP`, else the leftmost `X-Forwarded-For` entry. A request with neither came over
+  Railway's private network from another service: it is keyed `private:<caller's address>` and
+  counted in a window of its own, `PRIVATE_RATE_LIMIT_PER_MINUTE` (default 3 000), so Meter's bursts no longer
+  share the public 300 a minute (in the 28 Nov 2026 hosted record, 80 of 400 burst calls fell back
+  to Meter's registry reads).
+  Public clients cannot reach that class, because the edge always sets `X-Real-IP`. A service that
+  calls for one of its own clients (the Bureau) sends the client's address in `X-Forwarded-For`
+  and is then counted as that client.
+- `last-hop` (and `true` elsewhere): behind a proxy that writes `X-Forwarded-For` itself, such as
+  Caddy's `header_up X-Forwarded-For {remote_host}`: the last entry.
+- `false`: the socket address only.
+
+Public IPv6 clients are keyed on their /64 (a private-network caller on its whole address, since
+services there may share a /64). A 429 carries `Retry-After` in seconds. The limits:
+
+| What | Limit |
+|---|---|
+| Every route but `/healthz` | `RATE_LIMIT_PER_MINUTE` (300), or `PRIVATE_RATE_LIMIT_PER_MINUTE` (3 000) for a private-network caller |
+| `POST /v1/review` | `REVIEWS_PER_HOUR` (5) per client, checked first, so a refused request counts toward no key; then 20 stored requests per key in 24 hours (counted and stored under a lock on the key, so requests arriving together cannot pass it), beyond which the request is not stored and the key's newest open request is answered (`200 { reviewId, existing: true }`) instead of a refusal |
+| `GET /v1/tx/:hash` not recorded | the node reads go one at a time at `LIVE_TX_READS_PER_SECOND` (1) through a lane of their own inside the shared node budget, so the follower loses at most that share of its reads; at most `LIVE_TX_MAX_PENDING` (4) lookups read the node at once (else `503 chain_busy`), at most 2 of them for one client, whose further lookups wait their turn (4 at most, then `429`); `LIVE_TX_PER_CLIENT_PER_MINUTE` (20) node reads a client may start a minute (then `429`). Answers from memory cost nothing: a decoded transaction, a hash the node did not know in the last 10 seconds (short, because a transaction not yet finalized reads as unknown too), a read of the same hash under way (`src/http/liveTx.ts`) |
+| `GET /v1/events` | `SSE_MAX_PER_CLIENT` (5) streams per client (`429 too_many_streams`), `SSE_MAX_CLIENTS` (200) in all |
+
+The `railway` rule relies on Railway's edge always setting `X-Real-IP` and replacing a copy the
+client sent. That has not been measured yet (29 Nov 2026). After a deploy,
+`pnpm --dir services/indexer check-edge-keying https://index.useopentab.com` checks it from one
+host: six read-only event-stream requests with made-up `X-Real-IP` and `X-Forwarded-For` values
+(`scripts/check-edge-keying.ts`). It exits 0 (`replaced`) only if the streams counted as one client
+and the sixth was refused, and 1 (`believed`) if each counted as another client, in which case every
+per-client limit can be dodged and the rule must not be relied on.
+
+Before 29 Nov 2026 the indexer keyed on the last `X-Forwarded-For` entry (`TRUST_PROXY=true`),
+took the review limits of the client and of the key together before checking either (so one client
+could hold a key's daily review requests for 24 hours), and sent live lookups through the
+follower's budget with no queue cap.
+
+Every answer carries `Strict-Transport-Security` and `X-Content-Type-Options: nosniff`.
+
+**Review notices.** With `REVIEW_WEBHOOK_URL` set, each stored review request is announced by one
+POST carrying its id and time only, never the key, reason or contact (`src/http/reviewWebhook.ts`,
+API.md). The URL is a secret, never logged. Requesters can follow their request at
+`GET /v1/review/:id`, which answers its status and decision transaction only; the operator sets
+both when closing it (`indexer.reviews.status` and `tx_hash`, migration 004).
+
 ## Memory while catching up
 
 The staged indexer's memory grew about 0.15 GB an hour while it caught up (`infra/railway/README.md`).
@@ -310,6 +361,11 @@ other clients of the node share (Railway's egress may be one), the node can refu
 pause then still applies, and a lower `CHAIN_READS_PER_SECOND` avoids the refusals. Not measured on
 Railway.
 
+A database restored from a dump skips most of that: `scripts/ops/backup.ts` copies the Postgres
+service with `pg_dump`, and after a restore the follower goes on from where the dump left it
+([`docs/runbooks/backup.md`](../../docs/runbooks/backup.md)). The review requests and their contacts
+are in the same database and exist nowhere else.
+
 ## Layout
 
 ```
@@ -327,8 +383,8 @@ src/
   standing/               explain templates, Merkle root, anchor scheduler, RegisterData signer (keyd)
   metrics/                summary + ledger SQL, EUR conversion, Prometheus scraper
   badges/                 badge worker and the @opentab/registry port (local reads through a ReadGate)
-  http/                   Hono app, queries, SSE hub, rate limiter, live tx lookup
-migrations/001_indexer.sql, 002_bureau_modules.sql, 003_undecodable_events.sql
+  http/                   Hono app, queries, SSE hub, rate limiter, live tx lookup, review webhook
+migrations/001_indexer.sql, 002_bureau_modules.sql, 003_undecodable_events.sql, 004_review_decisions.sql
 scripts/record-fixtures.ts   read-only testnet recorder for test/fixtures
 scripts/record-cis8-upgrades.ts  read-only recorder of the CIS-8 module history and upgrade blocks
 scripts/measure-catchup.ts   LOCAL catch-up measurement (blocks/s, heap, abort listeners, 429 retries)
@@ -361,12 +417,13 @@ docker build -f services/indexer/Dockerfile -t opentab-indexer .   # from the re
 ```
 
 On Railway: one replica (the follower, rate limiters and SSE hub are in-process), `DATABASE_URL`
-from the project's one Postgres (`${{Postgres.DATABASE_URL}}`, shared with the facilitator), `TRUST_PROXY=true`, `CORS_ORIGINS` set to the web app's origin once the
-domain is chosen. The first start resolves the start heights, bootstraps CIS-8004 (about 1 300
+from the project's one Postgres (`${{Postgres.DATABASE_URL}}`, shared with the facilitator), `TRUST_PROXY=true` (which is `railway` there, see
+[Clients and limits](#clients-and-limits)), `CORS_ORIGINS` set to the web app's origin. The first start resolves the start heights, bootstraps CIS-8004 (about 1 300
 history requests at concurrency 4), backfills CIS-8 and catches up from the bureau's init block
 (about one node read per block; 6.2 blocks/s with the default read budget from a laptop, see
-[Catch-up speed](#catch-up-speed)); `/healthz` shows the lag. The daily root waits until the
-follower has passed midnight.
+[Catch-up speed](#catch-up-speed)); `/healthz` shows the lag and when the node last answered the
+follower (`tipReadAt`; `degraded` after `FOLLOWER_STALE_SECONDS`, default 90, without an answer).
+The daily root waits until the follower has passed midnight.
 
 ## Mocked vs live
 
@@ -390,6 +447,8 @@ follower has passed midnight.
   fake clock (`test/retry.test.ts`); the measurements in this README are LOCAL runs against testnet
   (`scripts/measure-catchup.ts`, and the whole indexer for the 24 Nov runs).
 - The RegisterData anchor needs the ANCHOR account's key file (`ANCHOR_KEY_FILE`, outside the repo)
-  and testnet CCD for fees; without it roots are computed and served with `txHash: null`. It is
-  never sent from tests.
+  and testnet CCD for fees; without it roots are computed and served with `txHash: null`, and
+  `GET /v1/anchors` says `anchoring: off`. It is never sent from tests. The production indexer has
+  no anchor key: on 29 Nov 2026 every root it served had `txHash: null`, so its roots are not
+  anchored on chain (anchoring is opt-in in `infra/railway/topology.ts`).
 - No public domain is needed to run; the web app's origin goes into `CORS_ORIGINS` when known.

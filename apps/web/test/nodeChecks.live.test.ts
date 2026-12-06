@@ -4,7 +4,7 @@
  * entries the CLI checks against a node (two settlements of the cap line, the openLine rejected
  * with -7316 Flagged, the DRP-1 anchor) must pass, as `opentab verify demo` passes them.
  *
- *   LIVE=1 rtk proxy pnpm --dir apps/web exec vitest run test/nodeChecks.live.test.ts
+ *   LIVE=1 pnpm --dir apps/web exec vitest run test/nodeChecks.live.test.ts
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,8 +15,6 @@ import { needsNode, parseBundle } from '../src/lib/bundle.js';
 import { checkGenesis, checkOnNode, memoChain } from '../src/lib/nodeChecks.js';
 import { DEFAULT_NODE_URL } from '../server/config.js';
 
-/** ANCHOR in docs/provenance.md: the account the verifier publishes as its anchor account. */
-const ANCHOR = '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo';
 const RECORD = join(import.meta.dirname, '..', '..', '..', 'e2e', 'runs', '2026-11-20-golden-path-extended-082242Z.json');
 
 describe.skipIf(process.env['LIVE'] !== '1')('LIVE: the extended record’s node checks over gRPC-web', () => {
@@ -28,7 +26,7 @@ describe.skipIf(process.env['LIVE'] !== '1')('LIVE: the extended record’s node
     expect(items).toHaveLength(4);
     const results = [];
     for (const item of items) {
-      const r = await checkOnNode({ chain, bureau, anchorAccount: { ok: true, value: ANCHOR } }, item);
+      const r = await checkOnNode({ chain, bureau }, item);
       results.push(r);
       if (r.status === 'checked') console.log(item.hash.slice(0, 8), r.verdict.text);
       else console.log(item.hash.slice(0, 8), 'unchecked:', r.reason);

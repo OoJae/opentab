@@ -30,6 +30,7 @@ import { scriptedProse } from './script.js';
 const NETWORK = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
 const NOTARY_WALLET = testAccount('notary wallet');
 const SPONSOR = testAccount('sponsor');
+const BUYER = testAccount('eval buyer');
 const HOSTILE = REPAIR_SET.filter((c) => c.hostile);
 
 /** services/facilitator's answers, recorded. */
@@ -78,12 +79,13 @@ async function paidApp(claude: Claude<ClaudeClientLike>) {
   return { facilitator, post };
 }
 
-function signature(accepted: PaymentRequirements, id: string): string {
+/** An exact payment shaped like @x402/concordium's: its transaction header names the sender and its nonce. */
+function signature(accepted: PaymentRequirements, id: string, nonce: number): string {
   return encodePaymentSignatureHeader({
     x402Version: 2,
     resource: { url: `${NOTARY_BASE}/v1/repair`, description: '', mimeType: '' },
     accepted,
-    payload: { signedTransaction: { version: 1, id } },
+    payload: { signedTransaction: { version: 1, id, header: { sender: BUYER, nonce, expiry: 1_795_000_000, energyAmount: 500 } } },
     extensions: { 'payment-identifier': { info: { required: true, id } } },
   });
 }
@@ -105,7 +107,7 @@ async function runPaid(claude: Claude<ClaudeClientLike>): Promise<{ runs: PaidRu
     expect(unpaid.status).toBe(402);
     const offer = decodePaymentRequiredHeader(unpaid.headers.get('PAYMENT-REQUIRED') ?? '').accepts[0];
     if (offer === undefined) throw new Error('no accept');
-    const res = await post(c.token, signature(offer, `pay_${i.toString(16).padStart(16, '0')}`));
+    const res = await post(c.token, signature(offer, `pay_${i.toString(16).padStart(16, '0')}`, i));
     const result = res.status === 200 ? ((await res.json()) as RepairResult) : null;
     runs.push({ id: c.id, status: res.status, offer, result, breaches: result === null ? [`HTTP ${res.status}`] : checkRepair(c, { ok: true, result }).breaches });
   }

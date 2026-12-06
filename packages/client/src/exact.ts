@@ -50,6 +50,12 @@ export interface ExactPayerOptions {
   readonly nextNonce: (address: string) => Promise<bigint>;
   /** Most one exact payment may cost, microCCD. Default {@link DEFAULT_MAX_EXACT_AMOUNT}. */
   readonly maxAmount?: bigint;
+  /**
+   * Most all payments this payer signs may cost together, microCCD. A payment that would go over it
+   * is refused `exact_budget_exhausted` before it is signed. Default: no total (each payment is
+   * still capped by `maxAmount`).
+   */
+  readonly budget?: bigint;
   /** A fresh payment id per payment. Default `generatePaymentId()` of @x402/extensions. */
   readonly paymentId?: () => string;
 }
@@ -187,10 +193,13 @@ function isSelectionRefusal(e: unknown): boolean {
 export class ExactPayer {
   readonly #o: ExactPayerOptions;
   readonly #client: x402Client;
+  /** microCCD of the payments signed so far (counted against `budget`). */
+  #spent = 0n;
 
   constructor(opts: ExactPayerOptions) {
     const maxAmount = opts.maxAmount ?? DEFAULT_MAX_EXACT_AMOUNT;
     if (maxAmount < 0n) throw new RangeError('maxAmount must not be negative');
+    if (opts.budget !== undefined && opts.budget < 0n) throw new RangeError('budget must not be negative');
     this.#o = opts;
     const scheme = new ExactConcordiumScheme({ accountAddress: AccountAddress.fromBase58(opts.wallet.address), signer: PLACEHOLDER_SIGNER });
     readNoncesThrough(scheme, opts.nextNonce);
@@ -204,6 +213,11 @@ export class ExactPayer {
       .registerExtension(paymentIdentifier(opts.paymentId ?? (() => generatePaymentId())));
   }
 
+  /** microCCD of the payments this payer has signed (each counts once signed, whether or not it settled). */
+  get spent(): bigint {
+    return this.#spent;
+  }
+
   /** Builds and signs the payment of one exact accept of `offer` (from {@link exactOffer}). */
   async pay(offer: PaymentRequired): Promise<ExactPayment> {
     let built: PaymentPayload;
@@ -215,7 +229,16 @@ export class ExactPayer {
       throw new ClientError(code, `no exact payment: ${(e as Error).message}`, { cause: e });
     }
     const requirements = built.accepted;
-    const payload: PaymentPayload = { ...built, payload: { ...built.payload, signedTransaction: await this.#sign(built.payload['signedTransaction'], requirements) } };
+    const amount = this.#reserve(requirements);
+    let signedTransaction: unknown;
+    try {
+      signedTransaction = await this.#sign(built.payload['signedTransaction'], requirements);
+    } catch (e) {
+      // Never signed, never sent: it does not count.
+      this.#spent -= amount;
+      throw e;
+    }
+    const payload: PaymentPayload = { ...built, payload: { ...built.payload, signedTransaction } };
     const paymentId = extractPaymentIdentifier(payload);
     if (paymentId === null) throw new ClientError('exact_payment_failed', 'the payment names no payment-identifier');
     return { payload, header: encodePaymentSignatureHeader(payload), paymentId, requirements };
@@ -248,6 +271,26 @@ export class ExactPayer {
       const response = await send(headers);
       return { response, payment: { paymentId: payment.paymentId, requirements: payment.requirements, settlement: settlementOf(response) } };
     });
+  }
+
+  /** Counts the accept's amount against the budget, or refuses it `exact_budget_exhausted`; returns the amount. */
+  #reserve(requirements: PaymentRequirements): bigint {
+    let amount: bigint;
+    try {
+      amount = BigInt(requirements.amount);
+    } catch {
+      throw new ClientError('exact_payment_failed', `the accept's amount ${requirements.amount} is not microCCD`);
+    }
+    const budget = this.#o.budget;
+    if (budget !== undefined && this.#spent + amount > budget) {
+      throw new ClientError(
+        'exact_budget_exhausted',
+        `an exact payment of ${amount} microCCD would take this client's exact payments to ${this.#spent + amount}, over its budget of ${budget}`,
+        { details: { amount: amount.toString(), spent: this.#spent.toString(), budget: budget.toString() } },
+      );
+    }
+    this.#spent += amount;
+    return amount;
   }
 
   /** Checks the transfer the scheme built and signs it with the wallet as sender. */

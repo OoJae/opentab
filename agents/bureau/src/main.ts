@@ -40,7 +40,9 @@ const service = new BureauService({
   standing: new IndexerClient({ baseUrl: config.indexerUrl }),
   drp: drp.handler,
   draftsPerHour: config.draftsPerHour,
+  draftsPerClientPerHour: config.draftsPerClientPerHour,
   reviewsPerHour: config.reviewsPerHour,
+  reviewsPerClientPerHour: config.reviewsPerClientPerHour,
   log,
   ...(config.anthropicApiKey === null
     ? {}
@@ -56,6 +58,7 @@ const app = createBureauApp({
   previousCards: cards.previous,
   publicBaseUrl: config.publicBaseUrl,
   operatorToken: config.operatorToken,
+  proxyMode: config.proxyMode,
   log,
 });
 const server = await startServer(app, config.port, { log });
@@ -64,6 +67,7 @@ log('info', 'bureau started', {
   memo: config.operatorToken !== null,
   drpNoncesDurable: drp.durable,
   drpAnchor: anchor === null ? null : anchor.address,
+  clients: config.proxyMode,
 });
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {

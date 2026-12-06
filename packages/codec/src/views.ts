@@ -1,11 +1,10 @@
 /**
- * `tab_bureau` views (spec §3.8): parameters and result decoders.
+ * `tab_bureau` views (spec §3.9): parameters and result decoders.
  *
  * SpendDecision, Standing, Config and the view parameters are defined by the spec.
- * LineView, TabView and SellerView are not: the spec only lists what the records hold
- * (§3.3). Their layouts below are the contract's `Line`, `Tab` and `Seller` records in
- * contracts/tab_bureau/src/types.rs, which `lineOf`, `tabOf` and `sellerOf` return as
- * `Option<…>`. The Rust golden vectors in spec/vectors/contract-types.json pin every one of
+ * LineView, TabView and SellerView are the `Line`, `Tab` and `Seller` records of spec §3.3
+ * (the contract's records in contracts/tab_bureau/src/types.rs), which `lineOf`, `tabOf` and
+ * `sellerOf` return as `Option<…>`, exactly as stored. The Rust golden vectors in spec/vectors/contract-types.json pin every one of
  * them (test/contract-types.test.ts), so a change to those records fails the tests.
  */
 import { bytesEqual, CodecError } from './bytes.js';

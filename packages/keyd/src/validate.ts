@@ -195,22 +195,46 @@ export function checkReceipt(r: ReceiptV1, ctx: MessageContext): void {
   checkSkewMs(r.issuedAt, ctx, 'receipt issued_at');
 }
 
+/** Default and largest `KEYD_MAX_ATTESTATION_TTL_MS`: the verifier's own cap on an attestation's life (7 days). */
+export const MAX_ATTESTATION_TTL_MS = 7 * 24 * 60 * 60_000;
+
 /**
- * An attestation is for this network and bureau, has a valid tier and subject key, and is still
- * valid. The CI attestor key signs only for CI owners, and the production attestor never does,
- * so CI lines always carry the flagged attestor.
+ * An attestation is for this network and bureau, has a valid tier and subject key, and is valid
+ * now and for at most `maxTtlMs` (plus the clock skew) from keyd's clock. It names its proofs: a
+ * non-zero statements hash, and for the production attestor non-zero request (`vra_tx`) and audit
+ * (`vaa_tx`) anchors. CI lines are attested without an ID proof, so the CI attestor may leave the
+ * anchors zero. The CI attestor key signs only for CI owners, and the production attestor never
+ * does, so CI lines always carry the flagged attestor.
+ *
+ * The TTL bounds what a brief compromise of the verifier could mint: every attestation keyd signs
+ * stops being usable within `maxTtlMs`.
  */
 export function checkAttestation(
   a: ConsentAttestationV1,
   ctx: MessageContext,
   isCiKey: boolean,
   ciOwners: readonly Uint8Array[],
+  maxTtlMs: number = MAX_ATTESTATION_TTL_MS,
 ): void {
   checkDomain(a, ctx, 'attestation');
   ensure(a.tier <= 2, 'invalid_message', 'attestation tier must be 0, 1 or 2');
-  const zero = bytesEqual(a.subjectKey, zeroHash());
+  const zeroBytes = zeroHash();
+  const zero = bytesEqual(a.subjectKey, zeroBytes);
   ensure(a.tier === 0 ? zero : !zero, 'invalid_message', 'T0 needs a zero subject_key and T1/T2 a non-zero one');
+  ensure(!bytesEqual(a.statementsHash, zeroBytes), 'invalid_message', 'attestation statements_hash must be the hash of the statements, not zero');
+  if (!isCiKey) {
+    ensure(
+      !bytesEqual(a.vraTx, zeroBytes) && !bytesEqual(a.vaaTx, zeroBytes),
+      'invalid_message',
+      'attestation vra_tx and vaa_tx must name the request and audit anchors, not zero',
+    );
+  }
   ensure(a.validUntil > BigInt(ctx.now), 'expired', 'attestation valid_until has passed');
+  ensure(
+    a.validUntil - BigInt(ctx.now) <= BigInt(maxTtlMs) + BigInt(ctx.maxSkewMs),
+    'invalid_message',
+    `attestation valid_until is more than ${maxTtlMs} ms away; keyd signs attestations valid for at most that long`,
+  );
   const ciOwner = ciOwners.some((o) => bytesEqual(o, a.owner));
   if (isCiKey) ensure(ciOwner, 'ci_key_misuse', 'the CI attestor key signs only for configured CI owners');
   else ensure(!ciOwner, 'ci_key_misuse', 'CI owners must be attested by the CI attestor key');

@@ -137,6 +137,61 @@ describe('IndexerClient', () => {
     expect((await c.requestReview({ key: OWNER, reason: 'please' })).reviewId).toBe('7d9f2b1c-4a5e-4f3b-9c2d-1e2f3a4b5c6d');
     expect(calls[0]?.init?.method).toBe('POST');
     expect(calls[0]?.init?.body).toBe(JSON.stringify({ key: OWNER, reason: 'please' }));
+    expect(new Headers(calls[0]?.init?.headers).get('x-forwarded-for')).toBeNull();
+  });
+
+  it('reads the open review id the indexer answers when a key has used up its requests', async () => {
+    const id = '7d9f2b1c-4a5e-4f3b-9c2d-1e2f3a4b5c6d';
+    expect(await client(() => Response.json({ reviewId: id, existing: true })).requestReview({ key: OWNER, reason: 'x' })).toEqual({ reviewId: id, existing: true });
+  });
+
+  it('passes the client address on for the calls a service makes for it, and only an IP address', async () => {
+    const calls: Call[] = [];
+    const standing = { key: OWNER, tier: 0, k: 0, openLimits: '0', flagUntil: null, counters: {}, history: [] };
+    const c = client((url) => (url.endsWith('/explain') ? Response.json({ key: OWNER, facts: [], explanation: 'x', generatedBy: 'template' }) : url.includes('/v1/review') ? Response.json({ reviewId: '7d9f2b1c-4a5e-4f3b-9c2d-1e2f3a4b5c6d' }, { status: 202 }) : Response.json(standing)), calls);
+    await c.standing(OWNER, { forwardedFor: '203.0.113.7' });
+    await c.explain(OWNER, { forwardedFor: '2001:db8::7' });
+    await c.requestReview({ key: OWNER, reason: 'x' }, { forwardedFor: '198.51.100.4' });
+    expect(calls.map((call) => new Headers(call.init?.headers).get('x-forwarded-for'))).toEqual(['203.0.113.7', '2001:db8::7', '198.51.100.4']);
+    for (const bad of ['1.2.3.4, 5.6.7.8', '1.2.3.4\r\nx: y', 'host.example', '']) {
+      expect(() => c.standing(OWNER, { forwardedFor: bad }), bad).toThrow(TypeError);
+    }
+  });
+
+  it('reads a review status: status and transaction only', async () => {
+    const calls: Call[] = [];
+    const id = '7d9f2b1c-4a5e-4f3b-9c2d-1e2f3a4b5c6d';
+    const body = { status: 'resolved', txHash: 'ab'.repeat(32) };
+    expect(await client(() => Response.json(body), calls).reviewStatus(id)).toEqual(body);
+    expect(calls[0]?.url).toBe(`https://indexer.opentab.example/v1/review/${id}`);
+    expect(await client(() => Response.json({ status: 'open', txHash: null })).reviewStatus(id)).toEqual({ status: 'open', txHash: null });
+    await expect(client(() => Response.json({ ...body, status: 'Resolved!' })).reviewStatus(id)).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(client(() => Response.json({ ...body, txHash: 'AB'.repeat(32) })).reviewStatus(id)).rejects.toMatchObject({ code: 'invalid_response' });
+    // Anything about the request beyond its status is refused, so it cannot leak through the client.
+    await expect(client(() => Response.json({ ...body, contact: 'x' })).reviewStatus(id)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
+  it('keeps the server’s Retry-After on an error', async () => {
+    const limited = await client(() => Response.json({ error: 'rate_limited', message: 'too many requests' }, { status: 429, headers: { 'retry-after': '17' } }))
+      .anchors()
+      .catch((e: unknown) => e);
+    expect(limited).toMatchObject({ status: 429, code: 'rate_limited', retryAfterMs: 17_000 });
+    const none = await client(() => Response.json({ error: 'not_found', message: 'x' }, { status: 404 }))
+      .anchors()
+      .catch((e: unknown) => e);
+    expect(none).toMatchObject({ retryAfterMs: null });
+    const date = await client(() => Response.json({ error: 'chain_busy', message: 'x' }, { status: 503, headers: { 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT' } }))
+      .anchors()
+      .catch((e: unknown) => e);
+    expect(date).toMatchObject({ status: 503, retryAfterMs: null });
+  });
+
+  it('reads anchors with their height, leaf count and whether this indexer anchors, and older answers without them', async () => {
+    const old = { items: [{ date: '2026-11-28', root: 'ab'.repeat(32), txHash: null }] };
+    expect(await client(() => Response.json(old)).anchors()).toEqual(old);
+    const now = { items: [{ ...old.items[0], asOfHeight: '51424305', leaves: 12 }], anchoring: 'off' };
+    expect(await client(() => Response.json(now)).anchors()).toEqual(now);
+    await expect(client(() => Response.json({ ...now, anchoring: 'maybe' })).anchors()).rejects.toMatchObject({ code: 'invalid_response' });
   });
 
   it('maps error bodies, invalid responses, oversized bodies, timeouts and network errors', async () => {
@@ -185,6 +240,10 @@ describe('IndexerClient', () => {
     ]) {
       await expect(client(() => Response.json({ ...down, bureauModule }, { status: 503 })).health()).rejects.toMatchObject({ code: 'invalid_response' });
     }
+    // When the node last answered the tip read; older indexers do not send it.
+    const read = { ...down, follower: { ...down.follower, tipReadAt: '2026-11-29T10:00:00.000Z' } };
+    expect(await client(() => Response.json(read, { status: 503 })).health()).toEqual(read);
+    await expect(client(() => Response.json({ ...down, follower: { ...down.follower, tipReadAt: 'soon' } }, { status: 503 })).health()).rejects.toMatchObject({ code: 'invalid_response' });
     // The count of undecodable history events recorded and skipped; older indexers do not send it.
     const counted = { ...down, undecodable: { recorded: 2 } };
     expect(await client(() => Response.json(counted, { status: 503 })).health()).toEqual(counted);

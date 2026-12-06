@@ -9,6 +9,9 @@
 *.pem
 *.export
 *.keyfile.json
+# keyd key files (`<name>.key.json`, an ed25519 seed each) and raw seeds
+*.key.json
+*.seed
 *.evm.json
 wallet-export*.json
 ccd-signer/

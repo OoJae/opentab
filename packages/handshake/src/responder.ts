@@ -8,23 +8,30 @@
  *  2. times: `0 < exp - iat <= 60`, `iat <= now + skew`, `now <= exp + skew`;
  *  3. audience: `aud.badge` is this seller, `aud.url` is one of its exact public URLs;
  *  4. the hello signature, by the exact presented session key id (strict ed25519);
- *  5. the nonce, once per session key until the hello expires;
- *  6. chain reads, in parallel; then the registry module pins;
- *  7. this seller: registered, its signer key is the pinned one, agent Active with the registered
+ *  5. chain reads, in parallel; then the registry module pins;
+ *  6. this seller: registered, its signer key is the pinned one, agent Active with the registered
  *     owner and wallet, key still bound in CIS-8;
- *  8. the line: exists, pins the presented key, belongs to the presented badge; then the line-level
- *     `check_spend` (line Active and unexpired, owner not flagged, buyer agent Active with the line
- *     owner, the displacement check on the session key);
- *  9. per-badge rate limit. Its token is taken as soon as `lineOf` shows the line pins the
+ *  7. the line: exists, pins the presented key, belongs to the presented badge;
+ *  8. the nonce, once per session key until the hello expires. It is taken only once `lineOf` shows
+ *     the line pins the presented key and names the presented badge, and the badge is within its
+ *     budget (step 10), so the nonce store holds only hellos of keys a line pins: a throwaway key
+ *     cannot fill it;
+ *  9. the line-level `check_spend` (line Active and unexpired, owner not flagged, buyer agent
+ *     Active with the line owner, the displacement check on the session key);
+ * 10. per-badge rate limit. Its token is taken as soon as `lineOf` shows the line pins the
  *     presented key and belongs to the presented badge (the badge is authenticated then), so every
  *     such hello counts, also one a later check refuses;
- * 10. P1 options: local badge recomputation, owner credential validity, aud.url in this seller's
+ * 11. P1 options: local badge recomputation, owner credential validity, aud.url in this seller's
  *     registered card. The first two read the buyer's card host and the owner's account, so they
- *     start only for a hello that took a token in step 9: a hello from a key no line pins never
- *     makes this seller fetch anyone's card, and one over its badge's budget starts no read. A
- *     badge that could not be checked (its card did not fetch) is refused `chain_unavailable`
- *     where an invalid one would be refused, and admitted where the policy admits invalid badges;
- * 11. `SameOwner` and the proposed terms against the on-chain SellerPolicy and the line.
+ *     start only for a hello that took a token in step 10 and a fresh nonce in step 8: a hello from
+ *     a key no line pins never makes this seller fetch anyone's card, nor does a replay, and one
+ *     over its badge's budget starts no read. A badge that could not be checked (its card did not
+ *     fetch) is refused `chain_unavailable` where an invalid one would be refused, and admitted
+ *     where the policy admits invalid badges;
+ * 12. `SameOwner` and the proposed terms against the on-chain SellerPolicy, the local policy and the
+ *     line (`checkTerms`);
+ * 13. the local policy's new tabs per line owner per UTC day (`maxNewTabsPerOwnerPerDay`): one is
+ *     taken as the agreement is signed, and given back if signing fails.
  */
 import {
   type AgentView,
@@ -61,11 +68,13 @@ import {
   linkedStandingKey,
   type LocalPolicy,
   type ProposedTerms,
+  secondsToNextUtcDay,
   sessionPublicKey,
 } from './checks.js';
 import { memoize } from './cache.js';
 import { HandshakeError, type ResponderErrorCode } from './errors.js';
-import type { BadgeVerifier, CardSource, CredentialSource, HandshakeChain, ReplayStore, VerifiedCard } from './ports.js';
+import { DailyOwnerBudget, type OwnerBudgetStore } from './ownerBudget.js';
+import type { BadgeVerifier, CardSource, CredentialSource, HandshakeChain, ReplayStore, ReplayVerdict, VerifiedCard } from './ports.js';
 import { RateLimiter, type RateLimitOptions } from './rateLimit.js';
 import { MemoryReplayStore } from './replay.js';
 import type { HandshakeSellerSigner } from './signer.js';
@@ -97,9 +106,21 @@ export interface ResponderConfig {
   readonly maxClockSkewSec?: number;
   /** The bureau's `Config.max_lanes`. Default 16. */
   readonly maxLanes?: number;
-  /** Limits stricter than the on-chain SellerPolicy. */
+  /**
+   * Limits stricter than the on-chain SellerPolicy: `checkTerms`' bounds (a minimum tab limit among
+   * them) and new tabs per line owner per UTC day, counted in {@link ownerBudgetStore}.
+   */
   readonly localPolicy?: LocalPolicy;
-  /** Nonce store. Default: an in-memory store of 100 000 entries. */
+  /**
+   * Where the new tabs per line owner per UTC day are counted. Default: this process's memory, so a
+   * restart resets the day's counts; give a persistent store to keep them.
+   */
+  readonly ownerBudgetStore?: OwnerBudgetStore;
+  /**
+   * Nonce store. Default: an in-memory store of 100 000 entries. A nonce is stored only for a hello
+   * whose key a line pins, so its entries are bounded by the lines' handshakes, not by keys anyone
+   * can make.
+   */
   readonly replay?: ReplayStore;
   /**
    * P1: handshakes per buyer badge, counted once the line pins the presented key and names the
@@ -225,6 +246,7 @@ export class HandshakeResponder {
   readonly #randomBytes: (n: number) => Uint8Array;
   readonly #replay: ReplayStore;
   readonly #perBadge: RateLimiter | undefined;
+  readonly #ownerBudget: DailyOwnerBudget | undefined;
   readonly #self: () => Promise<SelfRecords>;
   readonly #ownCard: (() => Promise<VerifiedCard | null>) | undefined;
 
@@ -238,6 +260,11 @@ export class HandshakeResponder {
     if (!Number.isInteger(skew) || skew < 0 || skew > 300) throw new RangeError('maxClockSkewSec must be 0..300');
     const ttl = config.agreementTtlMs ?? 600_000;
     if (!Number.isSafeInteger(ttl) || ttl < 1) throw new RangeError('agreementTtlMs must be a positive integer');
+    const minTabLimit = config.localPolicy?.minTabLimit;
+    if (minTabLimit !== undefined && (typeof minTabLimit !== 'bigint' || minTabLimit < 1n)) {
+      throw new RangeError('localPolicy.minTabLimit must be at least 1 microCCD');
+    }
+    const perOwner = config.localPolicy?.maxNewTabsPerOwnerPerDay;
 
     this.#c = config;
     this.#registry = config.registry ?? TESTNET_CIS8004;
@@ -249,6 +276,8 @@ export class HandshakeResponder {
     this.#randomBytes = config.randomBytes ?? ((n) => crypto.getRandomValues(new Uint8Array(n)));
     this.#replay = config.replay ?? new MemoryReplayStore({ now: this.#now });
     this.#perBadge = config.perBadgeLimit === undefined ? undefined : new RateLimiter(config.perBadgeLimit, this.#now);
+    // Its constructor refuses a count that is not a positive integer.
+    this.#ownerBudget = perOwner === undefined ? undefined : new DailyOwnerBudget(perOwner, config.ownerBudgetStore);
     const selfTtl = config.selfCacheTtlMs ?? 30_000;
     this.#self = memoize(() => this.#readSelf(), selfTtl, this.#now);
     const cards = config.cards;
@@ -302,15 +331,6 @@ export class HandshakeResponder {
     if (!verifyHello(hello, p.sig, p.presentedKey.publicKey, { strict: true })) {
       throw new HandshakeError('bad_signature', 'the hello signature does not verify under iss.sessionKey');
     }
-    const replay = await guard(
-      Promise.resolve().then(() =>
-        this.#replay.checkAndSet(`${hello.iss.sessionKey}:${hello.nonce}`, (hello.exp + this.#skewSec + 1) * 1000),
-      ),
-      'replay_store_unavailable',
-      'replay store',
-    );
-    if (replay === 'replay') throw new HandshakeError('replayed_nonce', 'this nonce was already used by this session key');
-    if (replay === 'full') throw new HandshakeError('replay_cache_full', 'too many handshakes in flight');
 
     const lineP = guard(chain.lineOf(p.lineId), 'chain_unavailable', 'lineOf');
     const standingsP = lineP.then(async (line) => {
@@ -322,28 +342,49 @@ export class HandshakeResponder {
       ]);
       return { own, linked: link };
     });
-    // Steps 9 and 10: the line pins the presented key and names the presented badge, so the badge
-    // is authenticated; it takes a token of its budget, and the P1 reads start only within budget.
+    // Steps 8, 10 and 11: the line pins the presented key and names the presented badge, so the
+    // badge is authenticated; it takes a token of its budget. Only a hello within budget takes a
+    // place in the nonce store (a throwaway key never does), and the P1 reads start only for a
+    // fresh nonce, so neither a hello over budget nor a replay makes this seller fetch a card.
     const isBound = (l: LineView | null): l is LineView =>
       l !== null && l.buyerToken === p.buyerToken && externalKeyIdEqual(l.sessionKey, p.presentedKey);
     const perBadge = this.#perBadge;
     const rateP = lineP.then((l) => (perBadge !== undefined && isBound(l) ? perBadge.take(hello.iss.badge) : undefined));
-    const whenBound = <T>(read: (l: LineView) => Promise<T>): Promise<T | undefined> =>
-      Promise.all([lineP, rateP]).then(([l, rate]) => (isBound(l) && rate?.ok !== false ? read(l) : undefined));
+    const replayP: Promise<ReplayVerdict | undefined> = Promise.all([lineP, rateP]).then(async ([l, rate]) => {
+      if (!isBound(l) || rate?.ok === false) return undefined;
+      let verdict: ReplayVerdict | undefined;
+      try {
+        verdict = await guard(
+          Promise.resolve().then(() =>
+            this.#replay.checkAndSet(`${hello.iss.sessionKey}:${hello.nonce}`, (hello.exp + this.#skewSec + 1) * 1000),
+          ),
+          'replay_store_unavailable',
+          'replay store',
+        );
+        return verdict;
+      } finally {
+        // Only a fresh hello spends its badge's budget: a replay of a captured hello (or a full or
+        // failing nonce store) gives the token back, so replays cannot drain an honest badge.
+        if (verdict !== 'fresh' && rate?.ok === true) perBadge?.give(hello.iss.badge);
+      }
+    });
+    const whenFresh = <T>(read: (l: LineView) => Promise<T>): Promise<T | undefined> =>
+      Promise.all([lineP, replayP]).then(([l, replay]) => (isBound(l) && replay === 'fresh' ? read(l) : undefined));
     const { badges, credentials } = this.#c;
-    const [line, standings, rate, buyerKey, buyerAgent, registryOk, self, badge, credentialExpiries, ownCard] = await Promise.all([
+    const [line, standings, rate, replay, buyerKey, buyerAgent, registryOk, self, badge, credentialExpiries, ownCard] = await Promise.all([
       lineP,
       standingsP,
       rateP,
+      replayP,
       guard(chain.ownerOfKey(p.presentedKey), 'chain_unavailable', 'ownerOfKey'),
       guard(chain.agentOf(p.buyerToken), 'chain_unavailable', 'agentOf(buyer)'),
       guard(chain.registryModulesOk(), 'chain_unavailable', 'registry module check'),
       this.#self(),
       // A failed badge check is decided below against this seller's policy, not here.
-      badges === undefined ? undefined : whenBound(() => badges.verifyBadge(p.buyerToken).catch((e: unknown) => ({ failed: e }))),
+      badges === undefined ? undefined : whenFresh(() => badges.verifyBadge(p.buyerToken).catch((e: unknown) => ({ failed: e }))),
       credentials === undefined
         ? undefined
-        : whenBound((l) => guard(credentials.credentialExpiries(l.owner), 'chain_unavailable', 'account info')),
+        : whenFresh((l) => guard(credentials.credentialExpiries(l.owner), 'chain_unavailable', 'account info')),
       this.#ownCard === undefined ? undefined : this.#ownCard(),
     ]);
 
@@ -355,6 +396,8 @@ export class HandshakeResponder {
       throw new HandshakeError('key_mismatch', 'iss.sessionKey is not the session key the line pins');
     }
     if (line.buyerToken !== p.buyerToken) throw new HandshakeError('badge_line_mismatch', 'iss.badge is not the line\'s buyer agent');
+    if (replay === 'replay') throw new HandshakeError('replayed_nonce', 'this nonce was already used by this session key');
+    if (replay === 'full') throw new HandshakeError('replay_cache_full', 'too many handshakes in flight');
     const decision = lineSpendDecision({
       line,
       nowMs: BigInt(nowMs),
@@ -408,12 +451,41 @@ export class HandshakeResponder {
       ...(this.#c.maxLanes === undefined ? {} : { maxLanes: this.#c.maxLanes }),
       ...(this.#c.localPolicy === undefined ? {} : { local: this.#c.localPolicy }),
     });
-    if (problem !== null) throw new HandshakeError(problem.code, problem.message);
+    if (problem !== null) {
+      // A daily allowance renews at 00:00 UTC, the bureau's day boundary.
+      const retry = problem.code === 'daily_budget_exhausted' ? { retryAfterSec: secondsToNextUtcDay(BigInt(nowMs)) } : {};
+      throw new HandshakeError(problem.code, problem.message, retry);
+    }
 
-    return this.#accept(p, seller);
+    const release = this.#takeOwnerTab(line, BigInt(nowMs));
+    try {
+      return await this.#accept(p, seller);
+    } catch (e) {
+      release?.();
+      throw e;
+    }
   }
 
-  /** Step 7: this seller's own records. */
+  /**
+   * Step 13: takes one of the line owner's new tabs of the day with this seller (and one of the
+   * line's identity, for a T1/T2 line), and returns what gives it back; `undefined` when the local
+   * policy sets no such cap. Throws `daily_budget_exhausted`.
+   */
+  #takeOwnerTab(line: LineView, nowMs: bigint): (() => void) | undefined {
+    const budget = this.#ownerBudget;
+    if (budget === undefined) return undefined;
+    const release = budget.take(line.owner, nowMs, line.standingKey);
+    if (release === null) {
+      throw new HandshakeError(
+        'daily_budget_exhausted',
+        `the line owner reached its daily maximum of ${budget.maxPerDay} new tabs with this seller`,
+        { retryAfterSec: secondsToNextUtcDay(nowMs) },
+      );
+    }
+    return release;
+  }
+
+  /** Step 6: this seller's own records. */
   #checkSelf(self: SelfRecords): { seller: SellerView; sellerAgent: AgentView } {
     const { seller, agent } = self;
     if (seller === null) throw new HandshakeError('seller_not_registered', 'this seller is not registered in the bureau');

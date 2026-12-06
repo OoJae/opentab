@@ -11,7 +11,7 @@ import {
   type AccountInfo,
   type Transaction,
 } from '@concordium/web-sdk';
-import type { LineView, TabView } from '@opentab/codec';
+import { encodeStandingOfParams, toHex, type LineView, type SellerView, type Standing, type StandingKey, type TabView } from '@opentab/codec';
 import type {
   AccountTokenState,
   ChainPort,
@@ -46,13 +46,29 @@ export interface SentTx {
 
 export type DryRunHandler = (request: DryRunRequest) => DryRunResult;
 
+/** The map key of a standing key in {@link FakeChain.standings}. */
+export function standingId(key: StandingKey): string {
+  return toHex(encodeStandingOfParams(key));
+}
+
+/** A standing record pruneExpired acts on: nothing open, a flag that expired at `flagUntil`. */
+export function expiredStanding(flagUntil = 1_700_000_000_000n): Standing {
+  return { k: 0, openLimits: 0n, openDefaults: 0, flagUntil, defaultsTotal: 1, onTimeCycles: 0 };
+}
+
 export class FakeChain implements ChainPort {
   readonly accounts = new Map<string, AccountState>();
   readonly tabs = new Map<bigint, TabView>();
   readonly lines = new Map<bigint, LineView>();
+  /** Seller records by token; a missing token reads as null, like the contract. */
+  readonly sellers = new Map<bigint, SellerView>();
   readonly agentWallets = new Map<bigint, string>();
   readonly tokens = new Map<string, TokenState>();
   readonly tokenAccounts = new Map<string, AccountTokenState>();
+  /** Standing records by {@link standingId}; a missing key reads as all zeros, like the contract. */
+  readonly standings = new Map<string, Standing>();
+  /** Standing reads, in order. */
+  readonly standingReads: StandingKey[] = [];
   readonly sent: SentTx[] = [];
   readonly dryRuns: DryRunRequest[] = [];
   readonly outcomes = new Map<string, TxOutcome>();
@@ -194,7 +210,9 @@ export class FakeChain implements ChainPort {
 
   async getAccountInfo(address: string): Promise<AccountInfo> {
     if (this.chainDown) throw new Error('node unreachable');
-    const s = this.#state(address);
+    const s = this.accounts.get(address);
+    // As the node answers: gRPC NOT_FOUND.
+    if (s === undefined) throw Object.assign(new Error(`account ${address} does not exist`), { code: 'NOT_FOUND' });
     return accountInfo(s.account, s.nonce, s.balance);
   }
 
@@ -217,6 +235,17 @@ export class FakeChain implements ChainPort {
 
   async lineOf(lineId: bigint): Promise<LineView | null> {
     return this.lines.get(lineId) ?? null;
+  }
+
+  async sellerOf(tokenId: bigint): Promise<SellerView | null> {
+    if (this.chainDown) throw new Error('node unreachable');
+    return this.sellers.get(tokenId) ?? null;
+  }
+
+  async standingOf(key: StandingKey): Promise<Standing> {
+    if (this.chainDown) throw new Error('node unreachable');
+    this.standingReads.push(key);
+    return this.standings.get(standingId(key)) ?? { k: 0, openLimits: 0n, openDefaults: 0, flagUntil: 0n, defaultsTotal: 0, onTimeCycles: 0 };
   }
 
   async getTokenState(tokenId: string): Promise<TokenState | null> {

@@ -10,6 +10,7 @@ import type { TxRecord } from '@useopentab/cli/browser';
 import { describe, expect, it } from 'vitest';
 import { type BundleTransaction, needsNode } from '../src/lib/bundle.js';
 import { checkOnNode, type IndexedAgent, indexerPinnedBadge, memoChain, type NodeCheck } from '../src/lib/nodeChecks.js';
+import { RegistryChangedError } from '../src/lib/moduleRefs.js';
 import { addressFrom, FakeNode } from './fakes.js';
 
 const BUREAU = contractAddress(13064n, 0n);
@@ -81,7 +82,6 @@ const PINNED: BundleTransaction = {
   expect: { sender: OWNER, agentToken: '1307', agentUri: URI, metadataHash: HASH, badgeValid: true },
 };
 
-const ANCHOR = { ok: false as const, reason: 'not needed' };
 
 function indexed(patch: Partial<IndexedAgent> = {}): IndexedAgent {
   return {
@@ -109,13 +109,34 @@ describe('which repair expectations need the node', () => {
 
 describe('the repair payment on the verify page', () => {
   it('passes a transfer to the agent’s registry agentWallet at the block before', async () => {
-    const r = await checkOnNode({ chain: memoChain(node()), bureau: BUREAU, anchorAccount: ANCHOR }, PAYMENT);
+    const r = await checkOnNode({ chain: memoChain(node()), bureau: BUREAU }, PAYMENT);
     expect(text(r)).toBe(`✓ pays agent 1495's registry agentWallet (${NOTARY_WALLET})`);
   });
 
   it('fails a transfer to another account', async () => {
-    const r = await checkOnNode({ chain: memoChain(node(addressFrom(30))), bureau: BUREAU, anchorAccount: ANCHOR }, PAYMENT);
+    const r = await checkOnNode({ chain: memoChain(node(addressFrom(30))), bureau: BUREAU }, PAYMENT);
     expect(text(r)).toMatch(/^✗ pays agent 1495's registry agentWallet/);
+  });
+
+  it('fails, not leaves unchecked, when the registry read finds a registry running another module than its pin', async () => {
+    const n = node();
+    const changed = new RegistryChangedError([
+      { label: 'cis8004', address: '<12802,0>', expectedModule: 'aa'.repeat(32), actualModule: 'bb'.repeat(32), expectedName: 'init_CIS-8004', actualName: 'init_CIS-8004', ok: false },
+    ]);
+    n.registryAgent = async () => {
+      throw changed;
+    };
+    const r = await checkOnNode({ chain: memoChain(n), bureau: BUREAU }, PAYMENT);
+    expect(r.status).toBe('checked');
+    expect(text(r)).toBe(`✗ the CIS-8004 and CIS-8 registries run their pinned modules: ${changed.message}`);
+  });
+
+  it('still leaves a node that did not answer unchecked', async () => {
+    const n = node();
+    n.registryAgent = async () => {
+      throw new Error('UNAVAILABLE');
+    };
+    expect(text(await checkOnNode({ chain: memoChain(n), bureau: BUREAU }, PAYMENT))).toBe('unchecked: UNAVAILABLE');
   });
 });
 
@@ -125,7 +146,6 @@ describe('the setAgentURI pin and its badge on the verify page', () => {
       {
         chain: memoChain(node()),
         bureau: BUREAU,
-        anchorAccount: ANCHOR,
         badges: indexerPinnedBadge(async () => {
           if (agentRecord instanceof Error) throw agentRecord;
           return agentRecord;

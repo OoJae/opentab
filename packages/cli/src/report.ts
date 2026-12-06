@@ -21,6 +21,12 @@ export interface Report {
   readonly ok: boolean;
   readonly checks: readonly Check[];
   readonly facts: Readonly<Record<string, string>>;
+  /**
+   * The facts whose value is several lines the CLI wrote itself (`gate up`'s env file and docker
+   * line), printed with their line breaks; absent when there are none. Every other fact prints on
+   * one line, its line breaks escaped like any control character.
+   */
+  readonly blocks?: readonly string[];
   /** Nested reports (a demo bundle's items, a tab's settlements). */
   readonly children: readonly Report[];
 }
@@ -30,6 +36,7 @@ export class ReportBuilder {
   readonly #subject: string;
   readonly #checks: Check[] = [];
   readonly #facts: Record<string, string> = {};
+  readonly #blocks: string[] = [];
   readonly #children: Report[] = [];
 
   constructor(subject: string) {
@@ -49,6 +56,17 @@ export class ReportBuilder {
 
   fact(name: string, value: string | bigint | number | boolean | null): void {
     this.#facts[name] = value === null ? 'none' : String(value);
+    const block = this.#blocks.indexOf(name);
+    if (block >= 0) this.#blocks.splice(block, 1);
+  }
+
+  /**
+   * A fact of several lines that the CLI wrote itself, such as a file to save: printed with its line
+   * breaks ({@link Report.blocks}). Never for text from a bundle, the chain or a remote answer.
+   */
+  block(name: string, value: string): void {
+    this.#facts[name] = value;
+    if (!this.#blocks.includes(name)) this.#blocks.push(name);
   }
 
   child(report: Report): void {
@@ -65,6 +83,7 @@ export class ReportBuilder {
       ok: this.#checks.length + this.#children.length > 0 && !this.failed,
       checks: [...this.#checks],
       facts: { ...this.#facts },
+      ...(this.#blocks.length === 0 ? {} : { blocks: [...this.#blocks] }),
       children: [...this.#children],
     };
   }
@@ -82,11 +101,28 @@ function verdict(r: Report): 'PASS' | 'FAIL' | 'WAIT' {
   return waits && r.checks.every((c) => c.ok || c.waiting === true) && r.children.every((c) => c.ok) ? 'WAIT' : 'FAIL';
 }
 
-/** Human-readable text, indented for nested reports. */
+/**
+ * Characters a terminal acts on instead of showing: C0 controls (a newline, a carriage return, the
+ * escape that starts a colour or cursor move), DEL, C1 controls, the line and paragraph separators,
+ * and the bidirectional marks, embeddings, overrides and isolates that reorder what is shown.
+ */
+export const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu;
+
+/** `text` with every {@link UNPRINTABLE} character but the kept ones written as a `\uXXXX` escape. */
+export function printable(text: string, keep = ''): string {
+  return text.replace(UNPRINTABLE, (ch) => (keep.includes(ch) ? ch : `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`));
+}
+
+/**
+ * Human-readable text, indented for nested reports. Subjects, check names, details and facts come
+ * from bundles, the chain and remote answers too, so nothing in them reaches the terminal as a
+ * control: each prints on its own line, escaped (`\u001b`). Only a block ({@link Report.blocks}, a
+ * fact the CLI wrote itself, such as `gate up`'s env file) keeps its line breaks, and only those.
+ */
 export function renderReport(r: Report, indent = ''): string {
-  const lines = [`${indent}${verdict(r)} ${r.subject}`];
-  for (const c of r.checks) lines.push(`${indent}  ${c.ok ? 'ok  ' : c.waiting === true ? 'WAIT' : 'FAIL'} ${c.name}${c.detail === '' ? '' : `: ${c.detail}`}`);
-  for (const [k, v] of Object.entries(r.facts)) lines.push(`${indent}  ·    ${k}: ${v}`);
+  const lines = [`${indent}${verdict(r)} ${printable(r.subject)}`];
+  for (const c of r.checks) lines.push(`${indent}  ${c.ok ? 'ok  ' : c.waiting === true ? 'WAIT' : 'FAIL'} ${printable(c.name)}${c.detail === '' ? '' : `: ${printable(c.detail)}`}`);
+  for (const [k, v] of Object.entries(r.facts)) lines.push(`${indent}  ·    ${printable(k)}: ${printable(v, r.blocks?.includes(k) === true ? '\n' : '')}`);
   for (const child of r.children) lines.push(renderReport(child, `${indent}  `));
   return lines.join('\n');
 }

@@ -1,9 +1,45 @@
-import { ed25519KeyId, PROOF_SCHEME_SOLANA_ED25519, type SellerView, type Standing, utf8 } from '@opentab/codec';
-import type { HandshakeChain, HandshakeTransport } from '@opentab/handshake';
+import { AccountTransactionType, AccountTransactionV0, AccountTransactionV1, Parameter } from '@concordium/web-sdk';
+import {
+  agreementHash,
+  bytesEqual,
+  decodeOpenTabParams,
+  decodeSettleTabParams,
+  ed25519KeyId,
+  encodeExternalKeyId,
+  type ExternalKeyId,
+  fromHex,
+  PROOF_SCHEME_SOLANA_ED25519,
+  type SellerView,
+  sha256,
+  type Standing,
+  toHex,
+  utf8,
+} from '@opentab/codec';
+import { createHandshakeHandler, type HandshakeChain, HandshakeResponder, type HandshakeTransport, inProcessTransport } from '@opentab/handshake';
 import type { LocalSigners } from '@opentab/keyd';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClientError, OpenTabClient, type OpenTabClientOptions } from '../src/index.js';
-import { BUREAU, Clock, FakeChain, FakeFacilitator, FakeSeller, GENESIS, LINE_ID, lineView, NETWORK, ORIGIN, PRICE, SELLER_PUB, signers, TAB_ID, T0, testWallet } from './helpers.js';
+import {
+  BUREAU,
+  BUYER_PUB,
+  Clock,
+  FakeChain,
+  FakeFacilitator,
+  FakeSeller,
+  GENESIS,
+  LINE_ID,
+  lineView,
+  NETWORK,
+  ORIGIN,
+  PRICE,
+  SELLER_PUB,
+  SelfPayChain,
+  signers,
+  TAB_ID,
+  T0,
+  tabView,
+  testWallet,
+} from './helpers.js';
 
 const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v), 'utf8').toString('base64');
 const noChain = {} as HandshakeChain;
@@ -402,10 +438,264 @@ describe('attach', () => {
     expect((await resumed.fetch(`${ORIGIN}/v1/a`)).status).toBe(200);
   });
 
+  it("takes the buyer's cycle budget for the tab, which keyd enforces", async () => {
+    const seller = new FakeSeller(clock);
+    const tab = await client(seller.fetch).attach(TAB_ID, { url: ORIGIN, maxPricePerCall: PRICE, cycleBudget: 2n * PRICE });
+    await tab.fetch(`${ORIGIN}/v1/a`);
+    await tab.fetch(`${ORIGIN}/v1/a`);
+    await expect(tab.fetch(`${ORIGIN}/v1/a`)).rejects.toMatchObject({ name: 'KeydError', code: 'over_cycle_budget' });
+  });
+
   it('refuses an unknown tab and a tab of another line', async () => {
     const seller = new FakeSeller(clock);
     await expect(client(seller.fetch).attach(99n, { url: ORIGIN, maxPricePerCall: PRICE })).rejects.toSatisfy(code('unknown_tab'));
     chain.tab = { ...chain.tab, lineId: 77n };
     await expect(client(seller.fetch).attach(TAB_ID, { url: ORIGIN, maxPricePerCall: PRICE })).rejects.toSatisfy(code('wrong_line'));
+  });
+});
+
+describe('seller URLs', () => {
+  const PRIVATE = [
+    'http://seller.example/v1/a',
+    'https://127.0.0.1/v1/a',
+    'https://localhost:8443/v1/a',
+    'https://localhost./v1/a',
+    'https://169.254.169.254/latest',
+    'https://10.1.2.3/v1/a',
+    'https://user:pw@seller.example/v1/a',
+  ];
+
+  it('refuses http, credentials, localhost and private or loopback addresses before any request or chain read', async () => {
+    let fetched = 0;
+    let reads = 0;
+    const counting = new Proxy(chain, { get: (target, name, receiver) => (name === 'tabOf' || name === 'lineOf' ? (reads++, Reflect.get(target, name, receiver)) : Reflect.get(target, name, receiver)) });
+    const c = client(async () => (fetched++, new Response('{}')), { chain: counting, handshakeChain: roomOnly });
+    for (const url of PRIVATE) {
+      await expect(c.discover(url)).rejects.toSatisfy(code('host_not_allowed'));
+      await expect(c.attach(TAB_ID, { url, maxPricePerCall: PRICE })).rejects.toSatisfy(code('host_not_allowed'));
+      await expect(c.openTab({ url, sellerToken: 77n, limit: 1n, cycleMs: 60_000n, maxLanes: 1, maxPricePerCall: PRICE })).rejects.toSatisfy(code('host_not_allowed'));
+      // A Request cannot carry credentials at all (a TypeError before anything is sent).
+      if (url.includes('@')) continue;
+      await expect(c.payExact(url)).rejects.toSatisfy(code('host_not_allowed'));
+      await expect(c.fetch(url)).rejects.toSatisfy(code('host_not_allowed'));
+    }
+    expect([fetched, reads]).toEqual([0, 0]);
+  });
+
+  it("passes the caller's signal to fetch without a tab and to payExact", async () => {
+    // A seller that never answers: only the caller's signal ends the request.
+    const silent: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        // Under load the 20 ms may pass before the request gets here: an aborted signal fires no event.
+        if (signal?.aborted === true) return reject(signal.reason as Error);
+        signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true });
+      });
+    const c = client(silent);
+    const timedOut = (e: unknown) => (e as Error).name === 'TimeoutError';
+    await expect(c.fetch(`${ORIGIN}/v1/a`, { signal: AbortSignal.timeout(20) })).rejects.toSatisfy(timedOut);
+    await expect(c.payExact(`${ORIGIN}/v1/a`, { signal: AbortSignal.timeout(20) })).rejects.toSatisfy(timedOut);
+  });
+
+  it('allows them with allowPrivateHosts (tests and local development), except credentials', async () => {
+    const c = client(answer402([offer()]), { allowPrivateHosts: true });
+    await expect(c.discover('http://127.0.0.1:8080/v1/a')).resolves.toMatchObject({ sellerToken: 77n });
+    await expect(c.discover('https://user:pw@seller.example/v1/a')).rejects.toSatisfy(code('host_not_allowed'));
+    const seller = new FakeSeller(clock);
+    const local = client(seller.fetch, { allowPrivateHosts: true });
+    await expect(local.attach(TAB_ID, { url: 'http://127.0.0.1:8080', maxPricePerCall: PRICE })).resolves.toMatchObject({ tabId: TAB_ID });
+  });
+});
+
+describe('openTab once the handshake agreed the tab', () => {
+  const SELLER_OWNER_ACCOUNT = new Uint8Array(32).fill(1);
+  const BUYER_OWNER = new Uint8Array(32).fill(3);
+  const TERMS = utf8('{"terms":"TEST-ONLY seller terms"}');
+  const sameKey = (a: ExternalKeyId, b: ExternalKeyId): boolean => bytesEqual(encodeExternalKeyId(a), encodeExternalKeyId(b));
+  const unreachable = (): ClientError => new ClientError('facilitator_unreachable', 'POST /sponsor/submit failed: socket hang up');
+
+  /** The registry and bureau as both sides of the handshake read them: buyer agent 5 on line 3, seller agent 77. */
+  const registry: HandshakeChain = {
+    lineOf: (id) => chain.lineOf(id),
+    sellerOf: async (token) => (token === 77n ? sellerRecord() : null),
+    standingOf: async () => ZERO,
+    agentOf: async (tokenId) => ({
+      tokenId,
+      ownerAccount: tokenId === 77n ? SELLER_OWNER_ACCOUNT : BUYER_OWNER,
+      agentUri: null,
+      metadataHash: null,
+      externalReference: null,
+      agentWallet: tokenId === 77n ? SELLER_WALLET : new Uint8Array(32).fill(4),
+      status: 'Active',
+      registeredAt: 0n,
+      revokedAt: null,
+      revocationReason: null,
+      onChainMetadata: [],
+    }),
+    ownerOfKey: async (externalKey) => {
+      const owner = sameKey(externalKey, ed25519KeyId(SELLER_PUB)) ? SELLER_OWNER_ACCOUNT : sameKey(externalKey, ed25519KeyId(BUYER_PUB)) ? BUYER_OWNER : null;
+      return owner === null ? null : { owner, externalKey, proofScheme: PROOF_SCHEME_SOLANA_ED25519, metadata: [], status: 'Active', lastUpdated: 0n };
+    },
+    registryModulesOk: async () => true,
+  };
+
+  /**
+   * A client whose seller answers the handshake in process (keyd's seller key) and serves its terms.
+   * `dialled` records each handshake URL the client sends a hello to.
+   */
+  function opener(facilitator: FakeFacilitator, dialled: string[] = []): OpenTabClient {
+    const responder = new HandshakeResponder({
+      chain: registry,
+      signer: s.seller,
+      genesis: GENESIS,
+      bureau: BUREAU,
+      sellerToken: 77n,
+      publicUrls: [`${ORIGIN}/.well-known/ccd-tab/handshake`],
+      termsHash: sha256(TERMS),
+      now: clock.now,
+    });
+    const inner = inProcessTransport(createHandshakeHandler(responder));
+    return client(async () => new Response(TERMS, { status: 200 }), {
+      handshakeChain: registry,
+      handshakeTransport: { post: (url, body, opts) => (dialled.push(url), inner.post(url, body, opts)) },
+      facilitator,
+      // Lost answers are resent at once, and the line is read again after 1 ms.
+      reconcile: { attempts: 1, delayMs: 1 },
+    });
+  }
+
+  /** The agreement hash of a submitted openTab. */
+  function agreementOf(hex: string): Uint8Array {
+    const tx = AccountTransactionV1.deserialize(Uint8Array.from(Buffer.from(hex, 'hex')).buffer);
+    if (tx.payload.type !== AccountTransactionType.Update) throw new Error('not an update');
+    return agreementHash(decodeOpenTabParams(Uint8Array.from(Parameter.toBuffer(tx.payload.message))).agreement);
+  }
+
+  /** The node takes the openTab: the tab is on the line with its agreement, and the wallet nonce is used. */
+  function land(facilitator: FakeFacilitator): void {
+    facilitator.onSubmit = (hex) => {
+      chain.tab = tabView({ agreementHash: agreementOf(hex) });
+      chain.nonce = 6n;
+    };
+  }
+
+  const request = { url: `${ORIGIN}/v1/a`, sellerToken: 77n, limit: 1_000_000n, cycleMs: 600_000n, maxLanes: 1, maxPricePerCall: PRICE } as const;
+
+  beforeEach(() => {
+    // Tab 9 is not the new tab until an openTab lands it.
+    chain.tab = tabView({ agreementHash: new Uint8Array(32).fill(0xee) });
+  });
+
+  it('opens the tab it agreed and finds it by its agreement hash', async () => {
+    const facilitator = new FakeFacilitator();
+    land(facilitator);
+    const opened = await opener(facilitator).openTab(request);
+    expect(opened.tab.tabId).toBe(TAB_ID);
+    expect(toHex(opened.tab.view.agreementHash)).toBe(toHex(agreementHash(opened.handshake.agreement)));
+    expect(facilitator.submitted).toHaveLength(1);
+  });
+
+  it("gives the handshake the buyer's own caps: the tab's limit is the cycle budget unless one is set", async () => {
+    const facilitator = new FakeFacilitator();
+    land(facilitator);
+    const opened = await opener(facilitator).openTab({ ...request, offeredPricePerCall: PRICE });
+    expect(opened.handshake.caps).toEqual({ maxPricePerCall: PRICE, cycleBudget: request.limit });
+    const budgeted = await opener(facilitator).openTab({ ...request, cycleBudget: 5n * PRICE });
+    expect(budgeted.handshake.caps).toEqual({ maxPricePerCall: PRICE, cycleBudget: 5n * PRICE });
+  });
+
+  it('refuses a seller that quotes more than the buyer caps, before the hello is sent', async () => {
+    const facilitator = new FakeFacilitator();
+    land(facilitator);
+    const dialled: string[] = [];
+    const c = opener(facilitator, dialled);
+    await expect(c.openTab({ ...request, offeredPricePerCall: PRICE + 1n })).rejects.toMatchObject({ name: 'HandshakeError', code: 'price_above_cap' });
+    await expect(c.openTab({ ...request, offeredPricePerCall: PRICE, cycleBudget: PRICE - 1n })).rejects.toMatchObject({
+      name: 'HandshakeError',
+      code: 'price_above_cap',
+    });
+    expect([dialled.length, facilitator.submitted.length]).toEqual([0, 0]);
+  });
+
+  it('reads the line again when it cannot be read, or does not show the new tab yet, right after the openTab', async () => {
+    const facilitator = new FakeFacilitator();
+    land(facilitator);
+    const c = opener(facilitator);
+    let failures = 2;
+    const lineOf = chain.lineOf.bind(chain);
+    chain.lineOf = async (id) => {
+      if (facilitator.submitted.length > 0 && failures-- > 0) throw new ClientError('chain_unavailable', 'lineOf could not be read');
+      return lineOf(id);
+    };
+    expect((await c.openTab(request)).tab.tabId).toBe(TAB_ID);
+  });
+
+  it('names the agreement and the tab on chain when the openTab answer stays lost, so the tab is attached and not opened twice', async () => {
+    const facilitator = new FakeFacilitator();
+    land(facilitator);
+    facilitator.submitFailures.push(...Array.from({ length: 4 }, unreachable));
+    const c = opener(facilitator);
+    const err = (await c.openTab(request).catch((e: unknown) => e)) as ClientError;
+    expect(err).toBeInstanceOf(ClientError);
+    expect(err.code).toBe('submitted_unconfirmed');
+    expect(err.details).toMatchObject({ tabId: String(TAB_ID), sellerToken: '77', origin: ORIGIN });
+    expect(err.message).toMatch(/is open on chain: attach it/);
+    // The open was sent again once: the same transaction each time.
+    expect(new Set(facilitator.submitted).size).toBe(1);
+    expect(facilitator.submitted.length).toBeGreaterThan(2);
+    const hash = fromHex(err.details['agreementHash'] as string);
+    expect(toHex(hash)).toBe(toHex(agreementOf(facilitator.submitted[0]!)));
+    expect(await c.findTab(hash)).toBe(TAB_ID);
+  });
+
+  it('sends an unanswered openTab again and opens the tab when the facilitator answers', async () => {
+    const facilitator = new FakeFacilitator();
+    // The facilitator is away and nothing reached the chain yet; it answers the resent request.
+    facilitator.submitFailures.push(unreachable(), unreachable());
+    facilitator.onSubmit = (hex) => {
+      if (facilitator.submitFailures.length === 0) chain.tab = tabView({ agreementHash: agreementOf(hex) });
+    };
+    const opened = await opener(facilitator).openTab(request);
+    expect(opened.tab.tabId).toBe(TAB_ID);
+    expect(new Set(facilitator.submitted).size).toBe(1);
+  });
+
+  it('carries the agreement hash when the openTab finalized but the tab cannot be found', async () => {
+    const facilitator = new FakeFacilitator();
+    const err = (await opener(facilitator).openTab(request).catch((e: unknown) => e)) as ClientError;
+    expect(err).toMatchObject({ code: 'tab_not_found', details: { openTxHash: 'a'.repeat(64) } });
+    expect(err.details['agreementHash']).toBe(toHex(agreementOf(facilitator.submitted[0]!)));
+  });
+});
+
+describe('settling when the facilitator refuses the settleTab', () => {
+  const capped = (): ClientError => new ClientError('global_cap_exceeded', 'POST /redeem: 429 the daily sponsorship cap is used up', { status: 429 });
+
+  it('sends it self-paid from the buyer wallet by default, and not with selfPaidSettle: false', async () => {
+    const paying = new SelfPayChain();
+    // The node applies the self-paid settleTab like the facilitator would.
+    paying.onSelfPaid = (hex) => {
+      const tx = AccountTransactionV0.deserialize(Uint8Array.from(Buffer.from(hex, 'hex')).buffer);
+      if (tx.payload.type !== AccountTransactionType.Update) throw new Error('not an update');
+      const { close } = decodeSettleTabParams(Uint8Array.from(Parameter.toBuffer(tx.payload.message)));
+      paying.tab = { ...paying.tab, settledTotal: close.total, lastSettledCycle: close.cycle };
+    };
+    chain = paying;
+    const seller = new FakeSeller(clock);
+    const facilitator = new FakeFacilitator();
+    const off = await client(seller.fetch, { facilitator, selfPaidSettle: false }).attach(TAB_ID, { url: ORIGIN, maxPricePerCall: PRICE });
+    await off.fetch(`${ORIGIN}/v1/a`);
+    facilitator.failures.push(capped());
+    await expect(off.settle({ through: 'current' })).rejects.toMatchObject({ code: 'global_cap_exceeded', status: 429 });
+    expect(paying.selfPaid).toHaveLength(0);
+
+    const logs: string[] = [];
+    const on = await client(seller.fetch, { facilitator, log: (level, message) => void logs.push(`${level}: ${message}`) }).attach(TAB_ID, { url: ORIGIN, maxPricePerCall: PRICE });
+    facilitator.failures.push(capped());
+    const settlement = await on.settle({ through: 'current' });
+    expect(settlement).toMatchObject({ selfPaid: true, amount: PRICE, acked: true, txHash: 'e'.repeat(64) });
+    expect(paying.selfPaid).toHaveLength(1);
+    expect(on.status()).toMatchObject({ settledTotal: PRICE, outstanding: 0n });
+    expect(logs).toContain('warn: the facilitator refused the sponsored settleTab; the buyer wallet sends it itself and pays the fee');
   });
 });

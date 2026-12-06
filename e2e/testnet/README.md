@@ -9,8 +9,9 @@ binding (spec §5.1) and pays calls on it over MCP (spec §4.1), so a regression
 **Everything it does is CI-flagged.** The buyer is the CI probe agent 1307 (owner `CI_OWNER`,
 agentWallet `CI_WALLET`); the two sellers are CI agents registered under
 `https://ci.opentab.invalid/...`; the credit line is attested by the flagged CI attestor, so it is
-`ci = true` on chain and excluded from metrics. The default it provokes and cures is a CI exercise
-of the protocol, not a customer's default. The public agents are registered separately, under the
+`ci = true` on chain. The indexer leaves CI lines, and their tabs and settlements, out of its usage
+figures, but counts CI's sponsored transactions, as CI's part of ours. The default it provokes and
+cures is a CI exercise of the protocol, not a customer's default. The public agents are registered separately, under the
 real domain.
 
 ## What one run does
@@ -29,17 +30,24 @@ real domain.
      policy allows the shortest cycle the contract permits (1 minute), tabs up to 5 CCD and 200 new
      tabs a day. `price_schedule_hash` is H(JCS(`{"GET /v1/*":"1000"}`)), the gates' price table;
    - the CI line: `openLine` from `CI_OWNER` with a `ConsentAttestationV1` signed by keyd's
-     `ci-attestor` key. It is T0 with a 20 CCD line limit and 10 CCD per seller, valid 180 days. No
-     identity proof is anchored for a CI line, so `vra_tx` and `vaa_tx` are zero (the verify kit
-     reports such a line as having no anchored identity proof). A local run replaces a line with
-     less than 6 hours left, and closes the old one with `closeLine`, which releases its limit.
+     `ci-attestor` key. It is T0 with a 20 CCD line limit and 10 CCD per seller. A line the runner
+     opens now is valid 180 days (`LINE_TERMS.validForMs`). The recorded line 0 is not: it was opened
+     on 19 Nov 2026 with 30 days, and is valid until 19 Dec 2026 (its `validUntil` in the CI record).
+     No identity proof is anchored for a CI line, so `vra_tx` and
+     `vaa_tx` are zero (the verify kit reports such a line as having no anchored identity proof). A
+     local run replaces a line with less than 6 hours left, and closes the old one with `closeLine`,
+     which releases its limit. CI never opens a line, so from about 6 hours before a line runs out
+     every nightly stops at setup until a local run opens a new one: renew it early with
+     `--renew-line` ([below](#renewing-the-ci-line)).
 3. **Services**, all local: the facilitator (`services/facilitator` with an in-process PGlite ledger;
    sponsor `SPONSOR`, relay `SPONSOR2`), a small upstream API, one tab-gate per seller
    (`services/tab-gate`, full mode, x402 `exact` offered too, SQLite receipt stores; seller 1's also
    answers the A2A binding its agent relays and serves the `quote` MCP tool), seller 1's agent front
    (TEST ONLY), and the buyer clients (`@opentab/client`, one per handshake binding). Tabs left open
-   by an earlier run that stopped early are closed by the seller wallet. A Defaulted leftover tab
-   stops the run, with the remedy in the message.
+   by an earlier run that stopped early are closed by the seller wallet. A Defaulted leftover tab is
+   cured first when this machine still holds its keyd lane state and gate store (`GP_STATE_DIR`);
+   otherwise it stops the run, with the remedy in the message ([A run that stops after its
+   default](#a-run-that-stops-after-its-default)).
 4. **Tab A**, with seller 1: discovery from the 402, the handshake, then `openTab` sent by
    `CI_WALLET` and sponsored by `SPONSOR` through the facilitator. Next, 400 paid calls on 16 lanes
    with vouchers and receipts. `getNextAccountNonce(CI_WALLET)` must be the same before and after.
@@ -68,16 +76,99 @@ real domain.
 9. **Evidence.** It writes `e2e/runs/<UTC date>-golden-path-<HHMMSS>Z.json` in `opentab-evidence/v1`:
    every transaction of the run and of the setup it relied on, with `expect` values; the line; tabs
    A, D and B with their settlements; and their receipt logs. The bundle schema is strict, so each
-   transaction's CCDExplorer link, energy and fee are in its `label`, and the headline measurements
-   are in `run.label`. A Markdown companion `<same name>.md` holds every measurement, the
-   bindings-and-MCP table, the transaction table and the curl-reproducible refusal. The runner then
-   runs `verify demo` on the bundle and fails if it does not pass.
+   transaction's CCDExplorer link, energy and fee are in its `label`, and `run.label` holds what
+   produced the run and the headline measurements. A Markdown companion `<same name>.md` holds
+   every measurement, the bindings-and-MCP table, the transaction table and the curl-reproducible
+   refusal. Both name what produced the record. In CI, that is the GitHub Actions run (from
+   `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`) and its
+   commit (`GITHUB_SHA`): `GitHub run <id>` in the label, the run's URL in the companion. Otherwise
+   it is the local commit (`git rev-parse HEAD`, noting uncommitted changes to tracked files):
+   `local run at <short sha>` in the label, "a local run at commit `<sha>`" in the companion. The
+   companion also says which figures `verify demo` does not re-check: the measurements (the
+   burst's duration and rate, `CI_WALLET`'s next nonce before and after the burst, the sponsor cost
+   per paid call, the 403 timings) and the fees and energy in its tables are the runner's own reads
+   and clocks. The runner then runs `verify demo` on the bundle and fails if it does not pass.
+   The records written before 29 Nov 2026 have no origin in their `run.label`, which stays as
+   recorded. Six of those nine golden-path records were local runs from before the first nightly
+   (20 Nov 2026, 11:52 UTC); their companions now say so in their title and a `Produced by:` line,
+   and the companions of the 27 and 28 Nov nightlies name their GitHub runs. The 26 Nov nightly's
+   record has no companion.
 
 DRP-1 is not run on the default path (one owner, cured in the same run); the companion file says
 why. The optional `drp` leg below runs it.
 
 Every expectation fails closed. The run stops at the first one that does not hold, with
 `[<step>] <what was expected>`, and exits 1.
+
+## A run that stops after its default
+
+From the moment seller 1's reporter starts (step 6), tab D may be reported Defaulted. A run that
+then stops, for example at an expectation or a node outage, cures tab D (and tab D2 of the `drp`
+leg) in its `finally`, before its keyd, tab-gates and facilitator stop (`src/cure.ts`). The run
+times seller 1's reporter itself (`src/reporterLoop.ts`): it stops the reporter, waits for a pass
+that is in flight, and starts none, so stopping never reports a tab the run had not reported. It
+then waits for any report the gate has submitted to finalize, reads the tab, and if it is
+Defaulted settles everything receipted on it, up to three times, 10 and 20 s apart. A tab whose
+status cannot be read and that has nothing to settle counts as not cured unless a second read
+shows it is not Defaulted. The log says `left default cured` or `left default NOT cured` with the
+remedy. The run still exits 1 with its first error, and writes no record.
+
+The cure needs the buyer's keyd lane state (`keyd-state-buyer`) and seller 1's receipt store
+(`stores/ci-seller-1.sqlite`), both under `GP_STATE_DIR`. In CI they are on the runner, and the
+next nightly starts on a fresh one, so no later CI run can build the cure. A process that is killed
+runs no `finally` (a cancelled job, or one that hits the workflow's timeout). Then the tab stays
+Defaulted (and `CI_OWNER` flagged for 24 hours after the report), and every later nightly stops at
+`cleanup of earlier tabs` with `nothing to settle on Defaulted tab <id>` and the remedy in its
+message. That is what happened to tab 50 on 29 Nov 2026:
+the nightly stopped at tab D's cure on a node timeout, before the run cured in `finally`. The
+remedy, in this order:
+
+1. A local run cures it in its cleanup step from the stopped run's state. After a local run, that
+   is the same machine's `GP_STATE_DIR`. After a nightly, it is the run's `golden-path-state`
+   artifact: the workflow keeps it for 7 days when a run fails or is cancelled (the receipt
+   stores, keyd's lane state and the plans; no key). In CI one keyd, started by the entrypoint,
+   keeps its lane state in `KEYD_STATE_DIR` (the artifact's `keyd-state`); a local run starts the
+   buyer's keyd on `GP_STATE_DIR/keyd-state-buyer`, so move it there. Keep the copy outside the
+   repository and private to you (keyd refuses state that others can read), then run locally with
+   it as `GP_STATE_DIR`:
+
+   ```sh
+   dir=~/.opentab/golden-path-ci-<run-id>
+   gh run download <run-id> -n golden-path-state -D "$dir"
+   mv "$dir/keyd-state" "$dir/golden-path/keyd-state-buyer"
+   chmod -R go-rwx "$dir"
+   GP_STATE_DIR="$dir/golden-path" pnpm exec tsx e2e/testnet/golden-path.ts             # dry run
+   GP_STATE_DIR="$dir/golden-path" pnpm exec tsx e2e/testnet/golden-path.ts --execute   # cures, then runs the golden path
+   ```
+
+   The cleanup step settles the Defaulted tab (`DefaultCured`) and closes it by seller 1's wallet,
+   then the run goes on as usual. If it still says `nothing to settle`, the state is not the one
+   of the run that left the default; go to 2. Tab 50 has no such artifact: its run (29 Nov 2026)
+   predates the upload.
+2. Otherwise the admin resolves the default after review (`docs/runbooks/review.md`):
+   `pnpm exec tsx scripts/ops/review.ts resolve-default --tab <id> --decision <record>`, then the
+   same with `--execute` (sent by `DEPLOYER`). The tab is Active again, and the next run closes it
+   by seller 1's wallet.
+
+## Renewing the CI line
+
+`--renew-line` (local runs only) replaces the CI line while it is still usable: the run opens a new
+line valid 180 days with the CI attestor, records it in `docs/deployments/testnet-ci.json`, then
+closes the old line with `closeLine` (both from `CI_OWNER`). The new line comes first, so a refused
+`openLine` leaves the old one in place. With `--runs n` only the first run renews. Before it sends
+anything, the run (and the dry run, which says what it would do) checks that no Active CI line has
+open tabs and that every credential of `CI_OWNER` outlasts the new line, since the bureau refuses
+`openLine` otherwise (`PolicyValidity`). While a line is usable, a run without the flag closes its
+open tabs in its cleanup step; from 6 hours before the line runs out no run uses it, so close its
+tabs before then. Line 0 runs out on 19 Dec 2026, so renew it before then:
+
+```sh
+pnpm exec tsx e2e/testnet/golden-path.ts --renew-line             # dry run: the checks, sends nothing
+pnpm exec tsx e2e/testnet/golden-path.ts --execute --renew-line   # opens the new line, closes line 0, then runs the golden path
+```
+
+Commit the rewritten `docs/deployments/testnet-ci.json` afterwards: the nightly reuses only the
+recorded line.
 
 ## A2A and MCP on the default path (tab B)
 
@@ -392,7 +483,7 @@ pnpm exec tsx e2e/testnet/golden-path.ts --execute              # one run (real 
 pnpm exec tsx e2e/testnet/golden-path.ts --execute --runs 2     # two in a row; the second reuses the setup
 pnpm exec tsx e2e/testnet/golden-path.ts --execute --extended   # with every optional leg (local only)
 pnpm exec tsx e2e/testnet/golden-path.ts --execute --legs drp   # with the named legs
-rtk proxy pnpm exec tsx scripts/ci/check-explorer-links.ts --online
+pnpm exec tsx scripts/ci/check-explorer-links.ts --online
 pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"
 ```
 
@@ -416,6 +507,9 @@ What it reads, always by path at runtime. Nothing is copied into the repository:
 | keyd key `ci-attestor` (only when a line must be opened; started with `KEYD_CI_OWNERS=CI_OWNER`) | `~/.opentab/keyd` | `GP_ATTESTOR_KEY_DIR` |
 | keyd lane state, onboarding plans (no secrets), sockets, per-run stores | `~/.opentab/golden-path` | `GP_STATE_DIR` |
 
+`--renew-line` also reads the `CI_OWNER` export and the `ci-attestor` keyd key, as a run that opens
+a line does.
+
 Locally the runner starts one `opentab-keyd serve` child process per key directory, so the keys stay
 inside keyd. It writes `docs/deployments/testnet-ci.json` when the setup changes. CI never writes it.
 
@@ -430,21 +524,42 @@ CI never sets up: the sellers and the line must already exist and match the reco
 re-checked on chain. If they do not, or the line has less than 6 hours left, the run stops and says
 to run once locally.
 
-The eight secrets are environment secrets in `testnet-nightly`, deployable from `main` only. The
-workflow's two jobs that read them, the gate and the golden path, declare
-`environment: testnet-nightly`. No other job sees them, and GitHub refuses a run of those jobs from
-any other branch. Unless all eight are set, the gate job reports the nightly run as disabled and
-nothing else starts.
+The seven secrets are environment secrets in `testnet-nightly`, deployable from `main` only. The
+workflow has three jobs: the gate (checks the secrets, and skips scheduled runs on the UTC dates 8
+to 11 Dec 2026), the checks (installs and runs the CI line's validity check, the read-only live
+suites and the local agents run, with no environment and no secret) and the golden path. Only the
+gate and the golden path declare `environment: testnet-nightly`, so no other job sees the secrets,
+and GitHub refuses a run of those jobs from any other branch. The golden-path job installs from
+the frozen lockfile with `--ignore-scripts` and runs nothing else before the runner, so no
+dependency's install script runs in the job that holds the keys. Unless all seven are set, the
+gate job reports the nightly run as disabled and nothing else starts. `CI_OWNER_EXPORT_B64` is no
+longer read: CI never opens a line.
 
 | Secret (environment `testnet-nightly`) | Becomes | Needed for |
 |---|---|---|
-| `CI_OWNER_EXPORT_B64` | `CI_OWNER_KEY_FILE` | not used on a set-up chain (the line is opened by a local run) |
 | `CI_WALLET_EXPORT_B64` | `CI_WALLET_KEY_FILE` | openTab, settleTab, the exact payment |
 | `CI_KEYD_KEY_B64` | keyd key `ci-probe` | vouchers, closes, the handshake |
 | `SPONSOR_EXPORT_B64` | `SPONSOR_KEY_FILE` | the facilitator's sponsor |
 | `RELAY_EXPORT_B64` (`SPONSOR2`) | `RELAY_KEY_FILE` | the facilitator's relay (`reportDefault`) |
 | `CI_SELLER1_WALLET_EXPORT_B64` | `CI_SELLER1_WALLET_KEY_FILE` | closeTab of the run's tabs |
 | `CI_SELLER1_KEYD_KEY_B64`, `CI_SELLER2_KEYD_KEY_B64` | keyd keys `ci-seller-1`, `ci-seller-2` | the tab-gates' receipts, acks and ReportV1 |
+
+### The other workflows that touch testnet
+
+- `.github/workflows/verify-demo.yml`, every 6 hours and by hand: runs the published CLI as a
+  visitor does, `npx -y @useopentab/cli@0.1.3 verify demo`, in an empty directory with no checkout
+  and no secret, against the web app's evidence record and the public node. It fails when the
+  command fails or takes more than 30 s, and writes the time in the job summary. Read-only.
+- `.github/workflows/canary.yml`, started by hand only: one paid call to the hosted Meter on the CI
+  line and a sponsored settleTab through the hosted facilitator, labelled CI. It spends testnet CCD
+  (Meter's price from `CI_WALLET`, the settlement's fee from the hosted sponsor), reads two secrets
+  of `testnet-nightly`, and shares the nightly's concurrency group. Its runner,
+  `e2e/testnet/canary.ts`, does not exist yet: until it does, the workflow stops with an error before
+  installing anything.
+- `.github/workflows/images.yml`, on changes to the images: builds every generated image as Railway
+  does and pushes none, then starts each Node image as root through the entrypoint and checks that
+  the service runs as uid 1000 with the commit set, and that keyd, given a throwaway key the image
+  itself generates, runs as uid 1001 and answers on its socket. It has not run yet.
 
 ## Duration and cost
 
@@ -465,12 +580,35 @@ hashes. `scripts/evidence/hosted-bundle.ts <spec.json>` reads each listed transa
 public node (and the CCDVRA/CCDVAA anchors each openLine names, the tabs' and lines' views), then
 writes `<date>-hosted-<HHMMSS>Z.json` (`run.ci = false`, label "HOSTED (not CI): …") and its
 Markdown companion. It sends nothing. It refuses a line with `ci = true`, a failed transaction, or
-a hash that is not finalized. The web app's `/evidence/latest.json` serves the newest hosted record;
-the nightly workflow still verifies the newest golden-path default record.
+a hash that is not finalized. It also refuses a record that touches an agent
+`docs/deployments/testnet.json` marks `"staged": true` (a Lapse agent) unless the spec's name for it
+says STAGED, and it names each team account `docs/provenance.md` marks STAGED as `<label> (STAGED)`.
+Its counts are of receipted calls: a close voucher proves every receipted call, charged or at 0
+(Meter's registry-fallback answers are receipted at 0), so where the record holds a tab's receipt
+log, the companion splits that tab's charged calls from those receipted at 0. A spec's `burst`
+names where the buyer ran (`from`, for example `the operator's machine`), and the label says so
+next to the burst's figures. When the label would pass its 256 characters, the line and tab ids
+give way to their counts, then drop out (the bundle lists them all). Records built before 29 Nov
+2026 say "paid calls" for the same count, and their labels do not say where the burst ran. The
+web app's `/evidence/latest.json` serves the
+newest hosted record; the nightly workflow still verifies the newest golden-path default record.
+
+`scout-burst.ts` makes the burst such a record can carry: Scout's identity, line 3 and wallet, from
+the operator's machine, against the hosted Meter and facilitator (its header lists the steps).
+Once its tab is open it always settles it: a burst that fails part-way still settles what was
+receipted, and a failed settlement is tried again, up to four attempts, 15, 30 and 45 s apart. If
+they all fail, it prints the command that settles and closes the tab from the keyd lane state the
+run kept (`~/.opentab/scout-burst/<stamp>`). `--settle` writes no receipt log, and leaves the tab
+open when that state holds no receipted call of it (the wrong directory):
 
 ```sh
-rtk proxy pnpm exec tsx scripts/evidence/hosted-bundle.ts scripts/evidence/hosted-2026-11-25.json
-rtk proxy pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/2026-11-25-hosted-203920Z.json"
+pnpm exec tsx e2e/testnet/scout-burst.ts --settle <tabId> --state-dir ~/.opentab/scout-burst/<stamp>             # dry run
+pnpm exec tsx e2e/testnet/scout-burst.ts --execute --settle <tabId> --state-dir ~/.opentab/scout-burst/<stamp>
+```
+
+```sh
+pnpm exec tsx scripts/evidence/hosted-bundle.ts scripts/evidence/hosted-2026-11-25.json
+pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/2026-11-25-hosted-203920Z.json"
 ```
 
 ## Tests
@@ -481,11 +619,30 @@ record, retries, the line and seller policy, key paths and the CI record, and fo
 lines, the record that keeps them, the close-withholding fetch, the Bureau's environment, the
 DRP-1 case, the bundle expectations and the Markdown sections. `test/hosted.test.ts` covers the
 hosted records: the anchors an openLine names, the calls each settlement proved (and none claimed
-when a tab's settlements do not chain), the labels, the refusals and the Markdown companion.
+when a tab's settlements do not chain), the labels, the refusals, the STAGED checks, the split of
+charged calls from those receipted at 0, and the Markdown companion. `test/summary.test.ts` covers
+the golden-path companion's origin line (the GitHub run and commit, or the local commit) and its
+note on what `verify demo` does not re-check, and `test/transports.test.ts` the origin in
+`run.label`; `test/cure.test.ts` the cure of a default a stopped run left behind, the cleanup
+step's failure when it cannot cure an earlier one, and the remedy both name;
+`test/reporterLoop.test.ts` that stopping seller 1's reporter waits for a pass in flight and
+starts none; `test/scoutBurst.test.ts` scout-burst's arguments and its retried settlement;
+`test/setup.test.ts` also the `--renew-line` checks; `test/liveFacts.test.ts` what the live
+rejection test expects from the facts it reads.
+
+`test/rejections.live.test.ts` dry-runs bureau calls that must reject, against the public node
+(`LIVE=1 pnpm --dir e2e/testnet test:live`; read-only, nothing signed with an account key, nothing
+sent). It reads what its checks at the last finalized block depend on from that block (the status
+and validity of the CI line `docs/deployments/testnet-ci.json` names, the standings the contract
+reads for it, a Closed tab of its run record) and derives the expected code from them
+(`src/liveFacts.ts`, tested by `test/liveFacts.test.ts`), so it does not go stale when line 0 runs
+out, `--renew-line` replaces it, or a stopped nightly leaves the owner flagged. The buyer-signature
+check (`BadSignature`) also runs at a block of its run record where line 0 was usable and its owner
+not flagged, so it stays covered after line 0 runs out.
 
 ```sh
-rtk proxy pnpm --dir e2e/testnet exec vitest run
-rtk proxy pnpm --dir e2e/testnet typecheck
+pnpm --dir e2e/testnet exec vitest run
+pnpm --dir e2e/testnet typecheck
 ```
 
 `test/notaryRepair.test.ts` covers the badge repair run's pure parts: its arguments and endpoints,

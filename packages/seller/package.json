@@ -1,6 +1,7 @@
 {
   "name": "@opentab/seller",
   "version": "0.0.0",
+  "private": true,
   "description": "Seller SDK: voucher checks, receipts, close acks, check_spend cache and default reporting",
   "type": "module",
   "license": "Apache-2.0",
@@ -8,7 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {

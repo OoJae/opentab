@@ -64,4 +64,36 @@ describe('HttpVerificationService', () => {
     const c = service(() => Promise.reject(new TypeError('fetch failed')));
     expect((await err(c.svc.createVerificationRequest(body))).status).toBe(503);
   });
+
+  describe('health', () => {
+    function probe(opts: { healthUrl?: string }, respond: (url: string) => Response | Promise<Response>): { svc: HttpVerificationService; urls: string[] } {
+      const urls: string[] = [];
+      const svc = new HttpVerificationService({
+        baseUrl: 'http://cvs:8000/',
+        timeoutMs: 1000,
+        ...opts,
+        fetch: (async (url: string) => {
+          urls.push(url);
+          return respond(url);
+        }) as typeof fetch,
+      });
+      return { svc, urls };
+    }
+
+    it('asks the monitoring /health and needs a 2xx', async () => {
+      const ok = probe({ healthUrl: 'http://cvs:8001/health' }, () => new Response('ok'));
+      await expect(ok.svc.health()).resolves.toBeUndefined();
+      expect(ok.urls).toEqual(['http://cvs:8001/health']);
+      const bad = probe({ healthUrl: 'http://cvs:8001/health' }, () => new Response('no', { status: 503 }));
+      expect([(await err(bad.svc.health())).code, (await err(bad.svc.health())).status]).toEqual(['upstream_unavailable', 503]);
+    });
+
+    it('without a health URL, any HTTP answer from the API port shows it is up', async () => {
+      const up = probe({}, () => new Response('not found', { status: 404 }));
+      await expect(up.svc.health()).resolves.toBeUndefined();
+      expect(up.urls).toEqual(['http://cvs:8000/']);
+      const down = probe({}, () => Promise.reject(new TypeError('fetch failed')));
+      expect((await err(down.svc.health())).code).toBe('upstream_unavailable');
+    });
+  });
 });

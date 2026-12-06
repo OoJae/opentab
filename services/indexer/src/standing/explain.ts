@@ -18,11 +18,24 @@ export interface StandingFacts {
   readonly defaultsTotal: bigint;
   readonly onTimeCycles: bigint;
   readonly cap: bigint | null;
+  /** Lines whose own standing key this is (for an owner account: its T0 lines). */
   readonly lines: bigint;
   readonly openLines: bigint;
+  /** An owner account's T1/T2 lines, which count under their subject keys; null for a subject key. */
+  readonly linkedLines: bigint | null;
   readonly tabs: bigint;
+  /** settleTab transactions on those lines. */
+  readonly settlements: bigint;
+  /** (tab, block-time cycle) pairs with a settlement, each counted once, by its first settlement. */
+  readonly settledCycles: bigint;
+  /** Of those, cycles whose first settlement was late. */
   readonly lateCycles: bigint;
+  /** Of those, cycles whose first settlement was on time without the seller's acknowledgement (not in `onTimeCycles`). */
+  readonly onTimeUnackedCycles: bigint;
+  /** Defaults cured by a settlement. */
   readonly cures: bigint;
+  /** Defaults the bureau's admin resolved (`resolveDefault`) after a human review. */
+  readonly resolutions: bigint;
   readonly lastSettlement: { readonly tabId: string; readonly cycle: string; readonly onTime: boolean; readonly at: number } | null;
   readonly lastDefault: { readonly tabId: string; readonly at: number } | null;
   readonly asOfHeight: bigint;
@@ -51,8 +64,21 @@ export function explainFacts(f: StandingFacts, nowMs: number): string[] {
       : `Ladder step k = ${f.k}; at tier T${f.tier} the bureau caps the line limits open under this key at ${formatCcd(f.cap)} CCD.`,
   );
   facts.push(`Line limits open under this key: ${formatCcd(f.openLimits)} CCD${f.cap === null ? '' : ` of ${formatCcd(f.cap)} CCD`}.`);
-  facts.push(`Lines: ${f.lines} opened, ${f.openLines} still open; ${plural(f.tabs, 'tab', 'tabs')} opened with sellers.`);
-  facts.push(`Cycles settled on time: ${f.onTimeCycles}.${f.lateCycles > 0n ? ` Cycles settled late: ${f.lateCycles}.` : ''}`);
+  facts.push(
+    f.kind === 'account'
+      ? `The owner's T0 lines under this key: ${f.lines} opened, ${f.openLines} still open; ${plural(f.tabs, 'tab', 'tabs')} opened with sellers.`
+      : `Lines: ${f.lines} opened, ${f.openLines} still open; ${plural(f.tabs, 'tab', 'tabs')} opened with sellers.`,
+  );
+  if (f.linkedLines !== null && f.linkedLines > 0n) {
+    facts.push(
+      `The owner also has ${plural(f.linkedLines, 'T1 or T2 line', 'T1 or T2 lines')}: their tabs, settlements and on-time cycles count under their verified-subject keys, not here; a default on one of them also counts against this key.`,
+    );
+  }
+  facts.push(
+    `Cycles counted as on time (the first settlement in the cycle was on time and acknowledged by the seller): ${f.onTimeCycles}.` +
+      (f.onTimeUnackedCycles > 0n ? ` Cycles whose first settlement was on time but not acknowledged by the seller, which the bureau does not count as on time: ${f.onTimeUnackedCycles}.` : '') +
+      (f.lateCycles > 0n ? ` Cycles whose first settlement was late: ${f.lateCycles}.` : ''),
+  );
   if (f.lastSettlement !== null) {
     const s = f.lastSettlement;
     facts.push(`Last settlement: tab ${s.tabId}, cycle ${s.cycle}, ${s.onTime ? 'on time' : 'late'}, at ${iso(s.at)}.`);
@@ -61,7 +87,10 @@ export function explainFacts(f: StandingFacts, nowMs: number): string[] {
     facts.push('No default has been reported against this key.');
   } else {
     facts.push(
-      `Defaults reported: ${f.defaultsTotal} in total, ${f.openDefaults} still open${f.cures > 0n ? `; ${plural(f.cures, 'cure', 'cures')} recorded` : ''}.`,
+      `Defaults reported: ${f.defaultsTotal} in total, ${f.openDefaults} still open` +
+        (f.cures > 0n ? `; ${f.cures} cured by payment` : '') +
+        (f.resolutions > 0n ? `; ${f.resolutions} resolved by the bureau's admin after a human review, without payment` : '') +
+        '.',
     );
     if (f.lastDefault !== null) facts.push(`Last default report: tab ${f.lastDefault.tabId}, at ${iso(f.lastDefault.at)}.`);
   }

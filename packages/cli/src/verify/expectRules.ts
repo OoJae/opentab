@@ -35,7 +35,7 @@ import {
 import type { BundleTx, TxKind } from '../bundle.js';
 import { type Report, ReportBuilder } from '../report.js';
 import type { ContractCall, TxRecord } from './chain.js';
-import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, HASH_RE, lineOf, standingOf, tabOf, type VerifyContext } from './common.js';
+import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, HASH_RE, lineOf, type PinnedModule, standingOf, tabOf, verifyBureauModule, type VerifyContext } from './common.js';
 
 type Expect = NonNullable<BundleTx['expect']>;
 
@@ -208,6 +208,17 @@ export async function verifyCapStep(ctx: VerifyContext, tx: TxRecord, expected: 
 export const TESTNET_ANCHOR_ACCOUNT = '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo';
 
 /**
+ * Every module the testnet bureau `<13064,0>` has run (docs/deployments/testnet.json `moduleRef` and
+ * `previousModuleRefs`, docs/deployments/verifiable-build.json), newest first. All three are pinned,
+ * so a record of any day still checks; the note says which build each is.
+ */
+export const TESTNET_BUREAU_MODULES: readonly PinnedModule[] = [
+  { ref: '1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0', note: 'the verifiable build with its source link, run since 26 Nov 2026' },
+  { ref: '0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229', note: 'the same verifiable build before its source link, run from 20 to 26 Nov 2026' },
+  { ref: 'cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d', note: 'a host build with no build info, so not checkable as a verifiable build, run from 18 to 20 Nov 2026' },
+];
+
+/**
  * The testnet accounts that may send a DRP-1 (`OTDRP1`) anchor (docs/provenance.md): ANCHOR_DRP,
  * the deployed Bureau's own anchor account, and ANCHOR, which anchored the CI packs of 20 Nov 2026
  * before the Bureau had an account of its own.
@@ -295,13 +306,17 @@ export async function verifyPinnedBadge(ctx: VerifyContext, tx: TxRecord, expect
   rb.check(name, verdict.valid === expected, verdict.detail);
 }
 
+/** Kinds whose own report (verify settlement, line, tab) checks the bureau's module at their block. */
+const OWN_REPORT_KINDS: ReadonlySet<TxKind> = new Set(['settleTab', 'openLine', 'openTab']);
+
 /** The checks of a transaction's own kind, run after it is found finalized and succeeded. */
 export type KindChecks = (ctx: VerifyContext, tx: TxRecord, kind: TxKind, rb: ReportBuilder) => Promise<void>;
 
 /**
  * One transaction, alone or as a bundle entry (`entry` fixes the kind and the expected values): an
  * expected rejection (`expect.rejectCode`), else finalized and succeeded with `kindChecks` for its
- * kind (`inferKind` names the kind without an entry); then `expect.capStepped`, `expect.drpRoot`,
+ * kind (`inferKind` names the kind without an entry), a bureau kind's module checked against
+ * `ctx.bureauModules` when the context pins them; then `expect.capStepped`, `expect.drpRoot`,
  * `expect.payeeAgent`, the setAgentURI pin (`agentToken`, `agentUri`, `metadataHash`) and
  * `expect.badgeValid`, and the sender, amount, tab and line expectations. `verifyTx` passes every kind check of the
  * verify kit; the web app's /verify page passes the ones it can run in a browser.
@@ -313,11 +328,13 @@ export async function verifyTxWith(
   kindChecks: KindChecks,
   inferKind: (tx: TxRecord) => TxKind,
 ): Promise<Report> {
-  const rb = new ReportBuilder(`tx ${hash}${entry?.label === undefined ? '' : ` (${entry.label})`}`);
+  // The label is the record's own description, which nothing checks: shown as a claim.
+  const rb = new ReportBuilder(`tx ${hash}${entry?.label === undefined || entry.label === '' ? '' : ` (claimed: ${entry.label})`}`);
   const rejectCode = entry?.expect?.rejectCode;
   if (entry !== undefined && rejectCode !== undefined) {
     const tx = await verifyRejected(ctx, hash, entry.kind, rejectCode, rb);
     if (tx === null) return rb.build();
+    if (BUREAU_KINDS.includes(entry.kind)) await verifyBureauModule(ctx, tx, rb);
     describeTx(ctx, tx, entry.kind, rb);
     expectations(ctx, tx, entry.kind, entry.expect, rb);
     return rb.build();
@@ -325,6 +342,9 @@ export async function verifyTxWith(
   const tx = await finalizedTx(ctx, hash, rb);
   if (tx === null) return rb.build();
   const kind = entry?.kind ?? inferKind(tx);
+  // settleTab, openLine and openTab: verifyTx's kind checks add the settlement, line or tab report,
+  // which checks the module at the same block.
+  if (BUREAU_KINDS.includes(kind) && !OWN_REPORT_KINDS.has(kind)) await verifyBureauModule(ctx, tx, rb);
   describeTx(ctx, tx, kind, rb);
   await kindChecks(ctx, tx, kind, rb);
   const expect = entry?.expect;

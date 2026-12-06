@@ -227,7 +227,9 @@ async function startWorld(): Promise<World> {
       ledger: new Ledger(sql, () => new Date()),
       sponsor: sponsor.signer,
       relay: relay.signer,
-      policy: { ...defaultPolicy(BUREAU), finalizationTimeoutMs: 5_000 },
+      // The simulated old process is gone for good when one restarts: recover its rows at once
+      // (deployed, `recoveryGraceMs` waits for a previous process still serving).
+      policy: { ...defaultPolicy(BUREAU), finalizationTimeoutMs: 5_000, recoveryGraceMs: 0 },
       log: silentLogger,
     });
   const facilitatorServer = await listen();

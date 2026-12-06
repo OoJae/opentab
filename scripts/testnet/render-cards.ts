@@ -109,6 +109,22 @@ export function cardShaVariables(rendered: readonly RenderedCard[]): string[] {
   });
 }
 
+/**
+ * The agents whose re-pin is still to send: those whose pinned card is not the signed card rendered
+ * now. Without the chain's view (`--offline`, or a card whose pin could not be read) an agent counts
+ * as changed, so nothing is left out; an agent already pinned to its signed card is left out, so the
+ * re-pin does not load its owner's and wallet's keys or re-send its seller registration.
+ */
+export function changedAgents(rendered: readonly { readonly r: RenderedCard; readonly live: LiveFacts | null }[]): AgentSlug[] {
+  return rendered.filter(({ r, live }) => live === null || live.pinnedSha !== r.signed.sha256).map(({ r }) => r.slug);
+}
+
+/** The register-agents command of the re-pin: always with `--only`, naming the changed agents. */
+export function repinCommand(domain: string, changed: readonly AgentSlug[]): string | null {
+  if (changed.length === 0) return null;
+  return `pnpm exec tsx scripts/testnet/register-agents.ts --domain ${domain} --execute --only ${changed.join(',')}`;
+}
+
 /** Writes the signed card to `<out>/<role>/<sha256>.json` unless it is there already; refuses other bytes under that name. */
 export async function writeCard(out: string, r: RenderedCard): Promise<{ readonly file: string; readonly written: boolean }> {
   const dir = join(out, r.role);
@@ -203,6 +219,7 @@ async function main(): Promise<number> {
   const fetcher = new SafeCardFetcher();
 
   const rendered: RenderedCard[] = [];
+  const views: { readonly r: RenderedCard; readonly live: LiveFacts | null }[] = [];
   let blocked = 0;
   for (const slug of slugs) {
     let r: RenderedCard;
@@ -218,15 +235,28 @@ async function main(): Promise<number> {
     if (live !== null && live.blockers.length > 0) blocked++;
     console.log(`${planLines(r, live, relative(process.cwd(), file), written).join('\n')}\n`);
     rendered.push(r);
+    views.push({ r, live });
   }
 
-  console.log('Re-pin, once every signed card above is served (nothing here was sent):');
+  const changed = changedAgents(views);
+  const repin = repinCommand(domain, changed);
+  if (repin === null) {
+    console.log('Every agent rendered is already pinned to its signed card: nothing to re-pin. Railway serves them with:');
+    for (const line of cardShaVariables(rendered)) console.log(`  ${line}`);
+    return blocked === 0 ? 0 : 1;
+  }
+  const changedList = changed.join(',');
+
+  const changedCards = rendered.filter((r) => changed.includes(r.slug));
+  console.log(`Re-pin ${changedList}${reader === null ? ' (--offline: every agent rendered, as the pins were not read)' : ''}, once every signed card above is served (nothing here was sent):`);
   console.log('  1. commit the new files under infra/cards and deploy: every agent serves each committed card by hash;');
-  console.log(`  2. pnpm exec tsx scripts/testnet/render-cards.ts --domain ${domain}   (each card now says "served")`);
-  console.log(`  3. pnpm exec tsx scripts/testnet/register-agents.ts --domain ${domain} --execute`);
-  console.log('     (it re-pins each card with setAgentURI from its owner, refusing any card not yet served)');
+  console.log('     deploy the uptime monitor from the same commit, so it knows the new cards;');
+  console.log(`  2. pnpm exec tsx scripts/testnet/render-cards.ts --domain ${domain} --only ${changedList}   (each card now says "served")`);
+  console.log(`  3. ${repin}`);
+  console.log('     (it re-pins each card with setAgentURI from its owner, refusing any card not yet served; with --only it');
+  console.log("     loads only these agents' owner and wallet keys and re-registers no other seller)");
   console.log('  4. set on Railway, then redeploy those services:');
-  for (const line of cardShaVariables(rendered)) console.log(`       ${line}`);
+  for (const line of cardShaVariables(changedCards)) console.log(`       ${line}`);
   console.log('  5. set "cardSigned": true for these agents in docs/deployments/testnet.json, then `opentab verify agents`.');
   console.log('If the hosted check-badge refuses a signed card (the badge step stays pending_hosting), pin the unsigned card back:');
   console.log(`  pnpm exec tsx scripts/testnet/register-agents.ts --domain ${domain} --execute --unsigned --only <agent>`);

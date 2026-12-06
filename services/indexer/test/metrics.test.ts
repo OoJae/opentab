@@ -39,6 +39,7 @@ describe('metricsSummary', () => {
       settledCalls: '6',
       defaults: '0',
       cures: '0',
+      resolutions: '0',
       vouchersReported: '0',
       // Scout's wallet paid Notary once; no agent of it was re-pinned afterwards.
       notaryPaidRepairs: '1',
@@ -58,6 +59,7 @@ describe('metricsSummary', () => {
       settledCalls: '4',
       defaults: '1',
       cures: '1',
+      resolutions: '0',
       vouchersReported: '2',
       notaryPaidRepairs: '0',
       notaryRepairs: '0',
@@ -69,6 +71,24 @@ describe('metricsSummary', () => {
     // The CI line's openLine is in ours' sponsored transactions and spend, and reported as CI's part.
     expect(m.ci).toEqual({ sellers: '0', sponsoredTx: '1', sponsorSpendMicroCcd: '10000', notaryPaidRepairs: '0', notaryRepairs: '0' });
     expect(m.paidCallsSource).toBeNull();
+  });
+
+  it('counts an admin resolution (DefaultCured then FlagCleared in one transaction) apart from cures', async () => {
+    // resolveDefault on the external line's tab 2, after a human review.
+    const resolve = 'ee'.repeat(32);
+    for (const [index, kind, data] of [
+      [0, 'DefaultCured', { tabId: '2' }],
+      [1, 'FlagCleared', { evidenceHash: 'ff'.repeat(32) }],
+    ] as const) {
+      await sql.query(
+        `INSERT INTO events (source, block_height, block_hash, tx_hash, tx_index, event_index, at_ms, tag, kind, data, raw_hex, origin, tab_id, standing_keys)
+         VALUES ('bureau', 999999999, $1, $2, 0, $3, $4, 0, $5, $6, '00', 'chain', 2, '{}')`,
+        ['dd'.repeat(32), resolve, index, NOW, kind, JSON.stringify(data)],
+      );
+    }
+    const m = metricsSummarySchema.parse(await metricsSummary(sql, CFG, null, NOW));
+    expect(m.external).toMatchObject({ defaults: '1', cures: '1', resolutions: '1' });
+    expect(m.ours).toMatchObject({ cures: '0', resolutions: '0' });
   });
 
   it('reports the part of the by-account metrics CI accounts account for', async () => {
@@ -110,14 +130,14 @@ describe('metricsSummary', () => {
     expect(m.external.sponsoredTx).toBe('9');
   });
 
-  it('takes paid calls per sponsored transaction from the facilitator, else the tab-gates', async () => {
+  it('takes paid calls per sponsored transaction from the facilitator only, never from the restarting tab-gate counters', async () => {
     const fac = await metricsSummary(sql, CFG, { facilitatorPaidCalls: 400n, facilitatorTransactions: 3n, gatePaidCalls: 999n, scrapedAt: NOW }, NOW);
     expect(fac.ours.paidCallsPerSponsoredTx).toBe('133.33');
     expect(fac.external.paidCallsPerSponsoredTx).toBeNull();
     expect(fac.paidCallsSource).toBe('facilitator');
     const gates = await metricsSummary(sql, CFG, { facilitatorPaidCalls: null, facilitatorTransactions: null, gatePaidCalls: 600n, scrapedAt: NOW }, NOW);
-    expect(gates.ours.paidCallsPerSponsoredTx).toBe('100.00');
-    expect(gates.paidCallsSource).toBe('tabGates');
+    expect(gates.ours.paidCallsPerSponsoredTx).toBeNull();
+    expect(gates.paidCallsSource).toBeNull();
     const zero = await metricsSummary(sql, CFG, { facilitatorPaidCalls: 5n, facilitatorTransactions: 0n, gatePaidCalls: null, scrapedAt: NOW }, NOW);
     expect(zero.ours.paidCallsPerSponsoredTx).toBeNull();
     expect(zero.paidCallsSource).toBeNull();

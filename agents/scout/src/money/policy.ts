@@ -33,11 +33,21 @@ export interface HeldTab {
   readonly limit: bigint;
   /** Charged on the tab and not settled yet, microCCD. */
   readonly outstanding: bigint;
+  /**
+   * The tab is Defaulted on chain: a seller reported it unpaid. It takes no new calls; the
+   * settlement check settles it, which cures it once the settled total covers what was reported.
+   */
+  readonly defaulted?: true;
 }
 
 /** What a held tab still takes before it settles: its limit less what is outstanding on it. */
 export function tabCredit(held: HeldTab): bigint {
   return held.limit > held.outstanding ? held.limit - held.outstanding : 0n;
+}
+
+/** The rule that refuses new calls while the seller's tab is Defaulted. */
+function tabDefaulted(held: HeldTab): string {
+  return `tab_defaulted: tab ${held.tabId} is Defaulted; the settlement check settles it, which cures it once it covers what was reported`;
 }
 
 /** What deterministic code will do about a seller. */
@@ -83,7 +93,9 @@ export interface DecideInput {
  * - `exact`: the offer has a CCD exact accept within the cap, and no tab is held with the seller
  *   (a held tab is always cheaper);
  * - either way the budgets, and the credit of the seller's tab once one is used
- *   ({@link SpendLedger.capSeller}), must leave room for at least one call.
+ *   ({@link SpendLedger.capSeller}), must leave room for at least one call;
+ * - a Defaulted tab (a seller reported it unpaid) takes no new calls and no exact payment is made
+ *   to its seller, until the settlement check's settlement cures it.
  */
 export function decidePayment(i: DecideInput): Decision {
   if (i.seller === undefined) return { outcome: 'refused', policy: 'unknown_seller: not on the allow-list' };
@@ -106,6 +118,7 @@ export function decidePayment(i: DecideInput): Decision {
     if (short !== null) {
       return { outcome: 'refused', policy: short === 'tab_limit' ? "tab_limit_reached: the calls reserved in this run fill the tab's limit" : 'budget_exhausted' };
     }
+    if (i.held?.defaulted === true) return { outcome: 'refused', policy: tabDefaulted(i.held) };
     if (i.held !== null) {
       const credit = tabCredit(i.held);
       if (credit < tab.maxPricePerCall) {
@@ -134,6 +147,7 @@ export function decidePayment(i: DecideInput): Decision {
   }
   const exact = i.offer.exact;
   if (exact === null) return { outcome: 'refused', policy: 'no_exact_accept: the seller offers no CCD exact payment on this network' };
+  if (i.held?.defaulted === true) return { outcome: 'refused', policy: tabDefaulted(i.held) };
   if (i.held !== null) return { outcome: 'refused', policy: `tab_held: tab ${i.held.tabId} is open with this seller; use it` };
   if (exact.amount > i.policy.maxExactPerCall) {
     return { outcome: 'refused', policy: `over_exact_cap: ${exact.amount} > ${i.policy.maxExactPerCall} microCCD per payment` };
@@ -177,8 +191,8 @@ export class SpendLedger {
   }
 
   /**
-   * No tab is held with the seller (none was, or it was dropped, e.g. no longer Active): an earlier
-   * tab's cap no longer applies, so a new tab or an exact payment is judged on the budgets alone.
+   * No tab is held with the seller (none was, or it was dropped: Closed on chain): an earlier
+   * tab's cap no longer applies, so a new tab or an exact payment is decided on the budgets alone.
    */
   uncapSeller(sellerId: string): void {
     this.#capBySeller.delete(sellerId);

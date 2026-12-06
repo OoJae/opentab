@@ -14,7 +14,6 @@ import {
   lineRecordSchema,
   metricsSchema as indexerMetricsSchema,
   paidCallsSourceSchema,
-  ratioSchema,
   reviewAcceptedSchema,
   standingKeySchema,
   standingSchema,
@@ -60,25 +59,35 @@ export type Explanation = Explain;
 export type MetricsLedger = Ledger;
 
 /**
- * Metrics as the dashboard reads them: the indexer's metrics plus `registryChecksPerCall`, which
- * the indexer does not publish yet (tab-gate measures it); absent means "not measured yet".
- * `settledCalls` and `notaryPaidRepairs` are optional too, so the page still reads an indexer
- * deployed before them (it then shows "not measured yet" for both).
+ * Metrics as the dashboard reads them: the indexer's metrics, with `settledCalls` and
+ * `notaryPaidRepairs` optional so the page still reads an indexer deployed before them (it then
+ * shows "not measured yet" for both).
  */
 export const metricsSchema = indexerMetricsSchema.extend({
   settledCalls: decimalSchema.optional(),
   notaryPaidRepairs: decimalSchema.optional(),
-  registryChecksPerCall: ratioSchema.nullable().optional(),
 });
 export type Metrics = z.infer<typeof metricsSchema>;
+
 /**
- * `ci` (CI's part of the by-account metrics) and `paidCallsSource` are optional, so the page still
- * reads an indexer deployed before them: it then says CI is included without its share.
+ * The part of `ours` the STAGED accounts account for: the owners and agentWallets of the agents
+ * docs/deployments/testnet.json marks `staged` (docs/provenance.md: O3, O3p, W_lapse1 to W_lapse3).
+ * The indexer does not report it yet (services/indexer/API.md); it has the metrics' own keys (so a
+ * metric the indexer adds is a key here too), each optional, and the dashboard says "included, not
+ * reported" for any it lacks.
+ */
+export const stagedShareSchema = metricsSchema.omit({ paidCallsPerSponsoredTx: true }).partial();
+export type StagedShare = z.infer<typeof stagedShareSchema>;
+/**
+ * `ci` (CI's part of the by-account metrics), `staged` (the STAGED accounts' part) and
+ * `paidCallsSource` are optional, so the page still reads an indexer deployed before them: it then
+ * says CI or STAGED is included without its share.
  */
 const metricsSummarySchema = z.object({
   ours: metricsSchema,
   external: metricsSchema,
   ci: ciShareSchema.optional(),
+  staged: stagedShareSchema.optional(),
   paidCallsSource: paidCallsSourceSchema.nullable().optional(),
   generatedAt: z.iso.datetime(),
 });
@@ -98,7 +107,8 @@ export interface IndexerClient {
   metricsLedger(): Promise<MetricsLedger>;
   standing(key: string): Promise<Standing>;
   explain(key: string): Promise<Explanation>;
-  requestReview(request: ReviewRequest): Promise<{ reviewId: string }>;
+  /** `existing: true`: the key already has an open request, and this one was not stored. */
+  requestReview(request: ReviewRequest): Promise<{ reviewId: string; existing?: true | undefined }>;
 }
 
 const TOKEN = /^(0|[1-9][0-9]{0,19})$/;

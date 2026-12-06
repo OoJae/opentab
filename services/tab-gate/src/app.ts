@@ -17,7 +17,8 @@
  * The reporter submits reportDefault through the facilitator relay once a cycle's report window
  * opens; a chain event source (finalized-block watcher) invalidates the check_spend cache.
  */
-import { caip2FromGenesis, type ContractAddress } from '@opentab/codec';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { caip2FromGenesis, type ContractAddress, MAX_LANES } from '@opentab/codec';
 import {
   createHandshakeHandler,
   HANDSHAKE_PATH,
@@ -26,15 +27,21 @@ import {
   HandshakeResponder,
   type HandshakeObservation,
   type LocalPolicy,
+  type RateLimitOptions,
+  type OwnerBudgetStore,
   type ReplayStore,
 } from '@opentab/handshake';
 import {
   type BureauPort,
+  BATCH_SETTLEMENT_SCHEME,
   CHARGE_HEADER,
   type ChainEventSource,
+  decodePaymentHeader,
   type Clock,
   DefaultReporter,
+  PAYMENT_RESPONSE_HEADER,
   PAYMENT_SIGNATURE_HEADER,
+  parseTabPayment,
   type ReportOutcome,
   type RelayPort,
   SellerEngine,
@@ -51,12 +58,14 @@ import {
 import { type Context, Hono } from 'hono';
 import type { PaymentRequirements } from '@x402/core/types';
 import { MCP_PATH } from '@opentab/mcp/wire';
+import { clientSource } from './clientAddress.js';
 import { exactPayload, exactPayment, type ExactOffer, ExactPaymentLog, exactRequirement } from './exact.js';
-import { type HandshakeChecks, type HandshakeLimits, handshakeSource, timedChain, timedChecks } from './handshake.js';
+import { type HandshakeChecks, type HandshakeLimits, proxyModeOfLimits, timedChain, timedChecks } from './handshake.js';
 import { type McpConfig, mcpHandler } from './mcp.js';
 import { Metrics } from './metrics.js';
-import { maxPrice, type PriceRule, priceOf } from './prices.js';
+import { maxPrice, minPrice, type PriceRule, priceOf } from './prices.js';
 import { forward } from './proxy.js';
+import { RecentTabs, RefusalLimiter, REFUSED_STATUSES } from './refusals.js';
 import { TERMS_PATH, termsDocument } from './terms.js';
 
 export type TabGateMode = 'full' | 'passthrough';
@@ -77,12 +86,36 @@ export interface TabGateConfig {
   readonly passthroughSecret?: string;
   /** Upstream timeout. Default 30 s. */
   readonly upstreamTimeoutMs?: number;
+  /**
+   * A tab call in flight longer than this is stale (the seller's `pendingTimeoutMs`): a replay of
+   * its voucher is served again. Default {@link pendingTimeoutFor}(upstreamTimeoutMs); it must be
+   * above `upstreamTimeoutMs`, or a call still running could be served twice.
+   */
+  readonly pendingTimeoutMs?: number;
+  /**
+   * The most a tab may owe in charges no voucher acknowledges yet, microCCD (the seller's
+   * `maxUnproven`): the last receipt of each lane, which no voucher proves until the buyer calls
+   * on that lane again. A call that would pass it is refused `409 unproven_limit`, uncharged.
+   * Default {@link defaultMaxUnproven}; null: no bound. It must be at least the highest price.
+   */
+  readonly maxUnprovenMicroCcd?: bigint | null;
   /** Largest request body read and forwarded, paid or not. Default 1 MiB. */
   readonly maxRequestBytes?: number;
   readonly maxClockSkewMs?: number;
   readonly termsConditions?: string;
-  /** Rate limits of the handshake route and how it finds the client (`handshake.ts`). Default: none. */
+  /** Rate limits of the handshake route and how every per-client limit finds the client (`handshake.ts`). Default: none. */
   readonly handshake?: HandshakeLimits;
+  /**
+   * Refused paid, status and close requests per client (`refusals.ts`): each takes a token before
+   * any chain read and gives it back once admitted or not refused; a client with none left is
+   * answered `429 rate_limited`. Default: none.
+   */
+  readonly paidRefusalLimit?: RateLimitOptions;
+  /**
+   * Tab ids more than this above the highest tab id the gate knows exists are refused as unknown
+   * with no chain read (the seller's `maxTabIdAhead`). Default {@link DEFAULT_GATE_MAX_TAB_ID_AHEAD}.
+   */
+  readonly maxTabIdAhead?: bigint;
   /**
    * The seller agent's A2A endpoint, when the agent serves the handshake's A2A binding (spec §5.1)
    * and relays each hello to this gate's handshake route: a hello dialled there names it in
@@ -116,6 +149,11 @@ export interface TabGateDeps {
   readonly exactPayments?: ExactPaymentLog;
   /** Stricter limits than the on-chain SellerPolicy for new tabs. */
   readonly localPolicy?: LocalPolicy;
+  /**
+   * Where the new tabs per line owner per UTC day are counted. Default: memory, reset by a restart;
+   * `main.ts` keeps them in the SQLite store file.
+   */
+  readonly ownerBudgetStore?: OwnerBudgetStore;
   readonly replay?: ReplayStore;
   /** Upstream fetch. Default the global fetch. */
   readonly fetch?: typeof fetch;
@@ -141,8 +179,81 @@ export interface TabGate {
   stop(): void;
 }
 
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+}
+
+/** The seller's default `pendingTimeoutMs` (120 s), and how far above the upstream timeout it stays. */
+export const DEFAULT_PENDING_TIMEOUT_MS = 120_000;
+export const PENDING_TIMEOUT_MARGIN_MS = 30_000;
+
+/** The default pending timeout for an upstream timeout: the larger of 120 s and the timeout plus 30 s. */
+export function pendingTimeoutFor(upstreamTimeoutMs: number): number {
+  return Math.max(DEFAULT_PENDING_TIMEOUT_MS, upstreamTimeoutMs + PENDING_TIMEOUT_MARGIN_MS);
+}
+
+/**
+ * tab-gate's default `maxTabIdAhead`: 100, where the seller SDK's is 1000. Every tab the gate reads
+ * or sees opened (`TabOpened`) raises the highest known id, so a new tab is refused unread only when
+ * more than 100 tabs opened bureau-wide since the gate last saw one (its finalized-block watcher down
+ * that long: `tabgate_watcher_*`). Forged ids beyond it cost no chain read; those within it are read
+ * at most once per cache TTL (30 s) each, from all clients together.
+ */
+export const DEFAULT_GATE_MAX_TAB_ID_AHEAD = 100n;
+
+/** How many calls of the highest price {@link defaultMaxUnproven} lets stand unacknowledged at once. */
+export const DEFAULT_UNPROVEN_PRICES = 2n;
+
+/**
+ * The default bound on a tab's unacknowledged charges: two calls of the highest price, plus the
+ * cheapest call on every lane a tab can have (16). On Meter's prices that is 6.08 CCD: two 3 CCD asks
+ * at most stand unacknowledged at a time, while 0.005 CCD data calls still run on all 16 lanes. On a
+ * gate with one price (Notary's lint) it never refuses: one call per lane is the most a tab can leave
+ * unacknowledged there anyway; set `MAX_UNPROVEN_MICROCCD` to bound it further.
+ */
+export function defaultMaxUnproven(prices: readonly PriceRule[]): bigint {
+  return DEFAULT_UNPROVEN_PRICES * maxPrice(prices) + BigInt(MAX_LANES) * minPrice(prices);
+}
+
+/** A limited request's hold on its client's refusal bucket (`refusals.ts`). */
+interface RefusalScope {
+  /** Refused MCP tool calls of the request (an MCP answer is a 200 either way). */
+  refused: number;
+  /** The request was admitted to a call: its token goes back (once). */
+  admitted(): void;
+}
+
+/** Which per-client bucket class a request is, for `tabgate_rate_limited_total{route}`. */
+function limitedRoute(c: Context): 'close' | 'status' | 'mcp' | 'paid' | null {
+  const path = new URL(c.req.url).pathname;
+  if (path === MCP_PATH) return 'mcp';
+  if (/^\/tab\/[^/]+\/close$/.test(path)) return 'close';
+  if (/^\/tab\/[^/]+$/.test(path)) return 'status';
+  // An unpaid request is answered 402 from the price table alone: no chain read to protect.
+  return c.req.header(PAYMENT_SIGNATURE_HEADER) !== undefined || c.req.header('x-payment') !== undefined ? 'paid' : null;
+}
+
+/** How long a tab whose buyer's signature verified here skips the per-client refusal bucket, ms. */
+export const VERIFIED_TAB_MS = 10 * 60_000;
+
+/**
+ * The tab a limited request names: the id in the path of a status request or a close, the voucher's
+ * tab of a tab payment; null for anything else (an MCP request, an exact payment, a malformed one).
+ */
+function limitedTabId(c: Context, route: 'close' | 'status' | 'mcp' | 'paid'): bigint | null {
+  if (route === 'close' || route === 'status') {
+    const m = /^\/tab\/([0-9]{1,20})(?:\/close)?$/.exec(new URL(c.req.url).pathname);
+    return m?.[1] === undefined ? null : BigInt(m[1]);
+  }
+  if (route !== 'paid') return null;
+  const header = c.req.header(PAYMENT_SIGNATURE_HEADER);
+  if (header === undefined) return null;
+  try {
+    const decoded = decodePaymentHeader(header);
+    return decoded.scheme === BATCH_SETTLEMENT_SCHEME ? parseTabPayment(decoded.payload).voucher.tabId : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The URL a buyer dials for a request this gate received: the public origin plus its path and query. */
@@ -173,6 +284,18 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   // In passthrough mode unpaid calls reach the upstream's own x402, which has no MCP binding.
   if (cfg.mcp !== undefined && cfg.mode !== 'full') throw new Error('the MCP endpoint needs full mode');
   const publicUrl = new URL(cfg.publicUrl).origin;
+  const upstreamTimeoutMs = cfg.upstreamTimeoutMs ?? 30_000;
+  const pendingTimeoutMs = cfg.pendingTimeoutMs ?? pendingTimeoutFor(upstreamTimeoutMs);
+  if (upstreamTimeoutMs >= pendingTimeoutMs) {
+    throw new Error(
+      `the upstream timeout (${upstreamTimeoutMs} ms) must be below the pending timeout (${pendingTimeoutMs} ms): a call still running past it would be treated as stale and served twice`,
+    );
+  }
+  const topPrice = maxPrice(cfg.prices);
+  const maxUnproven = cfg.maxUnprovenMicroCcd === undefined ? defaultMaxUnproven(cfg.prices) : cfg.maxUnprovenMicroCcd;
+  if (maxUnproven !== null && maxUnproven < topPrice) {
+    throw new Error(`maxUnprovenMicroCcd (${maxUnproven}) is below the highest price (${topPrice}): every call of that route would be refused`);
+  }
   const clock = deps.clock ?? systemClock;
   const network = caip2FromGenesis(cfg.genesis);
   const metrics = new Metrics();
@@ -180,6 +303,9 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     genesis: cfg.genesis,
     bureau: cfg.bureau,
     sellerToken: cfg.sellerToken,
+    pendingTimeoutMs,
+    maxTabIdAhead: cfg.maxTabIdAhead ?? DEFAULT_GATE_MAX_TAB_ID_AHEAD,
+    ...(maxUnproven === null ? {} : { maxUnproven }),
     ...(cfg.maxClockSkewMs === undefined ? {} : { maxClockSkewMs: cfg.maxClockSkewMs }),
   });
   const gate = new SpendGate(deps.bureau, deps.cacheNow === undefined ? {} : { now: deps.cacheNow });
@@ -223,6 +349,7 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     ...checks,
     ...(limits.perBadgeLimit === undefined ? {} : { perBadgeLimit: limits.perBadgeLimit }),
     ...(deps.localPolicy === undefined ? {} : { localPolicy: deps.localPolicy }),
+    ...(deps.ownerBudgetStore === undefined ? {} : { ownerBudgetStore: deps.ownerBudgetStore }),
     ...(deps.replay === undefined ? {} : { replay: deps.replay }),
   });
   const handshake = createHandshakeHandler(responder, {
@@ -237,6 +364,17 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   });
   metrics.gauge('tabgate_check_spend_reads', () => gate.stats.chainReads);
   metrics.gauge('tabgate_check_spend_invalidations', () => gate.stats.invalidations);
+  // The finalized-block watcher: a stream stuck reconnecting leaves the cache on its TTL alone.
+  const events = deps.events;
+  if (events?.stats !== undefined) {
+    metrics.gauge('tabgate_watcher_streams_total', () => events.stats?.streams ?? 0);
+    metrics.gauge('tabgate_watcher_errors_total', () => events.stats?.errors ?? 0);
+    metrics.gauge('tabgate_watcher_blocks_total', () => events.stats?.blocks ?? 0);
+    metrics.gauge('tabgate_watcher_last_block_height', () => events.stats?.lastBlockHeight ?? 0n);
+    metrics.gauge('tabgate_watcher_last_block_seconds', () => Math.floor((events.stats?.lastBlockAtMs ?? 0) / 1000));
+  }
+  /** Charged calls, by payment and binding: receipts with `charged > 0`, and delivered exact payments. */
+  const paidCall = (payment: 'tab' | 'exact', via: 'http' | 'mcp') => metrics.inc('tabgate_paid_calls_total', { payment, via });
 
   const routePrice = (c: Context): bigint | null => priceOf(cfg.prices, c.req.method, new URL(c.req.url).pathname);
   const exact = cfg.mode === 'full' ? deps.exact : undefined;
@@ -245,7 +383,7 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   const proxy = {
     upstream: cfg.upstream,
     fetch: deps.fetch ?? fetch,
-    timeoutMs: cfg.upstreamTimeoutMs ?? 30_000,
+    timeoutMs: upstreamTimeoutMs,
     passthroughSecret: cfg.mode === 'passthrough' ? (cfg.passthroughSecret ?? null) : null,
     forwardUnpaidPayment: cfg.mode === 'passthrough',
     ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
@@ -254,11 +392,68 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   // One log for HTTP and MCP: an exact payment pays for one call, whichever way it arrives.
   const exactLog = deps.exactPayments ?? new ExactPaymentLog();
 
+  const proxyMode = proxyModeOfLimits(limits);
+  const sourceOf = clientSource(proxyMode);
+  const refusals = cfg.paidRefusalLimit === undefined ? undefined : new RefusalLimiter(cfg.paidRefusalLimit);
+  /** Tabs whose buyer's signature verified here recently: their requests skip the refusal bucket. */
+  const verifiedTabs = new RecentTabs(VERIFIED_TAB_MS);
+  /** The refusal bucket's hold on the request being served (an MCP request's tool calls share it). */
+  const refusalScope = new AsyncLocalStorage<RefusalScope>();
+  /** The request was admitted to a call (its voucher or payment checked out): it gives its token back. */
+  const admitted = (): void => refusalScope.getStore()?.admitted();
+
   const app = new Hono<TabPaymentEnv>();
   app.get('/healthz', (c) => c.json({ status: 'ok', mode: cfg.mode, sellerToken: cfg.sellerToken.toString() }));
   app.get('/metrics', (c) => c.text(metrics.render(), 200, { 'content-type': 'text/plain; version=0.0.4' }));
   app.get(TERMS_PATH, () => new Response(terms.bytes, { status: 200, headers: { 'content-type': 'application/json' } }));
-  app.all(HANDSHAKE_PATH, handshakeHonoHandler(handshake, { sourceOf: handshakeSource(limits.trustProxy ?? false) }));
+  app.all(HANDSHAKE_PATH, handshakeHonoHandler(handshake, { sourceOf }));
+  // Before any chain read of a paid call, a status request or a close, the request takes a token of
+  // its client's bucket (requests sent at once are counted at once). It gives it back once it is
+  // admitted to a call, or when its answer is not a refusal: a client whose requests keep being
+  // refused (forged vouchers for fresh tab ids, say) waits, and served calls never count.
+  if (refusals !== undefined) {
+    app.use('*', async (c, next) => {
+      const route = limitedRoute(c);
+      if (route === null) return next();
+      const tabId = limitedTabId(c, route);
+      // A tab whose buyer's signature verified here recently is not limited by its client's address
+      // (an address can be shared): forged requests naming it cost no chain read of their own.
+      if (tabId !== null && verifiedTabs.has(tabId)) {
+        let verified = false;
+        await refusalScope.run({ refused: 0, admitted: () => void (verified = true) }, () => next());
+        if (verified || !REFUSED_STATUSES.has(c.res.status)) verifiedTabs.note(tabId);
+        return;
+      }
+      const key = sourceOf(c);
+      const wait = refusals.admit(key);
+      if (wait !== null) {
+        metrics.inc('tabgate_rate_limited_total', { route });
+        return json(429, { error: 'rate_limited', message: 'too many refused requests from this client; retry later' }, { 'retry-after': String(wait) });
+      }
+      let holding = true;
+      const scope: RefusalScope = {
+        refused: 0,
+        admitted: () => {
+          if (!holding) return;
+          holding = false;
+          refusals.refund(key);
+        },
+      };
+      try {
+        await refusalScope.run(scope, () => next());
+      } finally {
+        // The answer is a refusal of the gate's own only when nothing admitted the request: an
+        // upstream's answer (a 4xx of the paid API) is never the gate refusing.
+        const own = holding && REFUSED_STATUSES.has(c.res.status) && !c.res.headers.has(PAYMENT_RESPONSE_HEADER) ? 1 : 0;
+        // The buyer's signature verified: its paid call was admitted, or its status request or close answered.
+        if (tabId !== null && (!holding || (route !== 'paid' && own === 0))) verifiedTabs.note(tabId);
+        const count = own + scope.refused;
+        if (!holding) refusals.charge(key, count);
+        else if (count === 0) scope.admitted();
+        else refusals.charge(key, count - 1);
+      }
+    });
+  }
   app.post('/tab/:id/close', tabCloseHandler(engine));
   app.get('/tab/:id', tabStatusHandler(engine));
   if (cfg.mcp !== undefined) {
@@ -277,6 +472,12 @@ export function createTabGate(deps: TabGateDeps): TabGate {
       metrics,
       ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
       dropHeader,
+      onPaid: (payment) => paidCall(payment, 'mcp'),
+      onAdmitted: admitted,
+      onRefused: () => {
+        const scope = refusalScope.getStore();
+        if (scope !== undefined) scope.refused++;
+      },
     });
     app.all(MCP_PATH, (c) => mcp(c.req.raw));
   }
@@ -285,8 +486,9 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     await next();
     // The upstream's stated charge is for this gate only (the tab and exact paths read it first).
     dropHeader(c, CHARGE_HEADER);
-    if (c.get('opentab') !== undefined) metrics.inc('tabgate_paid_calls_total');
-    else if (c.res.status === 402 || c.res.status === 403) metrics.inc('tabgate_refusals_total', { status: String(c.res.status) });
+    if (c.get('opentab') === undefined && (c.res.status === 402 || c.res.status === 403)) {
+      metrics.inc('tabgate_refusals_total', { status: String(c.res.status) });
+    }
   });
   // Unpriced routes are not part of the paid API.
   app.use('*', async (c, next) => {
@@ -305,13 +507,19 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     },
     unpaid: cfg.mode === 'passthrough' ? 'next' : 'reject',
     ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
+    onReceipt: (receipt) => {
+      if (receipt.charged > 0n) paidCall('tab', 'http');
+    },
   });
-  const exactMw = exact === undefined ? undefined : exactPayment(exact, () => exactAccept() ?? null, exactLog);
+  const exactMw = exact === undefined ? undefined : exactPayment(exact, () => exactAccept() ?? null, exactLog, { onDelivered: () => paidCall('exact', 'http') });
   // An exact payment goes to the facilitator; anything else (a voucher, or no payment) to the tab middleware.
   app.use('*', (c, next) =>
     exactMw !== undefined && exactPayload(c.req.header(PAYMENT_SIGNATURE_HEADER)) !== null ? exactMw(c, next) : tab(c, next),
   );
-  app.all('*', async (c) => forward(c, proxy, c.get('opentab') !== undefined));
+  app.all('*', async (c) => {
+    admitted();
+    return forward(c, proxy, c.get('opentab') !== undefined);
+  });
 
   let detach: (() => void) | undefined;
   const watch = (): void => {

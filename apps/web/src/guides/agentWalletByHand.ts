@@ -51,7 +51,9 @@ function u64(value: bigint): Uint8Array {
   return out;
 }
 
+/** Hex to bytes. Refuses anything but pairs of hex digits: a `0x`, a space or a line end would add wrong bytes. */
 function fromHex(hex: string): Uint8Array {
+  if (!/^(?:[0-9a-fA-F]{2})*$/.test(hex)) throw new Error('not hex: give pairs of hex digits, without 0x, spaces or line ends');
   return Uint8Array.from(hex.match(/../g) ?? [], (h) => Number.parseInt(h, 16));
 }
 
@@ -137,6 +139,8 @@ export async function proveWallet(walletSignKeyHex: string, message: Uint8Array<
  * CCD attached.
  */
 export function setAgentWalletParameter(p: { readonly tokenId: bigint; readonly newWallet: string; readonly deadlineMs: bigint; readonly signatureHex: string }): Uint8Array<ArrayBuffer> {
+  // An ed25519 signature is 64 bytes: exactly 128 hex digits (a pasted one may carry 0x or a line end).
+  if (!/^[0-9a-fA-F]{128}$/.test(p.signatureHex)) throw new Error('the signature must be 64 bytes: exactly 128 hex digits');
   const accountSignatures = concat(Uint8Array.of(1, 0, 1, 0, 0), fromHex(p.signatureHex));
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, accountSignatures.length, true);

@@ -12,7 +12,7 @@ import type { VerifyBody } from '../api.js';
 import type { VerifierDeps } from '../deps.js';
 import { refuse, VerifierError } from '../errors.js';
 import { checkPresentationContext, parsePresentation, parseVerificationRequest, singleCredential } from '../v1.js';
-import { liveRequest, takeAnchorBudget } from './common.js';
+import { checkOffered, liveRequest, takeAnchorBudget } from './common.js';
 
 export interface VerifyResult {
   readonly result: 'verified';
@@ -44,6 +44,8 @@ export async function verifyPresentation(deps: VerifierDeps, body: VerifyBody): 
   if (rec.vaaTx !== null && rec.auditRecordId !== null) {
     return { result: 'verified', auditRecordId: rec.auditRecordId, anchorTransactionHash: rec.vaaTx };
   }
+  // A request made while its tier was offered anchors nothing more once it is withdrawn.
+  checkOffered(deps, rec.tier);
   const p = parsePresentation(body.presentation);
   checkPresentationContext(vr.json, p.json);
   singleCredential(p.json);

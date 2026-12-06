@@ -4,9 +4,11 @@
  *   2. the planner (tool runner, effort medium) buys registry data within the hard caps;
  *   3. deterministic evidence for every in-scope agent (chain, SSRF-safe card fetch, local and
  *      hosted badge, CIS-8 binding, owner credentials) and the seven checks;
- *   4. per-agent extraction (effort low, structured RiskRecord);
+ *   4. per-agent extraction (effort low, structured RiskRecord), within the run's Claude call budget;
+ *      a card unchanged since an earlier run reuses that run's record (`llm/extractCache.ts`);
  *   5. the synthesis (effort high, streamed) writes the prose;
- *   6. deterministic rendering, the report hash, the private per-owner files, and the anchor.
+ *   6. deterministic rendering, the report hash and the private per-owner files; a report that meets
+ *      the quality bar (`report/quality.ts`) becomes the published one and is anchored.
  * Settlement is separate ({@link settleTabs}): paid calls make no chain transactions.
  */
 import { randomBytes } from 'node:crypto';
@@ -16,18 +18,22 @@ import type { AgentSummary } from '@opentab/indexer-client';
 import { type AccountEvidence, agentBadge, type AgentView, evaluateBadge } from '@opentab/registry';
 import { type AgentFacts, countChecks, runChecks } from './checks/agent.js';
 import type { CheckResult } from './checks/types.js';
-import type { RunConfig } from './config.js';
+import { DEFAULT_CLAUDE_MAX_CALLS, DEFAULT_SETTLE_DEADLINE_MS, type RunConfig } from './config.js';
+import { ClaudeCallBudget } from './llm/budget.js';
 import { agreement, type Agreement, extractRisk, type RiskRecord } from './llm/extract.js';
+import { type ExtractionCache, extractionKey } from './llm/extractCache.js';
 import { type PlannerClient, type PlannerOutcome, runPlanner } from './llm/planner.js';
 import { synthesize } from './llm/synthesize.js';
 import { redactLinksAndAddresses, wordingProblem } from './llm/wording.js';
 import { plannerTools } from './llm/tools.js';
 import type { PaymentsPort, SettlementSummary } from './money/payments.js';
 import { runPool } from './money/pool.js';
+import type { SettlementGate } from './money/settlement.js';
 import type { AnchorSigner, CardFetcher, ChainReader, HostedBadges, IndexerPort, NotaryPort } from './ports.js';
 import { aggregateOwners } from './report/aggregate.js';
 import { reportAnchorData } from './report/anchor.js';
 import { type AgentDetailRow, canonicalBytes, OWNER_DETAIL_SCHEMA, type OwnerDetail, PUBLIC_REPORT_SCHEMA, type PublicReport, reportHash, type SellerSpend } from './report/model.js';
+import { qualityProblems } from './report/quality.js';
 import { renderOwnerMarkdown, renderPublicMarkdown } from './report/render.js';
 import type { FileReportStore, SavedReport } from './report/store.js';
 import { type InScopeAgent, RunSession } from './session.js';
@@ -46,10 +52,14 @@ export interface ScoutDeps {
   /** The Anthropic client the planner's tool runner uses. */
   readonly planner: PlannerClient;
   readonly store: FileReportStore;
+  /** Records of cards unchanged since an earlier run (change-only extraction); absent: every card is extracted. */
+  readonly extractions?: ExtractionCache;
   /** Null: the hash is not anchored. */
   readonly anchor: AnchorSigner | null;
   readonly log: Logger;
   readonly now: () => number;
+  /** Coordinates settlement checks with the run's chain reads and the anchor (the service and CLI wire one). */
+  readonly settlement?: SettlementGate;
 }
 
 export interface RunOptions {
@@ -66,6 +76,10 @@ export interface RunResult {
   readonly planner: PlannerOutcome;
   /** The anchor transaction, or null when anchoring was skipped or failed. */
   readonly anchorTx: string | null;
+  /** Whether the report met the quality bar and became the published one (`latest.json`). */
+  readonly promoted: boolean;
+  /** Why it did not ({@link qualityProblems}); empty when promoted. */
+  readonly qualityProblems: readonly string[];
 }
 
 /** Most indexer pages read for the population (500 agents each). */
@@ -104,27 +118,54 @@ export function selectScope(population: readonly AgentSummary[], scope: RunConfi
     .slice(0, scope.maxAgents);
 }
 
+/** Most bytes of the agent list in the planner's brief. */
+export const MAX_BRIEF_LIST_BYTES = 128 * 1024;
+/** Longest card host shown in the brief: an owner chooses it, and a host name can run to 253 characters. */
+const MAX_BRIEF_HOST_CHARS = 64;
+
 function hostOf(uri: string | null): string {
   if (uri === null) return '-';
   try {
     const u = new URL(uri);
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.host : u.protocol;
+    const host = u.protocol === 'https:' || u.protocol === 'http:' ? u.host : u.protocol;
+    return host.length <= MAX_BRIEF_HOST_CHARS ? host : `${host.slice(0, MAX_BRIEF_HOST_CHARS - 1)}…`;
   } catch {
     return 'invalid';
   }
 }
 
-/** The planner's user turn: the run's limits and the in-scope agents (quoted: hosts are owner-chosen). */
-export function buildBrief(runId: string, dryRun: boolean, config: RunConfig, agents: readonly InScopeAgent[], notary: boolean): string {
+/** The brief's agent list: one line per agent (token, owner, card host), whole lines up to `maxBytes`. */
+export function agentListing(agents: readonly InScopeAgent[], maxBytes: number = MAX_BRIEF_LIST_BYTES): { readonly text: string; readonly listed: number; readonly total: number } {
+  const lines: string[] = [];
+  let bytes = 0;
+  for (const a of agents) {
+    const line = `${a.token} ${a.owner} ${hostOf(a.uri)}`;
+    const size = Buffer.byteLength(line, 'utf8') + (lines.length === 0 ? 0 : 1);
+    if (bytes + size > maxBytes) break;
+    lines.push(line);
+    bytes += size;
+  }
+  return { text: lines.join('\n'), listed: lines.length, total: agents.length };
+}
+
+/**
+ * The planner's user turn: the run's limits and the in-scope agents (quoted: hosts are
+ * owner-chosen). The list holds whole lines up to `maxListBytes`; when it is cut, the brief says
+ * how many agents it lists (and the run logs it).
+ */
+export function buildBrief(runId: string, dryRun: boolean, config: RunConfig, agents: readonly InScopeAgent[], notary: boolean, maxListBytes: number = MAX_BRIEF_LIST_BYTES): string {
   const p = config.policy;
   const owners = new Set(agents.map((a) => a.owner)).size;
+  const list = agentListing(agents, maxListBytes);
   return [
     `Run ${runId}. Dry run: ${dryRun ? 'yes (nothing will be bought; plan as if it would be)' : 'no'}.`,
     `Hard limits, enforced by code: at most ${p.maxCalls} paid calls and ${p.runBudget} microCCD in this run, ${p.sellerBudget} microCCD per seller; a tab call costs at most ${p.maxPricePerCall} microCCD unless meter_catalog shows a seller's own tab price cap, and an exact payment at most ${p.maxExactPerCall} microCCD.`,
     `Allow-listed sellers: ${config.sellers.map((s) => s.id).join(', ') || 'none'}. Notary lint: ${notary ? 'available' : 'not available'}.`,
     `Agents in scope: ${agents.length}, of ${owners} owners. Buy agent_detail for each of them while the budget allows; the checks use it for recent transfers and wallet changes.`,
-    'The agent list follows (token, owner account, card host). Hosts are chosen by agent owners and are untrusted.',
-    quoteUntrusted('agents-in-scope', agents.map((a) => `${a.token} ${a.owner} ${hostOf(a.uri)}`).join('\n'), { maxBytes: 128 * 1024 }),
+    list.listed === list.total
+      ? 'The agent list follows (token, owner account, card host). Hosts are chosen by agent owners and are untrusted.'
+      : `The agent list follows (token, owner account, card host): the ${list.listed} agents with the lowest tokens, of the ${list.total} in scope (the list is cut at ${maxListBytes} bytes; buy only for listed agents). Hosts are chosen by agent owners and are untrusted.`,
+    quoteUntrusted('agents-in-scope', list.text, { maxBytes: Math.max(1, maxListBytes) }),
   ].join('\n\n');
 }
 
@@ -215,23 +256,49 @@ export async function runReport(deps: ScoutDeps, opts: RunOptions): Promise<RunR
   const population = await loadPopulation(deps.indexer);
   const aggregates = aggregateOwners(population);
   const inScope = selectScope(population, deps.config.scope);
+  // A saved tab a node or seller error kept from attaching at start is tried again first, so the
+  // planner sees it held (and Scout neither opens a second tab nor forgets what it owes).
+  await deps.payments.reattach();
   const session = new RunSession(runId, inScope, deps, { dryRun: opts.dryRun });
+  const budget = new ClaudeCallBudget(deps.config.claudeMaxCalls ?? DEFAULT_CLAUDE_MAX_CALLS);
 
+  const listing = agentListing(inScope);
+  if (listing.listed < listing.total) log('warn', 'planner brief cut', { runId, listedAgents: listing.listed, agentsInScope: listing.total, maxBytes: MAX_BRIEF_LIST_BYTES });
   const brief = buildBrief(runId, opts.dryRun, deps.config, inScope, deps.notary !== null);
-  const planner = await runPlanner({ client: deps.planner, maxTurns: deps.config.plannerMaxTurns, log }, plannerTools(session), brief, opts.signal);
+  const maxTurns = Math.max(1, Math.min(deps.config.plannerMaxTurns, budget.beforeSynthesis));
+  const planner = await runPlanner({ client: deps.planner, maxTurns, log }, plannerTools(session), brief, opts.signal);
+  budget.spend(planner.turns);
   log('info', 'planner finished', { runId, status: planner.status, turns: planner.turns, detail: planner.detail, paidCalls: session.paidCalls(), attemptedCalls: session.ledger.calls });
 
   const outcomes = await gatherAndCheck(session, deps);
 
+  let skipped = 0;
+  let reused = 0;
+  const cache = deps.extractions;
   const extractions = await runPool(outcomes, EXTRACT_CONCURRENCY, async (o): Promise<ExtractOutcome | null> => {
     if (o.cardBytes === null) return null;
+    const key = cache === undefined ? null : extractionKey(o.agent.token, o.cardBytes);
+    const cached = cache === undefined || key === null ? null : await cache.get(key);
+    if (cached !== null) {
+      reused += 1;
+      return { ok: true, record: cached, agreement: agreement(cached, o.cardParse, o.cardWallet) };
+    }
+    if (!budget.take()) {
+      skipped += 1;
+      return null;
+    }
     const x = await extractRisk(deps.claude, o.agent.token, o.cardBytes, opts.signal);
-    return x.ok ? { ok: true, record: x.record, agreement: agreement(x.record, o.cardParse, o.cardWallet) } : { ok: false, reason: x.reason };
+    if (!x.ok) return { ok: false, reason: x.reason };
+    if (cache !== undefined && key !== null) await cache.put(key, x.record).catch((e: unknown) => log('warn', 'extraction not cached', { runId, token: o.agent.token, error: errorCode(e) }));
+    return { ok: true, record: x.record, agreement: agreement(x.record, o.cardParse, o.cardWallet) };
   });
+  if (skipped > 0) log('warn', 'claude call budget spent', { runId, maxCalls: budget.max, skippedExtractions: skipped });
   const records = extractions.flatMap((x) => (x?.ok === true ? [x] : []));
   const extraction = {
     records: records.length,
     failed: extractions.filter((x) => x?.ok === false).length,
+    skipped,
+    reused,
     fieldsCompared: records.reduce((s, r) => s + r.agreement.compared, 0),
     fieldsAgreeing: records.reduce((s, r) => s + r.agreement.agreeing, 0),
     cardsAddressingAgents: records.filter((r) => r.record.instructionsToAgents).length,
@@ -251,6 +318,7 @@ export async function runReport(deps: ScoutDeps, opts: RunOptions): Promise<RunR
     ...(session.notes === null ? [] : [`planner scope note: ${session.notes.scopeNote}`]),
     ...[...new Set(records.flatMap((r) => r.record.concerns))].map((c) => `card concern: ${c}`),
   ].slice(0, MAX_UNTRUSTED_NOTES);
+  budget.takeSynthesis();
   const prose = await synthesize(
     deps.claude,
     { facts: { dryRun: opts.dryRun, population: aggregates.population, otherOwners: aggregates.otherOwners, scope, checks, paidCalls: payments.paidCalls, sellers: payments.sellers, decisions: payments.decisions.map((d) => ({ seller: d.sellerId, asked: d.requested, outcome: d.outcome, rule: d.policy })), extraction, planner: planner.status }, untrusted },
@@ -300,45 +368,176 @@ export async function runReport(deps: ScoutDeps, opts: RunOptions): Promise<RunR
     const doc: OwnerDetail = { schema: OWNER_DETAIL_SCHEMA, runId, generatedAt, owner, agents };
     return { owner, json: canonicalBytes(doc), markdown: renderOwnerMarkdown(doc) };
   });
-  const saved = await deps.store.save(runId, canonicalBytes(report), renderPublicMarkdown(report, hash), ownerFiles);
+  // A run below the quality bar is kept under its run id, but neither replaces the published report
+  // nor is anchored.
+  const problems = qualityProblems(report);
+  const promoted = problems.length === 0;
+  const saved = await deps.store.save(runId, canonicalBytes(report), renderPublicMarkdown(report, hash), ownerFiles, { promote: promoted });
+  if (!promoted) log('warn', 'report below the quality bar: saved, not published or anchored', { runId, problems: problems.join('; ') });
 
   let anchorTx: string | null = null;
-  if (!opts.dryRun && deps.anchor !== null) {
-    const data = reportAnchorData(hash);
+  if (!opts.dryRun && deps.anchor !== null && promoted) {
     try {
-      anchorTx = (await deps.anchor.anchor(data)).txHash;
-      await deps.store.saveAnchor(runId, { txHash: anchorTx, dataHex: toHex(data) });
+      anchorTx = await anchorReport(deps.anchor, deps.store, runId, hash, log);
     } catch (e) {
-      log('error', 'report anchor failed', { runId, error: e instanceof Error ? e.name : 'Error' });
+      log('error', 'report anchor failed', { runId, error: errorCode(e) });
     }
   }
   log('info', 'report run finished', {
     runId,
     hash,
+    promoted,
     paidCalls: session.paidCalls(),
     attemptedCalls: session.ledger.calls,
     failedBy: JSON.stringify(failureCounts(session.purchases)),
     agents: inScope.length,
+    claudeCalls: budget.used,
+    reusedExtractions: reused,
     anchorTx,
     durationMs: deps.now() - startedAt,
   });
-  return { runId, hash, report, saved, planner, anchorTx };
+  return { runId, hash, report, saved, planner, anchorTx, promoted, qualityProblems: problems };
 }
 
-/** Settles every held tab (`previous`: finished cycles; `current`: everything). Errors are logged. */
-export async function settleTabs(deps: Pick<ScoutDeps, 'config' | 'payments' | 'log'>, through: 'previous' | 'current'): Promise<SettlementSummary[]> {
-  const out: SettlementSummary[] = [];
-  for (const seller of deps.config.sellers) {
-    try {
-      const s = await deps.payments.settle(seller, through);
-      if (s !== null) {
-        out.push(s);
-        deps.log('info', 'tab settled', { seller: s.sellerId, tabId: s.tabId, cycle: s.cycle, amount: s.amount, acked: s.acked, txHash: s.txHash });
+function errorCode(e: unknown): string {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(code) ? code : e instanceof Error ? e.name : 'Error';
+}
+
+/**
+ * Sends the anchor of a report and records it in the run's `anchor.json`. The transaction is
+ * recorded as sent (`anchor-sent.json`) as soon as the node takes it, before the wait for
+ * finalization, so a later attempt checks it instead of sending a second anchor.
+ */
+async function anchorReport(anchor: AnchorSigner, store: FileReportStore, runId: string, hash: string, log: Logger): Promise<string> {
+  const data = reportAnchorData(hash);
+  const dataHex = toHex(data);
+  const { txHash } = await anchor.anchor(data, {
+    onSent: (sent) =>
+      store.saveAnchorSent(runId, { txHash: sent.txHash, dataHex, expiresAt: sent.expiresAt }).catch((e: unknown) => log('error', 'sent report anchor not recorded', { runId, txHash: sent.txHash, error: errorCode(e) })),
+  });
+  await store.saveAnchor(runId, { txHash, dataHex });
+  return txHash;
+}
+
+/** Attempts at anchoring the published report after its run's own attempt failed. */
+export const MAX_ANCHOR_RETRIES = 5;
+
+/**
+ * Anchors the published report when its run's anchor failed (a node error, the wallet busy with a
+ * settlement): the service calls it after each settlement check while no run is in progress. A
+ * dry-run report, or one already anchored, is left alone. When an earlier attempt's transaction was
+ * sent but its finalization was not seen, that transaction is checked first: finalized, it is
+ * recorded as the anchor; still pending (or unknown to the node before its expiry), nothing is sent
+ * this time; failed or expired, a new anchor is sent. Each report gets at most
+ * {@link MAX_ANCHOR_RETRIES} sends here (`attempts` counts them per run id). Never throws.
+ * @returns the anchor transaction, or null when nothing was sent or it failed.
+ */
+export async function retryAnchor(deps: Pick<ScoutDeps, 'anchor' | 'store' | 'log'> & Partial<Pick<ScoutDeps, 'now'>>, attempts: Map<string, number>): Promise<string | null> {
+  if (deps.anchor === null) return null;
+  const now = deps.now ?? Date.now;
+  try {
+    const latest = await deps.store.latest();
+    if (latest === null || (await deps.store.anchorOf(latest.runId)) !== null) return null;
+    if ((JSON.parse(new TextDecoder().decode(latest.json)) as { dryRun?: unknown }).dryRun !== false) return null;
+    const dataHex = toHex(reportAnchorData(latest.hash));
+    const sent = await deps.store.anchorSentOf(latest.runId);
+    if (sent !== null && sent.dataHex === dataHex && deps.anchor.outcome !== undefined) {
+      const outcome = await deps.anchor.outcome(sent.txHash);
+      if (outcome === 'finalized') {
+        await deps.store.saveAnchor(latest.runId, { txHash: sent.txHash, dataHex });
+        deps.log('info', 'report anchor found finalized', { runId: latest.runId, anchorTx: sent.txHash });
+        return sent.txHash;
       }
-    } catch (e) {
-      deps.log('error', 'settlement failed', { seller: seller.id, error: (e as { code?: unknown }).code ?? (e instanceof Error ? e.name : 'Error') });
+      if (outcome === 'pending' || (outcome === 'absent' && now() < sent.expiresAt)) {
+        deps.log('info', 'report anchor still pending', { runId: latest.runId, anchorTx: sent.txHash, outcome });
+        return null;
+      }
     }
+    const tried = attempts.get(latest.runId) ?? 0;
+    if (tried >= MAX_ANCHOR_RETRIES) return null;
+    attempts.set(latest.runId, tried + 1);
+    try {
+      const txHash = await anchorReport(deps.anchor, deps.store, latest.runId, latest.hash, deps.log);
+      deps.log('info', 'report anchored on a later attempt', { runId: latest.runId, attempt: tried + 1, anchorTx: txHash });
+      return txHash;
+    } catch (e) {
+      deps.log('error', 'report anchor failed', { runId: latest.runId, attempt: tried + 1, error: errorCode(e) });
+      return null;
+    }
+  } catch (e) {
+    deps.log('error', 'report anchor check failed', { error: errorCode(e) });
+    return null;
   }
-  return out;
+}
+
+const SETTLE_TIMEOUT = Symbol('settle timeout');
+
+/**
+ * Settles every held tab (`previous`: finished cycles; `current`: everything). Saved tabs not
+ * attached yet are tried again alongside: only the seller of such a tab waits for it, within its
+ * own deadline, and every other seller settles at once. Sellers settle concurrently, each within
+ * its own deadline (`settleDeadlineMs`), so one seller that stalls its close (or its re-attach)
+ * cannot hold up the others; a settlement past its deadline goes on and is logged when it ends, and
+ * until then the seller's next checks answer `settle_in_flight` (counted as failed). With a
+ * settlement gate, the check runs through it (the run's evidence reads give way near a grace
+ * deadline; the anchor waits for it) and its outcome is recorded for `/healthz`. Errors are
+ * logged, never thrown.
+ */
+export async function settleTabs(
+  deps: Pick<ScoutDeps, 'config' | 'payments' | 'log'> & Partial<Pick<ScoutDeps, 'settlement' | 'now'>>,
+  through: 'previous' | 'current',
+): Promise<SettlementSummary[]> {
+  const gate = deps.settlement;
+  const now = deps.now ?? Date.now;
+  const check = async (): Promise<SettlementSummary[]> => {
+    // Not awaited here: the settle of a seller whose saved tab is being attached waits for it.
+    void deps.payments.reattach().catch((e: unknown) => deps.log('error', 'saved tabs not attached again', { error: errorCode(e) }));
+    const deadlineMs = deps.config.settleDeadlineMs ?? DEFAULT_SETTLE_DEADLINE_MS;
+    let failed = 0;
+    let timedOut = 0;
+    const logSettled = (msg: string, s: SettlementSummary): void =>
+      deps.log('info', msg, { seller: s.sellerId, tabId: s.tabId, cycle: s.cycle, amount: s.amount, acked: s.acked, txHash: s.txHash });
+    const outcomes = await Promise.all(
+      deps.config.sellers.map(async (seller): Promise<SettlementSummary | null> => {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          const settling = deps.payments.settle(seller, through);
+          gate?.track(settling);
+          const s = await Promise.race([
+            settling,
+            // Kept referenced (and cleared once the race ends): in the CLI it may be what keeps the
+            // process alive while a settlement waits.
+            new Promise<typeof SETTLE_TIMEOUT>((resolve) => {
+              timer = setTimeout(() => resolve(SETTLE_TIMEOUT), deadlineMs);
+            }),
+          ]);
+          if (s === SETTLE_TIMEOUT) {
+            timedOut += 1;
+            deps.log('error', 'settlement timed out', { seller: seller.id, deadlineMs });
+            settling.then(
+              (late) => {
+                if (late !== null) logSettled('tab settled after its deadline', late);
+              },
+              (e: unknown) => deps.log('error', 'settlement failed after its deadline', { seller: seller.id, error: errorCode(e) }),
+            );
+            return null;
+          }
+          if (s !== null) logSettled('tab settled', s);
+          return s;
+        } catch (e) {
+          failed += 1;
+          deps.log('error', 'settlement failed', { seller: seller.id, error: errorCode(e) });
+          return null;
+        } finally {
+          clearTimeout(timer);
+        }
+      }),
+    );
+    const out = outcomes.filter((s): s is SettlementSummary => s !== null);
+    gate?.record({ at: new Date(now()).toISOString(), settled: out.length, failed, timedOut });
+    return out;
+  };
+  return gate === undefined ? check() : gate.check(check);
 }
 

@@ -21,8 +21,9 @@ Claude client (the real SDK tool runner runs against it). Nothing talks to a cha
 ## The run (`test/agents.test.ts`)
 
 1. Scout runs a Counterparty Readiness Report: its planner reads Meter's 402, opens one tab (one
-   agent-sent `openTab`), buys every subject's history, wallet history and keys from Meter with
-   vouchers (zero chain transactions, Meter's API answers every call), asks Notary's free lint about
+   agent-sent `openTab`), buys every subject's history and wallet history, and each owner's keys
+   once, from Meter with vouchers (22 calls for nine agents under four owners; zero chain
+   transactions, Meter's API answers every call), asks Notary's free lint about
    one agent, then settles with exactly one `settleTab` that forwards the charged CCD to Meter's
    wallet.
 2. Lapse-1 opens its own tab with Meter (`runLapse`), makes 12 calls and stops paying. After the
@@ -35,7 +36,7 @@ Claude client (the real SDK tool runner runs against it). Nothing talks to a cha
    `verifyReceipts` (offline), and a tampered receipt fails it.
 
 ```sh
-rtk proxy pnpm --dir e2e/agents exec vitest run
+pnpm --dir e2e/agents exec vitest run
 pnpm --dir e2e/agents typecheck
 ```
 

@@ -36,6 +36,7 @@ import {
   encodeSetAgentWalletParams,
   externalKeyIdEqual,
   fromHex,
+  isStrictEd25519PublicKey,
   parseContractAddress,
   policyHash,
   PROOF_SCHEME_SOLANA_ED25519,
@@ -332,7 +333,9 @@ export class Onboarder {
     if (nonce === null) throw new OnboardError('tx_unexpected', `agent ${tokenId} has no wallet nonce`);
     const deadline = BigInt(this.#now() + (this.#d.walletDeadlineMs ?? 600_000));
     const owner = accountAddressFromBase58(spec.owner);
-    const message = setAgentWalletMessage({ tokenId, owner, newWallet: accountAddressFromBase58(spec.agentWallet), walletSetNonce: nonce, deadline });
+    // Bound to the plan's network, not to a builder's default.
+    const network = { contract: this.#cis8004(), genesis: this.#genesis() };
+    const message = setAgentWalletMessage({ tokenId, owner, newWallet: accountAddressFromBase58(spec.agentWallet), walletSetNonce: nonce, deadline, ...network });
     await this.#crossCheck(rec, 'set_agent_wallet_canonical_bytes', message, async (m) => {
       const r = await m.setAgentWalletBytes({ tokenId, newWallet: spec.agentWallet, deadline });
       if (r.owner !== spec.owner || r.nonce !== nonce) throw new OnboardError('mcp_mismatch', 'MCP reads another owner or wallet nonce');
@@ -346,7 +349,7 @@ export class Onboarder {
       return null;
     }
     if (this.#d.walletProver.address !== spec.agentWallet) throw new OnboardError('invalid_input', 'the wallet key file is not the agent wallet');
-    const proof = await this.#d.walletProver.prove({ tokenId, owner, walletSetNonce: nonce, deadline });
+    const proof = await this.#d.walletProver.prove({ tokenId, owner, walletSetNonce: nonce, deadline, ...network });
     if (!bytesEqual(proof.message, message) || proof.newWallet !== spec.agentWallet) {
       throw new OnboardError('tx_unexpected', 'the wallet proof is not over the expected 162-byte message');
     }
@@ -364,6 +367,11 @@ export class Onboarder {
     if (spec.sessionKey.expectedPublicKey !== null && toHex(key.publicKey) !== spec.sessionKey.expectedPublicKey) {
       throw new OnboardError('key_mismatch', `key ${spec.sessionKey.name} is not the expected public key`);
     }
+    // A small-order key signs every message at once under the contract's ZIP-215 rules, and the
+    // CIS-8 namespace forbids binding one (spec/cis8-namespace-ccdtab.md). A seed never yields one.
+    if (!isStrictEd25519PublicKey(key.publicKey)) {
+      throw new OnboardError('key_mismatch', `key ${spec.sessionKey.name} is not a usable ed25519 key: it is of small order or not a canonical point`);
+    }
     const keyId = ed25519KeyId(key.publicKey, key.keyId.namespace);
     if (!externalKeyIdEqual(keyId, key.keyId)) throw new OnboardError('key_mismatch', 'the key id is not a 32-byte ed25519 key');
     plan.sessionKey = { publicKey: toHex(key.publicKey), keyIdHex: toHex(encodeExternalKeyId(keyId)) };
@@ -378,7 +386,7 @@ export class Onboarder {
     }
     const outcome = await this.#transact('sessionKey', async () => {
       const owner = accountAddressFromBase58(spec.owner);
-      const input = { account: owner, externalKey: keyId, proofScheme: PROOF_SCHEME_SOLANA_ED25519 };
+      const input = { account: owner, externalKey: keyId, proofScheme: PROOF_SCHEME_SOLANA_ED25519, contract: this.#cis8(), genesis: this.#genesis() };
       const canonical = cis8CanonicalMessage(input);
       await this.#crossCheck(rec, 'build_cis8_canonical_bytes', canonical, (m) =>
         m.cis8CanonicalBytes({ account: spec.owner, namespace: keyId.namespace, keyType: keyId.keyType, publicKeyHex: toHex(keyId.publicKey), proofScheme: PROOF_SCHEME_SOLANA_ED25519 }),
@@ -525,15 +533,13 @@ export class Onboarder {
     const { spec } = plan;
     const tokenId = this.#tokenId();
     if (spec.role === 'buyer') {
-      const key = plan.sessionKey;
-      if (key === null) throw new OnboardError('step_blocked', 'bind the session key before opening a line');
+      const key = this.#boundKey('bind the session key before opening a line');
       rec.data.consentUrl = consentUrl(spec.webBaseUrl, { tokenId, owner: spec.owner, sessionKeyHex: key.publicKey, bureau: planBureau(plan) }, this.#now());
       this.#log('role', `the owner opens the line at ${rec.data.consentUrl}`);
       return this.#finish(rec, 'awaiting_owner', { halt: 'awaiting_owner' });
     }
     if (spec.role !== 'seller' || spec.seller === null) return this.#finish(rec, 'skipped');
-    const key = plan.sessionKey;
-    if (key === null) throw new OnboardError('step_blocked', 'bind the seller session key before registerSeller');
+    const key = this.#boundKey('bind the seller session key before registerSeller');
     const keyId = ed25519KeyId(fromHex(key.publicKey, 32));
     const p = spec.seller.policy;
     const policy: SellerPolicy = {
@@ -762,6 +768,20 @@ export class Onboarder {
 
   #cis8(): ContractAddress {
     return parseContractAddress(this.#plan.cis8);
+  }
+
+  #genesis(): Uint8Array {
+    return fromHex(this.#plan.genesis, 32);
+  }
+
+  /** The plan's bound session key; a small-order or non-canonical one (an edited plan) is refused. */
+  #boundKey(unbound: string): NonNullable<Plan['sessionKey']> {
+    const key = this.#plan.sessionKey;
+    if (key === null) throw new OnboardError('step_blocked', unbound);
+    if (!isStrictEd25519PublicKey(fromHex(key.publicKey, 32))) {
+      throw new OnboardError('key_mismatch', 'the plan’s session key is of small order or not a canonical point');
+    }
+    return key;
   }
 
   #cis8004Events(o: TxOutcome) {

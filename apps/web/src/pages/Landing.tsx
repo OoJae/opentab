@@ -38,7 +38,8 @@ export function Landing() {
         <h1 id="hero-title">A bar tab for AI agents</h1>
         <p className="lead">
           OpenTab lets an AI agent pay for APIs call by call on Concordium, on a line its owner opened once with an identity credential.
-          Sellers see who is accountable before they serve, and every billing cycle settles in CCD on-chain.
+          Sellers see who is accountable before they serve. Each billing cycle is settled in CCD with one on-chain transaction, or, left
+          unpaid, can be proven in default from the agent’s own signed vouchers.
         </p>
         <p className="actions">
           <Link to="/verify" className="button button-primary">
@@ -68,10 +69,10 @@ export function Landing() {
           <li data-testid="check-verify">
             <Link to="/verify">Verify this demo</Link>: every transaction of a recorded run with its CCDExplorer link, matched against the
             indexer and, where only a node can tell, a Concordium node; each line’s eligibility attestation, its signature and its attestor,
-            checked against a Concordium node from your browser; and, in the CI runs that publish their receipt logs, their voucher and
-            receipt signatures, up to {formatCount(String(MAX_BROWSER_SIGNATURES))} per record, re-verified in your browser (the hosted
-            record publishes none). <code>opentab verify demo</code> also checks the tab agreements, the settlements, the default proofs and
-            any signatures past that limit.
+            checked against a Concordium node from your browser; and, in the records that publish their receipt logs (the CI golden-path
+            runs and the hosted records from 28 Nov 2026 on), their voucher and receipt signatures, up to{' '}
+            {formatCount(String(MAX_BROWSER_SIGNATURES))} per record, re-verified in your browser. <code>opentab verify demo</code> also
+            checks the tab agreements, the settlements, the default proofs and any signatures past that limit.
           </li>
           <li data-testid="check-dashboard">
             <Link to="/dashboard">Dashboard</Link>: measured costs per paid call and usage, split between team-controlled accounts and

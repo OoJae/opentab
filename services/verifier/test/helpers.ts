@@ -58,6 +58,7 @@ import type { PresentationJson, VerificationRequestJson } from '../src/v1.js';
 /** 18 Nov 2026 12:00 UTC. */
 export const NOW = Date.UTC(2026, 10, 18, 12, 0, 0);
 export const DAY = 86_400_000;
+export const HOUR = 3_600_000;
 export const BUREAU = contractAddress(13000n, 0n);
 export const BUYER_TOKEN = 42n;
 
@@ -170,6 +171,8 @@ export class FakeCvs implements VerificationServicePort {
   verifyAnswer: ((body: VerifyPresentationBody) => unknown) | null = null;
   /** Block hash of each VRA, by transaction. */
   readonly vraBlocks = new Map<string, string>();
+  /** False makes `health` throw, as an unreachable service does. */
+  healthy = true;
   readonly #opts: FakeCvsOptions;
 
   constructor(grpc: FakeGrpc, opts: FakeCvsOptions = {}) {
@@ -217,6 +220,10 @@ export class FakeCvs implements VerificationServicePort {
     const { tx } = this.grpc.registerData(VerificationAuditRecordV1.createAnchor(record));
     return { result: 'verified', verificationAuditRecord: record.toJSON(), anchorTransactionHash: tx };
   }
+
+  async health(): Promise<void> {
+    if (!this.healthy) throw new VerifierError('upstream_unavailable', 503, 'the verification service is unreachable');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -262,6 +269,8 @@ export class FakeChain implements ChainPort {
   verdict: PresentationVerification = { ok: true, statuses: ['Active'] };
   evidenceByAccount = new Map<string, AccountEvidence>([[OWNER, evidence()]]);
   agents = new Map<bigint, AgentView>([[BUYER_TOKEN, agent()]]);
+  /** Available balances by account, microCCD; an account without one is unreadable. */
+  balances = new Map<string, bigint>([[ANCHOR, 1_000_000_000n]]);
   readonly calls: string[] = [];
 
   constructor(grpc: FakeGrpc) {
@@ -293,6 +302,13 @@ export class FakeChain implements ChainPort {
   async agentOf(tokenId: bigint): Promise<AgentView | null> {
     this.calls.push('agentOf');
     return this.agents.get(tokenId) ?? null;
+  }
+
+  async accountBalance(address: string): Promise<bigint> {
+    this.calls.push('accountBalance');
+    const b = this.balances.get(address);
+    if (b === undefined) throw new VerifierError('chain_unavailable', 503, 'the node could not be read');
+    return b;
   }
 
   setStatuses(statuses: CredentialStatusName[]): void {
@@ -333,6 +349,8 @@ export function testSettings(overrides: Partial<AttestorSettings> = {}): Attesto
     bureau: BUREAU,
     anchorAccount: ANCHOR,
     policy: DEFAULT_POLICY,
+    // Every tier, so the flow tests reach T1/T2; app.test.ts checks the hosted default (T0 only).
+    offeredTiers: [0, 1, 2],
     requestTtlMs: 30 * 60_000,
     attestationTtlMs: 60 * 60_000,
     maxVerifyAttempts: 3,
@@ -342,7 +360,15 @@ export function testSettings(overrides: Partial<AttestorSettings> = {}): Attesto
 }
 
 export function makeEnv(
-  opts: { settings?: Partial<AttestorSettings>; cvs?: FakeCvsOptions; ciSigner?: boolean; anchorsPerDay?: number } = {},
+  opts: {
+    settings?: Partial<AttestorSettings>;
+    cvs?: FakeCvsOptions;
+    ciSigner?: boolean;
+    anchorsPerDay?: number;
+    anchorsReservedForNewOwners?: number;
+    createPerOwnerPerHour?: number;
+    createPerTermsPerHour?: number;
+  } = {},
 ): TestEnv {
   const grpc = new FakeGrpc();
   const cvs = new FakeCvs(grpc, opts.cvs);
@@ -366,6 +392,11 @@ export function makeEnv(
     metrics: new Metrics(),
     inFlight: new Set(),
     anchorBudget: new FixedWindowLimiter(opts.anchorsPerDay ?? 1000, DAY, now),
+    newOwnerAnchors: { reserved: opts.anchorsReservedForNewOwners ?? 0, owners: new FixedWindowLimiter(1, DAY, now) },
+    createQuotas: {
+      perOwner: new FixedWindowLimiter(opts.createPerOwnerPerHour ?? 1000, HOUR, now),
+      perTerms: new FixedWindowLimiter(opts.createPerTermsPerHour ?? 1000, HOUR, now),
+    },
   };
   return { deps, grpc, cvs, chain, store, audit, logger, clock };
 }

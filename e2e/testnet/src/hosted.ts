@@ -12,6 +12,15 @@
  * label starts with "HOSTED (not CI)". Building one fails when a line it touches was opened with the
  * flagged CI attestor.
  *
+ * Staged parts are always labelled STAGED: building one fails when the record touches an agent that
+ * docs/deployments/testnet.json marks `staged` and the spec's name for it does not say STAGED (or
+ * the spec does not name it), and {@link teamAccountNames} adds "(STAGED)" to each team account that
+ * docs/provenance.md marks STAGED.
+ *
+ * Calls are counted as receipted calls: a close voucher proves every receipted call, whatever it was
+ * charged. Where the record holds a tab's receipt log, the companion splits the charged calls from
+ * those receipted at 0 (a free fallback answer, for example).
+ *
  * A spec may add what the chain cannot show, each labelled as the operator's own record: receipt
  * logs of a tab the record opens (`receipts`, files the agent's run wrote; they go into the bundle,
  * and `verify demo` re-checks every voucher and receipt against the line and tab on chain), a burst
@@ -30,9 +39,11 @@ import {
   type ContractAddress,
   contractAddressEqual,
   decodeOpenLineParams,
+  decodeReceiptV1,
   decodeReportDefaultParams,
   decodeSettleTabParams,
   formatContractAddress,
+  fromHex,
   type LineView,
   type TabView,
   toHex,
@@ -40,7 +51,7 @@ import {
 import type { EvidenceBundle, ReceiptLog, TxKind } from '@useopentab/cli/bundle';
 import { z } from 'zod';
 import type { TxFacts } from './chain.js';
-import { clip, evidenceBundle, explorerAccount, explorerInstance, explorerTx, type TxMeasure } from './evidence.js';
+import { clip, evidenceBundle, explorerAccount, explorerInstance, explorerTx, MAX_LABEL, type TxMeasure } from './evidence.js';
 
 export const HOSTED_SPEC_FORMAT = 'opentab-hosted-evidence-spec/v1';
 
@@ -62,6 +73,11 @@ const burstSchema = z.strictObject({
   nonceAfter: u64,
   /** Where the buyer process ran and what it dialled, in a sentence. */
   where: z.string().min(1).max(240),
+  /**
+   * Where the buyer process ran, in a few words for the label, after "from" (`the operator's
+   * machine`, `Railway`): a burst sent from a laptop must not read like the hosted deployment's.
+   */
+  from: z.string().min(1).max(32),
 });
 
 /** A seller's public gate refusing a buyer, as the buyer's process sent and recorded it. */
@@ -258,6 +274,43 @@ export interface HostedInput {
   readonly kindOf: KindOf;
   /** The spec's receipt logs, read and parsed (`parseReceiptLog`), in the spec's order. */
   readonly receipts?: readonly ReceiptLog[];
+  /** The agents docs/deployments/testnet.json marks `staged` ({@link stagedTokensOf}): each must be named STAGED. */
+  readonly stagedTokens: ReadonlySet<bigint>;
+}
+
+/** The token ids docs/deployments/testnet.json's `agents` marks `"staged": true`. */
+export function stagedTokensOf(deployment: unknown): Set<bigint> {
+  const agents = (deployment as { agents?: unknown } | null)?.agents;
+  if (!Array.isArray(agents)) throw new HostedEvidenceError('docs/deployments/testnet.json has no agents list');
+  const out = new Set<bigint>();
+  for (const a of agents as { tokenId?: unknown; staged?: unknown }[]) {
+    if (typeof a.tokenId !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(a.tokenId)) throw new HostedEvidenceError('docs/deployments/testnet.json lists an agent without a token id');
+    if (a.staged === true) out.add(BigInt(a.tokenId));
+  }
+  return out;
+}
+
+/** Whether `text` says STAGED, as a word that is not negated ("not STAGED", "non-STAGED"). */
+function saysStaged(text: string): boolean {
+  return /\bSTAGED\b/.test(text) && !/\b(?:not|non)[\s-]+STAGED\b/i.test(text);
+}
+
+/**
+ * Team account names by address (`accounts`: label → address, as docs/provenance.md lists them),
+ * with " (STAGED)" added to each account whose row in the provenance table says STAGED, so a staged
+ * defaulter's owner and wallet are labelled wherever a record names them.
+ */
+export function teamAccountNames(accounts: ReadonlyMap<string, string>, provenanceMarkdown: string): Map<string, string> {
+  const lines = provenanceMarkdown.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^##\s+Team-controlled accounts\s*$/.test(l.trim()));
+  const staged = new Set<string>();
+  for (let i = start + 1; start >= 0 && i < lines.length; i++) {
+    const line = (lines[i] ?? '').trim();
+    if (line.startsWith('## ')) break;
+    const m = /^\|\s*`([A-Za-z0-9_]{1,40})`\s*\|/.exec(line);
+    if (m !== null && saysStaged(line)) staged.add(m[1] as string);
+  }
+  return new Map([...accounts].map(([label, address]) => [address, staged.has(label) ? `${label} (STAGED)` : label]));
 }
 
 export interface HostedSummary {
@@ -265,7 +318,7 @@ export interface HostedSummary {
   readonly title: string;
   readonly lines: readonly { readonly lineId: bigint; readonly openTx: string; readonly view: LineView; readonly anchors: { readonly vra: string; readonly vaa: string } | null }[];
   readonly tabs: readonly { readonly tabId: bigint; readonly openTx: string | null; readonly view: TabView; readonly settlements: readonly SettlementFacts[] }[];
-  /** Calls the bundle's settlements proved, or null when a tab's settlements do not chain. */
+  /** Receipted calls the bundle's settlements proved (charged or at 0), or null when a tab's settlements do not chain. */
   readonly settledCalls: bigint | null;
   readonly settledMicroCcd: bigint;
   readonly settlementCount: number;
@@ -343,6 +396,23 @@ export function hostedEvidence(input: HostedInput): HostedEvidence {
     if (!input.lines.has(view.lineId)) throw new HostedEvidenceError(`line ${view.lineId} of tab ${tabId} was not read`);
     const open = all.find((tx) => tx.bureauEvents.some((e) => e.type === 'TabOpened' && e.tabId === tabId));
     tabs.push({ tabId, openTx: open?.hash ?? null, view, settlements: settlements.get(tabId) ?? [] });
+  }
+
+  // Staged parts are labelled STAGED: every agent the record touches (each line's buyer, each tab's
+  // seller, each registered seller) that testnet.json marks staged must carry STAGED in its name.
+  const touched = new Set<bigint>([
+    ...[...input.lines.values()].map((l) => l.buyerToken),
+    ...tabs.map((t) => t.view.sellerToken),
+    ...all.flatMap((tx) => tx.bureauEvents.flatMap((e) => (e.type === 'SellerRegistered' ? [e.tokenId] : []))),
+  ]);
+  for (const token of [...touched].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (!input.stagedTokens.has(token)) continue;
+    const name = spec.agents[token.toString()];
+    if (name === undefined || !saysStaged(name)) {
+      throw new HostedEvidenceError(
+        `agent ${token} is staged (docs/deployments/testnet.json) but the spec ${name === undefined ? 'does not name it' : `names it "${name}"`}; a staged agent's name must say STAGED`,
+      );
+    }
   }
 
   /** `<buyer agent> with <seller agent>`, or null when the views are missing. */
@@ -499,7 +569,33 @@ export function hostedEvidence(input: HostedInput): HostedEvidence {
 const list = (ids: readonly bigint[]): string => ids.map(String).join(', ');
 
 /** Why a hosted record may not count its calls: a tab's settlements chain only from its first. */
-const UNCOUNTED = "paid calls not counted: a tab's earlier settlement is not in the record";
+const UNCOUNTED = "receipted calls not counted: a tab's earlier settlement is not in the record";
+
+/** A receipt log's calls, split by what their receipts charged. */
+export interface ReceiptSplit {
+  readonly tabId: string;
+  readonly calls: number;
+  /** Calls whose receipt charged more than 0, and what they charged in all. */
+  readonly charged: number;
+  readonly chargedMicroCcd: bigint;
+  /** Calls receipted at 0 (served free: a fallback answer, for example). */
+  readonly free: number;
+}
+
+/** What each call of `log` was charged, from its signed receipt. */
+export function receiptSplit(log: ReceiptLog): ReceiptSplit {
+  let charged = 0;
+  let free = 0;
+  let total = 0n;
+  for (const c of log.calls) {
+    const amount = decodeReceiptV1(fromHex(c.receipt)).charged;
+    if (amount > 0n) {
+      charged++;
+      total += amount;
+    } else free++;
+  }
+  return { tabId: log.tabId, calls: log.calls.length, charged, chargedMicroCcd: total, free };
+}
 
 /**
  * The settlements in the label: their calls when they chain, else that the calls are not counted.
@@ -508,26 +604,43 @@ const UNCOUNTED = "paid calls not counted: a tab's earlier settlement is not in 
  */
 function settledText(s: Pick<HostedSummary, 'settledCalls' | 'settlementCount' | 'settledMicroCcd'>): string {
   const settlements = `${s.settlementCount} settlement${s.settlementCount === 1 ? '' : 's'} (${ccdText(s.settledMicroCcd)})`;
-  return s.settledCalls === null ? `${settlements}; paid calls not counted` : `${countText(s.settledCalls)} paid calls settled in ${settlements}`;
+  return s.settledCalls === null ? `${settlements}; receipted calls not counted` : `${countText(s.settledCalls)} receipted calls settled in ${settlements}`;
 }
 
-/** `400 calls on 16 lanes in 5.5 s, wallet nonce unchanged`: what the run measured, in a few words. */
+/**
+ * `400 calls on 16 lanes in 5.5 s from the operator's machine, wallet nonce unchanged`: what the run
+ * measured and where the buyer ran, in a few words.
+ */
 function burstText(b: HostedBurst): string {
   const nonce = b.nonceBefore === b.nonceAfter ? 'wallet nonce unchanged' : `wallet nonce ${b.nonceBefore} to ${b.nonceAfter}`;
-  return `${countText(b.calls)} calls on ${b.lanes} lanes in ${(b.durationMs / 1000).toFixed(1)} s, ${nonce}`;
+  return `${countText(b.calls)} calls on ${b.lanes} lanes in ${(b.durationMs / 1000).toFixed(1)} s from ${b.from}, ${nonce}`;
 }
 
-/** `run.label`: hosted, not CI, and the headline figures, within the bundle's label limit. */
+/**
+ * `run.label`: hosted, not CI, and the headline figures, within the bundle's label limit. Over the
+ * limit the line and tab ids give way first (to their counts, then to nothing; the bundle lists them
+ * all), so that the burst, what was settled and the defaults are not cut.
+ */
 export function hostedLabel(s: HostedSummary): string {
-  const parts = [
-    `HOSTED (not CI): ${s.title}`,
-    ...(s.burst === null ? [] : [burstText(s.burst)]),
-    ...(s.lines.length === 0 ? [] : [`line${s.lines.length === 1 ? '' : 's'} ${list(s.lines.map((l) => l.lineId))} (production attestor)`]),
-    ...(s.tabs.length === 0 ? [] : [`tab${s.tabs.length === 1 ? '' : 's'} ${list(s.tabs.map((t) => t.tabId))}`]),
-    settledText(s),
-    ...(s.defaults === 0 && s.cures === 0 ? [] : [`${s.defaults} default${s.defaults === 1 ? '' : 's'} reported, ${s.cures} cured`]),
+  const counted = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const head = [`HOSTED (not CI): ${s.title}`, ...(s.burst === null ? [] : [burstText(s.burst)])];
+  const tail = [settledText(s), ...(s.defaults === 0 && s.cures === 0 ? [] : [`${counted(s.defaults, 'default')} reported, ${s.cures} cured`])];
+  const lines = s.lines.length === 0 ? null : s.lines;
+  const tabs = s.tabs.length === 0 ? null : s.tabs;
+  const middles: string[][] = [
+    [
+      ...(lines === null ? [] : [`line${lines.length === 1 ? '' : 's'} ${list(lines.map((l) => l.lineId))} (production attestor)`]),
+      ...(tabs === null ? [] : [`tab${tabs.length === 1 ? '' : 's'} ${list(tabs.map((t) => t.tabId))}`]),
+    ],
+    [...(lines === null ? [] : [`${counted(lines.length, 'line')} (production attestor)`]), ...(tabs === null ? [] : [counted(tabs.length, 'tab')])],
+    [...(lines === null ? [] : [counted(lines.length, 'line')]), ...(tabs === null ? [] : [counted(tabs.length, 'tab')])],
+    [],
   ];
-  return clip(parts.join('; '));
+  for (const middle of middles) {
+    const label = [...head, ...middle, ...tail].join('; ');
+    if (label.length <= MAX_LABEL) return label;
+  }
+  return clip([...head, ...tail].join('; '));
 }
 
 const shortHash = (h: string): string => `${h.slice(0, 8)}…`;
@@ -543,6 +656,7 @@ export function hostedMarkdown(e: HostedEvidence, o: { readonly bureau: Contract
     return `${label === undefined ? '' : `${label} `}[${address.slice(0, 8)}…](${explorerAccount(address)})`;
   };
   const agentName = (token: bigint): string => o.agents[token.toString()] ?? `agent ${token}`;
+  const splits = bundle.receipts.map(receiptSplit);
   const out: string[] = [
     `# Hosted activity ${id} (not CI)`,
     '',
@@ -559,7 +673,12 @@ export function hostedMarkdown(e: HostedEvidence, o: { readonly bureau: Contract
     `- Transactions: ${measures.length}, finalized ${s.first.toISOString()} to ${s.last.toISOString()}`,
     s.settledCalls === null
       ? `- Settled: ${s.settlementCount} settlements, ${ccdText(s.settledMicroCcd)} to sellers; ${UNCOUNTED}`
-      : `- Settled: ${countText(s.settledCalls)} paid calls in ${s.settlementCount} settlements, ${ccdText(s.settledMicroCcd)} to sellers`,
+      : `- Settled: ${countText(s.settledCalls)} receipted calls in ${s.settlementCount} settlements, ${ccdText(s.settledMicroCcd)} to sellers. A close voucher proves every receipted call, charged or at 0; ${
+          splits.length === 0 ? 'with no receipt log in the record, the two are not told apart here' : 'the receipt logs below split them for their tabs'
+        }`,
+    ...splits.map(
+      (x) => `- Receipt log of tab ${x.tabId}: ${countText(x.calls)} calls, ${countText(x.charged)} charged (${ccdText(x.chargedMicroCcd)}) and ${countText(x.free)} receipted at 0`,
+    ),
     `- Defaults reported: ${s.defaults}; cured: ${s.cures}`,
     `- Generated: ${bundle.generatedAt}`,
   ];
@@ -587,7 +706,7 @@ export function hostedMarkdown(e: HostedEvidence, o: { readonly bureau: Contract
     const log = bundle.receipts.find((r) => r.tabId === b.tabId);
     out.push(
       '',
-      '## Burst: paid calls with no chain transaction',
+      '## Burst: receipted calls with no chain transaction',
       '',
       `${b.where}`,
       '',
@@ -596,6 +715,7 @@ export function hostedMarkdown(e: HostedEvidence, o: { readonly bureau: Contract
       `| Tab | ${b.tabId} (${cell(b.buyer)}) |`,
       `| Calls | ${countText(b.calls)} on ${b.lanes} lanes in ${(b.durationMs / 1000).toFixed(2)} s |`,
       `| Receipt log in this record | ${log === undefined ? 'none' : `${countText(log.calls.length)} calls, every voucher and receipt signed`} |`,
+      ...(log === undefined ? [] : [((x: ReceiptSplit) => `| Charged / receipted at 0 (from the receipts) | ${countText(x.charged)} (${ccdText(x.chargedMicroCcd)}) / ${countText(x.free)} |`)(receiptSplit(log))]),
       `| ${name(b.wallet)} next account nonce before / after the burst | ${b.nonceBefore} / ${b.nonceAfter} |`,
       '',
       'The nonce figures are the run\'s own reads (`getNextAccountNonce`), not re-checked by `verify demo`; the tab\'s openTab and settleTab',

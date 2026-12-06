@@ -1,6 +1,6 @@
-import { AccountTransactionType, AccountTransactionV1, Parameter, ReceiveName } from '@concordium/web-sdk';
+import { AccountTransactionType, AccountTransactionV0, AccountTransactionV1, Parameter, ReceiveName } from '@concordium/web-sdk';
 import { describe, expect, it } from 'vitest';
-import { energyWithMargin, signSponsoredUpdate } from '../src/index.js';
+import { energyWithMargin, signSelfPaidUpdate, signSponsoredUpdate } from '../src/index.js';
 import { BUREAU, SPONSOR, testWallet } from './helpers.js';
 
 const WALLET = testWallet('buyer wallet');
@@ -49,6 +49,33 @@ describe('signSponsoredUpdate', () => {
         expiry: 1n,
       }),
     ).rejects.toThrow();
+  });
+});
+
+describe('signSelfPaidUpdate', () => {
+  it('builds a version 0 UpdateContract with no sponsor, signed by the sender alone', async () => {
+    const hex = await signSelfPaidUpdate({
+      sender: WALLET,
+      bureau: BUREAU,
+      entrypoint: 'settleTab',
+      parameter: Uint8Array.of(9, 8, 7),
+      amount: 5_000n,
+      executionEnergy: 3_600n,
+      nonce: 11n,
+      expiry: 1_800_000_000n,
+    });
+    const tx = AccountTransactionV0.deserialize(Uint8Array.from(Buffer.from(hex, 'hex')).buffer);
+    expect(Buffer.from(AccountTransactionV0.serialize(tx)).toString('hex')).toBe(hex);
+    expect(tx.header.sender.address).toBe(WALLET.address);
+    expect(tx.header.nonce.value).toBe(11n);
+    expect(tx.header.expiry.expiryEpochSeconds).toBe(1_800_000_000n);
+    expect(Object.keys(tx.signature)).toEqual(['0']);
+    if (tx.payload.type !== AccountTransactionType.Update) throw new Error('not an update');
+    expect(ReceiveName.toString(tx.payload.receiveName)).toBe('tab_bureau.settleTab');
+    expect(tx.payload.amount.microCcdAmount).toBe(5_000n);
+    expect(Uint8Array.from(Parameter.toBuffer(tx.payload.message))).toEqual(Uint8Array.of(9, 8, 7));
+    // Not a sponsored (version 1) transaction.
+    expect(() => AccountTransactionV1.deserialize(Uint8Array.from(Buffer.from(hex, 'hex')).buffer)).toThrow();
   });
 });
 

@@ -3,8 +3,14 @@
  * (mutual handshake, then an agent-sent sponsored `openTab`) and attaches to tabs already open.
  * The returned {@link Tab} pays calls with vouchers and settles once per cycle.
  *
- * {@link OpenTabClient.fetch} pays one request: through the tab this client holds with that seller
- * when there is one, otherwise with a one-off x402 `exact` CCD payment ({@link OpenTabClient.payExact}).
+ * {@link OpenTabClient.fetch} pays one request through the tab this client holds with that seller.
+ * Without one, it pays a one-off x402 `exact` CCD payment ({@link OpenTabClient.payExact}) only to an
+ * origin listed in `exactOrigins`; `payExact` pays on request. `exactBudget` caps all exact
+ * payments of the client together.
+ *
+ * Every seller URL (discover, the terms document, the tab origin, exact payments) must be https and
+ * may not name `localhost` or a private, link-local or loopback IP literal, unless `allowPrivateHosts`
+ * is set (tests and local development only).
  */
 import {
   accountAddressFromBase58,
@@ -18,6 +24,7 @@ import {
   type TabLimitBounds,
   type TabView,
   TESTNET_CIS8004,
+  toHex,
 } from '@opentab/codec';
 import {
   a2aTransport,
@@ -34,12 +41,13 @@ import {
   type HandshakeTransport,
 } from '@opentab/handshake';
 import type { AccountTxSigner } from '@opentab/keyd';
+import { deadline, untilAborted } from './deadline.js';
 import { ClientError } from './errors.js';
-import { ExactPayer, type ExactPurchase } from './exact.js';
-import type { ClientChain, FacilitatorPort } from './ports.js';
+import { ExactPayer, exactOffer, type ExactPurchase, type ExactRequest } from './exact.js';
+import type { ClientChain, ClientLog, FacilitatorPort, SubmitResult } from './ports.js';
 import { type OpenTabReads, openTabRefused, planOpenTab, readOpenTabFacts } from './room.js';
-import { type ReconcileOptions, SponsoredSender } from './sponsored.js';
-import { Tab, type TabSigner } from './tab.js';
+import { type ReconcileOptions, SponsoredSender, UNRESOLVED_CODES } from './sponsored.js';
+import { assertSellerUrl, DEFAULT_CONTROL_TIMEOUT_MS, Tab, type TabSigner } from './tab.js';
 import { type BatchSettlementOffer, PAYMENT_REQUIRED_HEADER, parsePaymentRequired, readBody, TERMS_PATH } from './wire.js';
 
 export interface OpenTabClientOptions {
@@ -76,7 +84,10 @@ export interface OpenTabClientOptions {
   readonly badges?: BadgeVerifier;
   /** CIS-8004 registry of the agent badges. Default testnet `<12802,0>`. */
   readonly registry?: ContractAddress;
-  /** Buyer-side cap on Σ max_price per cycle, per tab. */
+  /**
+   * Buyer-side cap on Σ max_price per cycle, per tab (keyd enforces it; the handshake checks the
+   * seller's quoted price against it). `OpenTabRequest.cycleBudget` overrides it for one tab.
+   */
   readonly cycleBudget?: bigint;
   readonly fetch?: typeof fetch;
   readonly now?: () => number;
@@ -91,8 +102,42 @@ export interface OpenTabClientOptions {
   readonly maxResponseBytes?: number;
   /** Most one x402 exact payment may cost, microCCD. Default 25 CCD. */
   readonly maxExactAmount?: bigint;
+  /**
+   * Most all x402 exact payments of this client may cost together (through `fetch` and
+   * `payExact`), microCCD; a payment over it is refused `exact_budget_exhausted` before it is
+   * signed. Default: no total.
+   */
+  readonly exactBudget?: bigint;
+  /**
+   * Origins (`https://notary.example`) whose 402 {@link OpenTabClient.fetch} may pay with x402 exact
+   * when the client holds no tab there. Default none: `fetch` pays only through tabs, and an exact
+   * payment takes an explicit {@link OpenTabClient.payExact}.
+   */
+  readonly exactOrigins?: readonly string[];
   /** A fresh x402 payment-identifier per exact payment. Default @x402/extensions `generatePaymentId()`. */
   readonly paymentId?: () => string;
+  /**
+   * When the facilitator refuses a `settleTab` (a 429 such as a used-up daily cap, a 503 of its own,
+   * no answer), send it unsponsored from the buyer wallet, which pays the fee. It needs a chain port
+   * that can send (`ClientChain.sendSelfPaid`; `GrpcClientChain` can). Default true.
+   */
+  readonly selfPaidSettle?: boolean;
+  /** Told about recoveries the client makes on its own (a self-paid settlement, a settlement without an ack). */
+  readonly log?: ClientLog;
+  /** Per tab: the most one paid call may take, ms (`TabDeps.callTimeoutMs`). Default 120 000. */
+  readonly callTimeoutMs?: number;
+  /**
+   * The most a control exchange with a seller may take, ms: discover, the terms document, a tab's
+   * close and its lane snapshot (`TabDeps.controlTimeoutMs`). Default 15 000.
+   */
+  readonly controlTimeoutMs?: number;
+  /** Per tab: how long `settle()` waits for calls that started before the cycle it settles, ms. Default 30 000. */
+  readonly drainTimeoutMs?: number;
+  /**
+   * TEST AND LOCAL DEVELOPMENT ONLY: allow seller URLs that are `http:`, `localhost` or a private or
+   * loopback IP literal. Default false: they are refused `host_not_allowed` before any request.
+   */
+  readonly allowPrivateHosts?: boolean;
 }
 
 export interface OpenTabRequest {
@@ -107,8 +152,24 @@ export interface OpenTabRequest {
   /** Cycle length (ms) and lane count to propose. */
   readonly cycleMs: bigint;
   readonly maxLanes: number;
-  /** The most one call may charge; usually the offer's `maxPricePerCall`. */
+  /**
+   * The buyer's own ceiling on what one call may charge, microCCD (each voucher's `max_price`). Set
+   * it yourself; do not copy the seller's offer into it (pass the offer's figure as
+   * `offeredPricePerCall`, which is checked against it).
+   */
   readonly maxPricePerCall: bigint;
+  /**
+   * The most the seller says one call costs (its 402 offer's `maxPricePerCall`). Above
+   * `maxPricePerCall` or the cycle budget, the handshake refuses the tab `price_above_cap` before it
+   * dials the seller.
+   */
+  readonly offeredPricePerCall?: bigint;
+  /**
+   * The buyer's cap on Σ max_price over one cycle of this tab, microCCD (keyd enforces it). Default
+   * the client's `cycleBudget`. Without either, the handshake is given the tab's limit as the
+   * budget, and keyd bounds the tab by its limit alone.
+   */
+  readonly cycleBudget?: bigint;
   /**
    * The smallest tab worth opening (microCCD); less room is refused with `no_room` before the
    * handshake. Default `maxPricePerCall` (room for one call). Pass `limit` to require all of it.
@@ -132,11 +193,29 @@ export interface OpenedTab {
 }
 
 const MAX_TERMS_BYTES = 256 * 1024;
+/** Further reads of the line's open tabs when the tab an openTab opened is not found at once. */
+const FIND_TAB_RETRIES = 3;
 
 /** `read`, answering `token` with the read already started (when there is one) instead of a second one. */
 function reuseRead<T>(read: (token: bigint) => Promise<T>, token: bigint, early: Promise<T> | undefined): (t: bigint) => Promise<T> {
   return early === undefined ? read : (t) => (t === token ? early : read(t));
 }
+
+/**
+ * `e` as a ClientError (same code and status) that also carries `details` and, when given, `note`
+ * after its message: what openTab knows of a tab it may have opened.
+ */
+function withOpening(e: unknown, details: Record<string, unknown>, note?: string): ClientError {
+  const code = e instanceof ClientError ? e.code : typeof (e as { code?: unknown } | null)?.code === 'string' ? (e as { code: string }).code : 'open_tab_failed';
+  const message = e instanceof Error ? e.message : String(e);
+  return new ClientError(code, note === undefined ? message : `${message}; ${note}`, {
+    ...(e instanceof ClientError && e.status !== null ? { status: e.status } : {}),
+    details: { ...(e instanceof ClientError ? e.details : {}), ...details },
+    cause: e,
+  });
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class OpenTabClient {
   readonly #o: OpenTabClientOptions;
@@ -144,16 +223,22 @@ export class OpenTabClient {
   readonly #fetch: typeof fetch;
   readonly #now: () => number;
   readonly #network: string;
+  readonly #allowPrivate: boolean;
+  /** Origins whose 402 `fetch` may pay with exact. */
+  readonly #exactOrigins: ReadonlySet<string>;
   /** The tab this client holds with each seller origin (opened or attached here; the latest wins). */
   readonly #tabs = new Map<string, Tab>();
   #exact: ExactPayer | undefined;
 
   constructor(opts: OpenTabClientOptions) {
     if (opts.genesis.length !== 32) throw new RangeError('genesis must be 32 bytes');
+    if (opts.exactBudget !== undefined && opts.exactBudget < 0n) throw new RangeError('exactBudget must not be negative');
     this.#o = opts;
     this.#fetch = opts.fetch ?? fetch;
     this.#now = opts.now ?? Date.now;
     this.#network = caip2FromGenesis(opts.genesis);
+    this.#allowPrivate = opts.allowPrivateHosts === true;
+    this.#exactOrigins = new Set((opts.exactOrigins ?? []).map((o) => new URL(o).origin));
     this.#sender = new SponsoredSender({
       chain: opts.chain,
       facilitator: opts.facilitator,
@@ -161,6 +246,8 @@ export class OpenTabClient {
       now: this.#now,
       ...(opts.expirySeconds === undefined ? {} : { expirySeconds: opts.expirySeconds }),
       ...(opts.reconcile === undefined ? {} : { reconcile: opts.reconcile }),
+      ...(opts.selfPaidSettle === undefined ? {} : { selfPaid: opts.selfPaidSettle }),
+      ...(opts.log === undefined ? {} : { log: opts.log }),
     });
   }
 
@@ -171,11 +258,18 @@ export class OpenTabClient {
    * only POST (Notary's `POST /v1/lint/bulk`); a tab-gate answers 402 before it reads the body.
    */
   async discover(url: string, opts: { readonly method?: 'GET' | 'POST' } = {}): Promise<BatchSettlementOffer> {
+    assertSellerUrl(url, this.#allowPrivate);
+    const limit = deadline(this.#o.controlTimeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS, `discover ${url}`);
     const init: RequestInit =
       opts.method === 'POST'
-        ? { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: '{}', redirect: 'manual' }
-        : { headers: { accept: 'application/json' }, redirect: 'manual' };
-    const res = await this.#fetch(url, init);
+        ? { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: '{}', redirect: 'manual', signal: limit.signal }
+        : { headers: { accept: 'application/json' }, redirect: 'manual', signal: limit.signal };
+    let res: Response;
+    try {
+      res = await untilAborted(this.#fetch(url, init), limit.signal);
+    } finally {
+      limit.clear();
+    }
     await res.body?.cancel().catch(() => undefined);
     const header = res.headers.get(PAYMENT_REQUIRED_HEADER);
     if (res.status !== 402 || header === null) throw new ClientError('no_tab_offer', `${url} answered ${res.status} without PAYMENT-REQUIRED`);
@@ -196,9 +290,16 @@ export class OpenTabClient {
    * agreement's `terms_hash`), runs the handshake at the smaller of `req.limit` and the room over
    * the binding `handshakeBinding` picks, sends `openTab` from the buyer wallet through the
    * facilitator and finds the new tab by its agreement hash among the line's open tabs.
+   *
+   * A failure once the handshake has agreed the tab never loses it: the error carries
+   * `details.agreementHash` (hex), and `details.tabId` when the tab is known to be open on chain.
+   * An `openTab` whose answer was lost (`submitted_unconfirmed`, `facilitator_unreachable`) is sent
+   * again once, and the line is read again a few times for the new tab. When it still fails, find
+   * the tab later with {@link findTab} and {@link attach} it instead of opening another.
    */
   async openTab(req: OpenTabRequest): Promise<OpenedTab> {
     const o = this.#o;
+    assertSellerUrl(req.url, this.#allowPrivate);
     const origin = new URL(req.url).origin;
     if (req.limit <= 0n) throw new RangeError('limit must be positive');
     const choice = o.handshakeBinding ?? 'auto';
@@ -251,32 +352,83 @@ export class OpenTabClient {
       ...(badges === undefined ? {} : { badges: { verifyBadge: reuseRead((t) => badges.verifyBadge(t), req.sellerToken, early?.badge) } }),
       ...(o.registry === undefined ? {} : { registry: o.registry }),
     });
+    const cycleBudget = req.cycleBudget ?? o.cycleBudget;
     const handshake = await initiator.open({
       url: target.then((t) => t.url),
       sellerBadge: agentTokenAddress(o.registry ?? TESTNET_CIS8004, req.sellerToken),
       limit: plan.limit,
       cycleMs: req.cycleMs,
       maxLanes: req.maxLanes,
+      // The buyer's own caps; the seller's quoted price is checked against them.
+      maxPricePerCall: req.maxPricePerCall,
+      cycleBudget: cycleBudget ?? plan.limit,
+      ...(req.offeredPricePerCall === undefined ? {} : { offeredPricePerCall: req.offeredPricePerCall }),
       expectedTermsHash: termsHash,
       ...(req.payTo === undefined ? {} : { expectedPayTo: accountAddressFromBase58(req.payTo) }),
     });
-    const openTx = await this.#sender.submit(o.wallet, 'openTab', encodeOpenTabParams(handshake.openTab));
-    const { tabId, view } = await this.#findTab(agreementHash(handshake.agreement));
-    const tab = this.#tab(tabId, view, origin, req.maxPricePerCall);
+    const hash = agreementHash(handshake.agreement);
+    const opening = { agreementHash: toHex(hash), sellerToken: req.sellerToken.toString(), origin };
+    let openTx: SubmitResult;
+    try {
+      openTx = await this.#sendOpen(encodeOpenTabParams(handshake.openTab));
+    } catch (e) {
+      throw await this.#openUnanswered(e, hash, opening);
+    }
+    let found: { tabId: bigint; view: TabView };
+    try {
+      found = await this.#findOpened(hash);
+    } catch (e) {
+      throw withOpening(e, { ...opening, openTxHash: openTx.txHash }, `openTab ${openTx.txHash} finalized: find the tab by its agreement hash (findTab) and attach it`);
+    }
+    const tab = this.#tab(found.tabId, found.view, origin, req.maxPricePerCall, cycleBudget);
     this.#tabs.set(origin, tab);
-    return { tab, limit: view.limit, bounds: plan.bounds, handshake, handshakeBinding: (await target).binding, openTx };
+    return { tab, limit: found.view.limit, bounds: plan.bounds, handshake, handshakeBinding: (await target).binding, openTx };
+  }
+
+  /**
+   * The line's open tab whose agreement hash is `agreementHash` (an openTab whose error carried
+   * `details.agreementHash`), or null when the line has none. Attach it with {@link attach}.
+   */
+  async findTab(agreementHash: Uint8Array): Promise<bigint | null> {
+    return (await this.#lookUp(agreementHash))?.tabId ?? null;
+  }
+
+  /** `openTab` through the facilitator; an answer that was lost is sent again once (the same transaction). */
+  async #sendOpen(parameter: Uint8Array): Promise<SubmitResult> {
+    try {
+      return await this.#sender.submit(this.#o.wallet, 'openTab', parameter);
+    } catch (e) {
+      const requestKey = e instanceof ClientError && UNRESOLVED_CODES.has(e.code) ? e.details['requestKey'] : undefined;
+      if (typeof requestKey !== 'string') throw e;
+      return this.#sender.resendSubmit(requestKey);
+    }
+  }
+
+  /**
+   * The error of an openTab that did not get a clear answer, with what is known of its tab: when the
+   * outcome is open, the line is read once more, and a tab found there is named (`details.tabId`).
+   */
+  async #openUnanswered(e: unknown, hash: Uint8Array, opening: Record<string, unknown>): Promise<ClientError> {
+    if (!(e instanceof ClientError && UNRESOLVED_CODES.has(e.code))) return withOpening(e, opening);
+    const found = await this.#lookUp(hash).catch(() => null);
+    if (found !== null) {
+      return withOpening(e, { ...opening, tabId: found.tabId.toString() }, `tab ${found.tabId} with this agreement is open on chain: attach it`);
+    }
+    return withOpening(e, opening, 'the openTab may still land: find the tab by its agreement hash (findTab) before opening another');
   }
 
   /**
    * Attaches to a tab already open on this line (after a restart): reads it from the chain and
-   * resyncs every lane from the seller's signed lane snapshot (`GET /tab/:id`).
+   * resyncs every lane from the seller's signed lane snapshot (`GET /tab/:id`). `maxPricePerCall`
+   * and `cycleBudget` (default the client's) are the buyer's own caps, as at {@link openTab}.
    */
-  async attach(tabId: bigint, opts: { readonly url: string; readonly maxPricePerCall: bigint }): Promise<Tab> {
+  async attach(tabId: bigint, opts: { readonly url: string; readonly maxPricePerCall: bigint; readonly cycleBudget?: bigint }): Promise<Tab> {
+    assertSellerUrl(opts.url, this.#allowPrivate);
     const view = await this.#o.chain.tabOf(tabId);
     if (view === null) throw new ClientError('unknown_tab', `tab ${tabId} does not exist`);
     if (view.lineId !== this.#o.lineId) throw new ClientError('wrong_line', `tab ${tabId} belongs to line ${view.lineId}`);
     const origin = new URL(opts.url).origin;
-    const tab = this.#tab(tabId, view, origin, opts.maxPricePerCall);
+    const tab = this.#tab(tabId, view, origin, opts.maxPricePerCall, opts.cycleBudget ?? this.#o.cycleBudget);
     await tab.resync();
     this.#tabs.set(origin, tab);
     return tab;
@@ -288,43 +440,76 @@ export class OpenTabClient {
   }
 
   /**
-   * Pays one request: with the tab this client holds with that seller when there is one (a voucher,
-   * no chain transaction), otherwise with a one-off x402 `exact` payment ({@link payExact}). Returns
-   * the seller's answer. Throws `no_exact_offer` when there is no tab and the seller's 402 offers no
-   * exact payment (open a tab), and `exact_not_allowed` when its exact accepts are not CCD within
-   * `maxExactAmount`.
+   * Pays one request with the tab this client holds with that seller (a voucher, no chain
+   * transaction) and returns the seller's answer. Without a tab there, it pays a one-off x402 `exact`
+   * payment ({@link payExact}) only when the origin is listed in `exactOrigins`; otherwise it sends
+   * the request unpaid and returns any answer but a 402. Throws, on a 402 it does not pay:
+   * `exact_not_allowed` when the origin is not in `exactOrigins` (or its exact accepts are not CCD
+   * within `maxExactAmount`), `no_exact_offer` when the seller offers no exact payment (open a tab),
+   * and `exact_budget_exhausted` past `exactBudget`.
    */
   async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-    const tab = this.tabAt(new Request(input, init).url);
+    const url = new URL(new Request(input, init).url);
+    const tab = this.#tabs.get(url.origin);
     if (tab !== undefined) return tab.fetch(input, init);
-    return (await this.payExact(input, init)).response;
+    if (this.#exactOrigins.has(url.origin)) return (await this.payExact(input, init)).response;
+    const { request, send } = await this.#request(input, init);
+    const res = await send(new Headers(request.headers));
+    if (res.status !== 402) return res;
+    const header = res.headers.get(PAYMENT_REQUIRED_HEADER);
+    await res.body?.cancel().catch(() => undefined);
+    if (header === null || exactOffer(header, this.#network) === null) {
+      throw new ClientError('no_exact_offer', `${url.origin} offers no x402 exact payment on ${this.#network}; open a tab instead`, { status: 402 });
+    }
+    throw new ClientError(
+      'exact_not_allowed',
+      `${url.origin} asks for an x402 exact payment and this client holds no tab there; fetch pays exact only to exactOrigins (or call payExact)`,
+      { status: 402, details: { origin: url.origin } },
+    );
   }
 
   /**
    * Pays one request with x402 `exact`, whatever tabs are open: sends it unpaid, and on a 402 that
    * offers exact on this network pays one CCD transfer from the buyer wallet to the seller's
    * agentWallet (sponsored by the facilitator, a fresh payment-identifier on every payment) and
-   * sends it again. An answer that is not a 402 is returned unpaid (`payment: null`). Exact payments
-   * share the wallet's queue with its sponsored updates, so their nonces never race.
+   * sends it again. An answer that is not a 402 is returned unpaid (`payment: null`). Each payment is
+   * at most `maxExactAmount`, and all of them together at most `exactBudget`. Exact payments share
+   * the wallet's queue with its sponsored updates, so their nonces never race.
    */
   async payExact(input: string | URL | Request, init?: RequestInit): Promise<ExactPurchase> {
-    const req = new Request(input, init);
-    const url = new URL(req.url);
-    const body = req.method === 'GET' || req.method === 'HEAD' ? null : new Uint8Array(await req.arrayBuffer());
-    const send = (headers: Headers): Promise<Response> =>
-      this.#fetch(url, { method: req.method, headers, redirect: 'manual', ...(body === null ? {} : { body }) });
+    const { request, send } = await this.#request(input, init);
     this.#exact ??= new ExactPayer({
       wallet: this.#o.wallet,
       network: this.#network,
       nextNonce: (address) => this.#o.chain.nextNonce(address),
       ...(this.#o.maxExactAmount === undefined ? {} : { maxAmount: this.#o.maxExactAmount }),
+      ...(this.#o.exactBudget === undefined ? {} : { budget: this.#o.exactBudget }),
       ...(this.#o.paymentId === undefined ? {} : { paymentId: this.#o.paymentId }),
     });
     const wallet = this.#o.wallet.address;
-    return this.#exact.purchase({ url, method: req.method, headers: req.headers, body }, send, (task) => this.#sender.exclusive(wallet, task));
+    return this.#exact.purchase(request, send, (task) => this.#sender.exclusive(wallet, task));
   }
 
-  #tab(tabId: bigint, view: TabView, origin: string, maxPricePerCall: bigint): Tab {
+  /** microCCD of the x402 exact payments this client has signed (counted against `exactBudget`). */
+  exactSpent(): bigint {
+    return this.#exact?.spent ?? 0n;
+  }
+
+  /**
+   * A request to a seller (its URL checked), and how to send it with given headers. The caller's
+   * `signal` goes with every send: it is how a caller bounds `fetch` without a tab and `payExact`.
+   */
+  async #request(input: string | URL | Request, init?: RequestInit): Promise<{ request: ExactRequest; send: (headers: Headers) => Promise<Response> }> {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    assertSellerUrl(url, this.#allowPrivate);
+    const body = req.method === 'GET' || req.method === 'HEAD' ? null : new Uint8Array(await req.arrayBuffer());
+    const send = (headers: Headers): Promise<Response> =>
+      this.#fetch(url, { method: req.method, headers, redirect: 'manual', signal: req.signal, ...(body === null ? {} : { body }) });
+    return { request: { url, method: req.method, headers: req.headers, body }, send };
+  }
+
+  #tab(tabId: bigint, view: TabView, origin: string, maxPricePerCall: bigint, cycleBudget: bigint | undefined): Tab {
     const o = this.#o;
     return new Tab({
       tabId,
@@ -340,26 +525,62 @@ export class OpenTabClient {
       fetch: this.#fetch,
       now: this.#now,
       maxPricePerCall,
-      ...(o.cycleBudget === undefined ? {} : { cycleBudget: o.cycleBudget }),
+      // After a seller key rotation, receipts and acks under the seller's current key verify.
+      sellerOf: (token) => o.handshakeChain.sellerOf(token),
+      ...(cycleBudget === undefined ? {} : { cycleBudget }),
       ...(o.maxResponseBytes === undefined ? {} : { maxResponseBytes: o.maxResponseBytes }),
+      ...(o.callTimeoutMs === undefined ? {} : { callTimeoutMs: o.callTimeoutMs }),
+      ...(o.controlTimeoutMs === undefined ? {} : { controlTimeoutMs: o.controlTimeoutMs }),
+      ...(o.drainTimeoutMs === undefined ? {} : { drainTimeoutMs: o.drainTimeoutMs }),
+      ...(o.log === undefined ? {} : { log: o.log }),
+      ...(this.#allowPrivate ? { allowPrivateHosts: true } : {}),
     });
   }
 
+  /** The seller's terms document (`GET <origin>/.well-known/ccd-tab/terms`), read under the control deadline. */
   async #terms(origin: string): Promise<Uint8Array> {
-    const res = await this.#fetch(`${origin}${TERMS_PATH}`, { redirect: 'manual' });
-    const bytes = await readBody(res, MAX_TERMS_BYTES);
-    if (!res.ok || bytes === null) throw new ClientError('terms_unavailable', `GET ${TERMS_PATH} answered ${res.status}`, { status: res.status });
-    return bytes;
+    const url = `${origin}${TERMS_PATH}`;
+    assertSellerUrl(url, this.#allowPrivate);
+    const limit = deadline(this.#o.controlTimeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS, `GET ${TERMS_PATH}`);
+    try {
+      const res = await untilAborted(this.#fetch(url, { redirect: 'manual', signal: limit.signal }), limit.signal);
+      const bytes = await readBody(res, MAX_TERMS_BYTES, limit.signal);
+      if (!res.ok || bytes === null) throw new ClientError('terms_unavailable', `GET ${TERMS_PATH} answered ${res.status}`, { status: res.status });
+      return bytes;
+    } finally {
+      limit.clear();
+    }
   }
 
-  /** The line's open tab whose agreement hash is `hash`. */
-  async #findTab(hash: Uint8Array): Promise<{ tabId: bigint; view: TabView }> {
+  /** The line's open tab whose agreement hash is `hash`, or null. */
+  async #lookUp(hash: Uint8Array): Promise<{ tabId: bigint; view: TabView } | null> {
     const line = await this.#o.chain.lineOf(this.#o.lineId);
     if (line === null) throw new ClientError('line_not_found', `line ${this.#o.lineId} does not exist`);
     for (const tabId of line.openTabs) {
       const view = await this.#o.chain.tabOf(tabId);
       if (view !== null && bytesEqual(view.agreementHash, hash)) return { tabId, view };
     }
-    throw new ClientError('tab_not_found', 'openTab finalized but the line has no tab with this agreement');
+    return null;
+  }
+
+  /**
+   * The tab a finalized openTab opened: the line is read again (waits of `reconcile.delayMs`,
+   * doubling) when it cannot be read or does not show the tab yet (a node that lags).
+   */
+  async #findOpened(hash: Uint8Array): Promise<{ tabId: bigint; view: TabView }> {
+    let delay = this.#o.reconcile?.delayMs ?? 1_000;
+    for (let attempt = 0; ; attempt++) {
+      let failure: unknown;
+      try {
+        const found = await this.#lookUp(hash);
+        if (found !== null) return found;
+        failure = new ClientError('tab_not_found', 'openTab finalized but the line has no tab with this agreement');
+      } catch (e) {
+        failure = e;
+      }
+      if (attempt >= FIND_TAB_RETRIES) throw failure;
+      await sleep(delay);
+      delay *= 2;
+    }
   }
 }

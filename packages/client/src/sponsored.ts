@@ -28,13 +28,20 @@
  * The buyer cannot look the transaction up on chain by itself: its on-chain hash covers the
  * sponsor's signature, which only the facilitator makes. After `submitted_unconfirmed` or
  * `facilitator_unreachable`, {@link SponsoredSender.resendRedeem} sends the same redemption again
- * (`Tab.settle` does that first).
+ * (`Tab.settle` does that first), and {@link SponsoredSender.resendSubmit} the same `openTab`.
+ *
+ * Self-paid fallback: when the facilitator refuses a `settleTab` (a 429 such as a used-up daily cap,
+ * a 503 it sent itself, or no answer at all once reconciled, short of `submitted_unconfirmed`) and
+ * the chain port can send (`ClientChain.sendSelfPaid`), the same settleTab (same parameter, same
+ * amount) goes out unsponsored from the buyer wallet, which pays the fee. It takes the nonce of the
+ * sponsored transaction it replaces, and only while the chain shows that nonce unused, so at most
+ * one of the two can ever execute. `selfPaid: false` turns it off.
  */
 import type { ContractAddress } from '@opentab/codec';
 import type { AccountTxSigner } from '@opentab/keyd';
 import { ClientError } from './errors.js';
-import type { ClientChain, FacilitatorInfo, FacilitatorPort, RedeemResult, SubmitResult } from './ports.js';
-import { energyWithMargin, signSponsoredUpdate, sponsoredRequestKey } from './tx.js';
+import type { ClientChain, ClientLog, FacilitatorInfo, FacilitatorPort, RedeemResult, SubmitResult } from './ports.js';
+import { energyWithMargin, signSelfPaidUpdate, signSponsoredUpdate, sponsoredRequestKey } from './tx.js';
 
 /** How a request whose answer was lost is reconciled. */
 export interface ReconcileOptions {
@@ -47,8 +54,11 @@ export interface ReconcileOptions {
   /**
    * No resend starts later than this after the first lost answer, ms (a facilitator that holds
    * requests until they time out would otherwise keep a caller for many minutes). Default 180 000.
+   * The same budget bounds the resends after `request_in_progress`.
    */
   readonly budgetMs?: number;
+  /** Wait before sending again a request the facilitator answered `409 request_in_progress`, ms. Default 60 000. */
+  readonly busyDelayMs?: number;
 }
 
 export interface SponsoredSenderOptions {
@@ -68,15 +78,27 @@ export interface SponsoredSenderOptions {
   readonly reconcile?: ReconcileOptions;
   /** Waits between resends. Default a timer. */
   readonly sleep?: (ms: number) => Promise<void>;
+  /**
+   * Send a `settleTab` the facilitator refused unsponsored from the buyer wallet (it pays the fee),
+   * when the chain port can send (`ClientChain.sendSelfPaid`). Default true.
+   */
+  readonly selfPaid?: boolean;
+  /** Told when the self-paid fallback runs, and how it ended. */
+  readonly log?: ClientLog;
 }
 
 /** Codes of a request whose outcome is still open after reconciliation: send it again later. */
 export const UNRESOLVED_CODES: ReadonlySet<string> = new Set(['submitted_unconfirmed', 'facilitator_unreachable']);
 
+/** Wait before sending again a request the facilitator answered `request_in_progress`, ms. */
+const IN_PROGRESS_DELAY_MS = 60_000;
+
 /** Seconds past its expiry after which a transaction the chain does not have is taken as never sent. */
 const EXPIRY_MARGIN_SECONDS = 30n;
-/** Unanswered requests kept for {@link SponsoredSender.resendRedeem}. */
+/** Unanswered requests kept for {@link SponsoredSender.resendRedeem} and {@link SponsoredSender.resendSubmit}. */
 const MAX_UNANSWERED = 64;
+
+type Kind = 'redeem' | 'submit';
 
 /** A signed sponsored transaction this sender sent. */
 interface Signed {
@@ -95,12 +117,27 @@ function lostAnswer(e: ClientError): boolean {
   return e.code === 'facilitator_unreachable' || (e.code === 'facilitator_error' && e.status !== null && e.status >= 502 && e.status <= 504);
 }
 
+/**
+ * Whether a refused or unanswered sponsored settleTab may be sent self-paid: the facilitator
+ * refused it (429, or a 503 with its own error code), or no answer came and reconciliation found it
+ * not on chain (`facilitator_unreachable`, `not_submitted`). Never after `submitted_unconfirmed`
+ * (its nonce is used: the settlement was taken), after an answer naming the transaction the
+ * facilitator sent (`details.txHash`: it asks for the same request again), or after a refusal the
+ * contract itself would give.
+ */
+function selfPaidMayFollow(e: unknown): e is ClientError {
+  if (!(e instanceof ClientError)) return false;
+  if (e.code === 'facilitator_unreachable' || e.code === 'not_submitted') return true;
+  if (typeof e.details['txHash'] === 'string') return false;
+  return e.status === 429 || (e.status === 503 && !lostAnswer(e));
+}
+
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class SponsoredSender {
   readonly #o: SponsoredSenderOptions;
   readonly #tails = new Map<string, Promise<unknown>>();
-  readonly #unanswered = new Map<string, { readonly tx: Signed; readonly post: (hex: string) => Promise<RedeemResult> }>();
+  readonly #unanswered = new Map<string, { readonly kind: Kind; readonly tx: Signed; readonly post: (hex: string) => Promise<unknown> }>();
   #info: Promise<FacilitatorInfo> | undefined;
 
   constructor(opts: SponsoredSenderOptions) {
@@ -125,15 +162,32 @@ export class SponsoredSender {
     return this.#info;
   }
 
-  /** `POST /sponsor/submit` of an `openTab` or `closeTab` sent by `wallet`. */
+  /**
+   * `POST /sponsor/submit` of an `openTab` or `closeTab` sent by `wallet`. An outcome left open
+   * (`submitted_unconfirmed`, `facilitator_unreachable`) is kept for {@link resendSubmit}.
+   */
   submit(wallet: AccountTxSigner, entrypoint: 'openTab' | 'closeTab', parameter: Uint8Array): Promise<SubmitResult> {
-    return this.#serial(wallet.address, () => this.#send(wallet, entrypoint, parameter, 0n, (hex) => this.#o.facilitator.submit(hex)));
+    const post = (hex: string): Promise<SubmitResult> => this.#o.facilitator.submit(hex);
+    return this.#serial(wallet.address, () => this.#send(wallet, entrypoint, parameter, 0n, post, (tx) => this.#remember('submit', tx, post)));
   }
 
-  /** `POST /redeem` of a `settleTab` attaching `amount`, sent by `wallet`. */
+  /**
+   * `POST /redeem` of a `settleTab` attaching `amount`, sent by `wallet`; when the facilitator
+   * refuses it, the self-paid fallback (see the module comment) sends it from the wallet itself.
+   */
   redeem(wallet: AccountTxSigner, tabId: bigint, parameter: Uint8Array, amount: bigint): Promise<RedeemResult> {
     const post = (hex: string): Promise<RedeemResult> => this.#o.facilitator.redeem(tabId, hex);
-    return this.#serial(wallet.address, () => this.#send(wallet, 'settleTab', parameter, amount, post, (tx) => this.#remember(tx, post)));
+    return this.#serial(wallet.address, async () => {
+      let signed: Signed | undefined;
+      try {
+        return await this.#send(wallet, 'settleTab', parameter, amount, post, (tx) => this.#remember('redeem', tx, post), (tx) => {
+          signed = tx;
+        });
+      } catch (e) {
+        if (!selfPaidMayFollow(e) || this.#o.selfPaid === false || this.#o.chain.sendSelfPaid === undefined) throw e;
+        return this.#settleSelfPaid(wallet, tabId, parameter, amount, signed, e);
+      }
+    });
   }
 
   /**
@@ -143,8 +197,19 @@ export class SponsoredSender {
    * such request (it was answered since, or this is another process).
    */
   resendRedeem(requestKey: string): Promise<RedeemResult> {
+    return this.#resend('redeem', requestKey) as Promise<RedeemResult>;
+  }
+
+  /** {@link resendRedeem} for an `openTab` or `closeTab` sent with {@link submit}. */
+  resendSubmit(requestKey: string): Promise<SubmitResult> {
+    return this.#resend('submit', requestKey) as Promise<SubmitResult>;
+  }
+
+  #resend(kind: Kind, requestKey: string): Promise<unknown> {
     const held = this.#unanswered.get(requestKey);
-    if (held === undefined) return Promise.reject(new ClientError('unknown_request', `no unanswered redemption ${requestKey} is held here`));
+    if (held === undefined || held.kind !== kind) {
+      return Promise.reject(new ClientError('unknown_request', `no unanswered ${kind === 'redeem' ? 'redemption' : 'submission'} ${requestKey} is held here`));
+    }
     return this.#serial(held.tx.sender, async () => {
       try {
         const result = await this.#deliver(held.tx, held.post);
@@ -155,6 +220,66 @@ export class SponsoredSender {
         throw e;
       }
     });
+  }
+
+  /**
+   * The self-paid fallback of {@link redeem}: the same settleTab, unsponsored, at the nonce of the
+   * sponsored transaction it replaces (`signed`) while the chain shows that nonce unused. Any
+   * failure rethrows the facilitator's error (with `details.selfPaid` saying why), so a caller that
+   * keeps an open redemption to resend still holds it.
+   */
+  async #settleSelfPaid(
+    wallet: AccountTxSigner,
+    tabId: bigint,
+    parameter: Uint8Array,
+    amount: bigint,
+    signed: Signed | undefined,
+    refused: ClientError,
+  ): Promise<RedeemResult> {
+    const { chain, now, log } = this.#o;
+    const send = chain.sendSelfPaid;
+    const fields = { tabId: tabId.toString(), wallet: wallet.address, amount: amount.toString(), refusal: refused.code, status: refused.status };
+    const fail = (why: string, cause?: unknown): ClientError => {
+      // A self-paid transaction the node took but that did not finalize in time names its hash.
+      const sent = cause instanceof ClientError && typeof cause.details['txHash'] === 'string' ? { selfPaidTxHash: cause.details['txHash'] } : {};
+      log?.('warn', 'the self-paid settleTab did not go through', { ...fields, reason: why, ...sent });
+      return new ClientError(refused.code, refused.message, {
+        ...(refused.status === null ? {} : { status: refused.status }),
+        details: { ...refused.details, selfPaid: why, ...sent },
+        cause: cause ?? refused,
+      });
+    };
+    if (send === undefined) throw fail('the chain port cannot send');
+    let nonce: bigint;
+    try {
+      nonce = await chain.nextNonce(wallet.address);
+    } catch (e) {
+      throw fail('the wallet nonce could not be read', e);
+    }
+    // The sponsored transaction may still be on its way: reuse its nonce, never one after it.
+    if (signed !== undefined && nonce !== signed.nonce) throw fail(`nonce ${signed.nonce} of the sponsored transaction is used`);
+    log?.('warn', 'the facilitator refused the sponsored settleTab; the buyer wallet sends it itself and pays the fee', { ...fields, nonce: nonce.toString() });
+    let result: SubmitResult;
+    try {
+      const used = await chain.dryRun({ invoker: wallet.address, entrypoint: 'settleTab', parameter, amount });
+      const hex = await signSelfPaidUpdate({
+        sender: wallet,
+        bureau: this.#o.bureau,
+        entrypoint: 'settleTab',
+        parameter,
+        amount,
+        executionEnergy: energyWithMargin(used, this.#o.energyMarginPct ?? 20),
+        nonce,
+        expiry: BigInt(Math.floor(now() / 1000) + (this.#o.expirySeconds ?? 300)),
+      });
+      result = await send.call(chain, hex);
+    } catch (e) {
+      throw fail(e instanceof Error ? e.message : String(e), e);
+    }
+    // The sponsored transaction can no longer execute (its nonce is taken): nothing is left to resend.
+    if (signed !== undefined) this.#unanswered.delete(signed.requestKey);
+    log?.('info', 'the self-paid settleTab is finalized', { ...fields, txHash: result.txHash });
+    return { txHash: result.txHash, blockHash: result.blockHash, amount, selfPaid: true };
   }
 
   /**
@@ -172,6 +297,7 @@ export class SponsoredSender {
     amount: bigint,
     post: (hex: string) => Promise<R>,
     unresolved?: (tx: Signed) => void,
+    signed?: (tx: Signed) => void,
   ): Promise<R> {
     const { chain, now } = this.#o;
     const { sponsor } = await this.info();
@@ -192,6 +318,7 @@ export class SponsoredSender {
         expiry,
       });
       const tx: Signed = { hex, requestKey: sponsoredRequestKey(hex), sender: wallet.address, nonce, expiry };
+      signed?.(tx);
       try {
         return await this.#deliver(tx, post);
       } catch (e) {
@@ -204,8 +331,10 @@ export class SponsoredSender {
   }
 
   /**
-   * Posts one signed transaction until it has an answer: resends it after `finalization_timeout`,
-   * and reconciles a lost answer (see the module comment).
+   * Posts one signed transaction until it has an answer: resends it after `finalization_timeout`
+   * and after the facilitator's `reservation_released` (nothing was sent), resends it after a wait
+   * while another facilitator process may still be sending it (`request_in_progress`, within the
+   * reconcile budget), and reconciles a lost answer (see the module comment).
    */
   async #deliver<R>(tx: Signed, post: (hex: string) => Promise<R>): Promise<R> {
     const maxResends = this.#o.maxResends ?? 5;
@@ -218,13 +347,24 @@ export class SponsoredSender {
     let lost = 0;
     /** When the first answer was lost (monotonic ms; the injected clock may stand still). */
     let lostSince: number | null = null;
+    /** How long this request has waited on `request_in_progress` answers, ms. */
+    let busyWaited = 0;
     for (;;) {
       try {
         return await post(tx.hex);
       } catch (e) {
         if (!(e instanceof ClientError)) throw e;
-        if (e.code === 'finalization_timeout' && resends < maxResends) {
+        if ((e.code === 'finalization_timeout' || e.code === 'reservation_released') && resends < maxResends) {
           resends++;
+          continue;
+        }
+        if (e.code === 'request_in_progress') {
+          // Another (or a stopped) facilitator process holds this request, for up to about two
+          // minutes after a deploy: the same transaction is sent again once it has let go of it.
+          const wait = this.#o.reconcile?.busyDelayMs ?? IN_PROGRESS_DELAY_MS;
+          if (busyWaited + wait > budget) throw e;
+          busyWaited += wait;
+          await sleep(wait);
           continue;
         }
         if (!lostAnswer(e)) throw e;
@@ -283,9 +423,9 @@ export class SponsoredSender {
     );
   }
 
-  #remember(tx: Signed, post: (hex: string) => Promise<RedeemResult>): void {
+  #remember(kind: Kind, tx: Signed, post: (hex: string) => Promise<unknown>): void {
     this.#unanswered.delete(tx.requestKey);
-    this.#unanswered.set(tx.requestKey, { tx, post });
+    this.#unanswered.set(tx.requestKey, { kind, tx, post });
     while (this.#unanswered.size > MAX_UNANSWERED) {
       const oldest = this.#unanswered.keys().next().value;
       if (oldest === undefined) break;

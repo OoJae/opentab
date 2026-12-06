@@ -53,7 +53,10 @@ await scheme.settle(tab);                                        // once per cyc
   the next call resyncs it from the seller's signed snapshot (`GET /tab/:id`, through
   `Tab.resync`). Examples are a handler failure after verification, a lost response, or a bad
   receipt. A corrective `402 lane_out_of_sync` resyncs the lane and returns `{ recovered: true }`,
-  so `@x402/fetch` retries once.
+  so `@x402/fetch` retries once. As with `Tab`, a lane moves only on a snapshot receipt sent with
+  the buyer-signed voucher it answers, never back to an older receipt, and receipts verify under
+  the seller's current key after a key rotation (`Tab.sellerKeysFor`). A `409
+  response_not_retained` replay is refused (`bad_receipt`): the scheme sends each voucher once.
 - `scheme.settle(tab)` waits for calls in flight and holds new ones. It then resyncs the `Tab` and
   runs `tab.settle()`: `CloseVoucherV1`, the seller's `CloseAckV1`, and one sponsored `settleTab`
   through `/redeem`. Once keyd has signed the close of a cycle, it signs no more vouchers in that
@@ -128,14 +131,19 @@ const facilitator = new x402Facilitator().register(network, new BatchSettlementC
 }));
 ```
 
-- `verify` of a voucher runs the checks that need no seller receipts: domain, freshness, the tab
-  and lane, the signature against the line's pinned session key, `max_price`, and `check_spend`.
-  A valid answer is not admission.
+- `verify` of a voucher runs the checks that need no seller receipts: domain, freshness (at most
+  120 s old and at most 15 s ahead, `maxClockSkewMs` and `maxFutureSkewMs`, as the seller's), the
+  tab and lane, the signature against the line's pinned session key, issued_at before the tab's
+  `close_requested_at` and the line's `valid_until`, `max_price`, and `check_spend`. A valid
+  answer is not admission.
+- The client scheme dates each voucher at least 1 ms after the last one it signed on that lane,
+  because keyd signs a lane's vouchers only in strictly increasing `issued_at`.
 - `settle` refuses vouchers (`invalid_payload_type`): value moves at redemption. It settles
   `{ type: "redeem", tabId, transaction }`. It checks the sponsored `settleTab` (entrypoint,
   bureau, a sponsor that is one of `signers`, tab, the amount due, `payTo` = the snapshot seller
   wallet) and forwards it to `/redeem`. With no `signers` it refuses every redemption
-  (`not_sponsored`).
+  (`not_sponsored`), and with no `views` too (`views_unavailable`): `payTo` and the amount due are
+  checked against the tab, never skipped.
   A `504 finalization_timeout` becomes x402's non-terminal `settlement_pending`.
 - `localFacilitatorClient(facilitator)` runs it in-process as a `FacilitatorClient`.
 
@@ -167,7 +175,7 @@ package handles each:
 ## Run
 
 ```sh
-rtk proxy pnpm --dir packages/x402-batch-settlement-concordium exec vitest run
+pnpm --dir packages/x402-batch-settlement-concordium exec vitest run
 pnpm --dir packages/x402-batch-settlement-concordium typecheck
 ```
 

@@ -4,13 +4,16 @@
  */
 import { fromHex, isAccountAddress, parseContractAddress, type ContractAddress } from '@opentab/codec';
 import { z } from 'zod';
-import { DEFAULT_POLICY, EEA_COUNTRIES, type PolicyConfig } from './policy.js';
+import type { ProxyMode } from './clientAddress.js';
+import { DEFAULT_POLICY, EEA_COUNTRIES, type PolicyConfig, type TierNumber } from './policy.js';
 
 export interface VerifierConfig {
   readonly host: string;
   readonly port: number;
   readonly cvsUrl: string;
   readonly cvsTimeoutMs: number;
+  /** The verification service's health URL (its monitoring port's `/health`), or null to probe `cvsUrl`. */
+  readonly cvsHealthUrl: string | null;
   readonly grpcHost: string;
   readonly grpcPort: number;
   readonly grpcTimeoutMs: number;
@@ -33,12 +36,30 @@ export interface VerifierConfig {
   readonly ciTokenSha256: Uint8Array | null;
   readonly ciOwners: readonly string[];
   readonly policy: PolicyConfig;
-  readonly reownProjectId: string | null;
+  /** The tiers this attestor offers (OFFERED_TIERS, default T0 only); others are refused. */
+  readonly offeredTiers: readonly TierNumber[];
   readonly corsOrigins: readonly string[];
-  readonly trustProxy: boolean;
+  /** Which proxy names the client address (TRUST_PROXY; see clientAddress.ts). */
+  readonly proxyMode: ProxyMode;
+  /** Verification requests per client (an IPv6 client by its /48) per hour and per day. */
   readonly createPerClientPerHour: number;
+  readonly createPerClientPerDay: number;
+  /** Verification requests per owner account, and per line terms, from one client per hour. */
+  readonly createPerOwnerPerHour: number;
+  readonly createPerTermsPerHour: number;
   readonly anchorsPerDay: number;
+  /**
+   * The part of {@link anchorsPerDay} kept for owners with no verification request anchored today
+   * (one request each): requests for other owners stop at the budget less this.
+   */
+  readonly anchorsReservedForNewOwners: number;
   readonly callsPerClientPerHour: number;
+  /** `/healthz` reports `anchor_low_float` below this ANCHOR balance (microCCD). */
+  readonly anchorLowFloatMicroCcd: bigint;
+  /** SHA-256 of the bearer token that may read `/metrics` from outside the host; null: loopback only. */
+  readonly metricsTokenSha256: Uint8Array | null;
+  /** The commit the image was built from (OPENTAB_COMMIT, 7 to 64 hex characters), or null. */
+  readonly commit: string | null;
 }
 
 const DAY = 86_400_000;
@@ -47,12 +68,34 @@ const list = (s: string | undefined): string[] =>
   s === undefined || s.trim() === '' ? [] : s.split(',').map((x) => x.trim()).filter((x) => x !== '');
 const country = z.string().regex(/^[A-Z]{2}$/);
 const idp = z.coerce.number().int().min(0).max(1_000_000);
+const tier = z.enum(['0', '1', '2']).transform((t) => Number(t) as TierNumber);
+/** A CCD amount with up to 6 decimals, as microCCD. */
+const ccd = z
+  .string()
+  .regex(/^(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$/, 'expected a CCD amount such as 200 or 0.5')
+  .transform((v) => {
+    const [whole = '0', frac = ''] = v.split('.');
+    return BigInt(whole) * 1_000_000n + BigInt(frac.padEnd(6, '0'));
+  });
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** Variables Railway sets in every service it runs. */
+const RAILWAY_MARKERS = ['RAILWAY_PROJECT_ID', 'RAILWAY_SERVICE_ID', 'RAILWAY_ENVIRONMENT_ID', 'RAILWAY_PRIVATE_DOMAIN'] as const;
+const COMMIT = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * TRUST_PROXY spellings. `last-hop`, `off`, `true` and `false` are the names the indexer and the
+ * Bureau use for the same rules (`@opentab/indexer-client` clientAddress.ts).
+ */
+const TRUST_PROXY_VALUES = ['0', '1', 'false', 'true', 'none', 'off', 'caddy', 'last-hop', 'railway'] as const;
+type TrustProxy = (typeof TRUST_PROXY_VALUES)[number];
 
 const envSchema = z.object({
   VERIFIER_HOST: z.string().default('0.0.0.0'),
   VERIFIER_PORT: int(1, 65535).default(8080),
   CVS_URL: z.url({ protocol: /^https?$/ }).default('http://cvs:8000'),
   CVS_TIMEOUT_MS: int(1_000, 600_000).default(100_000),
+  CVS_HEALTH_URL: z.url({ protocol: /^https?$/ }).optional(),
   GRPC_HOST: z.string().min(1).default('grpc.testnet.concordium.com'),
   GRPC_PORT: int(1, 65535).default(20000),
   GRPC_TIMEOUT_MS: int(1_000, 120_000).default(15_000),
@@ -70,20 +113,51 @@ const envSchema = z.object({
   REQUEST_TTL_MINUTES: int(1, 24 * 60).default(30),
   ATTESTATION_TTL_MINUTES: int(1, 7 * 24 * 60).default(60),
   MAX_VERIFY_ATTEMPTS: int(1, 10).default(3),
-  CI_TOKEN_SHA256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  CI_TOKEN_SHA256: sha256Hex.optional(),
   CI_OWNERS: z.string().optional(),
   INDIVIDUAL_IDPS: z.string().optional(),
   COMPANY_IDPS: z.string().optional(),
   RESIDENCE_COUNTRIES: z.string().optional(),
   COMPANY_COUNTRIES: z.string().optional(),
   MIN_AGE: int(16, 99).default(DEFAULT_POLICY.minAge),
-  REOWN_PROJECT_ID: z.string().regex(/^[0-9a-f]{32}$/).optional(),
+  OFFERED_TIERS: z.string().optional(),
   CORS_ORIGINS: z.string().optional(),
-  TRUST_PROXY: z.enum(['0', '1']).default('0'),
+  TRUST_PROXY: z.enum(TRUST_PROXY_VALUES).default('0'),
   CREATE_PER_CLIENT_PER_HOUR: int(1, 10_000).default(10),
+  CREATE_PER_CLIENT_PER_DAY: int(1, 100_000).default(40),
+  CREATE_PER_OWNER_PER_HOUR: int(1, 10_000).default(20),
+  CREATE_PER_TERMS_PER_HOUR: int(1, 10_000).default(5),
   ANCHORS_PER_DAY: int(1, 100_000).default(500),
+  ANCHORS_RESERVED_FOR_NEW_OWNERS: int(0, 100_000).default(100),
   CALLS_PER_CLIENT_PER_HOUR: int(1, 100_000).default(120),
+  ANCHOR_LOW_FLOAT_CCD: ccd.default(200_000_000n),
+  METRICS_TOKEN_SHA256: sha256Hex.optional(),
+  OPENTAB_COMMIT: z.string().optional(),
 });
+
+/**
+ * TRUST_PROXY: `0`/`none` (or `false`/`off`) trusts no header; `caddy` (or `last-hop`) the last
+ * X-Forwarded-For entry (the self-hosted Caddy front); `railway` X-Real-IP, then the leftmost
+ * X-Forwarded-For entry. `1` (or `true`) means `railway` when Railway runs the process and `caddy`
+ * otherwise, since Caddy does not run on Railway.
+ */
+function proxyModeOf(value: TrustProxy, env: Readonly<Record<string, string | undefined>>): ProxyMode {
+  switch (value) {
+    case '0':
+    case 'false':
+    case 'none':
+    case 'off':
+      return 'none';
+    case 'caddy':
+    case 'last-hop':
+      return 'caddy';
+    case 'railway':
+      return 'railway';
+    case '1':
+    case 'true':
+      return RAILWAY_MARKERS.some((k) => (env[k] ?? '').trim() !== '') ? 'railway' : 'caddy';
+  }
+}
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
@@ -120,6 +194,10 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): V
   if (e.KEYD_SOCKET !== undefined && e.CI_ATTESTOR_SEED_FILE !== undefined) {
     throw new ConfigError('with KEYD_SOCKET the CI attestor is a keyd key (KEYD_CI_ATTESTOR_KEY), not a seed file');
   }
+  if (e.ANCHORS_RESERVED_FOR_NEW_OWNERS >= e.ANCHORS_PER_DAY) {
+    throw new ConfigError('ANCHORS_RESERVED_FOR_NEW_OWNERS: must be less than ANCHORS_PER_DAY');
+  }
+  const offeredTiers = [...new Set(parseList<TierNumber>(e.OFFERED_TIERS, tier, [0], 'OFFERED_TIERS'))].sort((a, b) => a - b);
   const corsOrigins = list(e.CORS_ORIGINS);
   for (const o of corsOrigins) if (!/^https?:\/\/[^/\s]+$/.test(o)) throw new ConfigError(`CORS_ORIGINS: ${o} is not an origin`);
   return {
@@ -127,6 +205,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): V
     port: e.VERIFIER_PORT,
     cvsUrl: e.CVS_URL,
     cvsTimeoutMs: e.CVS_TIMEOUT_MS,
+    cvsHealthUrl: e.CVS_HEALTH_URL ?? null,
     grpcHost: e.GRPC_HOST,
     grpcPort: e.GRPC_PORT,
     grpcTimeoutMs: e.GRPC_TIMEOUT_MS,
@@ -156,11 +235,19 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): V
       companyCountries: parseList(e.COMPANY_COUNTRIES, country, EEA_COUNTRIES, 'COMPANY_COUNTRIES'),
       minAge: e.MIN_AGE,
     },
-    reownProjectId: e.REOWN_PROJECT_ID ?? null,
+    offeredTiers,
     corsOrigins,
-    trustProxy: e.TRUST_PROXY === '1',
+    proxyMode: proxyModeOf(e.TRUST_PROXY, env),
     createPerClientPerHour: e.CREATE_PER_CLIENT_PER_HOUR,
+    createPerClientPerDay: e.CREATE_PER_CLIENT_PER_DAY,
+    createPerOwnerPerHour: e.CREATE_PER_OWNER_PER_HOUR,
+    createPerTermsPerHour: e.CREATE_PER_TERMS_PER_HOUR,
     anchorsPerDay: e.ANCHORS_PER_DAY,
+    anchorsReservedForNewOwners: e.ANCHORS_RESERVED_FOR_NEW_OWNERS,
     callsPerClientPerHour: e.CALLS_PER_CLIENT_PER_HOUR,
+    anchorLowFloatMicroCcd: e.ANCHOR_LOW_FLOAT_CCD,
+    metricsTokenSha256: e.METRICS_TOKEN_SHA256 === undefined ? null : fromHex(e.METRICS_TOKEN_SHA256, 32),
+    // A label, not a setting: one that is not a commit hash is left out (main.ts logs it), never fatal.
+    commit: e.OPENTAB_COMMIT !== undefined && COMMIT.test(e.OPENTAB_COMMIT.trim()) ? e.OPENTAB_COMMIT.trim().toLowerCase() : null,
   };
 }

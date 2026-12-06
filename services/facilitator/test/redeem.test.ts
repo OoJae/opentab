@@ -1,6 +1,7 @@
 import { contractAddress, testnetGenesis } from '@opentab/codec';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { decodeSponsoredTransaction, encodeTransactionV1 } from '../src/tx/wire.js';
+import { testAccount } from './helpers/accounts.js';
 import {
   accounts,
   BUREAU,
@@ -279,6 +280,57 @@ describe('POST /redeem', () => {
       expect(h.chain.sent).toHaveLength(0);
     });
 
+    it('settlements keep their reserved share when the other sponsored kinds have used up theirs', async () => {
+      // The cap is 10 000 microEUR, 6 000 of it kept for /redeem: the other kinds stop at 4 000.
+      h = await makeHarness({ policy: { sponsorDailyMicroEur: 10_000n, redeemReservedDailyMicroEur: 6_000n } });
+      const pipeline = h.facilitator.services.pipeline;
+      const other = {
+        kind: 'sponsor_build',
+        requestKey: 'build:attacker:1',
+        requestHash: 'x',
+        owner: accounts.stranger.address,
+        sender: accounts.stranger.address,
+        feePayer: accounts.sponsor.address,
+        entrypoint: 'registerSeller',
+        energyLimit: 4_000n,
+        costMicroCcd: 200_000n,
+        costMicroEur: 4_000n,
+        amountMicroCcd: 0n,
+        paidCalls: 0n,
+      } as const;
+      await h.ledger.reserve(other, pipeline.limitsFor(other), 'built');
+      // Another build is refused: its pool is full.
+      const more = { ...other, requestKey: 'build:attacker2:1', owner: accounts.otherSponsor.address };
+      await expect(h.ledger.reserve(more, pipeline.limitsFor(more), 'built')).rejects.toMatchObject({ code: 'global_cap_exceeded', status: 429 });
+      // The honest settlement is not.
+      const res = await h.post('/redeem', { tabId: '1', transaction: await redeemTx() });
+      expect(res.status).toBe(200);
+      expect(h.chain.sent).toHaveLength(1);
+    });
+
+    it("an owner's x402 or build spending does not use up its settlement budget", async () => {
+      h = await makeHarness({ policy: { ownerDailyMicroEur: 5_000n } });
+      const pipeline = h.facilitator.services.pipeline;
+      const spent = {
+        kind: 'exact',
+        requestKey: 'exact:owner-spent-its-budget',
+        requestHash: 'x',
+        owner: accounts.owner.address,
+        sender: accounts.owner.address,
+        feePayer: accounts.sponsor.address,
+        entrypoint: null,
+        energyLimit: 5_000n,
+        costMicroCcd: 250_000n,
+        costMicroEur: 5_000n,
+        amountMicroCcd: 50_000n,
+        paidCalls: 1n,
+      } as const;
+      await h.ledger.reserve(spent, pipeline.limitsFor(spent));
+      const again = { ...spent, requestKey: 'exact:owner-again', costMicroEur: 1n };
+      await expect(h.ledger.reserve(again, pipeline.limitsFor(again))).rejects.toMatchObject({ code: 'owner_budget_exceeded' });
+      expect((await h.post('/redeem', { tabId: '1', transaction: await redeemTx() })).status).toBe(200);
+    });
+
     it('a sponsor that cannot pay the fee', async () => {
       h.chain.setBalance(accounts.sponsor.address, 10n);
       const res = await h.post('/redeem', { tabId: '1', transaction: await redeemTx() });
@@ -342,6 +394,32 @@ describe('POST /redeem', () => {
     expect([ra.status, rb.status].sort()).toEqual([200, 409]);
     expect(h.chain.maxInFlight.get(accounts.buyer.address)).toBe(1);
     expect(h.chain.sent).toHaveLength(1);
+  });
+
+  it("forged settleTabs naming the buyer are refused before they take the buyer's queue lane", async () => {
+    h = await makeHarness({ policy: { maxQueueDepth: 2 } });
+    h.chain.tabs.set(2n, tabFixture());
+    h.chain.finalizationDelayMs = 50;
+    const honest = h.post('/redeem', { tabId: '1', transaction: await redeemTx() });
+    await new Promise((r) => setTimeout(r, 10));
+    // Signed by another key: before the fix these queued behind the honest one and filled the lane.
+    const forged = await Promise.all(
+      Array.from({ length: 4 }, async (_, i) =>
+        h.post('/redeem', { tabId: '1', transaction: await redeemTx({ signWith: accounts.stranger, expiry: BigInt(Math.floor(Date.now() / 1000) + 200 + i) }) }),
+      ),
+    );
+    expect(forged.map((r) => r.status)).toEqual([403, 403, 403, 403]);
+    // The buyer's next settlement still gets a place in its lane.
+    const next = h.post('/redeem', { tabId: '2', transaction: await redeemTx({ nonce: 2n }, closeFor([[1, 2n, 5n * CCD]], { tabId: 2n })) });
+    expect([(await honest).status, (await next).status]).toEqual([200, 200]);
+    expect(h.chain.sent).toHaveLength(2);
+    // Nothing was reserved for the forged ones.
+    expect((await h.sql.query('SELECT 1 FROM sponsored_tx')).rows).toHaveLength(2);
+  });
+
+  it('a sender account the node does not know is refused as an invalid signature', async () => {
+    const ghost = testAccount('ghost');
+    await expectError({ tabId: '1', transaction: await redeemTx({ sender: ghost, nonce: 1n }) }, 403, 'invalid_sender_signature');
   });
 
   it('uses the configured bureau for the dry run', async () => {

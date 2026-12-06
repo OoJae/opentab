@@ -14,14 +14,14 @@ import type { createTestnetGrpcClient, HostedRegistry } from '@opentab/registry'
 import type { CommandEnv, DeadlineCardFetcher, VerifyChainOptions } from './commands/env.js';
 import type { SettleOutcome, SettleRequest, TabSettler } from './commands/tab.js';
 import type { CliConfig } from './config.js';
-import type { IndexerPort, IndexedBureauEvent } from './indexer.js';
+import type { EventsOptions, IndexerPort, IndexedBureauEvent } from './indexer.js';
 import type { CliIo } from './io.js';
 import type { AgentRegistryReader } from './verify/agents.js';
 import type { VerifyChain } from './verify/chain.js';
 
 type NodeClient = ReturnType<typeof createTestnetGrpcClient>;
 
-/** The indexer `verify erc8004` locates settlements with when INDEXER_URL is not set. */
+/** The indexer `verify erc8004` locates settlements with when OPENTAB_INDEXER_URL is not set. */
 export const PUBLIC_INDEXER_URL = 'https://index.useopentab.com';
 
 /** Builds the real adapters lazily; `close()` releases them. */
@@ -40,17 +40,18 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
       return settleLive({ config, io, grpc: node }, req);
     },
   };
-  const indexerUrl = config.indexerUrl;
+  // OPENTAB_INDEXER_URL is read when a command first asks for the indexer (config.ts).
   let indexer: Promise<IndexerPort> | undefined;
-  const indexerPort: IndexerPort | null =
-    indexerUrl === null
-      ? null
-      : {
-          events: async (kind: 'lines' | 'tabs', id: bigint): Promise<readonly IndexedBureauEvent[]> => {
-            indexer ??= import('./indexer.js').then(({ HttpIndexer }) => new HttpIndexer(indexerUrl, io.fetch));
-            return (await indexer).events(kind, id);
-          },
-        };
+  const indexerPort = (): IndexerPort | null => {
+    const indexerUrl = config.indexerUrl;
+    if (indexerUrl === null) return null;
+    return {
+      events: async (kind: 'lines' | 'tabs', id: bigint, opts?: EventsOptions): Promise<readonly IndexedBureauEvent[]> => {
+        indexer ??= import('./indexer.js').then(({ HttpIndexer }) => new HttpIndexer(indexerUrl, io.fetch));
+        return (await indexer).events(kind, id, opts);
+      },
+    };
+  };
   const cardFetcher = (opts?: VerifyChainOptions): DeadlineCardFetcher => ({
     fetch: async (url: string) =>
       (await import('./liveCards.js')).fetchCard(url, { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) }),
@@ -66,7 +67,7 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
       const [{ NodeAgentRegistry }, node] = await Promise.all([import('./verify/agentReads.js'), client()]);
       return new NodeAgentRegistry(node, { retry: { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) } });
     },
-    indexer: (): IndexerPort | null => indexerPort,
+    indexer: indexerPort,
     onboardChain: async (): Promise<OnboardChain> => {
       const [{ GrpcOnboardChain, RegistryReader }, node] = await Promise.all([import('./liveOnboard.js'), client()]);
       return new GrpcOnboardChain(node, new RegistryReader(node));
@@ -80,7 +81,7 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
     cardFetcher,
     erc8004: async ({ rpc }) => {
       const [{ liveErc8004 }, node] = await Promise.all([import('./liveErc8004.js'), client()]);
-      return liveErc8004(node, rpc, indexerUrl ?? PUBLIC_INDEXER_URL, io.fetch);
+      return liveErc8004(node, rpc, config.indexerUrl ?? PUBLIC_INDEXER_URL, io.fetch);
     },
     close: async () => {
       // The node's channel: a call still open (a read abandoned at the deadline) and the keepalive

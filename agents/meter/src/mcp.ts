@@ -4,6 +4,10 @@
  * of {@link METER_PRICES} at that route's price; the free catalog stays a free HTTP route, and
  * `tools/list` is free. Argument schemas follow `params.ts`, which the paid API enforces again (a
  * refused argument is a 400, charged nothing).
+ *
+ * Every tool is priced, so none is annotated `readOnlyHint` or `idempotentHint` true: a host may
+ * skip its approval for a read-only tool or retry an idempotent one freely, and each call or
+ * retry spends from the buyer's tab. The tools change nothing at Meter (`destructiveHint` false).
  */
 import { type PaidTool, PaidToolSchema } from '@opentab/mcp/wire';
 
@@ -14,7 +18,8 @@ const limit = { type: 'integer', minimum: 1, maximum: 500, description: 'Page si
 const cursor = { type: 'string', maxLength: 512, description: 'The `next` cursor of a previous page.' };
 const namespace = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9:._-]*$', description: 'A CIS-8 namespace, e.g. ccdtab:session-v1.' };
 
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+/** The hints of a paid read: it spends, so it is neither read-only nor idempotent for the host. */
+const PAID_READ = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
 /** Every paid route of Meter as a tool. Names are stable: buyers' hosts and records refer to them. */
 export const METER_MCP_TOOLS: readonly PaidTool[] = Object.freeze(
@@ -24,7 +29,7 @@ export const METER_MCP_TOOLS: readonly PaidTool[] = Object.freeze(
       title: 'List registry agents',
       description: 'CIS-8004 agents on Concordium testnet, newest first, with cached badge results; filter by status or owner.',
       inputSchema: { type: 'object', properties: { status, owner: account, limit, cursor } },
-      annotations: READ_ONLY,
+      annotations: PAID_READ,
       route: { method: 'GET', path: '/v1/agents', query: ['status', 'owner', 'limit', 'cursor'] },
     },
     {
@@ -33,7 +38,7 @@ export const METER_MCP_TOOLS: readonly PaidTool[] = Object.freeze(
       description:
         'One agent with its decoded CIS-8004 and CIS-2 history and its CIS-8 keys. When the index cannot answer, the current registry record alone (source "registry"), not charged.',
       inputSchema: { type: 'object', properties: { token }, required: ['token'] },
-      annotations: READ_ONLY,
+      annotations: PAID_READ,
       route: { method: 'GET', path: '/v1/agents/{token}' },
     },
     {
@@ -41,7 +46,7 @@ export const METER_MCP_TOOLS: readonly PaidTool[] = Object.freeze(
       title: 'Agent wallet history',
       description: 'Every agentWallet the agent has had, with the transaction that set it.',
       inputSchema: { type: 'object', properties: { token }, required: ['token'] },
-      annotations: READ_ONLY,
+      annotations: PAID_READ,
       route: { method: 'GET', path: '/v1/agents/{token}/wallet-history' },
     },
     {
@@ -49,7 +54,7 @@ export const METER_MCP_TOOLS: readonly PaidTool[] = Object.freeze(
       title: 'Agent badge',
       description: "The agent's cached badge result: local recomputation from the chain and its card, and the last hosted check-badge.",
       inputSchema: { type: 'object', properties: { token }, required: ['token'] },
-      annotations: READ_ONLY,
+      annotations: PAID_READ,
       route: { method: 'GET', path: '/v1/agents/{token}/badge' },
     },
     {
@@ -57,7 +62,7 @@ export const METER_MCP_TOOLS: readonly PaidTool[] = Object.freeze(
       title: 'List CIS-8 keys',
       description: 'CIS-8 external keys by owner and namespace.',
       inputSchema: { type: 'object', properties: { owner: account, namespace, status, limit, cursor } },
-      annotations: READ_ONLY,
+      annotations: PAID_READ,
       route: { method: 'GET', path: '/v1/cis8/keys', query: ['owner', 'namespace', 'status', 'limit', 'cursor'] },
     },
     {
@@ -73,7 +78,7 @@ export const METER_MCP_TOOLS: readonly PaidTool[] = Object.freeze(
         },
         required: ['namespace', 'keyId'],
       },
-      annotations: READ_ONLY,
+      annotations: PAID_READ,
       route: { method: 'GET', path: '/v1/cis8/keys/{namespace}/{keyId}', query: ['keyType'] },
     },
     {
@@ -82,7 +87,7 @@ export const METER_MCP_TOOLS: readonly PaidTool[] = Object.freeze(
       description:
         'Before paying an agent: ok only if it is Active, payTo is its current agentWallet (read on chain) and not its owner, its badge is valid and its owner is not flagged in the bureau; reasons otherwise.',
       inputSchema: { type: 'object', properties: { token, payTo: account }, required: ['token', 'payTo'] },
-      annotations: READ_ONLY,
+      annotations: PAID_READ,
       route: { method: 'GET', path: '/v1/check', query: ['token', 'payTo'] },
     },
     {
@@ -95,7 +100,7 @@ export const METER_MCP_TOOLS: readonly PaidTool[] = Object.freeze(
         properties: { question: { type: 'string', minLength: 3, maxLength: 1000, description: 'At least one word.' } },
         required: ['question'],
       },
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: PAID_READ,
       route: { method: 'POST', path: '/v1/ask', body: ['question'] },
     },
   ].map((t) => PaidToolSchema.parse(t)),

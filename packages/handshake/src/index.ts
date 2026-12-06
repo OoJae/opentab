@@ -6,6 +6,7 @@
  * - http.ts       framework-agnostic HTTP handling; hono.ts the Hono route factory
  * - a2a.ts        the A2A JSON-RPC binding: the buyer's transport, the seller's extension handler
  * - checks.ts     the contract-mirroring checks both sides share
+ * - ownerBudget.ts  the responder's new tabs per line owner per UTC day (local policy)
  * - ports.ts      chain, card, badge, credential, transport and replay ports;
  *                 adapters/registry.ts implements them over gRPC and @opentab/registry
  */
@@ -17,6 +18,7 @@ export * from './errors.js';
 export * from './hono.js';
 export * from './http.js';
 export * from './initiator.js';
+export * from './ownerBudget.js';
 export type * from './ports.js';
 export * from './rateLimit.js';
 export * from './replay.js';

@@ -48,18 +48,33 @@ describe('serveCard', () => {
     }
   });
 
-  it('redirects the well-known path to the current card, relative or absolute', async () => {
+  it('serves the current card at the well-known path with 200, never a redirect, and names its hash URL', async () => {
     const rel = new Hono();
-    const a = serveCard(rel, cardBytes());
-    const r1 = await rel.request('/.well-known/agent-card.json');
-    expect(r1.status).toBe(302);
-    expect(r1.headers.get('location')).toBe(a.path);
+    const bytes = cardBytes();
+    const a = serveCard(rel, bytes);
+    const r1 = await rel.request('/.well-known/agent-card.json', { redirect: 'manual' });
+    expect(r1.status).toBe(200);
+    expect(r1.headers.get('location')).toBeNull();
+    expect(new Uint8Array(await r1.arrayBuffer())).toEqual(bytes);
+    expect(r1.headers.get('content-location')).toBe(a.path);
+    expect(r1.headers.get('content-type')).toBe('application/json');
     expect(r1.headers.get('cache-control')).toBe('no-cache');
+    expect(r1.headers.get('etag')).toBe(`"${a.sha256}"`);
+    expect(r1.headers.get('access-control-allow-origin')).toBe('*');
+    expect(r1.headers.get('x-content-type-options')).toBe('nosniff');
 
     const abs = new Hono();
     const b = serveCard(abs, cardBytes(), { publicBaseUrl: `${BASE}/` });
     expect(b.url).toBe(`${BASE}${b.path}`);
-    expect((await abs.request('/.well-known/agent-card.json')).headers.get('location')).toBe(`${BASE}${b.path}`);
+    expect((await abs.request('/.well-known/agent-card.json')).headers.get('content-location')).toBe(`${BASE}${b.path}`);
+  });
+
+  it('answers 304 at the well-known path to the current card hash, and 200 to an older one', async () => {
+    const app = new Hono();
+    const old = cardBytes({ version: '0.0.9' });
+    const { sha256: hash } = serveCard(app, cardBytes(), { previous: [old] });
+    expect((await app.request('/.well-known/agent-card.json', { headers: { 'if-none-match': `"${hash}"` } })).status).toBe(304);
+    expect((await app.request('/.well-known/agent-card.json', { headers: { 'if-none-match': `"${toHex(sha256(old))}"` } })).status).toBe(200);
   });
 
   it('keeps serving previous cards at their own paths', async () => {
@@ -68,7 +83,9 @@ describe('serveCard', () => {
     const cur = cardBytes();
     const served = serveCard(app, cur, { previous: [old] });
     expect(new Uint8Array(await (await app.request(cardPath(old))).arrayBuffer())).toEqual(old);
-    expect((await app.request('/.well-known/agent-card.json')).headers.get('location')).toBe(served.path);
+    const wellKnown = await app.request('/.well-known/agent-card.json');
+    expect(wellKnown.headers.get('content-location')).toBe(served.path);
+    expect(new Uint8Array(await wellKnown.arrayBuffer())).toEqual(cur);
   });
 
   it('copies the bytes, so later mutation of the input does not change what is served', async () => {

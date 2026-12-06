@@ -46,7 +46,8 @@ export function assertDialable(url: string, allowPrivateHosts: boolean): void {
   const target = new URL(url);
   if (!allowPrivateHosts) {
     if (target.protocol !== 'https:') throw new Error('only https URLs are dialled');
-    const host = target.hostname.startsWith('[') ? target.hostname.slice(1, -1) : target.hostname;
+    // `localhost.` and `127.0.0.1.` name the same hosts as without their trailing dots.
+    const host = target.hostname.startsWith('[') ? target.hostname.slice(1, -1) : target.hostname.replace(/\.+$/, '');
     if (host === 'localhost' || host.endsWith('.localhost') || (isIpLiteral(host) && !isPublicIp(host))) {
       throw new Error('refusing to dial a private or loopback host');
     }

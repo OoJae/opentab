@@ -20,7 +20,9 @@ const base = {
 describe('loadConfig', () => {
   it('applies the defaults', () => {
     const c = loadConfig(base);
-    expect(c).toMatchObject({ port: 8402, host: '0.0.0.0', bodyLimitBytes: 32_768, reportToken: null });
+    expect(c).toMatchObject({ port: 8402, host: '0.0.0.0', bodyLimitBytes: 32_768, metricsPort: null });
+    expect(c).not.toHaveProperty('reportToken');
+    expect(c.clientLimits).toEqual({ proxyMode: 'off', perMinute: 120, burst: 60, relayPerMinute: 6, relayBurst: 6 });
     expect(c.grpc).toEqual({ host: 'grpc.testnet.concordium.com', port: 20000, tls: true, timeoutMs: 15_000 });
     expect(c.policy).toMatchObject({
       network: TESTNET_CAIP2,
@@ -29,7 +31,15 @@ describe('loadConfig', () => {
       energyMarginPct: 20,
       ownerDailyMicroEur: 500_000n,
       sponsorDailyMicroEur: 20_000_000n,
+      redeemReservedDailyMicroEur: 8_000_000n,
       relayDailyMicroEur: 5_000_000n,
+      pruneDailyMicroEur: 250_000n,
+      relayOwnerDailyMicroEur: 500_000n,
+      relayReservedOwners: [],
+      relayReservedDailyMicroEur: 2_000_000n,
+      minExactMicroCcd: 50_000n,
+      exactEnergyMultiple: 2n,
+      recoveryGraceMs: 120_000,
       lowFloatMicroCcd: 200_000_000n,
       pltAllowList: [],
       requirePaymentId: true,
@@ -47,6 +57,14 @@ describe('loadConfig', () => {
       LOW_FLOAT_CCD: '50.5',
       PLT_ALLOWLIST: 'EURR, USDR',
       REQUIRE_PAYMENT_ID: 'false',
+      REDEEM_RESERVED_DAILY_EUR: '1.5',
+      RELAY_PRUNE_DAILY_CAP_EUR: '0.1',
+      EXACT_MIN_CCD: '1',
+      METRICS_PORT: '9402',
+      RATE_LIMIT_PER_MINUTE: '30',
+      RATE_LIMIT_BURST: '10',
+      RELAY_RATE_LIMIT_PER_MINUTE: '0',
+      // An old variable is ignored (POST /ledger/paid-calls is gone).
       REPORT_TOKEN: 'x'.repeat(32),
     });
     expect(c.port).toBe(9000);
@@ -58,8 +76,36 @@ describe('loadConfig', () => {
       lowFloatMicroCcd: 50_500_000n,
       pltAllowList: ['EURR', 'USDR'],
       requirePaymentId: false,
+      redeemReservedDailyMicroEur: 1_500_000n,
+      pruneDailyMicroEur: 100_000n,
+      minExactMicroCcd: 1_000_000n,
     });
-    expect(c.reportToken).toBe('x'.repeat(32));
+    expect(c.metricsPort).toBe(9402);
+    expect(c.clientLimits).toMatchObject({ perMinute: 30, burst: 10, relayPerMinute: 0 });
+  });
+
+  it('parses the relay budget of each seller owner and the owners whose reports keep a reserved part', () => {
+    const owner = '3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG';
+    const c = loadConfig({ ...base, RELAY_OWNER_DAILY_EUR: '0.4', RELAY_RESERVED_OWNERS: ` ${owner} `, RELAY_RESERVED_DAILY_EUR: '2.5' });
+    expect(c.policy).toMatchObject({ relayOwnerDailyMicroEur: 400_000n, relayReservedOwners: [owner], relayReservedDailyMicroEur: 2_500_000n });
+    // Without reserved owners nothing is kept back, so an owner may take half of the whole report cap.
+    expect(loadConfig({ ...base, RELAY_OWNER_DAILY_EUR: '2.3' }).policy.relayOwnerDailyMicroEur).toBe(2_300_000n);
+  });
+
+  it('takes the client address the Railway way on Railway, unless TRUST_PROXY says otherwise', () => {
+    expect(loadConfig({ ...base, RAILWAY_ENVIRONMENT_ID: 'env-1' }).clientLimits.proxyMode).toBe('railway');
+    expect(loadConfig({ ...base, RAILWAY_PRIVATE_DOMAIN: 'facilitator.railway.internal' }).clientLimits.proxyMode).toBe('railway');
+    expect(loadConfig({ ...base, TRUST_PROXY: 'true' }).clientLimits.proxyMode).toBe('last-hop');
+    expect(loadConfig({ ...base, TRUST_PROXY: '1', RAILWAY_ENVIRONMENT_ID: 'env-1' }).clientLimits.proxyMode).toBe('railway');
+    expect(loadConfig({ ...base, TRUST_PROXY: 'last-hop', RAILWAY_ENVIRONMENT_ID: 'env-1' }).clientLimits.proxyMode).toBe('last-hop');
+    expect(loadConfig({ ...base, TRUST_PROXY: 'false', RAILWAY_ENVIRONMENT_ID: 'env-1' }).clientLimits.proxyMode).toBe('off');
+  });
+
+  it('reads the build commit from OPENTAB_COMMIT, and ignores one that is not hex', () => {
+    expect(loadConfig(base).commit).toBeNull();
+    expect(loadConfig({ ...base, OPENTAB_COMMIT: ' 41B8883 ' }).commit).toBe('41b8883');
+    expect(loadConfig({ ...base, OPENTAB_COMMIT: '$Format:%H$' }).commit).toBeNull();
+    expect(loadConfig({ ...base, OPENTAB_COMMIT: 'abc' }).commit).toBeNull();
   });
 
   it('parses CORS_ORIGINS as a list of bare origins (none by default)', () => {
@@ -81,7 +127,17 @@ describe('loadConfig', () => {
     [{ GRPC_TLS: 'yes' }, 'GRPC_TLS'],
     [{ ENERGY_MARGIN_PCT: '500' }, 'ENERGY_MARGIN_PCT'],
     [{ MAX_EXPIRY_SECONDS: '3600' }, 'MAX_EXPIRY_SECONDS'],
-    [{ REPORT_TOKEN: 'short' }, 'REPORT_TOKEN'],
+    [{ TRUST_PROXY: 'yes' }, 'TRUST_PROXY'],
+    [{ METRICS_PORT: '8402' }, 'METRICS_PORT'],
+    [{ REDEEM_RESERVED_DAILY_EUR: '21' }, 'REDEEM_RESERVED_DAILY_EUR'],
+    [{ RELAY_PRUNE_DAILY_CAP_EUR: '6' }, 'RELAY_PRUNE_DAILY_CAP_EUR'],
+    // One seller owner may take at most half of the report cap (4.75 EUR by default).
+    [{ RELAY_OWNER_DAILY_EUR: '5' }, 'RELAY_OWNER_DAILY_EUR'],
+    [{ RELAY_OWNER_DAILY_EUR: '1.5', RELAY_RESERVED_OWNERS: '3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG' }, 'RELAY_OWNER_DAILY_EUR'],
+    [{ RELAY_RESERVED_DAILY_EUR: '4.8', RELAY_RESERVED_OWNERS: '3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG' }, 'RELAY_RESERVED_DAILY_EUR'],
+    [{ RELAY_RESERVED_OWNERS: 'not-an-account' }, 'RELAY_RESERVED_OWNERS'],
+    [{ EXACT_MIN_CCD: '-1' }, 'EXACT_MIN_CCD'],
+    [{ RATE_LIMIT_BURST: '0' }, 'RATE_LIMIT_BURST'],
     [{ PLT_ALLOWLIST: 'EU RR' }, 'PLT_ALLOWLIST'],
     [{ CORS_ORIGINS: 'https://app.opentab.example/line' }, 'CORS_ORIGINS'],
     [{ CORS_ORIGINS: '*' }, 'CORS_ORIGINS'],

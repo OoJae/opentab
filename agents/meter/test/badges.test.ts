@@ -1,6 +1,6 @@
 import { type AgentView, RateLimitedError } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
-import { BadgeCache, type BadgeCheck, chainAgentWallet, DataError, hostedBadgeCheck, localBadgeCheck } from '../src/index.js';
+import { BadgeCache, type BadgeCheck, chainAgentView, DataError, hostedBadgeCheck, localBadgeCheck } from '../src/index.js';
 import { badge, detail, OTHER, OWNER, seeded, T0, WALLET } from './fixtures.js';
 
 function clock() {
@@ -252,7 +252,7 @@ describe('localBadgeCheck', () => {
   });
 });
 
-describe('chainAgentWallet', () => {
+describe('chainAgentView', () => {
   const view = (agentWallet: string | null): AgentView => ({
     tokenId: 5n,
     ownerAccount: OWNER,
@@ -267,12 +267,12 @@ describe('chainAgentWallet', () => {
     onChainMetadata: [],
   });
 
-  it('reads agent_wallet from agentOf, null without a wallet or an agent, DataError when the chain fails', async () => {
-    expect(await chainAgentWallet({ agentOf: async () => view(OTHER) })(5n)).toBe(OTHER);
-    expect(await chainAgentWallet({ agentOf: async () => view(null) })(5n)).toBeNull();
-    expect(await chainAgentWallet({ agentOf: async () => null })(5n)).toBeNull();
+  it('reads owner, agent_wallet and status from one agentOf, null without an agent, DataError when the chain fails', async () => {
+    expect(await chainAgentView({ agentOf: async () => view(OTHER) })(5n)).toEqual({ owner: OWNER, agentWallet: OTHER, status: 'Active' });
+    expect(await chainAgentView({ agentOf: async () => ({ ...view(null), status: 'Revoked' }) })(5n)).toEqual({ owner: OWNER, agentWallet: null, status: 'Revoked' });
+    expect(await chainAgentView({ agentOf: async () => null })(5n)).toBeNull();
     await expect(
-      chainAgentWallet({
+      chainAgentView({
         agentOf: async () => {
           throw new Error('UNAVAILABLE');
         },

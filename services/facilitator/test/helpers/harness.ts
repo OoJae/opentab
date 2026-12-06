@@ -19,16 +19,18 @@ import {
 import {
   contractAddress,
   decodeSettleTabParams,
+  ed25519PublicKey,
   encodeSettleTabParams,
   SESSION_KEY_NAMESPACE,
   testnetGenesis,
   type CloseVoucherV1,
   type ContractAddress,
   type LineView,
+  type SellerView,
   type TabView,
 } from '@opentab/codec';
 import { defaultPolicy, type Policy } from '../../src/config.js';
-import { createFacilitator, type Facilitator } from '../../src/facilitator.js';
+import { createFacilitator, type Facilitator, type FacilitatorPorts } from '../../src/facilitator.js';
 import { Ledger } from '../../src/ledger/ledger.js';
 import { migrate, type SqlClient } from '../../src/ledger/sql.js';
 import { silentLogger } from '../../src/metrics.js';
@@ -38,11 +40,13 @@ import { FakeChain } from './fakeChain.js';
 
 export const BUREAU: ContractAddress = contractAddress(7000n, 0n);
 export const OTHER_BUREAU: ContractAddress = contractAddress(7001n, 0n);
-export const REPORT_TOKEN = 'test-report-token-0123456789abcdef0123456789';
 export const TAB_ID = 1n;
 export const LINE_ID = 1n;
 export const SELLER_TOKEN = 20n;
 export const CCD = 1_000_000n;
+
+/** TEST-ONLY seed of the seller's session key, the key the tab snapshotted at openTab. */
+export const SELLER_SESSION_SEED = new Uint8Array(32).fill(4);
 
 export const accounts = {
   sponsor: testAccount('sponsor'),
@@ -104,7 +108,7 @@ export function tabFixture(): TabView {
     sellerToken: SELLER_TOKEN,
     sellerOwner: accounts.sellerOwner.raw,
     sellerWallet: accounts.seller.raw,
-    sellerKey: new Uint8Array(32).fill(4),
+    sellerKey: ed25519PublicKey(SELLER_SESSION_SEED),
     limit: 190n * CCD,
     cycleMs: 3_600_000n,
     graceMs: 600_000n,
@@ -125,6 +129,30 @@ export function tabFixture(): TabView {
   };
 }
 
+/** The tab's seller record (`sellerOf`), owned by the tab's seller owner, with session key `publicKey`. */
+export function sellerFixture(publicKey: Uint8Array = ed25519PublicKey(SELLER_SESSION_SEED)): SellerView {
+  return {
+    owner: accounts.sellerOwner.raw,
+    wallet: accounts.seller.raw,
+    idp: 0,
+    createdAt: 1_690_000_000_000n,
+    sessionKey: { namespace: SESSION_KEY_NAMESPACE, keyType: 'ed25519', publicKey },
+    policy: {
+      maxTabLimit: 200n * CCD,
+      minBuyerTier: 0,
+      minBuyerK: 0,
+      minCycleMs: 60_000n,
+      maxCycleMs: 3_600_000n,
+      maxNewTabsPerDay: 10,
+      priceScheduleHash: new Uint8Array(32),
+      admitBadgeInvalid: false,
+    },
+    registeredAt: 1_690_000_000_000n,
+    day: 0n,
+    tabsToday: 0,
+  };
+}
+
 export interface Harness {
   readonly chain: FakeChain;
   readonly ledger: Ledger;
@@ -132,13 +160,15 @@ export interface Harness {
   readonly policy: Policy;
   readonly facilitator: Facilitator;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<Response>;
-  get(path: string): Promise<Response>;
+  get(path: string, headers?: Record<string, string>): Promise<Response>;
 }
 
 export interface HarnessOptions {
   readonly policy?: Partial<Policy>;
   readonly now?: () => number;
   readonly corsOrigins?: readonly string[];
+  readonly clientLimits?: FacilitatorPorts['clientLimits'];
+  readonly metrics?: FacilitatorPorts['metrics'];
   /**
    * A restart: a new facilitator over this chain and the ledger as the previous one left it (the
    * ledger is not emptied and the chain is not set up again).
@@ -180,8 +210,9 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
     policy,
     log: silentLogger,
     now,
-    reportToken: REPORT_TOKEN,
     ...(opts.corsOrigins === undefined ? {} : { corsOrigins: opts.corsOrigins }),
+    ...(opts.clientLimits === undefined ? {} : { clientLimits: opts.clientLimits }),
+    ...(opts.metrics === undefined ? {} : { metrics: opts.metrics }),
   });
   return {
     chain,
@@ -197,8 +228,16 @@ export async function makeHarness(opts: HarnessOptions = {}): Promise<Harness> {
           body: typeof body === 'string' ? body : JSON.stringify(body),
         }),
       ),
-    get: (path) => Promise.resolve(facilitator.app.request(path)),
+    get: (path, headers = {}) => Promise.resolve(facilitator.app.request(path, { headers })),
   };
+}
+
+/**
+ * Makes every ledger row look untouched for an hour: what a restarted process sees when the
+ * process that wrote them stopped long ago (a fresh reservation may still be another process's).
+ */
+export async function ageRows(sql: SqlClient, interval = '1 hour'): Promise<void> {
+  await sql.query(`UPDATE sponsored_tx SET updated_at = updated_at - $1::interval`, [interval]);
 }
 
 /** A close voucher for the tab: `lanes` are [lane, seq, chargedCumulative]. */

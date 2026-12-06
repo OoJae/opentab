@@ -1,10 +1,9 @@
 /**
- * `tab_bureau` parameters: Config (spec §3.2), P0 entrypoints (§3.6) and the
- * P1/P2/admin entrypoints (§3.7).
+ * `tab_bureau` parameters: Config (spec §3.2), P0 entrypoints (§3.7) and the
+ * P1/P2/admin entrypoints (§3.8).
  *
- * The spec gives no byte layout for clearFlag, pruneExpired, raiseLimit, setParams,
- * setAllowLists and upgrade; those are the contract's own parameter types in
- * contracts/tab_bureau/src/types.rs. Every parameter is pinned by a Rust golden vector in
+ * Each layout is the contract's own parameter type in contracts/tab_bureau/src/types.rs, in the
+ * field order the spec lists. Every parameter is pinned by a Rust golden vector in
  * spec/vectors/contract-types.json (test/contract-types.test.ts).
  */
 import type { ContractAddress } from './address.js';
@@ -150,7 +149,7 @@ export const encodeInitParams = (config: BureauConfig): Uint8Array => encodeWith
 export const decodeConfig = (bytes: Uint8Array): BureauConfig => decodeWith(bureauConfig, bytes, 'Config');
 
 /**
- * `cap = tier_base[tier] * 2^min(k, max_steps)` (spec §3.2, §3.6 openLine), saturating at
+ * `cap = tier_base[tier] * 2^min(k, max_steps)` (spec §3.2, §3.7 openLine), saturating at
  * u64::MAX microCCD exactly like the contract's `cap_for` (what the `capOf` view returns).
  * `tier` must index `tierBase` (the contract rejects other tiers); `k` and `maxSteps` are u8.
  */
@@ -165,7 +164,7 @@ export function ladderCap(tierBase: readonly bigint[], maxSteps: number, tier: n
 }
 
 // ---------------------------------------------------------------------------
-// §3.6 registerSeller
+// §3.7 registerSeller
 
 export interface SellerPolicy {
   maxTabLimit: bigint;
@@ -193,10 +192,7 @@ export const sellerPolicy = struct<SellerPolicy>('SellerPolicy', [
 export const encodeSellerPolicy = (p: SellerPolicy): Uint8Array => encodeWith(sellerPolicy, p, 'SellerPolicy');
 export const decodeSellerPolicy = (b: Uint8Array): SellerPolicy => decodeWith(sellerPolicy, b, 'SellerPolicy');
 
-/**
- * `SellerRegistered.policy_hash` = H(serialize(SellerPolicy)). The spec names the field but
- * not its preimage; this is what the contract draft hashes.
- */
+/** `SellerRegistered.policy_hash` = H(serialize(SellerPolicy)) (spec §3.7 registerSeller). */
 export const policyHash = (p: SellerPolicy): Uint8Array => sha256(encodeSellerPolicy(p));
 
 export interface RegisterSellerParams {
@@ -217,7 +213,7 @@ export const decodeRegisterSellerParams = (b: Uint8Array): RegisterSellerParams 
   decodeWith(registerSellerParams, b, 'RegisterSellerParams');
 
 // ---------------------------------------------------------------------------
-// §3.6 openLine
+// §3.7 openLine
 
 export interface OpenLineParams {
   /** LineTermsV1 body (all fields after the tag). */
@@ -241,7 +237,7 @@ export const encodeOpenLineParams = (p: OpenLineParams): Uint8Array => encodeWit
 export const decodeOpenLineParams = (b: Uint8Array): OpenLineParams => decodeWith(openLineParams, b, 'OpenLineParams');
 
 // ---------------------------------------------------------------------------
-// §3.6 openTab
+// §3.7 openTab
 
 export interface OpenTabParams {
   /** TabAgreementV1 body. */
@@ -262,7 +258,7 @@ export const encodeOpenTabParams = (p: OpenTabParams): Uint8Array => encodeWith(
 export const decodeOpenTabParams = (b: Uint8Array): OpenTabParams => decodeWith(openTabParams, b, 'OpenTabParams');
 
 // ---------------------------------------------------------------------------
-// §3.6 settleTab (payable)
+// §3.7 settleTab (payable)
 
 export interface SettleTabParams {
   /** CloseVoucherV1 body. */
@@ -284,7 +280,7 @@ export const decodeSettleTabParams = (b: Uint8Array): SettleTabParams =>
   decodeWith(settleTabParams, b, 'SettleTabParams');
 
 // ---------------------------------------------------------------------------
-// §3.6 reportDefault
+// §3.7 reportDefault
 
 export interface ReportDefaultParams {
   tabId: bigint;
@@ -308,7 +304,7 @@ export const decodeReportDefaultParams = (b: Uint8Array): ReportDefaultParams =>
   decodeWith(reportDefaultParams, b, 'ReportDefaultParams');
 
 // ---------------------------------------------------------------------------
-// §3.7 P1: closeTab(tab_id), closeLine(line_id), clearFlag, pruneExpired
+// §3.8 P1: closeTab(tab_id), closeLine(line_id), clearFlag, resolveDefault, pruneExpired
 
 /** closeTab(tab_id: u64) */
 export const encodeCloseTabParams = (tabId: bigint): Uint8Array => encodeWith(u64, tabId, 'tab_id');
@@ -337,9 +333,9 @@ export const decodeClearFlagParams = (b: Uint8Array): ClearFlagParams =>
   decodeWith(clearFlagParams, b, 'ClearFlagParams');
 
 /**
- * Not in the spec: resolveDefault(tab_id, evidence_hash) by the admin after human review (the
- * contract's `ResolveDefaultParams`). A Defaulted tab returns to Active without payment and its
- * standing key's open_defaults drops by one; logs DefaultCured(tab_id) then
+ * resolveDefault(tab_id, evidence_hash) by the admin after human review (spec §3.8, the
+ * contract's `ResolveDefaultParams`). A Defaulted tab returns to Active without payment and both
+ * of its standing keys' open_defaults drop by one; logs DefaultCured(tab_id) then
  * FlagCleared(evidence_hash).
  */
 export interface ResolveDefaultParams {
@@ -365,7 +361,7 @@ export const decodePruneExpiredParams = (b: Uint8Array): StandingKey[] =>
   decodeWith(pruneExpiredParams, b, 'pruneExpired');
 
 // ---------------------------------------------------------------------------
-// §3.7 P2: raiseLimit(tab_id, LimitV1 body, seller_sig)
+// §3.8 P2: raiseLimit(tab_id, LimitV1 body, seller_sig)
 
 /**
  * The arguments in the order the spec lists them (the contract's `RaiseLimitParams`). LimitV1
@@ -390,10 +386,10 @@ export const decodeRaiseLimitParams = (b: Uint8Array): RaiseLimitParams =>
   decodeWith(raiseLimitParams, b, 'RaiseLimitParams');
 
 // ---------------------------------------------------------------------------
-// §3.7 admin: setParams, setAllowLists, repinRegistry, upgrade
+// §3.8 admin: setParams, setAllowLists, repinRegistry, upgrade
 
 /**
- * Not in the spec: every numeric Config field in Config order, then the admin (the contract's
+ * Every numeric Config field in Config order, then the admin (spec §3.8, the contract's
  * `SetParamsParams`). settle_window_ms must be 1 minute to 7 days and flag_ttl_ms 1 minute to
  * 366 days (CycleOutOfRange otherwise); open tabs keep the settle window they were opened with.
  * An `admin` other than the current one is only proposed: that account takes over when it calls
@@ -426,7 +422,7 @@ export const encodeSetParamsParams = (p: SetParamsParams): Uint8Array =>
 export const decodeSetParamsParams = (b: Uint8Array): SetParamsParams =>
   decodeWith(setParamsParams, b, 'SetParamsParams');
 
-/** Not in the spec: the three allow-lists of Config, in Config order (the contract's `SetAllowListsParams`). */
+/** The three allow-lists of Config, in Config order (spec §3.8, the contract's `SetAllowListsParams`). */
 export interface SetAllowListsParams {
   allowedIdps: number[];
   attestors: Uint8Array[];

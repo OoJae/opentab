@@ -1,6 +1,7 @@
 /**
- * Hand-over payloads in the URL fragment: base64url (RFC 4648 §5, no padding) of UTF-8 JSON. The
- * fragment never reaches a server. Decoding is strict and size-capped.
+ * Hand-over payloads in the URL fragment: base64url (RFC 4648 §5, no padding) of UTF-8 JSON. A
+ * browser does not send the fragment when it loads the page, so this site's server never sees it
+ * (what the page does with its contents is up to the page). Decoding is strict and size-capped.
  */
 
 /** Longest fragment payload accepted, in base64url characters. */

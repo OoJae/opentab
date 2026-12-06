@@ -6,13 +6,20 @@
  * re-derived on the node with the CLI's `verifyLine` (its attestation's signature and attestor, its
  * anchors); and, when the record carries receipt logs, each log checked under the CLI's receipt
  * rules with its keys matched against the tab and line the indexer reports, and every voucher and
- * receipt signature re-verified in this browser with @opentab/codec (up to MAX_BROWSER_SIGNATURES).
- * A record without receipt logs (the hosted, repair and contract-operation records) has no voucher
- * or receipt to check, and the page says so rather than "all 0 verify". `/verify/<id>` opens one
- * run record by id, and a bundle file can also be loaded from disk. Above the bundle: the module
- * tab_bureau runs, compared with the verifiable build, and every module change the indexer has seen.
+ * receipt signature re-verified in this browser with @opentab/codec (up to MAX_BROWSER_SIGNATURES,
+ * a chunk at a time so the page stays responsive). A record without receipt logs (the repair and
+ * contract-operation records, and the hosted records of 25 and 26 Nov 2026) has no voucher or
+ * receipt to check, and the page says so rather than "all 0 verify". The record's card sums the
+ * transaction rows up and gives one verdict for everything the page checked, so a green summary
+ * cannot sit above a failing row. `/verify/<id>` opens one run record by id, and a bundle file can
+ * also be loaded from disk.
+ *
+ * The bureau is the one docs/deployments/testnet.json records (lib/moduleRefs.ts DEPLOYED_BUREAU),
+ * not the site's `config.json`, and the record must name it, as `verify demo` requires. Above the
+ * bundle: the module tab_bureau runs, read from the node in this browser and as the indexer reads
+ * it, compared with the verifiable build, and every module change the indexer has seen.
  */
-import { contractAddress } from '@opentab/codec';
+import { formatContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { type ChangeEvent, type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { BureauModule, LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
 import { AgentCheckList, AgentSources, agentsSummary, STATUS_CLASS, STATUS_ICON, useOpenTabAgents, VERDICT_TEXT } from '../components/agents.js';
@@ -23,6 +30,7 @@ import {
   type BundleLine,
   type BundleTransaction,
   checkLogKeys,
+  checkSignaturesInChunks,
   checkTransaction,
   type EvidenceBundle,
   leftToCli,
@@ -32,12 +40,11 @@ import {
   parseBundle,
   type ReceiptLogView,
   type SignatureCheck,
-  verifySignature,
 } from '../lib/bundle.js';
-import { describeError } from '../lib/errors.js';
 import { type EvidenceIndex, evidenceIndexSchema, evidenceIndexUrl, evidenceRecordUrl, isEvidenceId } from '../lib/evidence.js';
 import { formatCcd, formatCount, formatUtc, shortHex } from '../lib/format.js';
 import { ApiError } from '../lib/http.js';
+import { bureauModuleVerdict, DEPLOYED_BUREAU } from '../lib/moduleRefs.js';
 import type { DrpView, LineCheck, NodeCheck } from '../lib/nodeChecks.js';
 import { VERIFIABLE_BUILD } from '../lib/verifiableBuild.js';
 import { Link } from '../router.js';
@@ -122,8 +129,9 @@ type NodeState = { readonly status: 'loading' } | NodeCheck;
 
 /**
  * The node checks of every transaction that needs them (lib/bundle.ts `needsNode`): the node must be
- * on testnet; a DRP-1 anchor is checked against the pinned DRP-1 anchor accounts and the account the verifier publishes. Nothing is read
- * from the node for a bundle without such transactions.
+ * on testnet; a DRP-1 anchor is checked against the pinned DRP-1 anchor accounts only, as
+ * `verify demo` checks it (the verifier service is not asked). Nothing is read from the node for a
+ * bundle without such transactions.
  */
 function useNodeChecks(bundle: EvidenceBundle): ReadonlyMap<BundleTransaction, NodeState> {
   const services = useServices();
@@ -144,15 +152,9 @@ function useNodeChecks(bundle: EvidenceBundle): ReadonlyMap<BundleTransaction, N
         for (const t of items) settle(t, { status: 'unchecked', reason: problem });
         return;
       }
-      const anchorAccount = items.some((t) => t.kind === 'anchorDRP')
-        ? await services.verifier.config().then(
-            (c) => ({ ok: true as const, value: c.anchorAccount }),
-            (e: unknown) => ({ ok: false as const, reason: describeError(e).title }),
-          )
-        : { ok: false as const, reason: 'not needed' };
       // A pinned badge is the indexer's verdict, taken only when it is about that very pin.
       const badges = lib.indexerPinnedBadge((token) => services.indexer.agent(token));
-      const ctx = { chain, bureau: contractAddress(BigInt(services.config.bureauIndex), 0n), anchorAccount, badges };
+      const ctx = { chain, bureau: DEPLOYED_BUREAU, badges };
       let next = 0;
       const worker = async (): Promise<void> => {
         while (alive && next < items.length) {
@@ -198,7 +200,7 @@ function useLineChecks(bundle: EvidenceBundle): ReadonlyMap<BundleLine, LineStat
         for (const l of lines) settle(l, { status: 'unchecked', reason: problem });
         return;
       }
-      const ctx = { chain, bureau: contractAddress(BigInt(services.config.bureauIndex), 0n) };
+      const ctx = { chain, bureau: DEPLOYED_BUREAU };
       let next = 0;
       const worker = async (): Promise<void> => {
         while (alive && next < lines.length) {
@@ -290,13 +292,19 @@ export type LogVerdict = { readonly kind: 'ok' | 'bad' | 'pending' | 'unchecked'
 
 /**
  * What the page says of a record's voucher and receipt signatures. A record without receipt logs
- * (hosted, repair, contract operations) has none to check, and says so rather than "all 0 verify";
- * the notice follows the receipt logs, not the signature count, so logs that hold no call say that
- * instead. Past the browser limit it says how many of how many were checked.
+ * (repair, contract operations, the hosted records of 25 and 26 Nov 2026) has none to check, and
+ * says so rather than "all 0 verify"; the notice follows the receipt logs, not the signature count,
+ * so logs that hold no call say that instead. While the checks run (a chunk at a time) it counts
+ * them; past the browser limit it says how many of how many were checked.
  */
-export function signatureVerdict(bundle: Pick<EvidenceBundle, 'receiptLogs' | 'omittedSignatures'>, checks: readonly Pick<SignatureCheck, 'status'>[]): LogVerdict {
+export function signatureVerdict(
+  bundle: Pick<EvidenceBundle, 'receiptLogs' | 'omittedSignatures'>,
+  checks: readonly Pick<SignatureCheck, 'status'>[],
+  progress: { readonly done: boolean; readonly total: number } = { done: true, total: checks.length },
+): LogVerdict {
   if (bundle.receiptLogs.length === 0) return { kind: 'unchecked', text: '! This record carries no receipt log, so no voucher or receipt signature is checked here.' };
-  if (checks.length === 0) return { kind: 'unchecked', text: '! This record’s receipt logs hold no call, so no voucher or receipt signature is checked here.' };
+  if (progress.total === 0) return { kind: 'unchecked', text: '! This record’s receipt logs hold no call, so no voucher or receipt signature is checked here.' };
+  if (!progress.done) return { kind: 'pending', text: `Checking the voucher and receipt signatures in this browser: ${checks.length} of ${progress.total}…` };
   const valid = checks.filter((c) => c.status === 'valid').length;
   const failed = checks.length - valid;
   if (failed > 0) return { kind: 'bad', text: `✗ ${failed} of ${checks.length} signed messages fail verification.` };
@@ -493,6 +501,72 @@ function TxRow({ item, lookup, node }: { item: BundleTransaction; lookup: Lookup
 }
 
 type NodeSummary = { readonly kind: 'ok' | 'bad' | 'pending' | 'unchecked'; readonly text: string };
+type VerdictKind = NodeSummary['kind'];
+
+/** The worst of some verdicts: a failure, then a check still running, then one that could not run. */
+function worstOf(kinds: readonly VerdictKind[]): VerdictKind {
+  for (const k of ['bad', 'pending', 'unchecked'] as const) if (kinds.includes(k)) return k;
+  return 'ok';
+}
+
+/**
+ * One transaction row's verdict: its indexer match (none for a transaction the record expects
+ * rejected) and, when it needs one, its node check; a pinned badge left unchecked counts as not
+ * fully checked.
+ */
+export function txRowKind(item: Pick<BundleTransaction, 'expectEvents' | 'expect'>, lookup: Lookup | undefined, node: NodeState | undefined): VerdictKind {
+  const kinds: VerdictKind[] = [];
+  if (item.expect?.rejectCode === undefined) {
+    if (lookup === undefined || lookup.status === 'loading') kinds.push('pending');
+    else if (lookup.status === 'missing') kinds.push('bad');
+    else if (lookup.status === 'error') kinds.push('unchecked');
+    else kinds.push(checkTransaction(item, lookup.tx).matched ? 'ok' : 'bad');
+  }
+  if (node !== undefined) {
+    if (node.status === 'loading') kinds.push('pending');
+    else if (node.status === 'unchecked') kinds.push('unchecked');
+    else kinds.push(node.verdict.kind === 'bad' ? 'bad' : node.badgeUnchecked === null ? 'ok' : 'unchecked');
+  }
+  return worstOf(kinds);
+}
+
+/** What the page says of the transaction rows as a whole. */
+export function txSummary(kinds: readonly VerdictKind[]): NodeSummary {
+  const n = kinds.length;
+  const count = (k: VerdictKind): number => kinds.filter((x) => x === k).length;
+  const txs = n === 1 ? 'transaction' : 'transactions';
+  if (n === 0) return { kind: 'unchecked', text: '! This record lists no transaction to check.' };
+  if (count('bad') > 0) return { kind: 'bad', text: `✗ ${count('bad')} of ${n} ${txs} ${count('bad') === 1 ? 'fails' : 'fail'} a check.` };
+  if (count('pending') > 0) return { kind: 'pending', text: `Checking ${n} ${txs}…` };
+  if (count('unchecked') > 0) return { kind: 'unchecked', text: `! ${count('unchecked')} of ${n} ${txs} could not be checked in full; none fails a check.` };
+  return { kind: 'ok', text: n === 1 ? '✓ The transaction is on chain as the record expects.' : `✓ All ${n} transactions are on chain as the record expects.` };
+}
+
+/**
+ * One verdict for everything the page checked of the record: the worst of its parts. A record that
+ * carries no receipt log, or logs without a call, has no signature to check: that part counts as
+ * neither a pass nor a gap here (its own line says so). A pass names what the page did not check:
+ * the signed messages past its limit (`omittedSignatures`) and the checks it leaves to the CLI.
+ */
+export function recordVerdict(parts: readonly VerdictKind[], leftToCliCount: number, omittedSignatures = 0): NodeSummary {
+  const kind = worstOf(parts);
+  if (kind === 'bad') return { kind, text: '✗ This record does not pass on this page: see the checks marked ✗ below.' };
+  if (kind === 'pending') return { kind, text: 'Checking this record…' };
+  if (kind === 'unchecked') return { kind, text: '! Nothing this page checked fails, but some checks could not run: see the items marked ! below.' };
+  const omitted =
+    omittedSignatures === 0 ? '' : ` It did not re-verify ${omittedSignatures} more signed ${omittedSignatures === 1 ? 'message' : 'messages'} past its limit: opentab verify demo checks ${omittedSignatures === 1 ? 'it' : 'them'}.`;
+  return {
+    kind,
+    text: `✓ Every check this page runs on this record passes.${omitted}${leftToCliCount === 0 ? '' : ' What it leaves to opentab verify demo is listed below.'}`,
+  };
+}
+
+/** The record's signatures, re-verified a chunk at a time (lib/bundle.ts `checkSignaturesInChunks`). */
+function useSignatureChecks(bundle: EvidenceBundle): { readonly checks: readonly SignatureCheck[]; readonly done: boolean } {
+  const [state, setState] = useState<{ readonly bundle: EvidenceBundle; readonly checks: readonly SignatureCheck[]; readonly done: boolean } | null>(null);
+  useEffect(() => checkSignaturesInChunks(bundle, (checks, done) => setState({ bundle, checks, done })), [bundle]);
+  return state !== null && state.bundle === bundle ? state : { checks: [], done: bundle.signatures.length === 0 };
+}
 
 function nodeSummary(states: readonly (NodeState | undefined)[]): NodeSummary {
   const n = states.length;
@@ -507,17 +581,21 @@ function nodeSummary(states: readonly (NodeState | undefined)[]): NodeSummary {
 
 function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
   const { config } = useServices();
-  const checks = useMemo(() => bundle.signatures.map((s) => verifySignature(s, bundle)), [bundle]);
+  const { checks, done: signaturesDone } = useSignatureChecks(bundle);
   // A transaction the bundle expects rejected logs no event: only the node can check it.
   const lookups = useTxLookups(useMemo(() => bundle.transactions.filter((t) => t.expect?.rejectCode === undefined).map((t) => t.hash), [bundle]));
   const nodeChecks = useNodeChecks(bundle);
   const nodeItems = bundle.transactions.filter(needsNode);
   const nodeVerdict = nodeSummary(nodeItems.map((t) => nodeChecks.get(t)));
+  const nodeStateOf = (t: BundleTransaction): NodeState | undefined => (needsNode(t) ? (nodeChecks.get(t) ?? { status: 'loading' }) : undefined);
+  const txVerdict = txSummary(bundle.transactions.map((t) => txRowKind(t, lookups.get(t.hash), nodeStateOf(t))));
   const lineChecks = useLineChecks(bundle);
   const linesVerdict = linesSummary(bundle.lines.map((l) => lineChecks.get(l)));
   const notHere = leftToCli(bundle.transactions, bundle.lines);
   const keyLookups = useKeyLookups(useMemo(() => bundle.receiptLogs.map((l) => l.tabId), [bundle]));
-  const signatureSummary = signatureVerdict(bundle, checks);
+  const signatureSummary = signatureVerdict(bundle, checks, { done: signaturesDone, total: bundle.signatures.length });
+  // The record must name the deployed bureau, as `verify demo` requires ("bundle names this bureau").
+  const otherBureau = bundle.bureau.index !== DEPLOYED_BUREAU.index.toString() || bundle.bureau.subindex !== DEPLOYED_BUREAU.subindex.toString();
   const verdicts = bundle.receiptLogs.map((l) => logVerdict(l, keyLookups.get(l.tabId)));
   const badLogs = verdicts.filter((v) => v.kind === 'bad').length;
   const receiptsSummary: LogVerdict =
@@ -528,6 +606,19 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
         : verdicts.some((v) => v.kind === 'unchecked')
           ? { kind: 'unchecked', text: '! The receipt logs follow the rules, but some keys could not be matched to the chain.' }
           : { kind: 'ok', text: '✓ Every receipt log follows the rules.' };
+  const overall = recordVerdict(
+    [
+      bundle.partial === null ? 'ok' : 'bad',
+      otherBureau ? 'bad' : 'ok',
+      txVerdict.kind,
+      bundle.receiptLogs.length === 0 || bundle.signatures.length === 0 ? 'ok' : signatureSummary.kind,
+      ...(verdicts.length === 0 ? [] : [receiptsSummary.kind]),
+      ...(bundle.lines.length === 0 ? [] : [linesVerdict.kind]),
+      ...(nodeItems.length === 0 ? [] : [nodeVerdict.kind]),
+    ],
+    notHere.length,
+    bundle.omittedSignatures,
+  );
 
   return (
     <>
@@ -552,12 +643,24 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
             ))}
           </ul>
         )}
+        <p data-testid="record-verdict" className={`record-verdict ${VERDICT_CLASS[overall.kind]}`}>
+          <strong>{overall.text}</strong>
+        </p>
+        {otherBureau ? (
+          <p data-testid="bureau-summary" className="status-bad">
+            ✗ The record names bureau &lt;{bundle.bureau.index},{bundle.bureau.subindex}&gt;, not tab_bureau {formatContractAddress(DEPLOYED_BUREAU)} of
+            docs/deployments/testnet.json, which this page checks.
+          </p>
+        ) : null}
         {bundle.partial === null ? null : (
           <p data-testid="partial-summary" className="status-bad">
             ✗ A partial record: its run stopped in {bundle.partial.stoppedIn} before it finished. Each item below is checked, but the record
             does not pass as a run.
           </p>
         )}
+        <p data-testid="tx-summary" className={VERDICT_CLASS[txVerdict.kind]}>
+          {txVerdict.text}
+        </p>
         <p data-testid="signature-summary" className={VERDICT_CLASS[signatureSummary.kind]}>
           {signatureSummary.text}
         </p>
@@ -603,7 +706,7 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
             </thead>
             <tbody>
               {bundle.transactions.map((t) => (
-                <TxRow key={`${t.hash}-${t.label}`} item={t} lookup={lookups.get(t.hash)} node={needsNode(t) ? (nodeChecks.get(t) ?? { status: 'loading' }) : undefined} />
+                <TxRow key={`${t.hash}-${t.label}`} item={t} lookup={lookups.get(t.hash)} node={nodeStateOf(t)} />
               ))}
             </tbody>
           </table>
@@ -693,7 +796,19 @@ function BundleReport({ bundle }: { bundle: EvidenceBundle }) {
               <tbody>
                 {bundle.signatures.map((s, i) => {
                   const c = checks[i];
-                  if (c === undefined) return null;
+                  if (c === undefined) {
+                    return (
+                      <tr key={`${i}-${s.label}`} data-testid={`sig-row-${i}`}>
+                        <th scope="row">{s.label}</th>
+                        <td>{s.kind}</td>
+                        <td>
+                          <span className="muted" data-testid={`sig-status-${i}`}>
+                            checking…
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  }
                   return (
                     <tr key={`${i}-${s.label}`} data-testid={`sig-row-${i}`}>
                       <th scope="row">{s.label}</th>
@@ -762,10 +877,56 @@ function ModuleRef({ value }: { value: string }) {
   );
 }
 
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 300);
+
 /**
- * The module tab_bureau runs, as the indexer reads it at the last finalized block, against the
- * verifiable build; and every module change the indexer has seen. The admin's `upgrade` takes
- * effect at once, so the code a demo ran on is only known from this history.
+ * The module tab_bureau runs, read from the node in this browser (gRPC GetInstanceInfo at the last
+ * finalized block, after the node's genesis check), for the bureau docs/deployments/testnet.json
+ * records; it must be a tab_bureau instance running the verifiable build. A node that cannot be
+ * read leaves it "not read", never failed.
+ */
+function BureauModuleOnNode() {
+  const { registry, config } = useServices();
+  const state = useAsync(async () => {
+    if ((await registry.genesis()) !== TESTNET_GENESIS_HEX) throw new Error(`the node at ${config.nodeUrl} is not on Concordium testnet`);
+    return registry.instanceModule(DEPLOYED_BUREAU);
+  }, [registry]);
+  const configured = config.bureauIndex === DEPLOYED_BUREAU.index.toString();
+  return (
+    <>
+      {state.status === 'loading' ? (
+        <p className="muted" data-testid="module-node">
+          Reading the bureau’s module from the node…
+        </p>
+      ) : state.status === 'error' ? (
+        <p className="status-warn" data-testid="module-node">
+          ! Not read from the node in this browser: {messageOf(state.error)}
+        </p>
+      ) : (
+        (() => {
+          const v = bureauModuleVerdict(state.data, VERIFIABLE_BUILD.moduleRef);
+          return (
+            <p className={MODULE_CLASS[v.kind]} data-testid="module-node">
+              {v.text}
+            </p>
+          );
+        })()
+      )}
+      {configured ? null : (
+        <p className="status-warn" data-testid="bureau-config">
+          ! This site’s configuration names tab_bureau &lt;{config.bureauIndex},0&gt;; the page checks {formatContractAddress(DEPLOYED_BUREAU)}, the
+          bureau docs/deployments/testnet.json records.
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * The module tab_bureau runs, read from the node in this browser ({@link BureauModuleOnNode}) and as
+ * the indexer reads it at the last finalized block, against the verifiable build; and every module
+ * change the indexer has seen. The admin's `upgrade` takes effect at once, so the code a demo ran on
+ * is only known from this history.
  */
 function BureauModuleSection() {
   const { indexer } = useServices();
@@ -852,6 +1013,7 @@ function BureauModuleSection() {
   return (
     <section className="card" aria-labelledby="module-title">
       <h2 id="module-title">The bureau module</h2>
+      <BureauModuleOnNode />
       {body}
     </section>
   );
@@ -859,9 +1021,11 @@ function BureauModuleSection() {
 
 /**
  * OpenTab's agents with the six checks of `opentab verify agents` (lib/agentChecks.ts): the registry
- * read from the node here, the card hashed and its signature verified here, and what a browser cannot
- * read (the cards on other origins, CIS-8 registrations, the hosted check-badge) read by this site's
- * server and labelled so. /agents shows each agent's fields.
+ * read from the node here (its module refs checked first), the card hashed and its signature
+ * verified here; the cards (at whatever origin each agent_uri names, which this page's CSP does not
+ * let it fetch), the CIS-8 registrations and the hosted check-badge are read by this site's server,
+ * with the CLI's reads, and labelled so. /agents
+ * shows each agent's fields.
  */
 function OpenTabAgentsSection() {
   const state = useOpenTabAgents();
@@ -912,9 +1076,9 @@ function OpenTabAgentsSection() {
     <section className="card" aria-labelledby="agents-title">
       <h2 id="agents-title">OpenTab’s agents</h2>
       <p className="small">
-        The checks of <code>opentab verify agents</code>, run in this browser with the CLI’s own code: each agent is in the registry, Active,
-        with an agentWallet that is not its owner; its card hashes to the on-chain metadata_hash; the hosted check-badge finds its badge
-        valid; and its card signature verifies with a key its owner bound in CIS-8 (strict for an agent listed with{' '}
+        The checks of <code>opentab verify agents</code>, run in this browser with the CLI’s own code: each agent is in the registry (both
+        registries’ module refs checked first), Active, with an agentWallet that is not its owner; its card hashes to the on-chain
+        metadata_hash; the hosted check-badge finds its badge valid; and its card signature verifies with a key its owner bound in CIS-8 (strict for an agent listed with{' '}
         <code>cardSigned</code>: its card fails unsigned). Each check says where it was read. Each agent’s endpoints, signer and links are on <Link to="/agents">/agents</Link>.
       </p>
       {body}
@@ -927,6 +1091,7 @@ const RUN_KIND_TEXT: Readonly<Record<EvidenceIndex['records'][number]['kind'], s
   default: 'CI golden path',
   extended: 'CI golden path with optional legs',
   repair: 'CI badge repair bought from Notary',
+  ops: 'CI contract operations',
 };
 
 /** The run records the server publishes next to the configured bundle (`index.json`), newest first. */
@@ -939,8 +1104,9 @@ function RunRecords({ index, current }: { index: EvidenceIndex; current: string 
         Recorded runs on testnet, newest first. A hosted record is the deployed agents’ own activity on lines their owners opened, not
         CI; it is the one shown by default. A default-path record is a run of the CI golden path without optional legs, the path the
         nightly workflow runs; an extended record adds optional legs (a rejected openLine, a cap step, a DRP-1 anchor). A repair record is
-        a CI agent’s badge repair paid to Notary and pinned with setAgentURI. Each record’s own label says how it ran and what in it is
-        CI-flagged or staged.
+        a CI agent’s badge repair paid to Notary and pinned with setAgentURI. A contract-operations record runs, on CI accounts and lines,
+        the bureau entrypoints the golden path does not call (closeLine, pruneExpired, raiseLimit, closeTab). Each record’s own label says
+        how it ran and what in it is CI-flagged or staged.
       </p>
       <ul className="runs" data-testid="run-records">
         {index.records.map((r) => (
@@ -1003,12 +1169,14 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
         payment to an agent’s registry wallet, a setAgentURI pin) is read from a Concordium node and checked with the same rules as{' '}
         <code>opentab verify demo</code>. Each line the record lists is re-derived from its openLine on the node with the CLI’s own{' '}
         <code>verifyLine</code>, which verifies the signature of its eligibility attestation and that its attestor is allow-listed. When the
-        record carries receipt logs (the CI golden-path records do; the hosted, repair and contract-operation records do not), every
+        record carries receipt logs (the CI golden-path records and the hosted records from 28 Nov 2026 on do; the repair and
+        contract-operation records, and the hosted records of 25 and 26 Nov 2026, do not), every
         voucher and receipt in them, up to {formatCount(String(MAX_BROWSER_SIGNATURES))} signed messages a record, is re-verified in this
         browser with @opentab/codec, which matches the contract byte for byte on its golden vectors, under the same receipt rules as{' '}
         <code>opentab verify receipts</code>, and each log’s keys are matched against the tab and line the indexer reports.{' '}
         <code>opentab verify demo</code> checks more: each tab’s agreement, each settlement’s close voucher and transfer, each default
-        report’s vouchers and the registry events. Each record below says what this page leaves to it.
+        report’s vouchers and the registry events. Each record below gives one verdict for what this page checked, and says what it
+        leaves to <code>opentab verify demo</code>.
       </p>
       <div className="card">
         <label htmlFor="bundle-file">Check another evidence bundle (JSON file)</label>
@@ -1016,7 +1184,7 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
         {local === null ? null : <p className="muted small">Showing {local.name}.</p>}
         {fileError === null ? null : <ErrorNotice error={fileError} />}
       </div>
-      {local === null && run !== null && !runValid ? <ErrorNotice error={new BundleError(`“${run.slice(0, 80)}” is not a run record id.`)} /> : null}
+      {local === null && run !== null && !runValid ? <ErrorNotice error={new BundleError('This link does not name a run record.')} /> : null}
       {local === null && run !== null && runValid && evidenceUrl !== null ? (
         <p className="muted small" data-testid="run-showing">
           Showing run record {run}.

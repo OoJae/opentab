@@ -97,14 +97,39 @@ export function checkCis8Binding(f: AgentFacts): CheckResult {
   return result(id, 'fail', ['the referenced key is registered to another account', ...ownerKeys]);
 }
 
+/** An agent's registration: its transaction(s) and its block time (ms), as far as Scout knows them. */
+export interface Registration {
+  readonly txHashes: ReadonlySet<string>;
+  readonly atMs: number | null;
+}
+
+/**
+ * Whether a wallet set (a `walletChanged` event or a wallet-history item) belongs to the agent's
+ * registration: the registration transaction sets the agent's first wallet and emits
+ * `walletChanged` with it, which is not a change. It belongs when it came in the registration
+ * transaction, or at the registration's block time (`registered_at`) when the transaction is not known.
+ */
+export function registrationWalletSet(reg: Registration, item: { readonly txHash: string; readonly at: string }): boolean {
+  return reg.txHashes.has(item.txHash.toLowerCase()) || (reg.atMs !== null && Date.parse(item.at) === reg.atMs);
+}
+
+/** The registration of an agent as the bought detail and the chain record give it. */
+export function registrationOf(detail: AgentDetail | null, agent: AgentView | null): Registration {
+  const txHashes = new Set((detail?.history ?? []).filter((e) => e.kind === 'registered').map((e) => e.txHash.toLowerCase()));
+  const fromDetail = detail === null ? Number.NaN : Date.parse(detail.registeredAt);
+  const atMs = Number.isFinite(fromDetail) ? fromDetail : agent === null ? null : Number(agent.registeredAt);
+  return { txHashes, atMs };
+}
+
 export function checkRecentChanges(f: AgentFacts, o: CheckOptions): CheckResult {
   const id = 'recent_changes';
   if (f.detail === null && f.walletHistory === null) return result(id, 'unknown', ['registry history was not purchased']);
   const since = o.now - o.recentDays * DAY_MS;
   const recent = (at: string): boolean => Date.parse(at) >= since;
+  const reg = registrationOf(f.detail, f.agent);
   const transfers = f.detail?.history.filter((e) => e.kind === 'transferred' && recent(e.at)).length ?? 0;
-  const fromDetail = f.detail?.history.filter((e) => e.kind === 'walletChanged' && recent(e.at)).length ?? 0;
-  const fromHistory = f.walletHistory?.items.filter((i) => recent(i.at)).length ?? 0;
+  const fromDetail = f.detail?.history.filter((e) => e.kind === 'walletChanged' && recent(e.at) && !registrationWalletSet(reg, e)).length ?? 0;
+  const fromHistory = f.walletHistory?.items.filter((i) => recent(i.at) && !registrationWalletSet(reg, i)).length ?? 0;
   const walletChanges = Math.max(fromDetail, fromHistory);
   if (transfers === 0 && walletChanges === 0) return result(id, 'pass', [`no transfers or wallet changes in the last ${o.recentDays} days`]);
   return result(id, 'warn', [

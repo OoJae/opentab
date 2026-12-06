@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DrpError, MAX_CASE_REPORTS, parseCase } from '../src/index.js';
-import { txHash, world } from './fixtures.js';
+import { SELLER_TOKEN, txHash, world } from './fixtures.js';
 
 function code(f: () => unknown): string {
   try {
@@ -16,7 +16,7 @@ describe('parseCase', () => {
   it('parses and sorts the reports by tab, then transaction', () => {
     const { caseFile } = world();
     const c = parseCase(caseFile);
-    expect(c.claimantSellerToken).toBe(12n);
+    expect(c.claimantSellerToken).toBe(SELLER_TOKEN);
     expect(c.defaults.map((d) => d.tabId)).toEqual([1n, 2n, 3n]);
     expect(c.caseHash).toMatch(/^[0-9a-f]{64}$/);
   });

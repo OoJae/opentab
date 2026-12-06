@@ -1,7 +1,7 @@
 import { jcs, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { anchorPayload, buildPack, type BuildOptions, DrpError, type NormalizedCase, parseCase, PURPOSE } from '../src/index.js';
-import { B58, BUREAU, evidence, KEY_1, KEY_2, lineView, NOW, reportTx, tabView, txHash, world, ACCOUNTS, personalStrings } from './fixtures.js';
+import { ACCOUNTS, B58, BUREAU, BUYER_A, BUYER_B, evidence, KEY_1, KEY_2, lineView, NOW, personalStrings, reportTx, SELLER_TOKEN, tabView, txHash, world } from './fixtures.js';
 
 function opts(chain: BuildOptions['chain'], extra: Partial<BuildOptions> = {}): BuildOptions {
   return { chain, key: KEY_1, bureau: BUREAU, now: () => NOW, ...extra };
@@ -24,9 +24,9 @@ describe('buildPack', () => {
     expect(pack.format).toBe('DRP-1');
     expect(pack.purpose).toBe(PURPOSE);
     expect(pack.network).toBe('ccd:4221332d34e1694168c2a0c0b3fd0f27');
-    expect(pack.bureau).toBe('<13064,0>');
+    expect(pack.bureau).toBe(`<${BUREAU.index},0>`);
     expect(pack.builtAt).toBe('2026-11-19T12:00:00.000Z');
-    expect(pack.claimant).toEqual({ sellerToken: '12', owner: B58.sellerOwner, wallet: B58.sellerWallet, sessionKey: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(pack.claimant).toEqual({ sellerToken: SELLER_TOKEN.toString(), owner: B58.sellerOwner, wallet: B58.sellerWallet, sessionKey: expect.stringMatching(/^[0-9a-f]{64}$/) });
     expect(pack.defaults.map((d) => [d.tabId, d.lineId, d.owner, d.unpaid])).toEqual([
       ['1', '10', B58.ownerA, '30000000'],
       ['2', '10', B58.ownerA, '15000000'],
@@ -39,8 +39,8 @@ describe('buildPack', () => {
       { txHash: txHash('r1'), blockHash: expect.stringMatching(/^[0-9a-f]{64}$/), blockHeight: '100', at: expect.any(String), evidenceHash: expect.stringMatching(/^[0-9a-f]{64}$/) },
     ]);
     expect(pack.subjects.map((s) => [s.owner, s.lines, s.agents])).toEqual([
-      [B58.ownerA, ['10'], [{ token: '100', status: 'Active', currentOwner: B58.ownerA }]],
-      [B58.ownerB, ['11'], [{ token: '101', status: 'Revoked', currentOwner: B58.ownerB }]],
+      [B58.ownerA, ['10'], [{ token: BUYER_A.toString(), status: 'Active', currentOwner: B58.ownerA }]],
+      [B58.ownerB, ['11'], [{ token: BUYER_B.toString(), status: 'Revoked', currentOwner: B58.ownerB }]],
     ].sort((a, b) => ((a[0] as string) < (b[0] as string) ? -1 : 1)));
     const cred = pack.subjects[0]?.credentials[0];
     expect(cred?.type).toBe('normal');
@@ -107,7 +107,7 @@ describe('buildPack', () => {
   it('says which defaults are on CI lines (the flagged CI attestor), in the root, without blocking the pack', async () => {
     const { chain, caseFile } = world();
     const plain = await buildPack(parseCase(caseFile), opts(chain));
-    chain.lines.set(10n, { ...lineView(ACCOUNTS.ownerA, ACCOUNTS.walletA, 100n), ci: true });
+    chain.lines.set(10n, { ...lineView(ACCOUNTS.ownerA, ACCOUNTS.walletA, BUYER_A), ci: true });
     const { pack, root } = await buildPack(parseCase(caseFile), opts(chain));
     expect(pack.defaults.map((d) => [d.tabId, d.ci])).toEqual([
       ['1', true],
@@ -127,7 +127,7 @@ describe('buildPack', () => {
 
   it('is not ready for an Authority with a single owner account', async () => {
     const { chain } = world();
-    const c = parseCase({ format: 'DRP-1/case', claimantSellerToken: '12', defaults: [{ tabId: '1', reportTx: txHash('r1') }, { tabId: '2', reportTx: txHash('r2') }] });
+    const c = parseCase({ format: 'DRP-1/case', claimantSellerToken: SELLER_TOKEN.toString(), defaults: [{ tabId: '1', reportTx: txHash('r1') }, { tabId: '2', reportTx: txHash('r2') }] });
     const { pack } = await buildPack(c, opts(chain));
     expect(pack.pattern.ownerAccounts).toBe(1);
     expect(pack.legalBasis.find((i) => i.id === 'pattern_across_accounts')?.status).toBe('not_met');
@@ -151,10 +151,41 @@ describe('buildPack', () => {
     expect(pack.readyForAuthority).toBe(false);
   });
 
+  it('counts a default the admin resolved after review as no longer owed, and leaves it out of the pattern', async () => {
+    const { chain, caseFile } = world();
+    // resolveDefault: the tab is Active again, its reported total still above what was settled.
+    chain.tabs.set(3n, { ...tabView(11n, { status: 'Active' }), curedAt: BigInt(Date.UTC(2026, 10, 19, 9)) });
+    const { pack } = await buildPack(parseCase(caseFile), opts(chain));
+    const d3 = pack.defaults.find((d) => d.tabId === '3');
+    expect([d3?.status, d3?.reportedTotal, d3?.settledTotal, d3?.unpaid]).toEqual(['Active', '30000000', '0', '0']);
+    expect(pack.pattern).toMatchObject({ defaultedTabs: 2, ownerAccounts: 1, unpaidMicroCcd: '45000000' });
+    expect(pack.legalBasis.find((i) => i.id === 'still_unpaid')).toMatchObject({
+      status: 'not_met',
+      detail: 'No longer in default, remove from the case: tab 3 (resolved without payment).',
+    });
+    expect(pack.legalBasis.find((i) => i.id === 'pattern_across_accounts')?.status).toBe('not_met');
+    expect(pack.readyForAuthority).toBe(false);
+  });
+
+  it('counts a tab closed after its default ended as no longer owed', async () => {
+    const { chain, caseFile } = world();
+    chain.tabs.set(1n, tabView(10n, { status: 'Closed' }));
+    chain.tabs.set(3n, tabView(11n, { status: 'Closed', reported: 30_000_000n, settled: 30_000_000n }));
+    const { pack } = await buildPack(parseCase(caseFile), opts(chain));
+    expect(pack.defaults.map((d) => [d.tabId, d.status, d.unpaid])).toEqual([
+      ['1', 'Closed', '0'],
+      ['2', 'Defaulted', '15000000'],
+      ['3', 'Closed', '0'],
+    ]);
+    expect(pack.pattern).toMatchObject({ defaultedTabs: 1, ownerAccounts: 1, unpaidMicroCcd: '15000000' });
+    expect(pack.legalBasis.find((i) => i.id === 'still_unpaid')?.detail).toBe('No longer in default, remove from the case: tab 1 (closed), tab 3 (settled).');
+    expect(pack.readyForAuthority).toBe(false);
+  });
+
   it('reports a T1 subject key shared by two owner accounts', async () => {
     const { chain, caseFile } = world();
-    chain.lines.set(10n, lineView(ACCOUNTS.ownerA, ACCOUNTS.walletA, 100n, 1));
-    chain.lines.set(11n, lineView(ACCOUNTS.ownerB, ACCOUNTS.walletB, 101n, 1));
+    chain.lines.set(10n, lineView(ACCOUNTS.ownerA, ACCOUNTS.walletA, BUYER_A, 1));
+    chain.lines.set(11n, lineView(ACCOUNTS.ownerB, ACCOUNTS.walletB, BUYER_B, 1));
     const { pack } = await buildPack(parseCase(caseFile), opts(chain));
     expect(pack.pattern.standingKeys).toBe(1);
     expect(pack.pattern.sharedStandingKeys).toEqual([expect.stringMatching(/^subject:[0-9a-f]{64}$/)]);
@@ -176,7 +207,7 @@ describe('buildPack', () => {
     chain.txs.set(txHash('r1b'), reportTx('r1b', 1n, 99n));
     const c: NormalizedCase = parseCase({
       format: 'DRP-1/case',
-      claimantSellerToken: '12',
+      claimantSellerToken: SELLER_TOKEN.toString(),
       defaults: [{ tabId: '1', reportTx: txHash('r1') }, { tabId: '1', reportTx: txHash('r1b') }, { tabId: '3', reportTx: txHash('r3') }],
     });
     const { pack } = await buildPack(c, opts(chain));

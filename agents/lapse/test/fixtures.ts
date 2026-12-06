@@ -25,7 +25,8 @@ export function tabView(overrides: Partial<TabView> = {}): TabView {
     settleWindowMs: 60_000n,
     maxLanes: 4,
     openedAt: BigInt(OPENED_AT),
-    lanes: [],
+    // As tabOf reads it: one entry per lane up to maxLanes.
+    lanes: Array.from({ length: 4 }, () => ({ seq: 0n, chargedCumulative: 0n })),
     settledTotal: 0n,
     lastSettledCycle: null,
     lastSettledAt: null,

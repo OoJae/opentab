@@ -85,6 +85,11 @@ describe('happy path', () => {
     expect(header).toMatchObject({ scheme: 'batch-settlement', network: NETWORK });
     const payment = parseTabPayment(header.payload);
     expect(payment.voucher).toMatchObject({ tabId: TAB_ID, seq: 1n, maxPrice: PRICE });
+    // The clock stood still, yet issued_at strictly increases on the lane, as keyd requires.
+    const vouchers = paid.map((r) => parseTabPayment(decodePaymentHeader(r.headers.get('PAYMENT-SIGNATURE')!).payload).voucher);
+    expect(vouchers.map((v) => [v.lane, v.seq, v.issuedAt - BigInt(w.clock.now())])).toEqual(
+      vouchers.map((_, i) => [0, BigInt(i + 1), BigInt(i)]),
+    );
 
     expect(w.bureau.transactions).toHaveLength(0);
     expect(buyer.scheme.status(TAB_ID).receiptedTotal).toBe(6n * PRICE);
@@ -268,7 +273,9 @@ describe('corrective 402', () => {
     expect(pr.error).toBe('lane_out_of_sync');
     const corrective = correctiveOf(pr, NETWORK);
     expect(corrective?.tabId).toBe(TAB_ID);
-    expect(corrective?.snapshot.lanes).toEqual([{ lane: 0, seq: '1', receipt: toHex(head!.bytes), sig: toHex(head!.sig) }]);
+    // Each lane carries the buyer-signed voucher its receipt answers: a buyer resyncs only on both.
+    const paid = decodeHeader(paidRequests()[0]!.headers.get('PAYMENT-SIGNATURE'))['payload'] as { voucher: string; sig: string };
+    expect(corrective?.snapshot.lanes).toEqual([{ lane: 0, seq: '1', receipt: toHex(head!.bytes), sig: toHex(head!.sig), voucher: paid.voucher, voucherSig: paid.sig }]);
     // The same snapshot shape tab-gate puts in extensions["ccd-tab/v1"].corrective parses the same way.
     const tabGate: PaymentRequired = { ...pr, accepts: [], extensions: { 'ccd-tab/v1': { corrective: { tabId: '9', lanes: corrective?.snapshot.lanes } } } };
     expect(correctiveOf(tabGate, NETWORK)).toEqual(corrective);
@@ -278,10 +285,12 @@ describe('corrective 402', () => {
 describe('corrective 402 (client)', () => {
   it('resyncs the lane from a tab-gate corrective snapshot and lets x402 retry with the next voucher', async () => {
     expect((await buyer.pay(`${ORIGIN}/v1/quote?i=1`)).status).toBe(200);
-    // The seller receipts voucher 2 but answers with a corrective 402 (tab-gate's shape) carrying that receipt.
+    // The seller receipts voucher 2 but answers with a corrective 402 (tab-gate's shape) carrying that
+    // receipt and the voucher it answers.
     w.interceptResponse = async (res) => {
       const extra = decodeHeader(res.headers.get('PAYMENT-RESPONSE'))['extra'] as Record<string, string>;
-      const lane = { lane: 0, seq: '2', receipt: extra['receipt'], sig: extra['sig'] };
+      const paid = decodeHeader(paidRequests().at(-1)!.headers.get('PAYMENT-SIGNATURE'))['payload'] as { voucher: string; sig: string };
+      const lane = { lane: 0, seq: '2', receipt: extra['receipt'], sig: extra['sig'], voucher: paid.voucher, voucherSig: paid.sig };
       const pr = { x402Version: 2, error: 'lane_out_of_sync', resource: { url: `${ORIGIN}/v1/quote?i=2` }, accepts: [], extensions: { 'ccd-tab/v1': { corrective: { tabId: '9', lanes: [lane] } } } };
       return new Response(JSON.stringify({ error: 'lane_out_of_sync', lanes: [lane] }), {
         status: 402,
@@ -294,6 +303,30 @@ describe('corrective 402 (client)', () => {
     expect(paidRequests()).toHaveLength(3);
     expect(await receipted()).toBe(3n * PRICE);
     expect(buyer.scheme.status(TAB_ID).lanes[0]).toMatchObject({ seq: 3n, blocked: false });
+  });
+
+  it('does not move a lane on a corrective receipt sent without the voucher it answers', async () => {
+    expect((await buyer.pay(`${ORIGIN}/v1/quote?i=1`)).status).toBe(200);
+    w.interceptResponse = async (res) => {
+      const extra = decodeHeader(res.headers.get('PAYMENT-RESPONSE'))['extra'] as Record<string, string>;
+      const lane = { lane: 0, seq: '2', receipt: extra['receipt'], sig: extra['sig'] };
+      const pr = { x402Version: 2, error: 'lane_out_of_sync', resource: { url: `${ORIGIN}/v1/quote?i=2` }, accepts: [], extensions: { 'ccd-tab/v1': { corrective: { tabId: '9', lanes: [lane] } } } };
+      return new Response(JSON.stringify({ error: 'lane_out_of_sync', lanes: [lane] }), {
+        status: 402,
+        headers: { 'content-type': 'application/json', 'PAYMENT-REQUIRED': Buffer.from(JSON.stringify(pr)).toString('base64') },
+      });
+    };
+    expect((await buyer.pay(`${ORIGIN}/v1/quote?i=2`)).status).toBe(402);
+    expect(buyer.scheme.status(TAB_ID).lanes[0]).toMatchObject({ seq: 1n, blocked: true });
+  });
+});
+
+describe('replay notice on a first send (SEC-23)', () => {
+  it('refuses a receipt carried by 409 response_not_retained for a voucher sent once', async () => {
+    expect((await buyer.pay(`${ORIGIN}/v1/quote?i=1`)).status).toBe(200);
+    w.interceptResponse = async (res) => new Response(JSON.stringify({ error: 'response_not_retained' }), { status: 409, headers: res.headers });
+    await expect(buyer.pay(`${ORIGIN}/v1/quote?i=2`)).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'bad_receipt');
+    expect(buyer.scheme.status(TAB_ID).lanes[0]).toMatchObject({ seq: 1n, blocked: true });
   });
 });
 

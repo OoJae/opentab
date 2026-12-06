@@ -327,6 +327,8 @@ export async function startBuyer(o: {
     handshakeTransport: recordingTransport(fetchTransport({ allowPrivateHosts: true }), handshakes),
     fetch: withholdingFetch(recordingFetch(wire, mcpRoutingFetch(mcpRoutes)), () => handle.withholdCloseAck),
     maxExactAmount: EXACT_PRICE,
+    // The run's sellers are its own local tab-gates and agent front on http://127.0.0.1.
+    allowPrivateHosts: true,
   };
   const client = new OpenTabClient(common);
   // The binding is a client option. `auto` would read the seller's card only through `cards` (the

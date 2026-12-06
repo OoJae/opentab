@@ -7,8 +7,9 @@
  *   T1/T2 the subject key) flagged at the block before the transaction's block;
  * - `expect.capStepped`: CapStepped for the settled tab's line with k equal to the standing key's k
  *   after the block, or no CapStepped at all;
- * - `anchorDRP` / `expect.drpRoot`: a RegisterData of exactly `"OTDRP1" ‖ root` from the anchor
- *   account, carrying the root the bundle names;
+ * - `anchorDRP` / `expect.drpRoot`: a RegisterData of exactly `"OTDRP1" ‖ root` from one of the
+ *   pinned DRP-1 anchor accounts (TESTNET_DRP_ANCHOR_ACCOUNTS, as `verify demo` pins them),
+ *   carrying the root the bundle names;
  * - `expect.payeeAgent`: a CCD transfer to the registry agentWallet of that agent at the block
  *   before (CIS-8004 `agentOf` read from the node);
  * - a setAgentURI's `agentToken`, `agentUri` and `metadataHash` (its URIUpdated event), and
@@ -17,7 +18,10 @@
  *   from the card served now instead, so it is the stronger check: the indexer's verdict is as of its
  *   check, and a host that stopped serving the card since is not seen here. When the page cannot
  *   decide the badge, only the badge is left unchecked; the pin itself is still checked;
- * - and every transaction's sender, amount, tab and line expectations.
+ * - and every transaction's sender, amount, tab and line expectations;
+ * - with the testnet bureau, that it ran one of its pinned modules (TESTNET_BUREAU_MODULES) in the
+ *   block of each bureau transaction and line, as `verify demo` checks it (`verifyBureauModule`),
+ *   when the chain reads instance modules (the page's node does).
  *
  * Each line the bundle lists runs the CLI's own `verifyLine` ({@link checkLineOnNode}), exactly as
  * `verify demo` runs it: the attestation's signature and attestor, its anchors and the stored line.
@@ -27,15 +31,19 @@
  * root itself cannot be recomputed here: that needs the pack and its key, which only the claimant
  * holds (`drp verify`). Loaded on demand: it pulls in the SDK's node reads.
  */
-import { type AgentView, type ContractAddress, fromHex, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
+import { type ContractAddress, fromHex, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
 import {
   bureauEvents,
   type Check,
   drpAnchorRoot,
   type KindChecks,
+  memoizeChain,
   type PinnedBadgeCheck,
+  type PinnedModule,
   type Report,
+  ReportBuilder,
   TESTNET_ANCHOR_ACCOUNT,
+  TESTNET_BUREAU_MODULES,
   TESTNET_DRP_ANCHOR_ACCOUNTS,
   type TxLookup,
   type TxRecord,
@@ -46,29 +54,17 @@ import {
   verifyTxWith,
 } from '@useopentab/cli/browser';
 import type { BundleLine, BundleTransaction } from './bundle.js';
+import { DEPLOYED_BUREAU, RegistryChangedError } from './moduleRefs.js';
 
-/** Reads each transaction and view once: a finalized answer does not change. */
+/**
+ * Reads each answer that cannot change once: the CLI's per-run cache (`memoizeChain`, which
+ * `verify demo` uses): a finalized transaction, and a view, balance, instance module or registry
+ * agent at a named block. Never cached: a transaction that is not finalized yet, a view at the last
+ * finalized block (no block named), and a read that failed (the next ask reads again). Concurrent
+ * asks for one read share it.
+ */
 export function memoChain(chain: VerifyChain): VerifyChain {
-  const txs = new Map<string, Promise<TxLookup>>();
-  const views = new Map<string, Promise<Uint8Array>>();
-  const agents = new Map<string, Promise<AgentView | null>>();
-  let genesis: Promise<string> | null = null;
-  const once = <T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> => {
-    const hit = cache.get(key);
-    if (hit !== undefined) return hit;
-    const p = read();
-    cache.set(key, p);
-    return p;
-  };
-  return {
-    genesis: () => (genesis ??= chain.genesis()),
-    transaction: (hash) => once(txs, hash, () => chain.transaction(hash)),
-    instanceBalance: (contract, blockHash) => chain.instanceBalance(contract, blockHash),
-    bureauView: (entrypoint, parameter, blockHash) => once(views, `${entrypoint}:${toHex(parameter)}@${blockHash ?? ''}`, () => chain.bureauView(entrypoint, parameter, blockHash)),
-    ...(chain.registryAgent === undefined
-      ? {}
-      : { registryAgent: (tokenId: bigint, blockHash: string) => once(agents, `${tokenId}@${blockHash}`, () => chain.registryAgent!(tokenId, blockHash)) }),
-  };
+  return memoizeChain(chain);
 }
 
 /** What the page reads of an agent from its indexer (`GET /v1/agents/:token`). */
@@ -171,15 +167,37 @@ export type NodeCheck =
 export interface NodeContext {
   readonly chain: VerifyChain;
   readonly bureau: ContractAddress;
-  /** The anchor account the verifier publishes (`GET /config`), or why it is not known. */
-  readonly anchorAccount: { readonly ok: true; readonly value: string } | { readonly ok: false; readonly reason: string };
   /**
-   * The accounts pinned to send DRP-1 anchors (the CLI's list, TESTNET_DRP_ANCHOR_ACCOUNTS, by
-   * default). The verifier's published account is accepted as well when it is known.
+   * The accounts pinned to send DRP-1 anchors: the CLI's list, TESTNET_DRP_ANCHOR_ACCOUNTS, by
+   * default, and nothing else. As with `opentab verify demo`, the account a verifier service
+   * publishes is not taken: a misconfigured or compromised verifier cannot widen the list.
    */
   readonly drpAnchorAccounts?: readonly string[];
   /** Decides a pinned badge (`expect.badgeValid`); {@link indexerPinnedBadge} on the page. */
   readonly badges?: PinnedBadgeCheck;
+  /**
+   * Every module the bureau may have run, checked in each bureau transaction's and line's block when
+   * the chain reads instance modules. Default: the CLI's TESTNET_BUREAU_MODULES for the deployed
+   * testnet bureau (docs/deployments/testnet.json), as `verify demo` pins them; none for another.
+   */
+  readonly bureauModules?: readonly PinnedModule[];
+}
+
+/** The modules the bureau must have run: the context's, else the CLI's pins for the deployed testnet bureau. */
+function bureauModulesOf(ctx: Pick<NodeContext, 'bureau' | 'bureauModules'>): { readonly bureauModules?: readonly PinnedModule[] } {
+  if (ctx.bureauModules !== undefined) return { bureauModules: ctx.bureauModules };
+  const deployed = ctx.bureau.index === DEPLOYED_BUREAU.index && ctx.bureau.subindex === DEPLOYED_BUREAU.subindex;
+  return deployed ? { bureauModules: TESTNET_BUREAU_MODULES } : {};
+}
+
+/**
+ * A registry read that found a registry running another module than its pin (api/node.ts): the
+ * module was read, so the transaction fails on it rather than being left unchecked.
+ */
+function registryChangedReport(subject: string, e: RegistryChangedError): Report {
+  const rb = new ReportBuilder(subject);
+  rb.check('the CIS-8004 and CIS-8 registries run their pinned modules', false, e.message);
+  return rb.build();
 }
 
 /** The kind checks a browser runs: a DRP-1 anchor's own. The rest need the whole kit (see above). */
@@ -236,17 +254,21 @@ function ackedOf(ctx: VerifyContext, item: BundleTransaction, tx: TxRecord | nul
   }
 }
 
-/** Checks one bundle transaction against the node. Node errors become `unchecked`, never a failure. */
+/**
+ * Checks one bundle transaction against the node. Node errors become `unchecked`, never a failure;
+ * a registry found running another module than its pin is a failure (it was read).
+ */
 export async function checkOnNode(ctx: NodeContext, item: BundleTransaction): Promise<NodeCheck> {
-  const pinned = ctx.drpAnchorAccounts ?? TESTNET_DRP_ANCHOR_ACCOUNTS;
   const vctx: VerifyContext = {
     chain: ctx.chain,
     bureau: ctx.bureau,
-    anchorAccount: ctx.anchorAccount.ok ? ctx.anchorAccount.value : '',
-    // A DRP-1 anchor passes from a pinned account whether or not the verifier answers.
-    drpAnchorAccounts: ctx.anchorAccount.ok ? [...pinned, ctx.anchorAccount.value] : pinned,
+    // The CCDVRA/CCDVAA anchor account `verify demo` pins by default; the browser's kind checks
+    // (a DRP-1 anchor's) do not read it.
+    anchorAccount: TESTNET_ANCHOR_ACCOUNT,
+    drpAnchorAccounts: ctx.drpAnchorAccounts ?? TESTNET_DRP_ANCHOR_ACCOUNTS,
     genesis: fromHex(TESTNET_GENESIS_HEX, 32),
     ...(ctx.badges === undefined ? {} : { badges: ctx.badges }),
+    ...bureauModulesOf(ctx),
   };
   const run = (expect: BundleTransaction['expect']): Promise<Report> =>
     verifyTxWith(vctx, item.hash, { kind: item.kind, label: item.label, ...(expect === null ? {} : { expect }) }, browserKindChecks, () => item.kind);
@@ -267,6 +289,10 @@ export async function checkOnNode(ctx: NodeContext, item: BundleTransaction): Pr
     }
     found = await ctx.chain.transaction(item.hash);
   } catch (e) {
+    if (e instanceof RegistryChangedError) {
+      const failed = registryChangedReport(`tx ${item.hash}`, e);
+      return { status: 'checked', report: failed, verdict: nodeVerdict(item, failed), drp: null, acked: null, badgeUnchecked: null };
+    }
     return { status: 'unchecked', reason: messageOf(e) };
   }
   const tx = found.status === 'finalized' ? found.tx : null;
@@ -298,8 +324,8 @@ export function lineVerdict(report: Report): NodeVerdict {
  * anchor account `verify demo` pins by default (TESTNET_ANCHOR_ACCOUNT), and the stored line. A
  * node error leaves the line unchecked, never failed.
  */
-export async function checkLineOnNode(ctx: Pick<NodeContext, 'chain' | 'bureau'>, line: BundleLine): Promise<LineCheck> {
-  const vctx: VerifyContext = { chain: ctx.chain, bureau: ctx.bureau, anchorAccount: TESTNET_ANCHOR_ACCOUNT, genesis: fromHex(TESTNET_GENESIS_HEX, 32) };
+export async function checkLineOnNode(ctx: Pick<NodeContext, 'chain' | 'bureau' | 'bureauModules'>, line: BundleLine): Promise<LineCheck> {
+  const vctx: VerifyContext = { chain: ctx.chain, bureau: ctx.bureau, anchorAccount: TESTNET_ANCHOR_ACCOUNT, genesis: fromHex(TESTNET_GENESIS_HEX, 32), ...bureauModulesOf(ctx) };
   try {
     const report = await verifyLine(vctx, BigInt(line.lineId), line.openTx);
     return { status: 'checked', report, verdict: lineVerdict(report) };

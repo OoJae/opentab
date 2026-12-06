@@ -1,8 +1,8 @@
-import { Energy, ReturnValue } from '@concordium/web-sdk';
-import { encodeTabOfResult, toHex } from '@opentab/codec';
+import { BlockHash, Energy, ReturnValue, TransactionHash, TransactionKindString, TransactionStatusEnum, TransactionSummaryType } from '@concordium/web-sdk';
+import { encodeSellerOfResult, encodeTabOfResult, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { ClientError, GrpcClientChain, HttpFacilitator } from '../src/index.js';
-import { BUREAU, SPONSOR, tabView } from './helpers.js';
+import { ClientError, GrpcClientChain, HttpFacilitator, signSelfPaidUpdate } from '../src/index.js';
+import { BUREAU, SPONSOR, tabView, testWallet, trickle } from './helpers.js';
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -48,6 +48,11 @@ describe('HttpFacilitator', () => {
     const text = new HttpFacilitator({ baseUrl: 'https://fac.example', fetch: async () => new Response('bad gateway', { status: 502 }) });
     await expect(text.submit('aa')).rejects.toSatisfy((e: unknown) => (e as ClientError).code === 'facilitator_error' && (e as ClientError).status === 502);
   });
+
+  it('bounds the request and the whole answer by timeoutMs, even when bytes keep coming', async () => {
+    const slow = new HttpFacilitator({ baseUrl: 'https://fac.example', timeoutMs: 100, fetch: async () => new Response(trickle(10), { status: 200 }) });
+    await expect(slow.redeem(1n, 'aa')).rejects.toSatisfy((e: unknown) => (e as ClientError).code === 'facilitator_unreachable');
+  });
 });
 
 describe('GrpcClientChain', () => {
@@ -72,6 +77,21 @@ describe('GrpcClientChain', () => {
     expect(invokers[1]).toBeDefined();
   });
 
+  it("reads the seller's current record through sellerOf (COR-14: receipts under a rotated key)", async () => {
+    const methods: string[] = [];
+    const chain = new GrpcClientChain(
+      {
+        invokeContract: async (ctx: { method: { toString(): string } }) => {
+          methods.push(ctx.method.toString());
+          return { tag: 'success', usedEnergy: Energy.create(10n), returnValue: ReturnValue.fromHexString(toHex(encodeSellerOfResult(null))) } as never;
+        },
+      } as never,
+      { bureau: BUREAU },
+    );
+    expect(await chain.sellerOf(1307n)).toBeNull();
+    expect(methods).toEqual(['tab_bureau.sellerOf']);
+  });
+
   it('maps a rejected dry run to dry_run_failed with the bureau error name', async () => {
     const chain = new GrpcClientChain(
       {
@@ -84,5 +104,62 @@ describe('GrpcClientChain', () => {
       (e: unknown) => e instanceof ClientError && e.code === 'dry_run_failed' && e.details['bureauError'] === 'AmountMismatch',
     );
     await expect(chain.tabOf(1n)).rejects.toSatisfy((e: unknown) => (e as ClientError).code === 'chain_unavailable');
+  });
+});
+
+describe('GrpcClientChain.sendSelfPaid', () => {
+  const TX = 'ab'.repeat(32);
+  const BLOCK = 'cd'.repeat(32);
+  const selfPaid = (): Promise<string> =>
+    signSelfPaidUpdate({
+      sender: testWallet('buyer wallet'),
+      bureau: BUREAU,
+      entrypoint: 'settleTab',
+      parameter: Uint8Array.of(1),
+      amount: 2n,
+      executionEnergy: 3_600n,
+      nonce: 4n,
+      expiry: 1_800_000_000n,
+    });
+  const finalized = (summary: unknown) => ({ status: TransactionStatusEnum.Finalized, outcome: { blockHash: BlockHash.fromHexString(BLOCK), summary } });
+
+  function node(statuses: unknown[], send: () => Promise<unknown> = async () => TransactionHash.fromHexString(TX)) {
+    const sent: unknown[] = [];
+    const chain = new GrpcClientChain(
+      {
+        sendTransaction: async (tx: unknown) => (sent.push(tx), send()),
+        getBlockItemStatus: async () => statuses.shift() ?? { status: TransactionStatusEnum.Received },
+      } as never,
+      { bureau: BUREAU, pollMs: 1, finalizationTimeoutMs: 50 },
+    );
+    return { chain, sent };
+  }
+
+  it('sends the version 0 transaction and returns its hash once it is finalized', async () => {
+    const { chain, sent } = node([{ status: TransactionStatusEnum.Committed }, finalized({ type: TransactionSummaryType.AccountTransaction, transactionType: TransactionKindString.Update })]);
+    await expect(chain.sendSelfPaid(await selfPaid())).resolves.toEqual({ txHash: TX, blockHash: BLOCK });
+    expect(sent).toHaveLength(1);
+    expect((sent[0] as { version: number }).version).toBe(0);
+  });
+
+  it('reports a rejected transaction with the bureau error, one the node refuses, and one not finalized in time', async () => {
+    const rejected = node([
+      finalized({
+        type: TransactionSummaryType.AccountTransaction,
+        transactionType: TransactionKindString.Failed,
+        rejectReason: { tag: 'RejectedReceive', rejectReason: -7325 },
+      }),
+    ]);
+    await expect(rejected.chain.sendSelfPaid(await selfPaid())).rejects.toSatisfy(
+      (e: unknown) => e instanceof ClientError && e.code === 'self_paid_rejected' && /AmountMismatch/.test(e.message) && e.details['txHash'] === TX,
+    );
+    const refused = node([], async () => {
+      throw new Error('duplicate nonce');
+    });
+    await expect(refused.chain.sendSelfPaid(await selfPaid())).rejects.toSatisfy((e: unknown) => e instanceof ClientError && e.code === 'self_paid_refused');
+    const pending = node([]);
+    await expect(pending.chain.sendSelfPaid(await selfPaid())).rejects.toSatisfy(
+      (e: unknown) => e instanceof ClientError && e.code === 'self_paid_unconfirmed' && e.details['txHash'] === TX,
+    );
   });
 });

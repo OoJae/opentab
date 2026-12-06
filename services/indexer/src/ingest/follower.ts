@@ -56,12 +56,20 @@ export interface FollowerOptions {
   /** Wait after a failed round. Default 5 s. */
   readonly errorDelayMs?: number;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly now?: () => number;
 }
 
 export interface FollowerStatus {
   readonly height: bigint | null;
+  /** The last finalized height the node answered; kept when later reads fail. */
   readonly tip: bigint | null;
   readonly halted: string | null;
+  /**
+   * When the node last answered the tip read (ms), null before it has; `/healthz` is degraded when
+   * it is too old, since `tip` and the lag stay as they were while the node cannot be reached.
+   * Absent from a status that does not track it.
+   */
+  readonly tipReadAtMs?: number | null;
 }
 
 /** Whether an error means following must stop rather than retry. */
@@ -76,8 +84,10 @@ export class Follower {
   readonly #pollMs: number;
   readonly #errorDelayMs: number;
   readonly #sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly #now: () => number;
   #height: bigint | null = null;
   #tip: bigint | null = null;
+  #tipReadAt: number | null = null;
   #halted: string | null = null;
   #abort: AbortController | null = null;
   #loop: Promise<void> | null = null;
@@ -89,10 +99,11 @@ export class Follower {
     this.#pollMs = opts.pollMs ?? 2_000;
     this.#errorDelayMs = opts.errorDelayMs ?? 5_000;
     this.#sleep = opts.sleep ?? abortableSleep;
+    this.#now = opts.now ?? Date.now;
   }
 
   status(): FollowerStatus {
-    return { height: this.#height, tip: this.#tip, halted: this.#halted };
+    return { height: this.#height, tip: this.#tip, halted: this.#halted, tipReadAtMs: this.#tipReadAt };
   }
 
   /**
@@ -106,6 +117,7 @@ export class Follower {
     this.#height = cursor;
     const tip = await unlessAborted(chain.lastFinalizedHeight(), signal);
     this.#tip = tip;
+    this.#tipReadAt = this.#now();
     if (cursor >= tip) return 0;
     const end = tip < cursor + this.#window ? tip : cursor + this.#window;
     // The window's block hashes in one batch, so each block costs one read (its stream), not two.

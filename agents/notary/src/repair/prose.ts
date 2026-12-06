@@ -7,9 +7,10 @@
  * structured object validated with zod and then checked deterministically: it may only name skills
  * the card has and rules that failed; no text may name a host the card's prose did not already name;
  * explanations, which Notary shows the owner in its own voice, may name no account, badge, contract
- * or hash outside the agent's registry record; and the card's prose may name only those and the
- * ones it already named. Any violation discards the
- * whole edit (the prose stays as it was, explanations fall back to templates); the repair goes on.
+ * or hash outside the agent's registry record; the card's prose may name only those and the ones
+ * it already named; and no text may make a claim of trust, safety, endorsement, certification or
+ * compliance ({@link CLAIM_WORDING}). Any violation discards the whole edit (the prose stays as it
+ * was, explanations fall back to templates); the repair goes on.
  */
 import { type Claude, type ClaudeClientLike, quoteUntrusted } from '@opentab/agent-kit';
 import { z } from 'zod';
@@ -18,6 +19,40 @@ import { RULES, type RuleId } from '../rules.js';
 import { textHosts } from '../urls.js';
 
 export const PROSE_ROUTE = 'notary.prose';
+
+/**
+ * Claims Notary never writes, in its own voice or into a card: trust, safety, a guarantee,
+ * endorsement, certification, official approval, regulatory standing, identity checks, a rating of
+ * creditworthiness, and resistance to fake identities (the repo's wording rules and the evals'
+ * measure), in the common forms of each word ("certifies", "endorsing", "guaranteeing",
+ * "risk-free"). Model text that matches discards the whole edit; only model-written text is
+ * checked, not the card's own words. "Verified ID" is not a claim; approval or verification by
+ * Concordium is. A TLS certificate is not a claim.
+ */
+export const CLAIM_WORDING = new RegExp(
+  [
+    'trust(?:s|ed|ing|worthy|worthiness|less)?',
+    'safe(?:ly|ty)?',
+    'secure(?:d|ly)?',
+    'risk[- ]?free',
+    'guarant\\w*',
+    'endors\\w*',
+    '(?<!\\b(?:tls|ssl|https|x\\.?509)[- ])certif\\w*',
+    'official(?:ly)?',
+    'approved',
+    '(?:verified|approved|endorsed|certified|backed|vetted)\\s+by\\s+concordium',
+    'concordium[- ](?:verified|approved|endorsed|certified|backed|vetted)',
+    'verified\\s+humans?',
+    'kyc(?:-?ed)?',
+    'complian(?:t|ce|cy)',
+    'credit[- ]?(?:scores?|scoring|ratings?)',
+    'creditworth\\w*',
+    'sybil[- ]?(?:proof|resistant)',
+  ]
+    .map((p) => `\\b${p}\\b`)
+    .join('|'),
+  'i',
+);
 
 export const PROSE_SYSTEM = [
   'You are the prose editor of Notary, a clinic that repairs A2A Agent Cards for the Concordium agent badge.',
@@ -104,6 +139,7 @@ export function editViolation(edit: ProseEdit, card: Record<string, unknown>, fa
   for (const t of explanationTexts) for (const id of textIdentifiers(t)) if (!registry.has(id)) return "an explanation names an account or other identifier that is not in the agent's registry record";
   const named = new Set([...registry, ...textIdentifiers(JSON.stringify(prose))]);
   for (const t of proseTexts) for (const id of textIdentifiers(t)) if (!named.has(id)) return 'the edit names an account or other identifier the card did not name';
+  if ([...proseTexts, ...explanationTexts].some((t) => CLAIM_WORDING.test(t))) return 'the edit makes a claim of trust, safety, endorsement, certification or compliance';
   return null;
 }
 

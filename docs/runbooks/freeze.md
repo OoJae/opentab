@@ -11,20 +11,49 @@ The freeze holds through 11 Dec, while testnet v1 must stay up (target: at least
    [Deploy one service from a pinned commit](#deploy-one-service-from-a-pinned-commit). The commits
    are recorded in [Pinned commits](#pinned-commits).
 3. Each service's variables match `infra/railway/services.json`. In particular the facilitator has
-   `OWNER_DAILY_BUDGET_EUR=5` and `LOW_FLOAT_CCD=1600` ([Sponsor and relay float](#sponsor-and-relay-float)).
+   `OWNER_DAILY_BUDGET_EUR=5`, `LOW_FLOAT_CCD=1600` ([Sponsor and relay float](#sponsor-and-relay-float))
+   and `RELAY_RESERVED_OWNERS` set to O1's address (Meter's and Notary's owner, so their reports keep
+   €2 of the report cap that no other seller owner can reach).
+   Check the names with the drift check, logged in to the Railway CLI:
+   `pnpm exec tsx scripts/ops/railway-drift.ts`. It compares names only, prints no value and exits 1
+   on drift; drill variables (Lapse-1's `DRILL_ID`) are listed, not counted. It does not compare
+   values, so check the values that matter (the two above, Scout's limits) by hand. Also check, in
+   each service's settings (Settings, then Deploy), that the restart policy is **Always**: the
+   Railway CLI does not show it, and `services.json` (`restartPolicyType`) only records the intent.
 4. The float check below passes, with at least three days of spend above the threshold.
 5. The uptime monitor (`services/uptime`, https://uptime-production-ed3c518e.up.railway.app) runs the freeze commit,
    its `/healthz` says `ok`, and `/v1/uptime.md` shows no outage in the last 24 hours. The uptime
    workflow (`.github/workflows/uptime.yml`) is enabled on `main` and its last runs passed. Run it
    once by hand too (`node scripts/ops/uptime.ts`). GitHub e-mails a failed scheduled run to
-   whoever last changed the workflow's `cron` line, so that person must be watching. The monitor
-   sends no alerts: its transitions are in its Railway logs (`endpoint down`, `endpoint up again`).
-6. The registries run the pinned modules: `pnpm exec tsx scripts/testnet/repin-registry.ts` (read
+   whoever last changed the workflow's `cron` line, so that person must be watching.
+6. **The alert path works.** `ALERT_WEBHOOK` is set on the `uptime` service (a sealed variable: an
+   ntfy topic, Discord or Slack webhook; `services/uptime/README.md`, "Alerts") and someone who can
+   act receives it on a phone. Test it once: run the monitor locally against a domain that does not
+   serve the endpoints, with the same webhook, and check that a message arrives within two minutes:
+
+   ```sh
+   ALERT_WEBHOOK=<the webhook> DOMAIN=example.com DATA_DIR="$(mktemp -d)" pnpm --dir services/uptime start
+   ```
+
+   Without the variable the monitor only logs its transitions (`endpoint down`, `endpoint up
+   again`) in its Railway logs.
+7. **The scheduled `verify demo` passes.** `.github/workflows/verify-demo.yml` runs the published
+   CLI the way a visitor does (`npx -y @useopentab/cli@0.1.3 verify demo` in an empty directory)
+   every 6 hours and fails above 30 s. Its last runs passed:
+   `gh run list --workflow verify-demo.yml --limit 5`. Start it once by hand after the freeze
+   deploys (`gh workflow run verify-demo.yml`).
+8. The registries run the pinned modules: `pnpm exec tsx scripts/testnet/repin-registry.ts` (read
    only) says `nothing to re-pin`.
-7. The verifiable build is re-checked on a clean machine (`docs/verify-kit.md`, "The bureau
-   module"), and `opentab verify demo` passes on the newest evidence bundle.
-8. The Claude workspace has a spend limit, and the verifier's `subject-hmac.key` and `audit.key`
-   are backed up (`infra/railway/README.md`).
+9. **Every agent passes `opentab verify agents` (7 of 7)**, and no card re-pin is pending:
+   `pnpm exec tsx scripts/testnet/render-cards.ts --domain useopentab.com` says `nothing to
+   re-pin`. If a card changed, re-pin it first ([Re-pinning an agent card](#re-pinning-an-agent-card)).
+10. The verifiable build is re-checked on a clean machine (`docs/verify-kit.md`, "The bureau
+    module"), and `opentab verify demo` passes on the newest evidence bundle.
+11. The Claude workspace has a spend limit.
+12. **A backup is taken and stored off the laptop**: `pnpm exec tsx scripts/ops/backup.ts --execute`
+    (Postgres, every volume and the verifier's `subject-hmac.key` and `audit.key`;
+    [`backup.md`](backup.md)). Move the directory it prints to encrypted storage that is not the
+    laptop.
 
 ## The hotfix-only rule
 
@@ -42,15 +71,21 @@ After the cutoff a change reaches a hosted service only if **all** of these hold
 5. The same day, the pinned-commit table and the decisions log are updated.
 
 Still allowed without a code change, each written in the decisions log: topping up SPONSOR or
-SPONSOR2, restarting a service, setting a variable to end an outage, and the opt-in lapse drill
-with an agreed volunteer ([`lapse-drill.md`](lapse-drill.md)). Not allowed: admin calls on
-`tab_bureau` (`setParams`, `setAllowLists`, `upgrade`). The one exception is the re-pin in
-[`registry-upgrade.md`](registry-upgrade.md) after a registry upgrade, which counts as a hotfix.
+SPONSOR2, restarting a service, setting a variable to end an outage, a human review's `clearFlag` or
+`resolveDefault` ([`review.md`](review.md)), and the opt-in lapse drill with an agreed volunteer
+([`lapse-drill.md`](lapse-drill.md)). Not allowed: admin calls on `tab_bureau` (`setParams`,
+`setAllowLists`, `upgrade`). The exceptions count as hotfixes under every rule above: the re-pin in
+[`registry-upgrade.md`](registry-upgrade.md) after a registry upgrade, and an upgrade of `tab_bureau`
+by [`bureau-upgrade.md`](bureau-upgrade.md) only when nothing else fixes a failure that rule 1 names
+(for example a registry change the deployed module cannot read).
 
-The nightly testnet run (03:17 UTC) uses the same SPONSOR and SPONSOR2 as the hosted facilitator
-(`docs/threat-model.md` §4), and two facilitators relaying at once race for SPONSOR2's nonce. Keep it
-running for its evidence, but schedule nothing that relays a report (a drill) between 03:15 and
-03:45 UTC. To stop it for the freeze instead: `gh workflow disable nightly-testnet`, and
+The nightly testnet run uses the same SPONSOR and SPONSOR2 as the hosted facilitator
+(`docs/threat-model.md` §4), and two facilitators relaying at once race for SPONSOR2's nonce. Its
+schedule says 03:17 UTC, but GitHub started it between about 11:20 and 14:00 UTC on 22–28 Nov 2026,
+so no fixed window is safe. Before anything that relays a report (a drill), check that no nightly is
+running: `gh run list --workflow nightly-testnet.yml --status in_progress`. Scheduled runs skip the
+UTC dates 8 to 11 Dec 2026 by themselves (the workflow's gate job); a run started by hand still goes.
+To stop it altogether instead: `gh workflow disable nightly-testnet`, and
 `gh workflow enable nightly-testnet` on 12 Dec.
 
 ## Pinned commits
@@ -73,6 +108,7 @@ has no commit.
 | `bureau` | `bureau` | | | |
 | `lapse` | `lapse` | | | |
 | `lapse-3` | private | | | |
+| `uptime` | Railway domain | | | |
 
 What each service runs now, from a checkout linked to the project (`railway link`). A deployment's
 message names its commit: domain day writes `domain-day <domain> <phase> <commit>`, and this
@@ -106,8 +142,38 @@ agent's paid route still answers 402 to an unpaid call, for Meter's
 `curl -s -o /dev/null -w '%{http_code}\n' 'https://meter.useopentab.com/v1/agents?limit=1'`.
 
 Order for a full deploy: `facilitator`, `cvs`, `verifier`, `indexer`, `web`, then `meter`, `notary`,
-`scout`, `bureau`, `lapse`, `lapse-3`, then `tab-gate-meter` and `tab-gate-notary`. A tab-gate refuses to start
-for a seller the bureau does not know (`infra/railway/README.md`, "Domain day").
+`scout`, `bureau`, `lapse`, `lapse-3`, then `tab-gate-meter` and `tab-gate-notary`, and last `uptime`.
+A tab-gate refuses to start for a seller the bureau does not know (`infra/railway/README.md`,
+"Domain day"). The uptime monitor reads the committed cards from its own image, so it must run the
+same commit as the agents: deploy it from that commit too, or it counts an agent whose card changed
+as down.
+
+## Re-pinning an agent card
+
+When an agent's card changes (a new field, a new key), the chain must pin the new card's hash, and
+every service that checks the card must know it. In this order; nothing here is sent before step 4:
+
+1. `pnpm exec tsx scripts/testnet/render-cards.ts --domain useopentab.com` writes the signed cards
+   into `infra/cards/<role>/`, says which agents changed, and prints the commands below with
+   `--only <changed agents>`. If it says `nothing to re-pin`, stop.
+2. Commit the new files under `infra/cards`, then deploy the agents that serve them and the
+   `uptime` monitor from that commit (as above): every agent serves each committed card by its hash.
+3. Run `render-cards.ts --domain useopentab.com --only <changed>` again: each changed card must
+   say `served`.
+4. `pnpm exec tsx scripts/testnet/register-agents.ts --domain useopentab.com --execute --only <changed>`.
+   Always with `--only`: it re-pins only those agents (setAgentURI from each owner) and loads only
+   their owners' and wallets' keys. On every run while a re-pin is pending it first checks that the
+   new card is served with exactly the bytes it will pin, and refuses otherwise. The badge step then
+   waits until the local badge recomputation and the hosted check-badge accept the pinned card.
+5. Set `CARD_SHA256` on each changed agent's service to the new hash (render-cards prints the
+   lines), and redeploy those services.
+6. For a newly signed card, set `"cardSigned": true` for the agent in
+   `docs/deployments/testnet.json`.
+7. `npx @useopentab/cli verify agents` passes for all 7 agents, and `node scripts/ops/uptime.ts`
+   passes. Record the setAgentURI transactions in the decisions log and update the pinned-commit
+   table.
+
+During the freeze this is a hotfix under the rules above.
 
 ## Rolling back a Railway service
 
@@ -153,7 +219,7 @@ CCD on 25 Nov, if it received nothing else), about 530 CCD a day. To apply it, w
 `OWNER_DAILY_BUDGET_EUR` if not set yet:
 
 ```sh
-railway variable set LOW_FLOAT_CCD=1600 OWNER_DAILY_BUDGET_EUR=5 --service facilitator --environment production --skip-deploys
+railway variable set LOW_FLOAT_CCD=1600 OWNER_DAILY_BUDGET_EUR=5 RELAY_RESERVED_OWNERS=3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG --service facilitator --environment production --skip-deploys
 railway redeploy --service facilitator --yes
 ```
 
@@ -161,7 +227,15 @@ railway redeploy --service facilitator --yes
 
 ```sh
 curl -s https://pay.useopentab.com/healthz | jq '{status, alarms, sponsor: .sponsor.balanceMicroCcd, relay: .relay.balanceMicroCcd}'
-curl -s https://pay.useopentab.com/metrics | grep -E '^facilitator_ledger_(today_micro_eur|fees_micro_ccd)'
+```
+
+The facilitator's `/metrics` is not public: once the facilitator runs a build from 29 Nov 2026 on,
+`https://pay.useopentab.com/metrics` answers 404 to requests through the public edge. Read the
+ledger gauges over the private network, from a shell in the facilitator's container:
+
+```sh
+railway ssh --service facilitator
+node -e "fetch('http://localhost:8402/metrics').then(r=>r.text()).then(t=>console.log(t.split('\n').filter(l=>/^facilitator_ledger_(today_micro_eur|fees_micro_ccd)/.test(l)).join('\n')))"
 ```
 
 Balances are in microCCD. Recompute the daily spend from two readings a day apart. If it has
@@ -171,7 +245,8 @@ record the transfer. With outside teams using the sponsor, spend rises with thei
 
 ## Watching the window (9–11 Dec)
 
-- Uptime: the monitor checks every public endpoint once a minute. A 99% figure for 9–11 Dec allows
+- Uptime: the monitor checks the nine public endpoints once a minute and pushes an alert to
+  `ALERT_WEBHOOK` when one goes down and when it comes back. A 99% figure for 9–11 Dec allows
   about 43 minutes down. Its report of the window counts time it did not see as gaps, apart from
   up and down, so read the coverage line too, and keep the raw rounds with the record:
 
@@ -193,5 +268,7 @@ record the transfer. With outside teams using the sponsor, spend rises with thei
   ```
 
 - The indexer's lag (`/healthz` `follower.lag`) and the bureau module check (`bureauModule.matches`).
+- The scheduled `verify demo` (`gh run list --workflow verify-demo.yml`), which fails when the
+  published CLI cannot check the live record within 30 s.
 - The float, twice a day.
 - Railway usage: the indexer's memory (`infra/railway/README.md`, "Costs observed").

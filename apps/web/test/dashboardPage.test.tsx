@@ -72,8 +72,9 @@ describe('/dashboard', () => {
     for (const id of ['kpi-per-settlement-ours', 'kpi-per-settlement-external', 'kpi-calls-ours']) {
       expect(screen.getByTestId(id).textContent, id).toBe('not measured yet');
     }
-    // The indexer does not publish registry checks per call: say that, not "not measured".
-    expect(screen.getByTestId('kpi-registry-ours').textContent).toBe('not published by the indexer yet');
+    // The indexer does not publish registry checks per call, so there is no tile for it.
+    expect(screen.queryByTestId('kpi-registry-ours')).toBeNull();
+    expect(screen.queryByText(/Registry checks per paid call/)).toBeNull();
     expect(screen.getByTestId('kpi-summary').textContent).toBe('Paid calls per settlement: not measured yet. Fee per paid call against exact payments: not measured yet.');
     expect(screen.getByTestId('kpi-summary').textContent).not.toMatch(/\d+×/);
     expect(screen.queryAllByText(/^€\d/)).toHaveLength(0);
@@ -123,7 +124,7 @@ describe('/dashboard', () => {
     // The lead says what is not from the chain, that CI is ours, and which figures leave it out.
     const lead = document.querySelector('.lead')?.textContent ?? '';
     expect(lead).toContain('except the paid calls per facilitator transaction, which come from the hosted facilitator’s own ledger');
-    expect(lead).toContain('the hosted agents, the staged defaulter and the nightly CI run’s accounts');
+    expect(lead).toContain('the hosted agents, the staged defaulter STAGED and the nightly CI run’s accounts');
     expect(lead).toContain('the line, tab, settlement and default figures leave those lines out');
     // "Of which CI" is by CI's own accounts: it does not claim every transaction of a CI run.
     expect(lead).toContain(
@@ -133,6 +134,28 @@ describe('/dashboard', () => {
     expect(screen.getByRole('table', { name: /“Of which CI” is the part of ours the nightly CI run’s accounts account for/ })).toBeTruthy();
     expect(screen.getByRole('table', { name: /^Fee per paid call: the whole fee of each measured transaction/ })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: 'Newest transactions' })).toBeTruthy();
+  });
+
+  it('shows the staged defaulter inside ours, labelled, with "of which STAGED" not reported by this indexer yet', async () => {
+    renderAt('/dashboard', services(live, empty, liveLedger));
+    await screen.findByText('Measured € ledger, per paid call');
+    expect(screen.getByRole('columnheader', { name: 'Of which STAGED' })).toBeTruthy();
+    for (const row of ROWS) expect(screen.getByTestId(`staged-${row.key}`).textContent, row.key).toBe('included, not reported');
+    const note = screen.getByTestId('staged-note').textContent ?? '';
+    expect(note).toContain('Ours includes the staged defaulter and its owner’s other agents: Lapse-1 (agent 1497), Lapse-2 (agent 1498), Lapse-3 (agent 1513)');
+    expect(note).toContain('read every default and cure in ours as possibly staged');
+    expect(screen.getByRole('table', { name: /“Of which STAGED” is the part the staged defaulter’s accounts account for/ })).toBeTruthy();
+  });
+
+  it('shows the STAGED share once the indexer reports it', async () => {
+    const summary = { ci: noCi, paidCallsSource: null, staged: { defaults: '1', cures: '1', lines: '1', settledMicroCcd: '2000000' } } as Pick<MetricsSummary, 'ci' | 'paidCallsSource'>;
+    renderAt('/dashboard', services(live, empty, liveLedger, summary));
+    await screen.findByText('Measured € ledger, per paid call');
+    expect(screen.getByTestId('staged-defaults').textContent).toBe('1');
+    expect(screen.getByTestId('staged-cures').textContent).toBe('1');
+    expect(screen.getByTestId('staged-settledMicroCcd').textContent).toBe('2 CCD');
+    expect(screen.getByTestId('staged-sellers').textContent).toBe('included, not reported');
+    expect(screen.getByTestId('staged-note').textContent).toContain('“Of which STAGED” is their share.');
   });
 
   it('says the exact-payment line counts CI’s transfers and the tab lines leave CI lines out', async () => {

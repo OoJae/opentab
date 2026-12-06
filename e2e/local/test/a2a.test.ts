@@ -51,6 +51,8 @@ async function handshakeA(loop: Loop, binding: Binding): Promise<number> {
     limit: 10n * CCD,
     cycleMs: 600_000n,
     maxLanes: 4,
+    maxPricePerCall: PRICE,
+    cycleBudget: 10n * CCD,
   });
   const ms = performance.now() - started;
   expect(out.hello.aud.url.endsWith(binding === 'a2a' ? '/a2a/v1' : HANDSHAKE_PATH)).toBe(true);
@@ -114,7 +116,7 @@ describe('the handshake over A2A, then openTab and paid calls', () => {
       transport: recording(fetchTransport({ allowPrivateHosts: true })),
       now: loop.clock.now,
     });
-    await initiator.open({ url: `${front}${HANDSHAKE_PATH}`, sellerBadge: agentTokenAddress(TESTNET_CIS8004, loop.seller1.token), limit: 10n * CCD, cycleMs: 600_000n, maxLanes: 4 });
+    await initiator.open({ url: `${front}${HANDSHAKE_PATH}`, sellerBadge: agentTokenAddress(TESTNET_CIS8004, loop.seller1.token), limit: 10n * CCD, cycleMs: 600_000n, maxLanes: 4, maxPricePerCall: PRICE, cycleBudget: 10n * CCD });
     const replay = await a2aTransport({ allowPrivateHosts: true }).post(`${front}/a2a/v1`, sent[0] ?? '', { timeoutMs: 5_000, maxBytes: 16_384 });
     expect(replay.status).toBe(409);
     expect(JSON.parse(new TextDecoder().decode(replay.body))).toMatchObject({ error: 'replayed_nonce' });

@@ -9,7 +9,7 @@ export type * from './ports.js';
 export * from './wire.js';
 export * from './receipts.js';
 export { FRESH_LANE, headOf, type LaneHead, Lanes } from './lanes.js';
-export { energyWithMargin, signSponsoredUpdate, sponsoredRequestKey, type SponsoredUpdate } from './tx.js';
+export { energyWithMargin, type SelfPaidUpdate, signSelfPaidUpdate, signSponsoredUpdate, sponsoredRequestKey, type SponsoredUpdate } from './tx.js';
 export { type ReconcileOptions, SponsoredSender, type SponsoredSenderOptions, UNRESOLVED_CODES } from './sponsored.js';
 export { cycleAt, type SettleOptions, type Settlement, Tab, type TabDeps, type TabSigner, type TabStatus } from './tab.js';
 export { type OpenedTab, OpenTabClient, type OpenTabClientOptions, type OpenTabRequest } from './client.js';

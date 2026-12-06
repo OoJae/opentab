@@ -1,0 +1,63 @@
+# Runs the command visitors run (README.md, `npx @useopentab/cli verify demo`, here with the
+# version pinned), the way they run it: in an empty directory, with a cold npm cache, from the
+# published package,
+#
+#   npx -y @useopentab/cli@0.1.3 verify demo
+#
+# which installs the CLI from npm, fetches the web app's evidence record (/evidence/latest.json) and
+# re-checks it against the public testnet node. The run fails when the command fails or takes more
+# than 30 s in all (0.1.2 took 40 to 50 s when measured on 28 Nov 2026), so a regression in the record, the
+# CLI, its dependencies, the web app or the node shows here first. The time is in the job summary.
+# No checkout, no install of the workspace, no secret; reads only.
+# Scheduled every 6 hours (GitHub may start a scheduled run late or skip one); it bills about a
+# job-minute per run while the repository is private.
+name: verify-demo
+
+on:
+  schedule:
+    - cron: '41 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-demo
+  cancel-in-progress: false
+
+jobs:
+  verify-demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLI_VERSION: 0.1.3
+      BUDGET_SECONDS: '30'
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: npx -y @useopentab/cli@0.1.3 verify demo, in an empty directory
+        run: |
+          dir="$(mktemp -d)"
+          cd "$dir"
+          out="$RUNNER_TEMP/verify-demo.txt"
+          start="$(date +%s%N)"
+          status=0
+          timeout 300 npx -y "@useopentab/cli@${CLI_VERSION}" verify demo > "$out" 2>&1 || status=$?
+          ms=$(( ($(date +%s%N) - start) / 1000000 ))
+          cat "$out"
+          {
+            echo "### npx -y @useopentab/cli@${CLI_VERSION} verify demo"
+            echo "Exit status ${status}, ${ms} ms (budget ${BUDGET_SECONDS} s), in an empty directory with a cold npm cache."
+            echo '```'
+            tail -n 40 "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=verify demo failed::npx -y @useopentab/cli@${CLI_VERSION} verify demo exited ${status} after ${ms} ms"
+            exit 1
+          fi
+          if [ "$ms" -gt $(( BUDGET_SECONDS * 1000 )) ]; then
+            echo "::error title=verify demo is slow::npx -y @useopentab/cli@${CLI_VERSION} verify demo took ${ms} ms, over the ${BUDGET_SECONDS} s budget"
+            exit 1
+          fi

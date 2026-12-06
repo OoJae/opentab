@@ -1,16 +1,21 @@
 /**
- * Checks every CCDExplorer URL in the committed run records (e2e/runs/*.json):
+ * Checks every CCDExplorer URL in the committed run records (e2e/runs/*.json) and their Markdown
+ * companions (e2e/runs/*.md):
  *
- *   pnpm exec tsx scripts/ci/check-explorer-links.ts            the URLs are well formed and testnet
+ *   pnpm exec tsx scripts/ci/check-explorer-links.ts            the URLs are well formed and testnet,
+ *                                                               and each .md names the transactions
+ *                                                               of its .json record
  *   pnpm exec tsx scripts/ci/check-explorer-links.ts --online   and every transaction they name is
- *                                                               finalized on testnet, and every URL
- *                                                               answers HTTP 200
+ *                                                               finalized on testnet
  *
  * A well-formed URL is `https://ccdexplorer.io/testnet/<kind>/<id>` with a kind and id the explorer
  * serves: `transaction/<64 hex>`, `account/<base58 address>`, `instance/<index>/<subindex>`,
  * `block/<64 hex>`, `module/<64 hex>`. Mainnet links and other hosts that look like the explorer are
- * refused. The online check reads finalization from the public testnet node, because the explorer
- * is a single-page app that answers 200 for any path.
+ * refused. A companion `<record>.md` must link exactly the transactions its `<record>.json` links
+ * (a record may have no companion; a companion must have a record), so one edited by hand cannot
+ * drift from the record. The online check reads finalization from the public testnet node, once per
+ * transaction. It sends no request to the explorer: a single-page app that answers 200 for any path,
+ * so a GET could only fail when the explorer is slow, never catch a wrong link.
  */
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -61,25 +66,54 @@ export function transactionOf(url: string): string | null {
   return m !== null && m[1] === 'transaction' && HEX64.test(m[2] ?? '') ? (m[2] ?? null) : null;
 }
 
-/** Reads every `*.json` in `dir` (none is fine) and returns its links and their format problems. */
+/** The transactions the explorer links in `urls` name. */
+const transactionsOf = (urls: readonly string[]): Set<string> => new Set(urls.map(transactionOf).filter((t): t is string => t !== null));
+
+/**
+ * Reads every `*.json` record and `*.md` companion in `dir` (none is fine) and returns their links
+ * and their problems: malformed links, a record that is not JSON, a companion without its record,
+ * and a companion whose transactions differ from its record's.
+ */
 export async function scanRuns(dir: string): Promise<{ links: Link[]; problems: LinkProblem[] }> {
-  const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith('.json') && !n.endsWith('.tmp.json')).sort();
+  const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => (n.endsWith('.json') && !n.endsWith('.tmp.json')) || n.endsWith('.md')).sort();
   const links: Link[] = [];
   const problems: LinkProblem[] = [];
+  /** The transactions each record (`<stem>.json`) links, for its companion. */
+  const recordTxs = new Map<string, Set<string>>();
+  const companions: { readonly stem: string; readonly file: string; readonly txs: Set<string> }[] = [];
   for (const name of names) {
     const file = path.join(dir, name);
     const text = await readFile(file, 'utf8');
-    try {
-      JSON.parse(text);
-    } catch {
-      problems.push({ file, url: '', problem: 'not JSON' });
-      continue;
+    const markdown = name.endsWith('.md');
+    if (!markdown) {
+      try {
+        JSON.parse(text);
+      } catch {
+        problems.push({ file, url: '', problem: 'not JSON' });
+        continue;
+      }
     }
-    for (const url of explorerUrls(text)) {
+    const urls = explorerUrls(text);
+    for (const url of urls) {
       links.push({ file, url });
       const problem = linkProblem(url);
       if (problem !== null) problems.push({ file, url, problem });
     }
+    const stem = name.slice(0, name.lastIndexOf('.'));
+    if (markdown) companions.push({ stem, file, txs: transactionsOf(urls) });
+    else recordTxs.set(stem, transactionsOf(urls));
+  }
+  for (const c of companions) {
+    const record = recordTxs.get(c.stem);
+    if (record === undefined) {
+      if (names.includes(`${c.stem}.json`)) continue; // a record that is not JSON, reported above
+      if (c.txs.size > 0) problems.push({ file: c.file, url: '', problem: `links transactions but has no record ${c.stem}.json` });
+      continue;
+    }
+    const missing = [...record].filter((t) => !c.txs.has(t));
+    const extra = [...c.txs].filter((t) => !record.has(t));
+    if (missing.length > 0) problems.push({ file: c.file, url: '', problem: `does not link ${missing.length} transaction(s) of ${c.stem}.json: ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ', …' : ''}` });
+    if (extra.length > 0) problems.push({ file: c.file, url: '', problem: `links ${extra.length} transaction(s) ${c.stem}.json does not: ${extra.slice(0, 3).join(', ')}${extra.length > 3 ? ', …' : ''}` });
   }
   return { links, problems };
 }
@@ -87,19 +121,19 @@ export async function scanRuns(dir: string): Promise<{ links: Link[]; problems: 
 /** Whether a transaction is finalized, from the testnet node (an injectable port for tests). */
 export type FinalizedCheck = (txHash: string) => Promise<boolean>;
 
-/** The online checks: each URL answers 200 and each transaction is finalized. */
-export async function checkOnline(links: readonly Link[], finalized: FinalizedCheck, fetchImpl: typeof fetch = fetch): Promise<LinkProblem[]> {
+/** The online check: each transaction the links name is finalized (asked once per transaction). */
+export async function checkOnline(links: readonly Link[], finalized: FinalizedCheck): Promise<LinkProblem[]> {
   const problems: LinkProblem[] = [];
+  const known = new Map<string, boolean>();
   for (const link of links) {
-    try {
-      const res = await fetchImpl(link.url, { method: 'GET', redirect: 'follow', signal: AbortSignal.timeout(15_000) });
-      await res.body?.cancel().catch(() => undefined);
-      if (res.status !== 200) problems.push({ ...link, problem: `HTTP ${res.status}` });
-    } catch {
-      problems.push({ ...link, problem: 'unreachable' });
-    }
     const tx = transactionOf(link.url);
-    if (tx !== null && !(await finalized(tx).catch(() => false))) problems.push({ ...link, problem: 'transaction not finalized on testnet' });
+    if (tx === null) continue;
+    let ok = known.get(tx);
+    if (ok === undefined) {
+      ok = await finalized(tx).catch(() => false);
+      known.set(tx, ok);
+    }
+    if (!ok) problems.push({ ...link, problem: 'transaction not finalized on testnet' });
   }
   return problems;
 }

@@ -32,10 +32,26 @@ export type ChainEvent =
 
 export type ChainEventHandler = (event: ChainEvent) => void;
 
+/** How a {@link ChainEventSource} is doing, for metrics (read at any time). */
+export interface ChainEventSourceStats {
+  /** Streams started: the first, and one per reconnect. */
+  readonly streams: number;
+  /** Streams that failed with an error (each is followed by a reconnect). */
+  readonly errors: number;
+  /** Finalized blocks whose events were delivered. */
+  readonly blocks: number;
+  /** Height of the last such block, or null before the first. */
+  readonly lastBlockHeight: bigint | null;
+  /** When the last such block was delivered (local clock, ms), or null before the first. */
+  readonly lastBlockAtMs: number | null;
+}
+
 /** A stream of finalized-block events of the bureau and both registries. */
 export interface ChainEventSource {
   /** Starts delivering events to `handler`; returns a function that stops it. */
   subscribe(handler: ChainEventHandler): () => void;
+  /** The stream's counters, when the source keeps them (FinalizedBlockWatcher does). */
+  readonly stats?: ChainEventSourceStats;
 }
 
 /** Entry points the facilitator's relay account R may send (facilitator POST /relay). */

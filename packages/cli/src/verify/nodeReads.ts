@@ -1,6 +1,6 @@
 /**
  * The node reads of the verify kit over a web-sdk 12 gRPC client (read-only: block item status,
- * block info, instance info and view invocations), and the reduction of a block item summary to a
+ * block info, instance info (balance and module) and view invocations), and the reduction of a block item summary to a
  * {@link TxRecord}. Browser-safe: it imports @concordium/web-sdk and @opentab/codec only, so the web
  * app's /verify page reads a node with the same code over a gRPC-web client (`opentab/browser`).
  *
@@ -16,6 +16,7 @@ import {
   type ConcordiumGRPCClient,
   Energy,
   isKnown,
+  ModuleReference,
   Parameter,
   ReceiveName,
   RejectReasonTag,
@@ -164,6 +165,13 @@ export class NodeVerifyChain implements VerifyChain {
       this.#client.getInstanceInfo(SdkContractAddress.create(contract.index, contract.subindex), BlockHash.fromHexString(blockHash)),
     );
     return info.amount.microCcdAmount;
+  }
+
+  async instanceModule(contract: ContractAddress, blockHash: string): Promise<string> {
+    const info = await this.#readFn(`getInstanceInfo <${contract.index},${contract.subindex}> module`, () =>
+      this.#client.getInstanceInfo(SdkContractAddress.create(contract.index, contract.subindex), BlockHash.fromHexString(blockHash)),
+    );
+    return ModuleReference.toHexString(info.sourceModule).toLowerCase();
   }
 
   async bureauView(entrypoint: string, parameter: Uint8Array, blockHash?: string): Promise<Uint8Array> {

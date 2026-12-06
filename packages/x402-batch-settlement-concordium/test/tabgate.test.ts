@@ -136,11 +136,6 @@ function conforms(spec: unknown, real: unknown, path = '$'): string[] {
   return Object.is(spec, real) ? [] : [`${path}: ${JSON.stringify(real)} is not ${JSON.stringify(spec)}`];
 }
 
-/** Lane entries may carry `voucher` and `voucherSig`, which the spec lets clients ignore. */
-function withoutVoucherFields<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value, (k, v) => (k === 'voucher' || k === 'voucherSig' ? undefined : v))) as T;
-}
-
 describe('spec/scheme_batch_settlement_concordium.md wire examples', () => {
   it('match what tab-gate, @opentab/client, the x402 SDK path and the facilitator exchange', async () => {
     const spec = readFileSync(fileURLToPath(new URL('../../../spec/scheme_batch_settlement_concordium.md', import.meta.url)), 'utf8');
@@ -172,7 +167,7 @@ describe('spec/scheme_batch_settlement_concordium.md wire examples', () => {
     real.set('compact-payment-signature', decodeHeader(compact));
     const corrective = await gateFetch(`${ORIGIN}/v1/quote`, { headers: { 'PAYMENT-SIGNATURE': compact } });
     expect(corrective.status).toBe(402);
-    real.set('tab-gate-corrective-extensions', withoutVoucherFields(decodeHeader(corrective.headers.get('PAYMENT-REQUIRED'))['extensions']));
+    real.set('tab-gate-corrective-extensions', decodeHeader(corrective.headers.get('PAYMENT-REQUIRED'))['extensions']);
 
     // The x402 SDK resource server (x402ResourceServer + this package's server scheme), with its own keyd.
     const sdk = await makeWorld();
@@ -228,5 +223,5 @@ async function sdkExamples(sdk: World, compact: string, real: Map<string, unknow
   const header = Buffer.from(JSON.stringify({ x402Version: 2, payload: decodeHeader(compact)['payload'], resource: offer.resource, accepted: offer.accepts[0] })).toString('base64');
   const corrective = await sdk.sellerFetch(`${ORIGIN}/v1/quote`, { headers: { 'PAYMENT-SIGNATURE': header } });
   expect(corrective.status).toBe(402);
-  real.set('x402-corrective-extra', withoutVoucherFields((decodeHeader(corrective.headers.get('PAYMENT-REQUIRED')) as unknown as PaymentRequired).accepts[0]?.extra));
+  real.set('x402-corrective-extra', (decodeHeader(corrective.headers.get('PAYMENT-REQUIRED')) as unknown as PaymentRequired).accepts[0]?.extra);
 }

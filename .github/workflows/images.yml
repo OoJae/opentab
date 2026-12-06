@@ -1,0 +1,89 @@
+# Builds every generated image (infra/railway/topology.ts, rendered by `pnpm --dir infra generate`)
+# with `docker build` from the repository root, as Railway builds it, and pushes nothing. A base
+# image digest, a pnpm or lockfile change, or a Dockerfile change that breaks a build fails here
+# rather than on Railway. Each Node image is then started as root through infra/entrypoint.mjs, as
+# Railway starts it, with infra/image-check.mjs as the service:
+# - with no secret: the service runs as the node user (uid 1000) and sees the commit it was built
+#   from (OPENTAB_COMMIT, which /healthz reports);
+# - with a TEST-ONLY seller key that the image's own keyd makes for the run (`keygen`, never a real
+#   key), as Railway passes keys (KEYD_KEY__<LABEL>): keyd runs as its own user (uid 1001), the
+#   service reaches it only through its socket (`opentab-keyd status`) and cannot list keyd's lane
+#   state. The lane state is in the image's volume, as in production, where it has one.
+# No secrets, no registry login, nothing deployed. infra/test/workflows.test.ts keeps the list
+# below equal to the generated Dockerfiles.
+name: images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/images.yml
+      - infra/**
+      - '**/Dockerfile'
+      - '**/Dockerfile.dockerignore'
+      - .dockerignore
+      - package.json
+      - '**/package.json'
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+  pull_request:
+    paths:
+      - .github/workflows/images.yml
+      - infra/**
+      - '**/Dockerfile'
+      - '**/Dockerfile.dockerignore'
+      - .dockerignore
+      - package.json
+      - '**/package.json'
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        dockerfile:
+          - services/facilitator/Dockerfile
+          - infra/cvs/Dockerfile
+          - services/verifier/Dockerfile
+          - services/indexer/Dockerfile
+          - services/tab-gate/Dockerfile
+          - agents/meter/Dockerfile
+          - agents/notary/Dockerfile
+          - agents/scout/Dockerfile
+          - agents/bureau/Dockerfile
+          - agents/lapse/Dockerfile
+          - apps/web/Dockerfile
+          - services/uptime/Dockerfile
+    env:
+      DOCKERFILE: ${{ matrix.dockerfile }}
+      TAG: opentab-ci:${{ strategy.job-index }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: docker build (no push)
+        run: docker build --file "$DOCKERFILE" --build-arg "OPENTAB_COMMIT=$GITHUB_SHA" --tag "$TAG" .
+      - name: Start once as root; the service must run as node (uid 1000) with the commit set
+        if: matrix.dockerfile != 'infra/cvs/Dockerfile'
+        run: docker run --rm "$TAG" node /repo/infra/image-check.mjs --commit "$GITHUB_SHA"
+      - name: Start once as root with a TEST-ONLY keyd key; keyd must run as its own user (uid 1001)
+        if: matrix.dockerfile != 'infra/cvs/Dockerfile'
+        run: |
+          key="$(docker run --rm --entrypoint sh "$TAG" -c 'node /repo/packages/keyd/bin/opentab-keyd.mjs keygen --role seller --name image-check --key-dir /tmp/k >/dev/null && base64 -w0 /tmp/k/image-check.key.json')"
+          # In the volume, as in production (KEYD_STATE_DIR=/data/keyd-state), where the image has one.
+          volume="$(docker run --rm --entrypoint sh "$TAG" -c 'printf %s "${OPENTAB_VOLUME:-}"')"
+          state="${volume:+$volume/keyd-state}"
+          state="${state:-/var/lib/opentab-keyd-state}"
+          # The entrypoint starts keyd only on a mounted volume (an anonymous one here).
+          docker run --rm ${volume:+--volume "$volume"} -e "KEYD_KEY__IMAGE_CHECK=$key" -e 'KEYD_BUREAU=<13064,0>' -e "KEYD_STATE_DIR=$state" -e KEYD_INIT=1 \
+            "$TAG" node /repo/infra/image-check.mjs --commit "$GITHUB_SHA" --keyd-uid 1001 --keyd-state "$state"

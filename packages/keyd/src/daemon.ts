@@ -1,6 +1,8 @@
 /**
  * Daemon configuration (environment variables, overridable by CLI flags) and startup: load the
- * key files, open the policy state and the audit log, and serve the socket.
+ * key files, open the policy state and the audit log, and serve the socket. A running daemon also
+ * drops Closed tabs from its state once a day, and reports when keyd stops signing (`failure`), so
+ * `serve` can exit non-zero and be restarted.
  */
 import os from 'node:os';
 import path from 'node:path';
@@ -17,9 +19,18 @@ import { BureauTabDirectory } from './chain/bureauTabDirectory.js';
 import { KeydCore } from './core.js';
 import { KeydError } from './errors.js';
 import { defaultKeyDir, loadKeyDir } from './keys/keyfile.js';
-import { FileStateStore } from './policy/store.js';
+import { isRestoreFlag } from './policy/state.js';
+import { FileStateStore, type FileStateStoreOptions, RESTORE_FLAG_EXAMPLE, stateExists } from './policy/store.js';
 import type { TabDirectory } from './policy/tabs.js';
 import { KeydServer } from './rpc/server.js';
+import { MAX_ATTESTATION_TTL_MS } from './validate.js';
+
+/** How often a daemon drops Closed tabs from its state by default (KEYD_PRUNE_INTERVAL_MS; 0 turns it off). */
+export const DEFAULT_PRUNE_INTERVAL_MS = 24 * 60 * 60_000;
+/** The first prune runs this long after startup, off the startup path. */
+const FIRST_PRUNE_DELAY_MS = 60_000;
+/** Shortest KEYD_PRUNE_INTERVAL_MS (other than 0): each run reads every tab in the state from the node. */
+export const MIN_PRUNE_INTERVAL_MS = 60_000;
 
 export interface DaemonConfig {
   keyDir: string;
@@ -36,8 +47,23 @@ export interface DaemonConfig {
   maxTabLimit: bigint | undefined;
   maxPricePerCall: bigint | undefined;
   maxSkewMs: number | undefined;
-  /** The operator restored the state from a backup. */
-  restored: boolean;
+  /**
+   * The operator restored the state from a backup (KEYD_RESTORED=<when>, `serve --restored <when>`):
+   * the restore's date and time, for example `2026-11-29T10:00Z`, new for each restore. One-shot:
+   * the state records the value it applied, so a flag left set does nothing on later starts (status
+   * warns until it is removed), and a value used before is not applied again.
+   */
+  restoreFlag: string | undefined;
+  /**
+   * This is keyd's first start (KEYD_INIT=1, `serve --init`): no state is expected. Without it, a
+   * missing state and marker count as a lost volume (lanes of older tabs need a resync). Once a
+   * state exists it is ignored, and status warns until it is removed.
+   */
+  init: boolean;
+  /** Longest validity of an attestation keyd signs, ms (KEYD_MAX_ATTESTATION_TTL_MS; default and most 7 days). */
+  maxAttestationTtlMs: number | undefined;
+  /** How often Closed tabs are dropped from the state, ms (KEYD_PRUNE_INTERVAL_MS: 0 turns it off, else at least 60 000). */
+  pruneIntervalMs: number;
   /** Serve `signCard` over the socket (`KEYD_SIGN_CARDS=1`). Off by default: only the offline card scripts sign cards. */
   signCards: boolean;
 }
@@ -54,6 +80,31 @@ function int(name: string, value: string | undefined): number | undefined {
   return Number(value);
 }
 
+function restoreFlag(value: string | undefined): string | undefined {
+  if (value === undefined || value === '') return undefined;
+  if (!isRestoreFlag(value)) {
+    throw new KeydError(
+      'invalid_params',
+      `KEYD_RESTORED must be the restore's date and time, for example ${RESTORE_FLAG_EXAMPLE}: a new value for each restore, because keyd applies a value once`,
+    );
+  }
+  return value;
+}
+
+function pruneInterval(value: number | undefined): number | undefined {
+  if (value === undefined || value === 0 || value >= MIN_PRUNE_INTERVAL_MS) return value;
+  throw new KeydError('invalid_params', `KEYD_PRUNE_INTERVAL_MS must be 0 (off) or at least ${MIN_PRUNE_INTERVAL_MS}`);
+}
+
+function attestationTtl(value: string | undefined): number | undefined {
+  const ttl = int('KEYD_MAX_ATTESTATION_TTL_MS', value);
+  if (ttl === undefined) return undefined;
+  if (ttl < 1 || ttl > MAX_ATTESTATION_TTL_MS) {
+    throw new KeydError('invalid_params', `KEYD_MAX_ATTESTATION_TTL_MS must be 1..${MAX_ATTESTATION_TTL_MS} (at most 7 days)`);
+  }
+  return ttl;
+}
+
 /** Default socket: KEYD_SOCKET, else ~/.opentab/run/keyd.sock (its directory is kept at 0700). */
 export function defaultSocketPath(env: NodeJS.ProcessEnv = process.env): string {
   return env.KEYD_SOCKET ?? path.join(os.homedir(), '.opentab', 'run', 'keyd.sock');
@@ -63,8 +114,8 @@ export function defaultSocketPath(env: NodeJS.ProcessEnv = process.env): string 
  * Reads the daemon configuration:
  * KEYD_KEY_DIR, KEYD_STATE_DIR, KEYD_MARKER_PATH, KEYD_AUDIT_LOG, KEYD_SOCKET, KEYD_BUREAU (required,
  * `index,subindex`), KEYD_GENESIS, KEYD_GRPC_HOST, KEYD_GRPC_PORT, KEYD_CI_OWNERS (comma-separated
- * account addresses), KEYD_MAX_TAB_LIMIT, KEYD_MAX_PRICE, KEYD_MAX_SKEW_MS, KEYD_RESTORED=1,
- * KEYD_SIGN_CARDS=1.
+ * account addresses), KEYD_MAX_TAB_LIMIT, KEYD_MAX_PRICE, KEYD_MAX_SKEW_MS, KEYD_MAX_ATTESTATION_TTL_MS,
+ * KEYD_RESTORED=<restore date and time>, KEYD_INIT=1, KEYD_PRUNE_INTERVAL_MS, KEYD_SIGN_CARDS=1.
  */
 export function daemonConfigFromEnv(env: NodeJS.ProcessEnv, overrides: Partial<DaemonConfig> = {}): DaemonConfig {
   const stateDir = overrides.stateDir ?? env.KEYD_STATE_DIR ?? path.join(os.homedir(), '.opentab', 'keyd-state');
@@ -111,7 +162,11 @@ export function daemonConfigFromEnv(env: NodeJS.ProcessEnv, overrides: Partial<D
     maxTabLimit: decimal('KEYD_MAX_TAB_LIMIT', env.KEYD_MAX_TAB_LIMIT),
     maxPricePerCall: decimal('KEYD_MAX_PRICE', env.KEYD_MAX_PRICE),
     maxSkewMs: int('KEYD_MAX_SKEW_MS', env.KEYD_MAX_SKEW_MS),
-    restored: overrides.restored ?? env.KEYD_RESTORED === '1',
+    restoreFlag: restoreFlag('restoreFlag' in overrides ? overrides.restoreFlag : env.KEYD_RESTORED),
+    init: overrides.init ?? env.KEYD_INIT === '1',
+    maxAttestationTtlMs: overrides.maxAttestationTtlMs ?? attestationTtl(env.KEYD_MAX_ATTESTATION_TTL_MS),
+    pruneIntervalMs:
+      overrides.pruneIntervalMs ?? pruneInterval(int('KEYD_PRUNE_INTERVAL_MS', env.KEYD_PRUNE_INTERVAL_MS)) ?? DEFAULT_PRUNE_INTERVAL_MS,
     signCards: overrides.signCards ?? env.KEYD_SIGN_CARDS === '1',
   };
 }
@@ -119,7 +174,18 @@ export function daemonConfigFromEnv(env: NodeJS.ProcessEnv, overrides: Partial<D
 export interface RunningDaemon {
   core: KeydCore;
   server: KeydServer;
+  /**
+   * Resolves with the reason once keyd stops signing (persisting the state or appending to the
+   * audit log failed). It never signs again in this process: the caller should exit non-zero so
+   * its supervisor restarts it, which reloads the state from disk.
+   */
+  failure: Promise<string>;
   close(): Promise<void>;
+}
+
+export interface StartDaemonOptions {
+  /** Operator log lines (prune results, storage warnings); default: none. */
+  log?: (line: string) => void;
 }
 
 /** A TLS gRPC client to the configured node, read-only use. */
@@ -129,12 +195,26 @@ function grpcTabDirectory(cfg: DaemonConfig): TabDirectory {
 }
 
 /** Starts keyd: keys, state (with restore detection), audit log, then the socket. `tabs` overrides the gRPC directory (tests). */
-export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory): Promise<RunningDaemon> {
+export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory, opts: StartDaemonOptions = {}): Promise<RunningDaemon> {
   const keys = await loadKeyDir(cfg.keyDir);
   if (keys.length === 0) throw new KeydError('key_file_invalid', `no key files in ${cfg.keyDir}; run keygen first`);
   let audit: FileAuditLog;
   let core: KeydCore;
+  let failed!: (reason: string) => void;
+  const failure = new Promise<string>((resolve) => {
+    failed = resolve;
+  });
+  const storeOpts: FileStateStoreOptions = {
+    dir: cfg.stateDir,
+    firstStart: cfg.init,
+    ...(cfg.restoreFlag === undefined ? {} : { restoreFlag: cfg.restoreFlag }),
+    ...(cfg.markerPath === undefined ? {} : { markerPath: cfg.markerPath }),
+  };
+  const notices: string[] = [];
   try {
+    if (cfg.init && (await stateExists(storeOpts))) {
+      notices.push('KEYD_INIT is set but a policy state (or its marker) exists, so it was ignored; remove it, so that a lost volume is detected');
+    }
     audit = await FileAuditLog.open(cfg.auditLog);
   } catch (err) {
     for (const k of keys) k.secret.destroy();
@@ -148,14 +228,13 @@ export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory): Promi
       tabs: tabs ?? grpcTabDirectory(cfg),
       // The gRPC directory reads tabOf: every voucher policy is clamped to settled_total + limit.
       requireOnChainLimit: tabs === undefined,
-      store: new FileStateStore({
-        dir: cfg.stateDir,
-        restored: cfg.restored,
-        ...(cfg.markerPath === undefined ? {} : { markerPath: cfg.markerPath }),
-      }),
+      store: new FileStateStore(storeOpts),
       audit,
       cardSigning: cfg.signCards,
       ciOwners: cfg.ciOwners,
+      onFailure: failed,
+      notices,
+      ...(cfg.maxAttestationTtlMs === undefined ? {} : { maxAttestationTtlMs: cfg.maxAttestationTtlMs }),
       ...(cfg.maxTabLimit === undefined ? {} : { maxTabLimit: cfg.maxTabLimit }),
       ...(cfg.maxPricePerCall === undefined ? {} : { maxPricePerCall: cfg.maxPricePerCall }),
       ...(cfg.maxSkewMs === undefined ? {} : { maxSkewMs: cfg.maxSkewMs }),
@@ -172,12 +251,49 @@ export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory): Promi
     await core.close();
     throw err;
   }
+  const maintenance = scheduleMaintenance(core, cfg.pruneIntervalMs, opts.log);
   return {
     core,
     server,
+    failure,
     async close() {
+      maintenance.stop();
       await server.close();
       await core.close();
+    },
+  };
+}
+
+/**
+ * Drops Closed tabs from the state (first a minute after startup, then every `intervalMs`) and
+ * logs the storage warnings that are new since the last run. Timers do not keep the process alive.
+ */
+function scheduleMaintenance(core: KeydCore, intervalMs: number, log: ((line: string) => void) | undefined): { stop(): void } {
+  if (intervalMs <= 0) return { stop() {} };
+  let timer: NodeJS.Timeout | undefined;
+  let stopped = false;
+  let warned = new Set<string>(core.status().warnings ?? []);
+  const run = async (): Promise<void> => {
+    try {
+      const r = await core.pruneClosed();
+      if (r.pruned > 0 || r.failed > 0) log?.(`keyd prune: dropped ${r.pruned} Closed tab(s) of ${r.checked}; ${r.failed} could not be read`);
+    } catch (err) {
+      log?.(`keyd prune failed: ${(err as Error).message}`);
+    }
+    const now = new Set(core.status().warnings ?? []);
+    for (const w of now) if (!warned.has(w)) log?.(`keyd warning: ${w}`);
+    warned = now;
+    if (!stopped) {
+      timer = setTimeout(() => void run(), intervalMs);
+      timer.unref();
+    }
+  };
+  timer = setTimeout(() => void run(), Math.min(FIRST_PRUNE_DELAY_MS, intervalMs));
+  timer.unref();
+  return {
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
     },
   };
 }

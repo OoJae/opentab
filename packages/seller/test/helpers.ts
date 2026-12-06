@@ -41,6 +41,7 @@ import {
   type BureauPort,
   type Clock,
   type SellerConfig,
+  type SellerConfigInput,
   SellerEngine,
   type SellerSigner,
   sellerConfig,
@@ -231,9 +232,14 @@ export interface VoucherOptions {
   seed?: Uint8Array;
 }
 
-/** A minimal buyer: tracks its lanes from verified receipts and signs vouchers with a TEST-ONLY key. */
+/**
+ * A minimal buyer: tracks its lanes from verified receipts and signs vouchers with a TEST-ONLY key.
+ * Like keyd and @opentab/client, it dates each voucher of a lane at least 1 ms after the lane's
+ * previous one (unless a test names the issued_at).
+ */
 export class TestBuyer {
   readonly lanes = new Map<number, LaneMemory>();
+  readonly #lastIssued = new Map<number, bigint>();
   readonly tabId: bigint;
   readonly clock: MutableClock;
   readonly seed: Uint8Array;
@@ -256,12 +262,19 @@ export class TestBuyer {
       maxPrice: opts.maxPrice ?? CCD,
       requestHash: requestHash(opts.method ?? 'GET', opts.path ?? '/data', opts.body ?? new Uint8Array()),
       prevReceiptHash: mem.prev,
-      issuedAt: opts.issuedAt ?? this.clock.now,
+      issuedAt: opts.issuedAt ?? this.#nextIssuedAt(lane),
       ...opts.over,
     };
+    const last = this.#lastIssued.get(lane);
+    if (last === undefined || voucher.issuedAt > last) this.#lastIssued.set(lane, voucher.issuedAt);
     const voucherBytes = encodeVoucherV1(voucher);
     const sig = VoucherV1Codec.sign(voucher, opts.seed ?? this.seed);
     return { voucher, payment: { voucher, voucherBytes, sig } };
+  }
+
+  #nextIssuedAt(lane: number): bigint {
+    const last = this.#lastIssued.get(lane);
+    return last !== undefined && this.clock.now <= last ? last + 1n : this.clock.now;
   }
 
   /** Base64 PAYMENT-SIGNATURE header for a voucher. */
@@ -317,8 +330,10 @@ export interface Fixture {
 
 export const TAB_ID = 7n;
 
-export function setup(opts: { tab?: Partial<TabView>; line?: Partial<LineView>; now?: bigint } = {}): Fixture {
-  const config = sellerConfig({ genesis: GENESIS, bureau: BUREAU, sellerToken: SELLER_TOKEN });
+export function setup(
+  opts: { tab?: Partial<TabView>; line?: Partial<LineView>; now?: bigint; config?: Omit<SellerConfigInput, 'genesis' | 'bureau' | 'sellerToken'> } = {},
+): Fixture {
+  const config = sellerConfig({ genesis: GENESIS, bureau: BUREAU, sellerToken: SELLER_TOKEN, ...opts.config });
   const bureau = new FakeBureau();
   bureau.tabs.set(TAB_ID, makeTab(opts.tab));
   bureau.lines.set(1n, makeLine(opts.line));

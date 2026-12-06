@@ -336,7 +336,9 @@ function declaredEntrypoints(source: string): Declared[] {
 
 if (entries.length === 0) {
   describe('tab_bureau contract types (spec/vectors/contract-types.json)', () => {
-    it.skip(`no contract-types.json yet: the Rust tests generate it [${CONTRACT_TYPES}]`, () => {});
+    it('contract-types.json is present and not empty', () => {
+      throw new Error(`no contract-type vectors in ${CONTRACT_TYPES}: the Rust tests write them (contracts/tab_bureau/tests/vectors.rs)`);
+    });
   });
 } else {
   describe('every contract-types.json entry round-trips through the codec', () => {
@@ -359,7 +361,9 @@ if (entries.length === 0) {
 
   describe('coverage against the entrypoints declared in contracts/tab_bureau/src/contract.rs', () => {
     if (!existsSync(CONTRACT_RS)) {
-      it.skip(`contract source not found [${CONTRACT_RS}]`, () => {});
+      it('the contract source is present', () => {
+        throw new Error(`contract source not found: ${CONTRACT_RS}`);
+      });
       return;
     }
     const declared = declaredEntrypoints(readFileSync(CONTRACT_RS, 'utf8'));

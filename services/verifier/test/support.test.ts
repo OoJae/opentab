@@ -67,6 +67,19 @@ describe('FixedWindowLimiter', () => {
     clock.now = 1000;
     expect(l.take('a')).toBe(true);
   });
+
+  it('reports what a key has left without spending it', () => {
+    const clock = { now: 0 };
+    const l = new FixedWindowLimiter(2, 1000, () => clock.now);
+    expect(l.remaining('a')).toBe(2);
+    l.take('a');
+    expect([l.remaining('a'), l.remaining('a'), l.remaining('b')]).toEqual([1, 1, 2]);
+    l.take('a');
+    l.take('a');
+    expect(l.remaining('a')).toBe(0);
+    clock.now = 1000;
+    expect(l.remaining('a')).toBe(2);
+  });
 });
 
 describe('Metrics and logger', () => {

@@ -338,13 +338,15 @@ export function makeInitiator(world: World, transport: HandshakeTransport, overr
   });
 }
 
-/** The default request a buyer makes. */
+/** The default request a buyer makes, with its own price caps. */
 export const REQUEST = Object.freeze({
   url: SELLER_URL,
   sellerBadge: SELLER_BADGE,
   limit: 10n * CCD,
   cycleMs: 3_600_000n,
   maxLanes: 4,
+  maxPricePerCall: CCD / 100n,
+  cycleBudget: 2n * CCD,
 });
 
 let nonceCounter = 0;

@@ -44,7 +44,12 @@ export function standingAfterPrune(s: Standing, nowMs: bigint): Standing {
   }
 }
 
-/** Sends pruneExpired for `keys` from the facilitator's relay account. */
+/**
+ * Sends pruneExpired for `keys` from the facilitator's relay account. The facilitator relays it only
+ * when every key is prunable now and no key repeats; otherwise it answers 422 `nothing_to_prune`
+ * with the index of the first key it refuses. Filter the keys with {@link isPrunable} against
+ * `standingOf` and remove duplicates first.
+ */
 export async function relayPruneExpired(relay: RelayPort, keys: readonly StandingKey[]): Promise<RelayResult> {
   if (keys.length === 0 || keys.length > MAX_RELAYED_PRUNE_KEYS) throw new RangeError(`pruneExpired through the relay takes 1..${MAX_RELAYED_PRUNE_KEYS} keys`);
   return relay.relay('pruneExpired', encodePruneExpiredParams([...keys]));

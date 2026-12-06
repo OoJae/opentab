@@ -10,15 +10,26 @@
  * (openTab, closeTab and the rest, not only settlements), so it is labelled that way; paid calls per
  * settlement is derived from the settlement figures. A null measurement reads "not measured yet";
  * nothing is estimated here.
+ *
+ * "Ours" also holds the STAGED defaulter (the agents docs/deployments/testnet.json marks `staged`
+ * and their owner's accounts): the table has an "Of which STAGED" column, filled from the
+ * indexer's `staged` share when it reports one and "included, not reported" until then, and the
+ * page names the staged agents beside it.
  */
 import { Fragment, type ReactNode } from 'react';
-import type { CiShare, LedgerLine, Metrics, MetricsSummary, PaidCallsSource } from '../api/indexer.js';
-import { ErrorNotice, Loading, NotMeasured, TxLink } from '../components/ui.js';
+import deployment from '../../../../docs/deployments/testnet.json' with { type: 'json' };
+import type { CiShare, LedgerLine, Metrics, MetricsSummary, PaidCallsSource, StagedShare } from '../api/indexer.js';
+import { ErrorNotice, Label, Loading, NotMeasured, TxLink } from '../components/ui.js';
 import { useAsync, useTitle } from '../hooks.js';
 import { formatCcd, formatCount, formatEurMicro, formatUtc } from '../lib/format.js';
 import { useServices } from '../services.js';
 
-type MetricKey = Exclude<keyof Metrics, 'registryChecksPerCall' | 'paidCallsPerSponsoredTx'>;
+type MetricKey = Exclude<keyof Metrics, 'paidCallsPerSponsoredTx'>;
+
+/** The STAGED agents, as docs/deployments/testnet.json marks them: a team-owned defaulter and its owner's other agents. */
+export const STAGED_AGENTS: readonly { readonly tokenId: string; readonly name: string }[] = deployment.agents
+  .filter((a) => 'staged' in a && a.staged === true)
+  .map((a) => ({ tokenId: a.tokenId, name: a.name.replace(/\s*\(STAGED\)$/, '') }));
 
 /**
  * How a figure treats the nightly CI run: it leaves CI lines out altogether, or it counts by
@@ -73,6 +84,13 @@ function CiValue({ row, ci }: { row: MetricRow; ci: CiShare | undefined }) {
   if (row.ci.ci === 'excluded') return <span className="muted">left out</span>;
   if (ci === undefined) return <span className="muted">included, not reported</span>;
   return <MetricValue value={ci[row.ci.share]} kind={row.kind} />;
+}
+
+/** The "of which STAGED" cell: the STAGED accounts' part of ours, once the indexer reports it. */
+function StagedValue({ row, staged }: { row: MetricRow; staged: StagedShare | undefined }) {
+  const value = staged?.[row.key];
+  if (value === undefined) return <span className="muted">included, not reported</span>;
+  return <MetricValue value={value} kind={row.kind} />;
 }
 
 /** `a / b` for two measured decimal strings, to one decimal, or null when either is missing or b is 0. */
@@ -218,8 +236,8 @@ export function DashboardPage() {
       <p className="lead">
         The indexer counts these figures from finalized testnet transactions, except the paid calls per facilitator transaction, which
         come from the hosted facilitator’s own ledger (or the tab-gates’ counters when it does not answer). “Ours” is every account the
-        team controls, listed in the project’s provenance notes: the hosted agents, the staged defaulter and the nightly CI run’s
-        accounts; “external” is everyone else. The CI run opens its lines with a flagged CI attestor: the line, tab, settlement and default
+        team controls, listed in the project’s provenance notes: the hosted agents, the staged defaulter <Label kind="staged" /> and
+        the nightly CI run’s accounts; “external” is everyone else. The CI run opens its lines with a flagged CI attestor: the line, tab, settlement and default
         figures leave those lines out, while the seller, sponsored-transaction and Notary-repair figures count by account and so include
         CI’s accounts, whose part is shown as “of which CI”. That part is what the accounts labelled CI_ in the provenance notes own, send
         or pay for; a transaction of a CI run sent by another team account counts as plain ours.
@@ -246,7 +264,6 @@ export function DashboardPage() {
                       testId="kpi-per-settlement-external"
                     />
                     <StatTile label={paidCallsLabel(summary.paidCallsSource)} value={summary.ours.paidCallsPerSponsoredTx} testId="kpi-calls-ours" />
-                    <StatTile label="Registry checks per paid call" value={summary.ours.registryChecksPerCall} testId="kpi-registry-ours" absent="not published by the indexer yet" />
                   </div>
                   <KpiSummary summary={summary} down={down} />
                   <p className="muted small" data-testid="kpi-note">
@@ -284,7 +301,8 @@ export function DashboardPage() {
                     <table className="table">
                       <caption>
                         Activity split by who controls the accounts. “Of which CI” is the part of ours the nightly CI run’s accounts account for;
-                        “left out” marks a figure that does not count CI lines at all.
+                        “left out” marks a figure that does not count CI lines at all. “Of which STAGED” is the part the staged defaulter’s
+                        accounts account for.
                       </caption>
                       <thead>
                         <tr>
@@ -294,6 +312,9 @@ export function DashboardPage() {
                           </th>
                           <th scope="col" className="num">
                             Of which CI
+                          </th>
+                          <th scope="col" className="num">
+                            Of which <Label kind="staged" />
                           </th>
                           <th scope="col" className="num">
                             External
@@ -316,6 +337,9 @@ export function DashboardPage() {
                             <td className="num" data-testid={`ci-${row.key}`}>
                               <CiValue row={row} ci={summary.ci} />
                             </td>
+                            <td className="num" data-testid={`staged-${row.key}`}>
+                              <StagedValue row={row} staged={summary.staged} />
+                            </td>
                             <td className="num" data-testid={`external-${row.key}`}>
                               <MetricValue value={summary.external[row.key]} kind={row.kind} />
                             </td>
@@ -324,6 +348,14 @@ export function DashboardPage() {
                       </tbody>
                     </table>
                   </div>
+                  <p className="small" data-testid="staged-note">
+                    <Label kind="staged" /> Ours includes the staged defaulter and its owner’s other agents:{' '}
+                    {STAGED_AGENTS.map((a) => `${a.name} (agent ${a.tokenId})`).join(', ')}, owned by team accounts labelled STAGED in the provenance notes. Their lines, tabs, settlements, defaults and cures are staged for the
+                    demo, not use by a customer.{' '}
+                    {summary.staged === undefined
+                      ? 'This indexer does not report their share yet, so “Of which STAGED” reads “included, not reported”: read every default and cure in ours as possibly staged.'
+                      : '“Of which STAGED” is their share.'}
+                  </p>
                   <p className="muted small" data-testid="repairs-note">
                     A badge repair counts as completed once, after the payment, an agent of the paying account was re-pinned with setAgentURI
                     and its badge then checked valid. The payment names no agent on chain, so a repair paid for another account’s agent is

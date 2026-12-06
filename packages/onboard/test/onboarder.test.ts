@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { ed25519KeyId, ed25519Sign, encodeExternalKeyId, fromHex, toHex } from '@opentab/codec';
-import { generateKeyFile } from '@opentab/keyd';
+import { Cis8CanonicalMessageCodec, type ContractAddress, ed25519KeyId, ed25519Sign, encodeExternalKeyId, formatContractAddress, fromHex, toHex } from '@opentab/codec';
+import { type AgentWalletProofInput, generateKeyFile } from '@opentab/keyd';
 import { agentBadge, verifyCardSignature } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { KeyFileOwnerSigner } from '../src/adapters/keyfile.js';
@@ -8,6 +8,7 @@ import { CCD_TAB_EXTENSION_URI } from '../src/card.js';
 import { Onboarder, type RunResult } from '../src/onboarder.js';
 import { energyWithMargin } from '../src/tx.js';
 import { createPlan, MemoryPlanStore, parsePlan, type Plan, type PlanStore, type StepName } from '../src/plan.js';
+import type { SessionKeys } from '../src/ports.js';
 import { checkFunding, planSummary } from '../src/report.js';
 import { BUREAU, walletExportFile } from './fakes.js';
 import { BASE, harness, OTHER, OWNER, OWNER_SEED, specFor, START, WALLET, WALLET_SEED } from './harness.js';
@@ -503,6 +504,82 @@ describe('refusals and idempotency', () => {
     expect(r).toMatchObject({ state: 'failed', step: 'role', error: { code: 'dry_run_failed' } });
     expect(r.error?.message).toMatch(/-7310 KeyNotBound/);
     expect(h.chain.txCount).toBe(sent);
+  });
+
+  it('refuses to bind a small-order session key, and signs and sends nothing for it', async () => {
+    const h = await harness('seller');
+    const identity = fromHex(`01${'00'.repeat(31)}`, 32);
+    const cis8: Uint8Array[] = [];
+    // A signer that reports the identity point and answers with R = identity, S = 0: under ZIP-215
+    // (the contract's rules) that "signs" every message, so the binding would go through.
+    const weak: SessionKeys = {
+      ensure: async (name, role, opts) => {
+        const k = await h.keys.ensure(name, role, opts);
+        return { ...k, publicKey: identity, keyId: { ...k.keyId, publicKey: identity } };
+      },
+      signCis8: async (_name, canonical) => (cis8.push(canonical), Uint8Array.from([...identity, ...new Uint8Array(32)])),
+      signCard: (name, card) => h.keys.signCard(name, card),
+    };
+    const r = await h.run({ keys: weak });
+    expect(r).toMatchObject({ state: 'failed', step: 'sessionKey', error: { code: 'key_mismatch' } });
+    expect(r.error?.message).toMatch(/small order/);
+    expect(cis8).toEqual([]);
+    // register and setAgentWallet only.
+    expect(h.chain.txCount).toBe(2);
+    expect(await h.chain.ownerOfKey(ed25519KeyId(identity))).toBeNull();
+  });
+
+  it('refuses a small-order session key written into a saved plan', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: { name: 'scout', role: 'buyer' } });
+    h.cards.hostAll(BASE);
+    let r = await h.run();
+    if (r.state === 'pending_hosting') {
+      h.cards.hostAll(BASE);
+      r = await h.run();
+    }
+    expect(r.state).toBe('awaiting_owner');
+    const plan = await h.saved();
+    await h.store.save({ ...plan, sessionKey: { ...(plan.sessionKey as NonNullable<Plan['sessionKey']>), publicKey: `01${'00'.repeat(31)}` } });
+    const again = await h.run();
+    expect(again).toMatchObject({ state: 'failed', step: 'role', error: { code: 'key_mismatch' } });
+    expect(again.consentUrl).toBeUndefined();
+  });
+
+  it('binds the CIS-8 proof and the wallet proof to the plan’s network, not to a builder default', async () => {
+    const h = await harness('seller');
+    const cis8: Uint8Array[] = [];
+    const proofs: AgentWalletProofInput[] = [];
+    const keys: SessionKeys = {
+      ensure: (name, role, opts) => h.keys.ensure(name, role, opts),
+      signCis8: async (name, canonical) => (cis8.push(canonical), h.keys.signCis8(name, canonical)),
+      signCard: (name, card) => h.keys.signCard(name, card),
+    };
+    const walletProver = {
+      address: h.walletProver.address,
+      prove: async (input: AgentWalletProofInput) => (proofs.push(input), h.walletProver.prove(input)),
+    };
+    await h.run({ keys, walletProver });
+    const plan = await h.saved();
+    const signed = Cis8CanonicalMessageCodec.decode(cis8[0] as Uint8Array);
+    expect(formatContractAddress(signed.contract)).toBe(plan.cis8);
+    expect(toHex(signed.genesis)).toBe(plan.genesis);
+    expect(proofs).toHaveLength(1);
+    expect(formatContractAddress(proofs[0]?.contract as ContractAddress)).toBe(plan.cis8004);
+    expect(toHex(proofs[0]?.genesis as Uint8Array)).toBe(plan.genesis);
+
+    // Another CIS-8 instance in the plan: the canonical bytes name it (the fake chain knows only
+    // the testnet one, so the transaction itself is refused; the bytes are what matters here).
+    const other = await harness('seller');
+    const seen: Uint8Array[] = [];
+    const otherKeys: SessionKeys = {
+      ensure: (name, role, opts) => other.keys.ensure(name, role, opts),
+      signCis8: async (name, canonical) => (seen.push(canonical), other.keys.signCis8(name, canonical)),
+      signCard: (name, card) => other.keys.signCard(name, card),
+    };
+    await other.store.save({ ...(await other.saved()), cis8: '<99,0>' });
+    await other.run({ keys: otherKeys, mcp: null });
+    expect(seen).toHaveLength(1);
+    expect(formatContractAddress(Cis8CanonicalMessageCodec.decode(seen[0] as Uint8Array).contract)).toBe('<99,0>');
   });
 
   it('refuses a session key already bound to someone else', async () => {

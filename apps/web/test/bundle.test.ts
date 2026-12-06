@@ -18,8 +18,8 @@ import {
 } from '../src/lib/bundle.js';
 import { describeFields } from '../src/lib/fields.js';
 import { bundleJson, bundleWithCalls, OPEN_TAB_TX, receipt, SETTLE_TX, voucher } from './bundles.js';
-import { DRP_ANCHOR, DRP_ROOT, extendedBundle, FLAGGED, REJECTED_OPEN_LINE, SETTLE_ACKED } from './extended.js';
-import { ANCHOR, OWNER, SPONSOR } from './fakes.js';
+import { DRP_ANCHOR, DRP_ROOT, DRP_SENDER, extendedBundle, FLAGGED, REJECTED_OPEN_LINE, SETTLE_ACKED } from './extended.js';
+import { OWNER, SPONSOR } from './fakes.js';
 
 /** What a CI run's label says: which dashboard figures leave its lines out, not that the run is out of every metric. */
 const CI_LABEL = 'CI run: its lines, opened with the flagged CI attestor, are left out of the dashboard’s line, tab, settlement and default figures; its sponsored transactions are counted there as CI’s part of ours';
@@ -304,7 +304,7 @@ describe('expectations the node checks (expect.rejectCode, expect.capStepped, an
     expect(byHash.get(REJECTED_OPEN_LINE)?.expect).toEqual({ sender: OWNER, rejectCode: FLAGGED });
     expect(byHash.get(SETTLE_ACKED)?.expectEvents).toEqual([{ contract: '<13064,0>', kind: 'TabSettled' }]);
     expect(byHash.get(SETTLE_ACKED)?.expect?.capStepped).toBe(true);
-    expect(byHash.get(DRP_ANCHOR)?.expect).toEqual({ sender: ANCHOR, drpRoot: DRP_ROOT });
+    expect(byHash.get(DRP_ANCHOR)?.expect).toEqual({ sender: DRP_SENDER, drpRoot: DRP_ROOT });
     expect(view.transactions.map(needsNode)).toEqual([true, true, true, true]);
   });
 
@@ -383,6 +383,20 @@ describe('leftToCli: what the page leaves to opentab verify demo', () => {
     expect(leftToCli(repair.transactions, repair.lines)).toEqual([]);
     const golden = record('2026-11-26-golden-path-125152Z');
     expect(leftToCli(golden.transactions, golden.lines)).toContain('the registry event of each registerAgent, setAgentWallet, registerExternalKey');
+  });
+
+  it('says truly which committed records carry receipt logs (the text on / and /verify)', () => {
+    const ids = readdirSync(runsDir)
+      .filter((f) => f.endsWith('.json') && !/-euro-reconcile-\d{6}Z\.json$/.test(f))
+      .map((f) => f.slice(0, -'.json'.length));
+    const calls = (id: string): number => record(id).receiptLogs.reduce((n, l) => n + l.calls, 0);
+    // Every golden-path record carries them, and so do the hosted records from 28 Nov 2026 on.
+    for (const id of ids.filter((i) => /-golden-path-/.test(i))) expect(calls(id), id).toBeGreaterThan(0);
+    const hosted = ids.filter((i) => /-hosted-/.test(i));
+    for (const id of hosted.filter((i) => i >= '2026-11-28')) expect(calls(id), id).toBeGreaterThan(0);
+    for (const id of hosted.filter((i) => i < '2026-11-28')) expect(record(id).receiptLogs, id).toEqual([]);
+    // The repair and contract-operation records carry none.
+    for (const id of ids.filter((i) => /-(notary-repair|contract-ops)-/.test(i))) expect(record(id).receiptLogs, id).toEqual([]);
   });
 
   it('finds every successful openLine of every committed record among its lines', () => {

@@ -1,0 +1,5 @@
+# Written by `prepack` (tsx build/run.ts --pack, build/build.ts); `postpack` restores package.json:
+# the shrinkwrap the tarball ships, and the development package.json kept while the packed one is
+# in its place.
+/npm-shrinkwrap.json
+/package.json.dev

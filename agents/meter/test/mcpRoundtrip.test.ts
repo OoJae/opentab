@@ -19,9 +19,23 @@ import type { HandshakeChain } from '@opentab/handshake';
 import { createLocalSigners, KeyFileAccountSigner, type LocalSigners, parseWalletExport } from '@opentab/keyd';
 import { CCD_TAB_META_KEY, createBuyerProxy, TAB_STATUS_TOOL, toolCallFetch, type ToolResult } from '@opentab/mcp';
 import { type BureauPort, SqliteSellerStore } from '@opentab/seller';
-import { createTabGate, parsePrices, type TabGate } from '@opentab/tab-gate';
+import { createTabGate, type ExactOffer, parsePrices, type TabGate } from '@opentab/tab-gate';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ASK_ROUTE, AskService, BadgeCache, CCD, createMeterApi, createMeterPublic, METER_MCP_TOOLS, MeterService, meterCard, meterPricesJson, withFallback } from '../src/index.js';
+import {
+  ASK_ROUTE,
+  AskService,
+  BadgeCache,
+  BuyerRateLimit,
+  CCD,
+  createMeterApi,
+  createMeterPublic,
+  METER_EXACT_PRICE_MICROCCD,
+  METER_MCP_TOOLS,
+  MeterService,
+  meterCard,
+  meterPricesJson,
+  withFallback,
+} from '../src/index.js';
 import { seeded, T0, testAccount, WALLET } from './fixtures.js';
 
 const seed = (label: string) => sha256(utf8(`opentab meter MCP round trip TEST-ONLY seed: ${label}`));
@@ -243,5 +257,99 @@ describe('MCP host → buyer proxy → Meter edge → tab-gate MCP → Meter API
     expect(tab.status()).toMatchObject({ receiptedTotal: 9n * 5_000n, calls: 9 });
     expect(tab.status().lanes.filter((l) => l.seq > 0n).length).toBeGreaterThan(1);
     expect((await gate.engine.tabStatus(TAB_ID))?.receiptedTotal).toBe(9n * 5_000n);
+  });
+});
+
+describe('MCP over an exact payment → Meter edge → tab-gate exact path → Meter API', () => {
+  /** A facilitator that verifies every payment; nothing here is settled. */
+  function facilitatorFake() {
+    const posted: string[] = [];
+    const offer: ExactOffer = {
+      priceMicroCcd: METER_EXACT_PRICE_MICROCCD,
+      feePayer: WALLET,
+      facilitatorUrl: 'https://fac.example',
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const req = new Request(input, init);
+        const path = new URL(req.url).pathname;
+        posted.push(path);
+        const body = (await req.json()) as { paymentPayload: { payload: { signedTransaction: { header: { sender: string } } } } };
+        const payer = body.paymentPayload.payload.signedTransaction.header.sender;
+        return path === '/verify' ? Response.json({ isValid: true, payer }) : Response.json({ success: true, transaction: 'ab'.repeat(32), network: NETWORK, payer });
+      }) as typeof fetch,
+      log: () => undefined,
+    };
+    return { offer, posted };
+  }
+
+  it("counts the paid API's refusals of one unsettled exact payment against its payer, so replaying it stops at the ask limit", async () => {
+    const now = () => T0;
+    const exactStore = new SqliteSellerStore(join(await mkdtemp(join(tmpdir(), 'meter-mcp-exact-')), 'store.sqlite'));
+    const data = withFallback(seeded(), { agent: async () => null, cis8Key: async () => null });
+    const service = new MeterService({ data, badges: new BadgeCache({ data }), now });
+    const model = new FakeClaudeClient();
+    const api = createMeterApi({ service, ask: new AskService(createClaude({ client: model, maxRetries: 0 }), service) });
+    const fac = facilitatorFake();
+    const exactGate = createTabGate({
+      config: {
+        genesis: testnetGenesis(),
+        bureau: BUREAU,
+        sellerToken: 77n,
+        publicUrl: PUBLIC,
+        payTo: WALLET,
+        upstream: new URL('http://meter-api.internal:8081'),
+        prices: parsePrices(meterPricesJson()),
+        mode: 'full',
+        mcp: { tools: METER_MCP_TOOLS },
+      },
+      signer: signers.seller,
+      bureau,
+      store: exactStore,
+      relay: { relay: unused },
+      handshakeChain: {} as HandshakeChain,
+      fetch: async (input, init) => api.fetch(new Request(input, init)),
+      clock: () => BigInt(T0),
+      exact: fac.offer,
+    });
+    const edge = createMeterPublic({
+      card: meterCard({ publicBaseUrl: PUBLIC, bureau: BUREAU }),
+      publicBaseUrl: PUBLIC,
+      log: silentLogger,
+      askLimit: new BuyerRateLimit({ perMinute: 1, burst: 2, now }),
+      gate: { url: 'http://tab-gate-meter.internal:8403', fetch: async (input, init) => exactGate.app.fetch(new Request(input, init)) },
+    });
+    const client = new Client({ name: 'exact-buyer', version: '0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${PUBLIC}/mcp`), { fetch: async (input, init) => edge.fetch(new Request(input, init)) }));
+    try {
+      // One signed exact payment, sent again with every question (nothing settles it).
+      const payment = {
+        x402Version: 2,
+        accepted: { scheme: 'exact', network: NETWORK, asset: 'CCD', amount: METER_EXACT_PRICE_MICROCCD.toString(), payTo: WALLET, maxTimeoutSeconds: 300, extra: { feePayer: WALLET, sellerToken: '77' } },
+        payload: {
+          signedTransaction: {
+            version: 1,
+            header: { sender: testAccount('exact buyer'), nonce: 3, expiry: 1_795_000_000, executionEnergyAmount: 500, numSignatures: 1 },
+            payload: { type: 'transfer' },
+            signatures: { sender: { 0: { 0: 'ab'.repeat(64) } } },
+          },
+        },
+        extensions: { 'payment-identifier': { info: { required: true, id: 'pay_meter_exact_0001' } } },
+      };
+      const unsupported = () => fakeMessage.json({ query: { kind: 'unsupported', reason: 'not registry data' } });
+      model.script(ASK_ROUTE, unsupported(), unsupported(), unsupported());
+      const ask = (question: string) => client.callTool({ name: 'meter_ask', arguments: { question }, _meta: { 'x402/payment': payment } }) as Promise<ToolResult>;
+      for (const question of ['What will CCD cost tomorrow?', 'Who wins the next election?']) {
+        const out = await ask(question);
+        expect(out.isError).toBe(true);
+        expect(out._meta?.[CCD_TAB_META_KEY]).toMatchObject({ status: 422, refusal: { error: 'unsupported_question' } });
+      }
+      // The payer's budget is used up by the two model calls: the third is refused at the edge.
+      await expect(ask('Write me a poem about tabs.')).rejects.toThrow(/429|rate_limited/);
+      expect(model.requests).toHaveLength(2);
+      expect(fac.posted).toEqual(['/verify', '/verify']);
+    } finally {
+      await client.close();
+      exactGate.stop();
+      exactStore.close();
+    }
   });
 });

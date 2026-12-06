@@ -6,10 +6,10 @@
 #   docker build -f apps/web/Dockerfile -t opentab-web .
 # Secrets arrive as base64 variables (SECRET_FILE__*, KEYD_KEY__*); infra/entrypoint.mjs writes
 # them to a tmpfs, drops to the node user and starts the service.
-FROM node:26.0.0-bookworm-slim
+FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
 
 ENV CI=true NODE_ENV=production PATH=/repo/node_modules/.bin:$PATH
-RUN npm install --global pnpm@11.1.2
+RUN npm install --global pnpm@11.29.0
 
 WORKDIR /repo
 # The workspace packages are consumed as TypeScript source and run with tsx. The code stays owned by
@@ -19,6 +19,12 @@ RUN pnpm install --frozen-lockfile \
   && pnpm --dir apps/web build \
   && mkdir -p /data \
   && chown -R node:node /data
+
+# The commit the image is built from, which /healthz reports: docker build --build-arg
+# OPENTAB_COMMIT=$(git rev-parse HEAD). Unset, the entrypoint reads the one `git archive` wrote
+# into infra/commit.txt (how a deployment is uploaded with `railway up`).
+ARG OPENTAB_COMMIT=
+ENV OPENTAB_COMMIT=$OPENTAB_COMMIT
 
 WORKDIR /repo/apps/web
 EXPOSE 8080

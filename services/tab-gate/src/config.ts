@@ -3,12 +3,14 @@
  * process. Secrets are never in the environment, only paths to owner-only files.
  */
 import { type ContractAddress, isAccountAddress, parseContractAddress } from '@opentab/codec';
+import type { LocalPolicy, RateLimitOptions } from '@opentab/handshake';
 import { type PaidTool, parsePaidTools } from '@opentab/mcp/wire';
 import { z } from 'zod';
-import type { TabGateMode } from './app.js';
+import { DEFAULT_GATE_MAX_TAB_ID_AHEAD, defaultMaxUnproven, pendingTimeoutFor, type TabGateMode } from './app.js';
+import { proxyModeOf } from './clientAddress.js';
 import { checkMcpTools } from './mcp.js';
 import type { HandshakeSettings } from './handshake.js';
-import { parsePrices, type PriceRule } from './prices.js';
+import { maxPrice, parsePrices, type PriceRule } from './prices.js';
 
 export interface TabGateEnv {
   readonly host: string;
@@ -37,15 +39,53 @@ export interface TabGateEnv {
   readonly grpcStream: { readonly host: string; readonly port: number; readonly timeoutMs: number };
   readonly reportIntervalMs: number;
   readonly upstreamTimeoutMs: number;
+  /**
+   * How long a tab call may be in flight before it is stale (the seller's `pendingTimeoutMs`):
+   * `PENDING_TIMEOUT_MS`, by default the larger of 120 s and `UPSTREAM_TIMEOUT_MS` + 30 s. Always
+   * above `UPSTREAM_TIMEOUT_MS`, so a slow call is never served twice while it is still running.
+   */
+  readonly pendingTimeoutMs: number;
+  /**
+   * The most a tab may owe in charges no voucher acknowledges yet (`MAX_UNPROVEN_MICROCCD`; the
+   * seller's `maxUnproven`), by default `defaultMaxUnproven` (two calls of the highest price plus the
+   * cheapest on every lane); null (`0`): no bound.
+   */
+  readonly maxUnprovenMicroCcd: bigint | null;
+  /** Refused paid, status and close requests per client (`PAID_REFUSAL_*`, `refusals.ts`); null: off. */
+  readonly paidRefusalLimit: RateLimitOptions | null;
+  /**
+   * Tab ids more than this above the highest tab id the gate knows exists are refused as unknown
+   * with no chain read (`MAX_TAB_ID_AHEAD`, default {@link DEFAULT_GATE_MAX_TAB_ID_AHEAD}).
+   */
+  readonly maxTabIdAhead: bigint;
   /** Largest request body read and forwarded, in bytes. */
   readonly maxRequestBytes: number;
   /** The handshake's P1 checks, rate limits, client source and cache TTL (`handshake.ts`). */
   readonly handshake: HandshakeSettings;
+  /**
+   * The handshake's limits on new tabs beyond the on-chain SellerPolicy (the responder's
+   * `localPolicy`): the smallest tab limit (`HANDSHAKE_MIN_TAB_LIMIT_MICROCCD`, default 1 CCD) and
+   * the new tabs a line owner may open per UTC day (`HANDSHAKE_NEW_TABS_PER_OWNER_PER_DAY`, default
+   * 3). They keep one owner's lines from using up the seller's `max_new_tabs_per_day` for everyone.
+   */
+  readonly localPolicy: LocalPolicy;
   /** The agent's A2A endpoint relaying the handshake's A2A binding (`HANDSHAKE_A2A_URL`), or null. */
   readonly handshakeA2aUrl: string | null;
   /** The priced routes served as MCP tools at `POST /mcp` (`MCP_TOOLS`); null: no MCP endpoint. */
   readonly mcpTools: readonly PaidTool[] | null;
 }
+
+/**
+ * The handshake's default local policy: no tab under 1 CCD, and at most 3 new tabs per line owner
+ * per UTC day. The bureau counts a seller's `max_new_tabs_per_day` per seller, and accepts any limit
+ * above 0, so without these one owner's lines could take every new tab of the day with 1-microCCD
+ * tabs. Scout's tabs (20 CCD with Meter, 5 CCD with Notary) are above the floor, and the Lapse
+ * probe's (1 CCD) is at it.
+ */
+export const DEFAULT_LOCAL_POLICY: Readonly<{ minTabLimit: bigint; maxNewTabsPerOwnerPerDay: number }> = Object.freeze({
+  minTabLimit: 1_000_000n,
+  maxNewTabsPerOwnerPerDay: 3,
+});
 
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 const u64 = z.string().regex(/^(0|[1-9][0-9]{0,19})$/).transform(BigInt).refine((v) => v < 1n << 64n, 'out of u64 range');
@@ -74,6 +114,14 @@ const schema = z.object({
   GRPC_STREAM_TIMEOUT_MS: int(60_000, 7 * 86_400_000).default(86_400_000),
   REPORT_INTERVAL_MS: int(1_000, 3_600_000).default(30_000),
   UPSTREAM_TIMEOUT_MS: int(100, 600_000).default(30_000),
+  PENDING_TIMEOUT_MS: int(1_000, 3_600_000).optional(),
+  // The seller's bound on a tab's unacknowledged charges, microCCD; 0 turns it off.
+  MAX_UNPROVEN_MICROCCD: u64.optional(),
+  // Refused paid, status and close requests per client, as a token bucket; a burst of 0 turns it off.
+  PAID_REFUSAL_BURST: int(0, 10_000).default(60),
+  PAID_REFUSAL_PER_MINUTE: int(1, 60_000).default(60),
+  // Tab ids further than this above the highest tab id known are refused unread (at least 1).
+  MAX_TAB_ID_AHEAD: u64.refine((v) => v > 0n, 'at least 1').optional(),
   MAX_REQUEST_BYTES: int(1, 64 * 1024 * 1024).default(1024 * 1024),
   // P1 handshake checks (docs/threat-model.md §5.4), each on unless set to `off`. The defaults here
   // are DEFAULT_HANDSHAKE's (handshake.ts); a test keeps them equal.
@@ -86,7 +134,13 @@ const schema = z.object({
   HANDSHAKE_SOURCE_BURST: int(0, 10_000).default(30),
   HANDSHAKE_SOURCE_PER_MINUTE: int(1, 60_000).default(60),
   HANDSHAKE_CACHE_TTL_MS: int(0, 3_600_000).default(300_000),
-  TRUST_PROXY: z.enum(['0', '1']).default('0'),
+  // The local policy on new tabs (DEFAULT_LOCAL_POLICY): the smallest tab limit, microCCD (0 or 1:
+  // no floor), and new tabs per line owner per UTC day (0: no cap beyond the on-chain policy).
+  HANDSHAKE_MIN_TAB_LIMIT_MICROCCD: u64.optional(),
+  HANDSHAKE_NEW_TABS_PER_OWNER_PER_DAY: int(0, 1_000).default(DEFAULT_LOCAL_POLICY.maxNewTabsPerOwnerPerDay),
+  // Which proxy names the client of every per-client limit (clientAddress.ts): 0/none, caddy,
+  // railway; 1 is railway when Railway runs the process, caddy otherwise.
+  TRUST_PROXY: z.enum(['0', '1', 'none', 'caddy', 'railway']).default('0'),
   // The seller agent's A2A endpoint (its card's JSON-RPC interface), when the agent relays the
   // handshake's A2A binding to this gate: hellos dialled there name it in aud.url.
   HANDSHAKE_A2A_URL: httpUrl
@@ -125,6 +179,17 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
     throw new Error('in passthrough mode the upstream keeps its own x402 exact path; unset EXACT_PRICE_MICROCCD');
   }
   const prices = parsePrices(e.PRICES);
+  if (e.PENDING_TIMEOUT_MS !== undefined && e.UPSTREAM_TIMEOUT_MS >= e.PENDING_TIMEOUT_MS) {
+    throw new Error(
+      `UPSTREAM_TIMEOUT_MS (${e.UPSTREAM_TIMEOUT_MS}) must be below PENDING_TIMEOUT_MS (${e.PENDING_TIMEOUT_MS}): a call still running past it would be treated as stale and served twice`,
+    );
+  }
+  const top = maxPrice(prices);
+  const maxUnproven = e.MAX_UNPROVEN_MICROCCD === undefined ? defaultMaxUnproven(prices) : e.MAX_UNPROVEN_MICROCCD === 0n ? null : e.MAX_UNPROVEN_MICROCCD;
+  if (maxUnproven !== null && maxUnproven < top) {
+    throw new Error(`MAX_UNPROVEN_MICROCCD (${maxUnproven}) is below the highest price (${top}): every call of that route would be refused`);
+  }
+  const minTabLimit = e.HANDSHAKE_MIN_TAB_LIMIT_MICROCCD ?? DEFAULT_LOCAL_POLICY.minTabLimit;
   let mcpTools: PaidTool[] | null = null;
   if (e.MCP_TOOLS !== undefined) {
     if (e.MODE !== 'full') throw new Error('MCP_TOOLS needs MODE=full');
@@ -151,6 +216,10 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
     grpcStream: { host: e.GRPC_HOST, port: e.GRPC_PORT, timeoutMs: e.GRPC_STREAM_TIMEOUT_MS },
     reportIntervalMs: e.REPORT_INTERVAL_MS,
     upstreamTimeoutMs: e.UPSTREAM_TIMEOUT_MS,
+    pendingTimeoutMs: e.PENDING_TIMEOUT_MS ?? pendingTimeoutFor(e.UPSTREAM_TIMEOUT_MS),
+    maxUnprovenMicroCcd: maxUnproven,
+    paidRefusalLimit: bucket(e.PAID_REFUSAL_BURST, e.PAID_REFUSAL_PER_MINUTE),
+    maxTabIdAhead: e.MAX_TAB_ID_AHEAD ?? DEFAULT_GATE_MAX_TAB_ID_AHEAD,
     maxRequestBytes: e.MAX_REQUEST_BYTES,
     handshake: {
       badgeCheck: e.HANDSHAKE_BADGE_CHECK,
@@ -158,8 +227,12 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
       cardCheck: e.HANDSHAKE_CARD_CHECK,
       perBadgeLimit: bucket(e.HANDSHAKE_BADGE_BURST, e.HANDSHAKE_BADGE_PER_MINUTE),
       perSourceLimit: bucket(e.HANDSHAKE_SOURCE_BURST, e.HANDSHAKE_SOURCE_PER_MINUTE),
-      trustProxy: e.TRUST_PROXY === '1',
+      proxy: proxyModeOf(e.TRUST_PROXY, env),
       cacheTtlMs: e.HANDSHAKE_CACHE_TTL_MS,
+    },
+    localPolicy: {
+      ...(minTabLimit > 1n ? { minTabLimit } : {}),
+      ...(e.HANDSHAKE_NEW_TABS_PER_OWNER_PER_DAY > 0 ? { maxNewTabsPerOwnerPerDay: e.HANDSHAKE_NEW_TABS_PER_OWNER_PER_DAY } : {}),
     },
     // WHATWG canonical form: aud.url is compared byte for byte.
     handshakeA2aUrl: e.HANDSHAKE_A2A_URL === undefined ? null : new URL(e.HANDSHAKE_A2A_URL).href,

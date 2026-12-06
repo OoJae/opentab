@@ -4,7 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ErrorCode, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { Tab } from '@opentab/client';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createBuyerProxy, listedPrice, type SellerTools, TAB_STATUS_TOOL, toolCallFetch } from '../src/buyer.js';
+import { createBuyerProxy, listedPrice, type SellerConnection, SellerLink, type SellerTools, TAB_STATUS_TOOL, toolCallFetch, withPaidHints } from '../src/buyer.js';
 import { listedTool } from '../src/server.js';
 import { CCD_TAB_META_KEY, MCP_PAYMENT_META_KEY, MCP_PAYMENT_RESPONSE_META_KEY, type PaidTool, type ToolResult } from '../src/wire.js';
 
@@ -21,6 +21,8 @@ const tool = (name: string): PaidTool => ({
 const AGENT = listedTool(tool('meter_agent'), 5_000n);
 const ASK = listedTool(tool('meter_ask'), 3_000_000n);
 const FREE: Tool = { name: 'free_echo', inputSchema: { type: 'object' } };
+/** Meter's hints on its paid tools (agents/meter/src/mcp.ts): read-only and idempotent. */
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
 function paid(text: string): ToolResult {
   return {
@@ -187,5 +189,95 @@ describe('the buyer proxy', () => {
     held = tab;
     const status = JSON.parse(((await c.callTool({ name: TAB_STATUS_TOOL, arguments: {} })) as ToolResult & { content: { text: string }[] }).content[0]?.text ?? '');
     expect(status).toMatchObject({ tabId: '4', state: 'Active', receiptedTotal: '5000', outstanding: '5000', lanes: [{ lane: 0, seq: '1' }] });
+  });
+});
+
+describe("a listing while the seller's MCP endpoint is down (OPS-24)", () => {
+  const down: SellerTools = {
+    listTools: async () => {
+      throw new TypeError('fetch failed');
+    },
+    callTool: async () => ({ content: [] }),
+  };
+
+  it('answers with its own tool alone and reports the failure when the runner can tell the host to list again', async () => {
+    const failures: unknown[] = [];
+    const c = await connect({ origin: ORIGIN, seller: down, tab: async () => fakeTab(() => new Response()).tab, maxPricePerCall: 3_000_000n, onListFailed: (e) => void failures.push(e) });
+    expect(c.getServerCapabilities()?.tools).toEqual({ listChanged: true });
+    expect((await c.listTools()).tools.map((t) => t.name)).toEqual([TAB_STATUS_TOOL]);
+    expect(failures).toHaveLength(1);
+  });
+
+  it('fails the listing as the seller did otherwise, and declares no list changes', async () => {
+    const c = await connect({ origin: ORIGIN, seller: down, tab: async () => fakeTab(() => new Response()).tab, maxPricePerCall: 3_000_000n });
+    expect(c.getServerCapabilities()?.tools).toEqual({ listChanged: false });
+    await expect(c.listTools()).rejects.toThrow();
+  });
+});
+
+describe('paid tools as the host sees them (SEC-14)', () => {
+  it('marks every priced tool neither read-only nor idempotent, keeps the seller hints otherwise, and lists a free tool as it is', async () => {
+    const seller = new FakeSeller();
+    const lookup = listedTool({ ...tool('meter_agent'), annotations: READ_ONLY }, 5_000n);
+    const freeReadOnly: Tool = { ...FREE, annotations: { readOnlyHint: true, idempotentHint: true } };
+    seller.listTools = async () => ({ tools: [lookup, ASK, freeReadOnly] });
+    const c = await connect({ origin: ORIGIN, seller, tab: async () => fakeTab(() => new Response()).tab, maxPricePerCall: 3_000_000n });
+    const { tools } = await c.listTools();
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.get('meter_agent')?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+    expect(byName.get('meter_ask')?.annotations).toEqual({ readOnlyHint: false, idempotentHint: false });
+    expect(byName.get('free_echo')?.annotations).toEqual({ readOnlyHint: true, idempotentHint: true });
+    // The seller's own listing is not changed in place.
+    expect(lookup.annotations).toEqual(READ_ONLY);
+    expect(withPaidHints(freeReadOnly)).toBe(freeReadOnly);
+  });
+});
+
+describe('SellerLink', () => {
+  it('connects on first use, again after a connect that failed, and closes the connection', async () => {
+    const seller = new FakeSeller();
+    let closed = 0;
+    const connection: SellerConnection = { listTools: () => seller.listTools(), callTool: (p) => seller.callTool(p), close: async () => void closed++ };
+    const attempts: string[] = [];
+    let up = false;
+    const link = new SellerLink(async () => {
+      attempts.push(up ? 'up' : 'down');
+      if (!up) throw new TypeError('fetch failed');
+      return connection;
+    });
+    await expect(link.connect()).rejects.toThrow('fetch failed');
+    await expect(link.listTools()).rejects.toThrow('fetch failed');
+    up = true;
+    expect((await link.listTools()).tools.map((t) => t.name)).toEqual(['meter_agent', 'meter_ask', 'free_echo']);
+    await link.callTool({ name: 'free_echo', arguments: {} });
+    await link.connect();
+    expect(attempts).toEqual(['down', 'down', 'up']);
+    expect(seller.calls.map((c) => c.name)).toEqual(['free_echo']);
+    await link.close();
+    expect(closed).toBe(1);
+    await expect(link.listTools()).rejects.toThrow(/closed/);
+  });
+
+  it('closes without waiting for a connect still under way, and closes that connection once it connects', async () => {
+    let connected!: (c: SellerConnection) => void;
+    let closed = 0;
+    const link = new SellerLink(() => new Promise<SellerConnection>((resolve) => (connected = resolve)));
+    const pending = link.connect();
+    await link.close();
+    expect(closed).toBe(0);
+    connected({ listTools: async () => ({ tools: [] }), callTool: async () => ({}), close: async () => void closed++ });
+    await pending;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(closed).toBe(1);
+  });
+});
+
+describe('the status tool with more than one held tab', () => {
+  it('names the other tabs this proxy holds, with what is outstanding on each', async () => {
+    const { tab } = fakeTab(() => new Response());
+    const other = { tabId: 9n, view: { status: 'Defaulted' }, status: () => ({ outstanding: 7_000n }) } as unknown as Tab;
+    const c = await connect({ origin: ORIGIN, seller: new FakeSeller(), tab: async () => tab, heldTab: () => tab, heldTabs: () => [tab, other], maxPricePerCall: 3_000_000n });
+    const status = JSON.parse(((await c.callTool({ name: TAB_STATUS_TOOL, arguments: {} })) as ToolResult & { content: { text: string }[] }).content[0]?.text ?? '');
+    expect(status).toMatchObject({ tabId: '4', otherTabs: [{ tabId: '9', state: 'Defaulted', outstanding: '7000' }] });
   });
 });

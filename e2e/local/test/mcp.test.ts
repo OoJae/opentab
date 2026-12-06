@@ -10,7 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { caip2FromGenesis, decodeReceiptV1, ed25519Verify, fromHex, responseHash, toHex } from '@opentab/codec';
-import { CCD_TAB_META_KEY, createBuyerProxy, type PaidTool, TabKeeper, type TabRecord, type TabRecordStore, toolCallFetch, type ToolResult } from '@opentab/mcp';
+import { CCD_TAB_META_KEY, createBuyerProxy, MemoryTabRecords, type PaidTool, TabKeeper, toolCallFetch, type ToolResult } from '@opentab/mcp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BUREAU, CCD, GENESIS, type Loop, PRICE, startLoop } from '../src/loop.js';
 
@@ -24,21 +24,11 @@ const QUOTE: PaidTool = {
 const CYCLE_MS = 600_000n;
 const CALLS = 24;
 
-class MemoryRecords implements TabRecordStore {
-  readonly map = new Map<string, TabRecord>();
-  async get(origin: string) {
-    return this.map.get(origin) ?? null;
-  }
-  async set(origin: string, r: TabRecord) {
-    this.map.set(origin, r);
-  }
-}
-
 let loop: Loop;
 let seller: Client;
 let host: Client;
 let keeper: TabKeeper;
-const records = new MemoryRecords();
+const records = new MemoryTabRecords();
 /** Every paid tool result the host got. */
 const results: ToolResult[] = [];
 
@@ -58,6 +48,8 @@ beforeAll(async () => {
   const client = loop.newClient('a', toolCallFetch(loop.gate1Url, capturing, fetch));
   keeper = new TabKeeper({
     origin: loop.gate1Url,
+    buyerToken: loop.buyerA.token,
+    lineId: loop.lineA,
     client,
     seller: capturing,
     network: caip2FromGenesis(GENESIS),
@@ -95,7 +87,10 @@ describe('MCP host → buyer proxy → tab-gate MCP over HTTP, on a tab opened b
     expect(JSON.parse(out.content[0]?.text ?? '')).toMatchObject({ quote: 21 });
     const tab = keeper.held();
     expect(tab).not.toBeNull();
-    expect(records.map.get(loop.gate1Url)).toEqual({ tabId: tab?.tabId, sellerToken: seller1.token });
+    // The record is keyed by the origin, the buyer agent and the line, and names this proxy as its holder (a lease it renews).
+    expect(records.list({ origin: loop.gate1Url, buyerToken: loop.buyerA.token, lineId: loop.lineA })).toEqual([
+      { tabId: tab?.tabId, sellerToken: seller1.token, holder: process.pid, heartbeat: expect.any(Number) },
+    ]);
     // Exactly one transaction: openTab, sent by the buyer wallet and co-signed by the sponsor.
     expect(node.sent.length).toBe(sentBefore + 1);
     expect(node.sent.at(-1)).toMatchObject({ receiveName: 'tab_bureau.openTab', sender: buyerA.wallet.address, sponsor: sponsor.address, ok: true });

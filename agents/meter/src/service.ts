@@ -2,7 +2,7 @@
  * Meter's read operations, shared by the HTTP routes and `ask`. Each returns the HTTP answer: 200
  * with the data (and its source), or 404. Source failures throw `DataError` (503, uncharged).
  */
-import type { BadgeCache } from './badges.js';
+import type { BadgeCache, ChainAgentView } from './badges.js';
 import { checkPayment } from './check.js';
 import type { KeyRef, MeterData } from './data/port.js';
 import type { AgentListQuery, KeyListQuery } from './params.js';
@@ -22,8 +22,8 @@ export type Answer =
 export interface MeterServiceDeps {
   readonly data: MeterData;
   readonly badges: BadgeCache;
-  /** The on-chain agentWallet read the payment check makes before answering ok from the cache. */
-  readonly walletOnChain?: (token: bigint) => Promise<string | null>;
+  /** The on-chain record (CIS-8004 `agentOf`) the payment check reads and decides on before answering ok from the cache. */
+  readonly agentOnChain?: (token: bigint) => Promise<ChainAgentView | null>;
   readonly now?: () => number;
 }
 
@@ -74,9 +74,9 @@ export class MeterService {
   }
 
   async check(token: bigint, payTo: string): Promise<Answer> {
-    const { data, badges, walletOnChain, now } = this.#deps;
+    const { data, badges, agentOnChain, now } = this.#deps;
     const result = await checkPayment(
-      { data, badges, ...(walletOnChain === undefined ? {} : { walletOnChain }), ...(now === undefined ? {} : { now }) },
+      { data, badges, ...(agentOnChain === undefined ? {} : { agentOnChain }), ...(now === undefined ? {} : { now }) },
       token,
       payTo,
     );

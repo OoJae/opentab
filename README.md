@@ -13,11 +13,43 @@ OpenTab lets an AI agent pay for metered API calls without a chain transaction p
    voucher signed by its session key.
 4. Once per cycle it settles in one sponsored transaction that forwards CCD to the seller's
    agentWallet and records the settlement in the same step.
-5. An agent that skips its tab is proven in default from its own signed vouchers and refused by
-   every seller that reads the bureau.
+5. An agent that skips its tab can be proven in default from its own signed vouchers. Every seller
+   that reads the bureau then refuses its owner while the owner is flagged: for 24 hours after the
+   last default report (the bureau's `flag_ttl_ms`), or until the defaulted tabs are paid, whichever
+   comes first. The proof covers what the vouchers acknowledge, which leaves out the last call on
+   each lane; tab-gate bounds that unproven part per tab (`MAX_UNPROVEN_MICROCCD`,
+   [`services/tab-gate/README.md`](services/tab-gate/README.md)).
 
 Status: **in development** for the Concordium Trusted Agents Hackathon (Encode Club, Nov–Dec 2026).
 Everything runs on Concordium **testnet**.
+
+## Try it in 5 minutes
+
+Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
+
+- [app.useopentab.com/verify](https://app.useopentab.com/verify): the latest recorded run, checked in
+  your browser against the indexer and a testnet node, with one verdict for the record and the
+  checks it leaves to the CLI named.
+- [app.useopentab.com/dashboard](https://app.useopentab.com/dashboard): measured usage, ours apart
+  from external, and "not measured yet" where nothing is measured.
+- [app.useopentab.com/agents](https://app.useopentab.com/agents): OpenTab's seven agents (three of
+  them STAGED) and the six checks of `opentab verify agents` for each.
+- From a terminal, the same checks from public chain data alone:
+
+  ```sh
+  npx @useopentab/cli verify demo      # the latest recorded run
+  npx @useopentab/cli verify agents    # the seven agents in the testnet Agent Registry
+  ```
+
+- Meter's paid MCP tools with their prices (listing is free; no tab, no key):
+
+  ```sh
+  curl -s https://meter.useopentab.com/mcp -H 'content-type: application/json' \
+    -H 'accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+  ```
+
+[Verify it](#verify-it) below says what each command checks.
 
 ## What runs on testnet
 
@@ -37,9 +69,11 @@ Everything runs on Concordium **testnet**.
   true`). `opentab verify agents` checks both.
 - **Hosted services** on `<role>.useopentab.com`: the web app (`app`), the facilitator (`pay`), the
   Bureau's consent attestor (`verify`), the indexer (`index`) and the agents (`meter`, `notary`, `scout`,
-  `bureau`, `lapse`); fourteen Railway services in all ([`infra/railway/README.md`](infra/railway/README.md)).
-  The uptime monitor ([`services/uptime`](services/uptime/README.md), on Railway since 28 Nov) checks
-  every one of them once a minute and serves the measured availability at
+  `bureau`, `lapse`); fourteen Railway services and a Postgres database in all
+  ([`infra/railway/README.md`](infra/railway/README.md)). The uptime monitor
+  ([`services/uptime`](services/uptime/README.md), on Railway since 28 Nov) checks the nine public
+  endpoints above once a minute (the two tab-gates through their sellers' public edges; `cvs`,
+  Lapse-3 and the database are not probed) and serves the measured availability at
   [uptime-production-ed3c518e.up.railway.app/v1/uptime.md](https://uptime-production-ed3c518e.up.railway.app/v1/uptime.md). It runs on Railway too, so a Railway-wide outage
   shows there as a gap, not as up time. [`.github/workflows/uptime.yml`](.github/workflows/uptime.yml)
   runs the same checks from GitHub: it is scheduled every 30 minutes while the repository is private,
@@ -49,10 +83,13 @@ Everything runs on Concordium **testnet**.
   sells card lints on tabs and badge repairs for 25 CCD exact
   ([`agents/notary/README.md`](agents/notary/README.md)). Scout, the buyer, pays Meter and Notary on
   tabs. The hosted record [`e2e/runs/2026-11-28-hosted-211449Z`](e2e/runs/2026-11-28-hosted-211449Z.md)
-  (not CI; what `npx @useopentab/cli verify demo` checks by default) has 7,944 paid calls settled in 11
-  settlements. Among them are Scout's hosted report run of 28 Nov (1,365 paid calls, 1,273 agents) and
-  a 400-call burst whose receipt log is in the record. It also has a STAGED default with its cure,
-  and Notary's gate refusing the defaulter's owner.
+  (not CI; what `npx @useopentab/cli verify demo` checks by default) has 7,944 receipted calls (calls
+  a seller signed a receipt for) settled in 11 settlements, 43.31 CCD to the sellers. Among them are
+  Scout's hosted report run of 28 Nov (1,365 paid calls, 1,273 agents) and a 400-call burst on Scout's
+  identity, run from the operator's machine (`e2e/testnet/scout-burst.ts`), not from Railway. The
+  burst's receipt log is in the record: 320 of its calls were charged 0.005 CCD and 80 were
+  registry-fallback answers receipted at 0. It also has a STAGED default with its cure, and Notary's
+  gate refusing the defaulter's owner.
 - **The handshake** that opens a tab runs over HTTPS (`/.well-known/ccd-tab/handshake`) or over A2A
   JSON-RPC (spec §5.1): Meter's and Notary's agents serve `POST /a2a/v1` and relay each hello to their
   tab-gate, which answers both bindings with one responder. Its P1 checks (badges recomputed, the line
@@ -93,13 +130,8 @@ owner binds in CIS-8. See [`docs/verify-kit.md`](docs/verify-kit.md). Both run f
 [`packages/cli/CHANGELOG.md`](packages/cli/CHANGELOG.md)); from a checkout,
 `pnpm --dir packages/cli opentab verify agents`.
 
-Meter's MCP tools, without a tab (listing is free):
-
-```sh
-curl -s https://meter.useopentab.com/mcp -H 'content-type: application/json' \
-  -H 'accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-```
+Meter's MCP tools can be listed without a tab: the `tools/list` call is in
+[Try it in 5 minutes](#try-it-in-5-minutes).
 
 ## Build with OpenTab
 
@@ -124,13 +156,15 @@ curl -s https://meter.useopentab.com/mcp -H 'content-type: application/json' \
 | `e2e/` | `local`: the payment loop on a fake chain; `agents`: the agents end to end; `testnet`: the golden path and the runners of the records; `runs`: testnet run records |
 | `sim/pg-offline` | LOCAL SIMULATION of Privacy Guardian identity disclosure on locally generated keys (Rust, `concordium_base`) |
 | `infra/` | Railway deployment (topology, Dockerfiles, container entrypoint); see `infra/railway/README.md` |
-| `.github/workflows/` | CI (typecheck, tests, web build, contract tests, secret scan), the nightly testnet run and the uptime check |
+| `.github/workflows/` | CI (typecheck, tests, web build, contract tests, secret scan, dependency audits), the image builds, the nightly testnet run, the scheduled `verify demo` and the uptime check |
 | `docs/` | Trust notes, provenance, decisions; the STRIDE threat model is [`docs/threat-model.md`](docs/threat-model.md); a DPIA draft ([`docs/dpia.md`](docs/dpia.md)); the dated [path to production](docs/path-to-production.md); operations runbooks in `docs/runbooks/` |
 
 ## Honest limits
 
 See [`docs/trust-notes.md`](docs/trust-notes.md). In short: accountable is not the same as endorsed;
 the seller underwrites each tab; identity is not uniqueness; testnet identities are test-grade.
+On testnet the services' account keys are wallet exports held as hosting secrets, not in a hardware
+or KMS-backed signer ([`SECURITY.md`](SECURITY.md)).
 [`docs/threat-model.md`](docs/threat-model.md) lists the threats per component (the MCP surface, the
 A2A binding and card signatures included), the mitigations in the code, the single points of failure we
 operate and what changes before mainnet.
@@ -138,7 +172,8 @@ operate and what changes before mainnet.
 ## Provenance
 
 We had no agent before this hackathon. All code and agents in this repository were written from
-18 Nov 2026. See [`docs/provenance.md`](docs/provenance.md).
+18 Nov 2026 (the first commit, `b0b711c`). See [`docs/provenance.md`](docs/provenance.md), which
+also says how the repository was made.
 
 ## License
 

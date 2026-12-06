@@ -1,7 +1,7 @@
 # CIS-8 namespaces `ccdtab:session-v1` and `ccdtab:attestor-v1`, and EVM session keys
 
-Status: draft 0.3 (5 Dec 2026; 0.2 adds agent card signatures, §9; 0.3 adds EVM buyer session keys
-under `eip155:*`, §2a). Companion to
+Status: draft 0.4 (6 Dec 2026; 0.2 added agent card signatures, §9; 0.3 states what a revoked
+seller key can still sign, §8; 0.4 adds EVM buyer session keys under `eip155:*`, §2a). Companion to
 `spec/ccd-tab-v1.md` (§1.2, §2.12, §3.5). Where the two disagree, `ccd-tab-v1.md` and the
 `tab_bureau` code win.
 
@@ -239,7 +239,17 @@ brake for a leaked key, with these effects:
   key pinned in the line, not against CIS-8. The debt a report can prove stays capped at the
   tab's settled total plus its limit.
 - **Seller session key.** No new tabs open with that seller. The seller refuses handshakes itself,
-  and buyers that check the binding refuse its accepts.
+  and buyers that check the binding refuse its accepts. A revocation alone does not stop the key
+  on tabs that are already open: the deployed contract (module `1d75944d…`) checks the seller side
+  of `raiseLimit`, `ReportV1` and `CloseAckV1` against the key pinned in the seller record, and
+  reads no registry for them. Until the seller registers again, whoever holds the revoked key can
+  raise every open tab of that seller as far as the seller policy, `per_seller_max` and the line's
+  headroom allow (which also raises the provable cap), authorize relayed default reports (the
+  evidence must still be the buyer's vouchers) and acknowledge closes. A seller whose key leaked
+  MUST therefore bind a new key and call `registerSeller` with it (§7) right away, not only revoke
+  the old one; from that call on, every open tab of the seller checks the new key. A later module
+  should also read the seller key's registration wherever the seller side signs (`ccd-tab-v1.md`
+  §3.12).
 - **Attestor key.** The contract authorizes attestors by its allow-list only, so the admin MUST
   also remove the key there. The CIS-8 revocation publishes when the operator stopped vouching
   for the key, which lets auditors flag lines attested after that time.
@@ -330,7 +340,7 @@ proof signature   f6df837983907f4cd4e40b7c62da8229e997fdd3cf93ef37817268da392121
   `PROOF_SCHEME_SOLANA_ED25519`, `ed25519KeyId`, `sessionKeyHash`, `cis8CanonicalMessage`,
   `isKeyBoundTo`.
 - `tab_bureau`: `ExternalKeyId::session_ed25519`, `ExternalKeyId::session_secp256k1`,
-  `ExternalKeyId::buyer_session_key` (§2a, draft 0.3), `sig::verify_session_sig` and
+  `ExternalKeyId::buyer_session_key` (§2a, draft 0.4), `sig::verify_session_sig` and
   `key_valid_for`.
 - EVM keys (§2a): `@opentab/codec` has the key id, address and CIS-8 proof
   (`secp256k1KeyId`, `cis8EvmCanonicalMessage`, `encodeCis8EvmRegisterParams`); the session

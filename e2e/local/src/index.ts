@@ -3,7 +3,7 @@
  * these: `FakeBureau` (the tab_bureau subset the loop needs), `FakeNode` (every chain port, with
  * signature and nonce checks), deterministic TEST-ONLY accounts and seeds, and `startLoop`.
  */
-export { BureauReject, type BureauState, type CallContext, type CallEffects, FakeBureau, type FakeBureauConfig } from './fakeBureau.js';
+export { BureauReject, type BureauState, buyerCloseAt, type CallContext, type CallEffects, DEFAULT_MIN_STEP, FakeBureau, type FakeBureauConfig } from './fakeBureau.js';
 export { FakeNode, NODE_RATES, type PendingTransaction, type SentTransaction } from './fakeNode.js';
 export { badgeCard, type CheckPorts, type LoopCards, loopCards } from './handshakeChecks.js';
 export {

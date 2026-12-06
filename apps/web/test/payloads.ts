@@ -10,6 +10,7 @@ import {
   singleKeyAccountSignatures,
   toHex,
 } from '@opentab/codec';
+import { encodeRegisterAgentParams, encodeSetAgentUriParams, type RegisterAgentParams } from '../../../packages/onboard/src/cis8004.js';
 import { encodeJsonBase64url } from '../src/lib/base64url.js';
 import { AGENT_WALLET, BUREAU_INDEX, NOW, OWNER, SESSION_PUB, SESSION_SEED } from './fakes.js';
 
@@ -19,10 +20,10 @@ export function registerKeyParam(account = OWNER, seed = SESSION_SEED, namespace
   return toHex(encodeRegisterExternalKeyParams({ externalKey, proof: { scheme: PROOF_SCHEME_SOLANA_ED25519, signature }, metadata: [] }));
 }
 
-export function setWalletParam(wallet = AGENT_WALLET): string {
+export function setWalletParam(wallet = AGENT_WALLET, tokenId = 7n): string {
   return toHex(
     encodeSetAgentWalletParams({
-      tokenId: 7n,
+      tokenId,
       newWallet: accountAddressFromBase58(wallet),
       deadline: BigInt(NOW + 600_000),
       signature: singleKeyAccountSignatures(new Uint8Array(64).fill(9)),
@@ -30,10 +31,24 @@ export function setWalletParam(wallet = AGENT_WALLET): string {
   );
 }
 
-export function registerSellerParam(): string {
+/** The card a test registers or pins: its URI and the SHA-256 of its bytes. */
+export const CARD_URI = 'https://cards.acme.example/seller/cards/ab.json';
+export const CARD_HASH = new Uint8Array(32).fill(0xab);
+
+/** `CIS-8004.register` as @opentab/onboard encodes it for `opentab init` (extra: what it never sets). */
+export function registerAgentParam(agentUri: string | null = CARD_URI, extra: Partial<Pick<RegisterAgentParams, 'externalReference' | 'initialMetadata'>> = {}): string {
+  return toHex(encodeRegisterAgentParams({ agentUri, metadataHash: CARD_HASH, externalReference: null, initialMetadata: [], ...extra }));
+}
+
+/** `CIS-8004.setAgentURI` as @opentab/onboard encodes it for `opentab init`. */
+export function setAgentUriParam(tokenId = 9n, agentUri: string | null = CARD_URI): string {
+  return toHex(encodeSetAgentUriParams({ tokenId, agentUri, metadataHash: CARD_HASH }));
+}
+
+export function registerSellerParam(sellerToken = 9n): string {
   return toHex(
     encodeRegisterSellerParams({
-      sellerToken: 9n,
+      sellerToken,
       sessionKey: ed25519KeyId(SESSION_PUB),
       policy: {
         maxTabLimit: 50_000_000n,
@@ -67,8 +82,8 @@ export function initRequest(overrides: Record<string, unknown> = {}): Record<str
     agent: '9',
     steps: [
       { kind: 'update', label: 'Register the session key', contract: { index: '12801', subindex: '0' }, receiveName: 'CIS-8.registerExternalKey', maxEnergy: '30000', parameter: registerKeyParam() },
-      { kind: 'update', label: 'Set the agent wallet', contract: { index: '12802', subindex: '0' }, receiveName: 'CIS-8004.setAgentWallet', maxEnergy: '30000', parameter: setWalletParam() },
-      { kind: 'update', label: 'Register the agent', contract: { index: '12802', subindex: '0' }, receiveName: 'CIS-8004.register', maxEnergy: '50000', parameter: 'deadbeef' },
+      { kind: 'update', label: 'Set the agent wallet', contract: { index: '12802', subindex: '0' }, receiveName: 'CIS-8004.setAgentWallet', maxEnergy: '30000', parameter: setWalletParam(AGENT_WALLET, 9n) },
+      { kind: 'update', label: 'Register the agent', contract: { index: '12802', subindex: '0' }, receiveName: 'CIS-8004.register', maxEnergy: '50000', parameter: registerAgentParam() },
       { kind: 'sponsored', label: 'Register as a seller', entrypoint: 'registerSeller', parameter: registerSellerParam() },
     ],
     ...overrides,

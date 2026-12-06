@@ -3,11 +3,13 @@
  *   keygen --role <buyer|seller|attestor|ci-attestor> [--name N] [--key-dir D]
  *   cis8-proof --key N --account <owner address> [--contract i,s] [--genesis hex] [--key-dir D]
  *   agent-wallet-proof --wallet <export.json> --token-id T --owner <address> --nonce N --deadline <ms> [--contract i,s] [--genesis hex]
- *   serve [--socket P] [--key-dir D] [--state-dir D] [--bureau i,s] [--restored]
+ *   serve [--socket P] [--key-dir D] [--state-dir D] [--bureau i,s] [--init] [--restored <when>]
  *   status [--socket P]
- *   audit-verify [--log P]
+ *   audit-verify [--log P | --state-dir D]   (the log and its sealed segments)
  * Output is JSON on stdout. Nothing secret is ever printed: keygen prints only the public key and
- * the CIS-8 ExternalKeyId.
+ * the CIS-8 ExternalKeyId. `--restored` takes the restore's date and time (as KEYD_RESTORED).
+ * `serve` exits 1 when keyd stops signing (a failed persist or audit append), so its supervisor
+ * restarts it; `status` exits 1 while keyd reports a failure.
  */
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -30,10 +32,11 @@ import {
 } from '@opentab/codec';
 import { agentWalletProof } from './account/agentWalletProof.js';
 import { destroyWallet, loadWalletExport } from './account/walletExport.js';
-import { verifyAuditLog } from './audit/log.js';
+import { verifyAuditChain } from './audit/log.js';
 import { daemonConfigFromEnv, defaultSocketPath, startDaemon } from './daemon.js';
 import { KeydError } from './errors.js';
 import { defaultKeyDir, generateKeyFile, keyFilePath, readKeyFile } from './keys/keyfile.js';
+import type { TabDirectory } from './policy/tabs.js';
 import { isKeyRole } from './roles.js';
 import { KeydClient } from './rpc/client.js';
 
@@ -41,6 +44,10 @@ export interface CliIo {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   env: NodeJS.ProcessEnv;
+  /** How `serve` waits for a stop request (default: SIGINT or SIGTERM). */
+  signals?: ServeSignals;
+  /** The tab directory `serve` reads instead of the chain over gRPC (tests). */
+  tabs?: TabDirectory;
 }
 
 const USAGE = `usage: opentab-keyd <keygen|cis8-proof|agent-wallet-proof|serve|status|audit-verify> [options]`;
@@ -186,7 +193,12 @@ async function walletProof(args: string[], io: CliIo): Promise<void> {
   }
 }
 
-async function serve(args: string[], io: CliIo): Promise<void> {
+/** After keyd stopped signing, how long `serve` keeps the socket open so refusals in flight reach their clients. */
+const FAILURE_DRAIN_MS = 1_000;
+/** How long `serve` then waits for a clean close before it exits anyway. */
+const FAILURE_CLOSE_MS = 5_000;
+
+async function serve(args: string[], io: CliIo, signals: ServeSignals): Promise<number> {
   const { values } = parseArgs({
     args,
     strict: true,
@@ -195,7 +207,8 @@ async function serve(args: string[], io: CliIo): Promise<void> {
       'key-dir': { type: 'string' },
       'state-dir': { type: 'string' },
       bureau: { type: 'string' },
-      restored: { type: 'boolean' },
+      init: { type: 'boolean' },
+      restored: { type: 'string' },
     },
   });
   const cfg = daemonConfigFromEnv(io.env, {
@@ -203,9 +216,10 @@ async function serve(args: string[], io: CliIo): Promise<void> {
     ...(values['key-dir'] === undefined ? {} : { keyDir: values['key-dir'] }),
     ...(values['state-dir'] === undefined ? {} : { stateDir: values['state-dir'] }),
     ...(values.bureau === undefined ? {} : { bureau: contractArg(values.bureau, TESTNET_CIS8, '--bureau') }),
-    ...(values.restored === true ? { restored: true } : {}),
+    ...(values.init === true ? { init: true } : {}),
+    ...(values.restored === undefined ? {} : { restoreFlag: values.restored }),
   });
-  const daemon = await startDaemon(cfg);
+  const daemon = await startDaemon(cfg, io.tabs, { log: (line) => io.stderr(`${line}\n`) });
   const status = daemon.core.status();
   out(io, {
     listening: daemon.server.socketPath,
@@ -213,24 +227,60 @@ async function serve(args: string[], io: CliIo): Promise<void> {
     keys: status.keys.map((k) => ({ name: k.name, role: k.role, publicKey: k.publicKey })),
     restored: status.restored,
     restoreReason: status.restoreReason,
+    warnings: status.warnings ?? [],
   });
-  await new Promise<void>((resolve) => {
-    const stop = (): void => {
-      process.off('SIGINT', stop);
-      process.off('SIGTERM', stop);
-      resolve();
-    };
-    process.on('SIGINT', stop);
-    process.on('SIGTERM', stop);
-  });
-  await daemon.close();
+  for (const w of status.warnings ?? []) io.stderr(`keyd warning: ${w}\n`);
+  const stopped = await Promise.race([signals.wait().then(() => null), daemon.failure]);
+  if (stopped === null) {
+    await daemon.close();
+    return 0;
+  }
+  // keyd stopped signing for good in this process: exit so the supervisor restarts it from disk.
+  io.stderr(`opentab-keyd serve: keyd stopped signing: ${stopped}; exiting so it can be restarted\n`);
+  signals.release();
+  await new Promise((r) => setTimeout(r, FAILURE_DRAIN_MS));
+  await Promise.race([daemon.close().catch(() => undefined), new Promise((r) => setTimeout(r, FAILURE_CLOSE_MS).unref())]);
+  return 1;
 }
 
-async function status(args: string[], io: CliIo): Promise<void> {
+/** How `serve` learns it was asked to stop (SIGINT/SIGTERM in the process; injectable for tests). */
+export interface ServeSignals {
+  /** Resolves once a stop is requested. */
+  wait(): Promise<void>;
+  /** Stops listening (serve is exiting for another reason). */
+  release(): void;
+}
+
+function processSignals(): ServeSignals {
+  let stop: (() => void) | undefined;
+  const release = (): void => {
+    if (stop === undefined) return;
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+    stop = undefined;
+  };
+  return {
+    wait: () =>
+      new Promise<void>((resolve) => {
+        stop = (): void => {
+          release();
+          resolve();
+        };
+        process.on('SIGINT', stop);
+        process.on('SIGTERM', stop);
+      }),
+    release,
+  };
+}
+
+async function status(args: string[], io: CliIo): Promise<number> {
   const { values } = parseArgs({ args, strict: true, options: { socket: { type: 'string' } } });
   const client = new KeydClient({ socketPath: values.socket ?? defaultSocketPath(io.env) });
   try {
-    out(io, await client.status());
+    const s = await client.status();
+    out(io, s);
+    // A health check can run `status`: it fails while keyd refuses to sign.
+    return s.failure === null ? 0 : 1;
   } finally {
     client.close();
   }
@@ -242,7 +292,8 @@ async function auditVerify(args: string[], io: CliIo): Promise<number> {
   const log =
     values.log ?? io.env.KEYD_AUDIT_LOG ?? (stateDir === undefined ? undefined : path.join(stateDir, 'audit.jsonl'));
   if (log === undefined) throw new KeydError('invalid_params', '--log (or KEYD_AUDIT_LOG / KEYD_STATE_DIR) is required');
-  const result = await verifyAuditLog(log);
+  // The log and the segments keyd sealed beside it, with every link between them.
+  const result = await verifyAuditChain(log);
   out(io, result);
   return result.ok ? 0 : 1;
 }
@@ -262,11 +313,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         await walletProof(args, io);
         return 0;
       case 'serve':
-        await serve(args, io);
-        return 0;
+        return await serve(args, io, io.signals ?? processSignals());
       case 'status':
-        await status(args, io);
-        return 0;
+        return await status(args, io);
       case 'audit-verify':
         return await auditVerify(args, io);
       default:

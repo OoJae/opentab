@@ -7,7 +7,11 @@
  * - it logged `TabSettled` for the close's tab and cycle;
  * - the attached amount is exactly `total − settled_total` before the block, and is > 0;
  * - exactly one transfer left the bureau in it: that amount, to the tab's snapshot seller wallet;
- * - after the block the tab's settled total is the close's total and the bureau holds 0 CCD.
+ * - after the block the tab's settled total is the close's total and the bureau holds 0 CCD;
+ * - with pinned bureau modules in the context, the bureau ran one of them in the block.
+ *
+ * Who sent it is reported (`sent by`), not checked: the contract accepts a settleTab from any
+ * account, since the buyer's signature and the exact amount already bind it.
  */
 import {
   accountAddressToBase58,
@@ -22,7 +26,7 @@ import {
   encodeSellerOfParams,
 } from '@opentab/codec';
 import { type Report, ReportBuilder } from '../report.js';
-import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, lineOf, tabOf, type VerifyContext } from './common.js';
+import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, lineOf, tabOf, verifyBureauModule, type VerifyContext } from './common.js';
 
 export async function verifySettlement(ctx: VerifyContext, hash: string): Promise<Report> {
   const rb = new ReportBuilder(`settlement ${hash}`);
@@ -31,6 +35,7 @@ export async function verifySettlement(ctx: VerifyContext, hash: string): Promis
   const call = bureauCall(ctx, tx, 'settleTab');
   if (!rb.check('calls tab_bureau.settleTab on this bureau', call !== undefined, tx.calls.map((c) => c.receiveName).join(', ') || tx.type)) return rb.build();
   if (call === undefined) return rb.build();
+  await verifyBureauModule(ctx, tx, rb);
   const params = attempt(rb, 'settleTab parameter decodes', () => decodeSettleTabParams(call.parameter));
   if (params === null) return rb.build();
   const { close } = params;
@@ -68,8 +73,11 @@ export async function verifySettlement(ctx: VerifyContext, hash: string): Promis
   const line = await lineOf(ctx, before.lineId, tx.blockHash);
   if (rb.check('the tab’s line exists', line !== null) && line !== null) {
     rb.check('close signed by the line’s pinned session key', ed25519Verify(params.buyerSig, encodeCloseVoucherV1(close), line.sessionKey.publicKey));
-    const payers = [line.owner, ...(line.buyerWallet === null ? [] : [line.buyerWallet])].map(accountAddressToBase58);
-    rb.check('sent by the buyer wallet or the line owner', payers.includes(tx.sender), tx.sender);
+    // The contract lets any account send a settleTab: the buyer's signed close and the attached
+    // amount are what make it valid. Who sent it is reported, not checked.
+    const owner = accountAddressToBase58(line.owner);
+    const wallet = line.buyerWallet === null ? null : accountAddressToBase58(line.buyerWallet);
+    rb.fact('sent by', tx.sender === wallet ? 'the buyer wallet' : tx.sender === owner ? 'the line owner' : 'another account (the contract accepts a settleTab from any sender)');
   }
   // The contract checks the ack against the seller's current pinned key while the seller record
   // belongs to the tab's seller owner, and against the tab's snapshot key otherwise.

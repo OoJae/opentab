@@ -52,6 +52,8 @@ async function handshakeA(loop: Loop, checks: ReturnType<NonNullable<Loop['cards
     limit: 10n * CCD,
     cycleMs: 600_000n,
     maxLanes: 4,
+    maxPricePerCall: PRICE,
+    cycleBudget: 10n * CCD,
   });
   return performance.now() - started;
 }

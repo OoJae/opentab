@@ -148,7 +148,7 @@ describe('the script', () => {
     const { keysDir, keydDir } = await fakeKeys();
     const { bin, log } = await fakeRailway();
     const out = await new Promise<{ code: number | null; stdout: string }>((resolve) => {
-      const c = spawn(process.execPath, ['--import', 'tsx', path.join(ROOT, 'scripts/deploy/railway-secrets.ts'), '--service', 'bureau', '--keys-dir', keysDir, '--keyd-dir', keydDir], {
+      const c = spawn(process.execPath, ['--import', 'tsx', path.join(ROOT, 'scripts/deploy/railway-secrets.ts'), '--execute', '--service', 'bureau', '--keys-dir', keysDir, '--keyd-dir', keydDir], {
         cwd: ROOT,
         env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', RAILWAY_BIN: bin },
         stdio: ['ignore', 'pipe', 'inherit'],
@@ -175,7 +175,7 @@ describe('the script with an opt-in secret', () => {
     const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
       const c = spawn(
         process.execPath,
-        ['--import', 'tsx', path.join(ROOT, 'scripts/deploy/railway-secrets.ts'), '--service', 'indexer', '--keys-dir', keysDir, '--keyd-dir', keydDir, ...extra],
+        ['--import', 'tsx', path.join(ROOT, 'scripts/deploy/railway-secrets.ts'), '--execute', '--service', 'indexer', '--keys-dir', keysDir, '--keyd-dir', keydDir, ...extra],
         { cwd: ROOT, env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', RAILWAY_BIN: bin }, stdio: ['ignore', 'pipe', 'pipe'] },
       );
       let stdout = '';
@@ -207,6 +207,40 @@ describe('the script with an opt-in secret', () => {
   });
 });
 
+describe('the script without --execute, and --execute in production without --service (OPS-26)', () => {
+  async function runScript(args: readonly string[]): Promise<{ code: number | null; stdout: string; stderr: string; args: string }> {
+    const { keysDir, keydDir } = await fakeKeys();
+    const { bin, log } = await fakeRailway();
+    const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const c = spawn(process.execPath, ['--import', 'tsx', path.join(ROOT, 'scripts/deploy/railway-secrets.ts'), '--keys-dir', keysDir, '--keyd-dir', keydDir, ...args], {
+        cwd: ROOT,
+        env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', RAILWAY_BIN: bin },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      c.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
+      c.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+      c.on('exit', (code) => resolve({ code, stdout, stderr }));
+    });
+    return { ...out, args: await readFile(log, 'utf8').catch(() => '') };
+  }
+
+  it('is a dry run unless --execute is given: nothing is set', async () => {
+    const out = await runScript(['--service', 'bureau']);
+    expect(out.code).toBe(0);
+    expect(out.stdout).toMatch(/dry run: nothing was set/);
+    expect(out.args).toBe('');
+  });
+
+  it('refuses --execute in production without --service, and sets nothing', async () => {
+    const out = await runScript(['--execute']);
+    expect(out.code).toBe(2);
+    expect(out.stderr).toMatch(/^--execute in production sets only the services named with --service; known: facilitator, /);
+    expect(out.args).toBe('');
+  });
+});
+
 describe('the script in --dry-run', () => {
   it('prints names and sizes from a fake key directory and sets nothing', async () => {
     const { keysDir, keydDir } = await fakeKeys();
@@ -221,7 +255,7 @@ describe('the script in --dry-run', () => {
       c.on('exit', (code) => resolve({ code, stdout }));
     });
     expect(out.code).toBe(0);
-    expect(out.stdout).toMatch(/dry run: nothing was set\./);
+    expect(out.stdout).toMatch(/dry run: nothing was set/);
     expect(out.stdout).toMatch(/tab-gate-notary\.KEYD_KEY__NOTARY: \d+ bytes/);
     expect(out.stdout).not.toContain('TEST-ONLY');
   });

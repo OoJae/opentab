@@ -88,6 +88,23 @@ describe('the by-hand code (agentWalletByHand.ts)', () => {
     expect(toHex(s1)).toBe(S1.parameterHex);
   });
 
+  it.each([
+    ['a 0x prefix', `0x${'ab'.repeat(64)}`],
+    ['a trailing line end', `${'ab'.repeat(64)}\r\n`],
+    ['a space inside', `${'ab'.repeat(32)} ${'ab'.repeat(32)}`],
+    ['63 bytes', 'ab'.repeat(63)],
+    ['65 bytes', 'ab'.repeat(65)],
+    ['an odd digit', `${'ab'.repeat(63)}a`],
+    ['a non-hex digit', `${'ab'.repeat(63)}zz`],
+  ])('refuses a signature with %s instead of building a wrong parameter', (_name, signatureHex) => {
+    expect(() => setAgentWalletParameter({ tokenId: 42n, newWallet: input.newWallet, deadlineMs: input.deadlineMs, signatureHex })).toThrow('the signature must be 64 bytes: exactly 128 hex digits');
+  });
+
+  it('takes a signature in upper-case hex', () => {
+    const lower = setAgentWalletParameter({ tokenId: 42n, newWallet: input.newWallet, deadlineMs: input.deadlineMs, signatureHex: 'ab'.repeat(64) });
+    expect(toHex(setAgentWalletParameter({ tokenId: 42n, newWallet: input.newWallet, deadlineMs: input.deadlineMs, signatureHex: 'AB'.repeat(64) }))).toBe(toHex(lower));
+  });
+
   it('reads the nonce as Option<u64>, with the token as TokenIdU64', async () => {
     const asked: string[] = [];
     const client = (answer: string) => ({

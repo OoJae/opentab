@@ -13,7 +13,7 @@ import {
   verifyAccept,
 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { type CardSignatureStatus, type HandshakeErrorCode, RESPONDER_ERRORS, type ResponderOutcome } from '../src/index.js';
+import { type CardSignatureStatus, type HandshakeErrorCode, MemoryOwnerBudgetStore, RESPONDER_ERRORS, type ResponderOutcome } from '../src/index.js';
 import {
   BUREAU,
   BUYER_BADGE,
@@ -136,6 +136,9 @@ describe('construction', () => {
     expect(() => makeResponder(world, { termsHash: new Uint8Array(1) })).toThrow(RangeError);
     expect(() => makeResponder(world, { maxClockSkewSec: 301 })).toThrow(RangeError);
     expect(() => makeResponder(world, { agreementTtlMs: 0 })).toThrow(RangeError);
+    expect(() => makeResponder(world, { localPolicy: { minTabLimit: 0n } })).toThrow(RangeError);
+    expect(() => makeResponder(world, { localPolicy: { maxNewTabsPerOwnerPerDay: 0 } })).toThrow(RangeError);
+    expect(() => makeResponder(world, { localPolicy: { maxNewTabsPerOwnerPerDay: 1.5 } })).toThrow(RangeError);
   });
 });
 
@@ -501,6 +504,107 @@ describe('same owner and the proposed terms', () => {
     expectCode(await run(world, {}, responder), 'tier_too_low');
     world.chain.updateLine({ tier: 2 });
     expectCode(await run(world, {}, responder), 'limit_out_of_range');
+  });
+});
+
+describe('local policy: new tabs (a line cannot use up the seller\'s day)', () => {
+  const limit = (l: bigint) => ({ terms: { limit: l.toString(), cycleMs: 3_600_000, maxLanes: 4 } });
+
+  /** Moves line 7, its buyer agent and its session key to `owner`. */
+  function ownedBy(world: World, owner: Uint8Array): void {
+    world.chain.updateLine({ owner, buyerWallet: null });
+    world.chain.updateAgent(BUYER_TOKEN, { ownerAccount: owner, agentWallet: null });
+    world.chain.setKey(registration(owner, BUYER_KEY));
+  }
+
+  it('refuses a tab limit under the minimum', async () => {
+    const world = makeWorld();
+    const responder = makeResponder(world, { localPolicy: { minTabLimit: CCD } });
+    const tiny = await run(world, limit(1n), responder);
+    expectCode(tiny, 'limit_out_of_range');
+    if (!tiny.ok) expect(tiny.error.message).toBe('limit must be 1000000..50000000 microCCD');
+    expectCode(await run(world, limit(CCD - 1n), responder), 'limit_out_of_range');
+    expect((await run(world, limit(CCD), responder)).ok).toBe(true);
+    // Without a floor, 1 microCCD is still a valid limit.
+    expect((await run(world, limit(1n))).ok).toBe(true);
+  });
+
+  it('says so when the line leaves less than the minimum', async () => {
+    const world = makeWorld();
+    world.chain.updateLine({ openTotal: 500n * CCD - 500_000n });
+    const out = await run(world, limit(CCD), makeResponder(world, { localPolicy: { minTabLimit: CCD } }));
+    expectCode(out, 'limit_out_of_range');
+    if (!out.ok) expect(out.error.message).toBe('limit must be at least 1000000 microCCD, and this line leaves at most 500000');
+  });
+
+  it('caps new tabs per line owner per UTC day, until 00:00 UTC', async () => {
+    const world = makeWorld();
+    world.clock.ms = NOW_MS + 18 * 3_600_000; // 18:00 UTC
+    const responder = makeResponder(world, { localPolicy: { maxNewTabsPerOwnerPerDay: 2 } });
+    expect((await run(world, {}, responder)).ok).toBe(true);
+    expect((await run(world, {}, responder)).ok).toBe(true);
+    const third = await run(world, {}, responder);
+    expectCode(third, 'daily_budget_exhausted');
+    if (!third.ok) {
+      expect(third.error.retryAfterSec).toBe(6 * 3600);
+      expect(third.error.message).toBe('the line owner reached its daily maximum of 2 new tabs with this seller');
+    }
+    // The same identity (the T1 line's subject key) through another owner account does not.
+    ownedBy(world, STRANGER);
+    expectCode(await run(world, {}, responder), 'daily_budget_exhausted');
+    // Another owner's line of another identity has its own allowance; an alias of the same account does not.
+    world.chain.updateLine({ standingKey: { kind: 'subject', subjectKey: new Uint8Array(32).fill(0x5e) } });
+    expect((await run(world, {}, responder)).ok).toBe(true);
+    world.chain.updateLine({ standingKey: { kind: 'subject', subjectKey: new Uint8Array(32).fill(0x6e) } });
+    const alias = Uint8Array.from(BUYER_OWNER);
+    alias[31] = (alias[31]! + 1) & 0xff;
+    ownedBy(world, alias);
+    expectCode(await run(world, {}, responder), 'daily_budget_exhausted');
+    // The next UTC day starts afresh.
+    world.clock.ms = NOW_MS + DAY;
+    expect((await run(world, {}, responder)).ok).toBe(true);
+  });
+
+  it("keeps the day's counts in the store it is given, so a restarted responder does not reset them", async () => {
+    const world = makeWorld();
+    const store = new MemoryOwnerBudgetStore();
+    const first = makeResponder(world, { localPolicy: { maxNewTabsPerOwnerPerDay: 1 }, ownerBudgetStore: store });
+    expect((await run(world, {}, first)).ok).toBe(true);
+    const restarted = makeResponder(world, { localPolicy: { maxNewTabsPerOwnerPerDay: 1 }, ownerBudgetStore: store });
+    expectCode(await run(world, {}, restarted), 'daily_budget_exhausted');
+  });
+
+  it('counts only accepted hellos, and gives a tab back when signing fails', async () => {
+    const world = makeWorld();
+    let failNext = false;
+    const inner = new SeedSellerSigner(testSeed('seller session key'));
+    const signer = {
+      keyId: () => inner.keyId(),
+      publicKey: () => inner.publicKey(),
+      signAccept: (a: Parameters<typeof inner.signAccept>[0]) => inner.signAccept(a),
+      signAgreement: async (a: Parameters<typeof inner.signAgreement>[0]) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error('keyd down');
+        }
+        return inner.signAgreement(a);
+      },
+    };
+    const responder = makeResponder(world, { signer, localPolicy: { maxNewTabsPerOwnerPerDay: 1, minTabLimit: CCD } });
+    expectCode(await run(world, limit(1n), responder), 'limit_out_of_range');
+    failNext = true;
+    expectCode(await run(world, {}, responder), 'internal_error');
+    expect((await run(world, {}, responder)).ok).toBe(true);
+    expectCode(await run(world, {}, responder), 'daily_budget_exhausted');
+  });
+
+  it('the seller\'s own daily budget answers with the time to 00:00 UTC', async () => {
+    const world = makeWorld();
+    world.clock.ms = NOW_MS + 6 * 3_600_000 + 500;
+    world.chain.updateSeller({ day: BigInt(Math.floor(NOW_MS / DAY)), tabsToday: 100 });
+    const out = await run(world);
+    expectCode(out, 'daily_budget_exhausted');
+    if (!out.ok) expect(out.error.retryAfterSec).toBe(18 * 3600);
   });
 });
 

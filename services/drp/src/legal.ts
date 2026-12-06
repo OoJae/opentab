@@ -24,11 +24,24 @@ function item(id: string, requirement: string, ok: boolean, required: boolean, d
   return { id, requirement, status: ok ? 'met' : 'not_met', required, detail };
 }
 
+/**
+ * Why a reported tab no longer stands as an unpaid default, or null while it does. `unpaid` is
+ * already 0 for any tab that is not Defaulted (build.ts), so the status says how it ended.
+ */
+function noLongerInDefault(d: DefaultEntry): string | null {
+  if (d.status === 'Defaulted' && BigInt(d.unpaid) > 0n) return null;
+  if (BigInt(d.settledTotal) >= BigInt(d.reportedTotal)) return 'settled';
+  return d.status === 'Closed' ? 'closed' : 'resolved without payment';
+}
+
 /** The checklist, in a fixed order. */
 export function legalChecklist(input: ChecklistInput): ChecklistItem[] {
   const { defaults, subjects, pattern } = input;
   const reports = defaults.reduce((n, d) => n + d.reports.length, 0);
-  const paid = defaults.filter((d) => BigInt(d.unpaid) === 0n).map((d) => d.tabId);
+  const ended = defaults.flatMap((d) => {
+    const why = noLongerInDefault(d);
+    return why === null ? [] : [`tab ${d.tabId} (${why})`];
+  });
   const noArData = subjects.filter((s) => !s.credentials.some((c) => c.type === 'normal' && (c.revocationThreshold ?? 0) >= 1 && c.arData.length > 0));
   const lapsedPolicies = subjects.filter((s) => !policiesValidAt(s, input.builtAtMs));
   const ciDefaults = defaults.filter((d) => d.ci).length;
@@ -49,10 +62,12 @@ export function legalChecklist(input: ChecklistInput): ChecklistItem[] {
     ),
     item(
       'still_unpaid',
-      'Every reported tab is still unpaid when the pack is built.',
-      paid.length === 0,
+      'Every reported tab is still in default and unpaid when the pack is built.',
+      ended.length === 0,
       true,
-      paid.length === 0 ? 'No listed tab has been settled up to its reported total.' : `Settled since the report, remove from the case: tab ${paid.join(', tab ')}.`,
+      ended.length === 0
+        ? 'Every listed tab is still Defaulted on chain and not settled up to its reported total.'
+        : `No longer in default, remove from the case: ${ended.join(', ')}.`,
     ),
     item(
       'pattern_across_accounts',

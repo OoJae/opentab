@@ -32,12 +32,21 @@ npm has 0.1.3 (published 28 Nov 2026; it checks the same things as 0.1.2, faster
 
 ```sh
 opentab verify agents                # OpenTab's seven agents in the testnet Agent Registry
-opentab verify agents --token <id>   # any agent: the same five checks
+opentab verify agents --token <id>   # any agent: the same six checks
 ```
 
 From 0.1.1, without `--bundle`, `verify demo` reads `OPENTAB_EVIDENCE_URL`, else
-`<PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`,
-the bundle of OpenTab's latest recorded run that the web app serves.
+`<OPENTAB_PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`,
+the bundle of OpenTab's latest recorded run that the web app serves. (0.1.1 to 0.1.3 read
+`PUBLIC_BASE_URL`; from 0.1.4 the CLI reads only `OPENTAB_` variables.)
+
+**This page describes the kit in this repository, which will be 0.1.4** (not on npm yet;
+[`packages/cli/CHANGELOG.md`](../packages/cli/CHANGELOG.md)). What 0.1.4 adds to 0.1.3's checks:
+the bureau module check of every bureau transaction ([below](#the-bureau-module)), the contract's
+own rules for `reportDefault`, the settlement sender as a fact rather than a check, `verify demo`
+refusing two lines that share an identity-proof anchor, `--timeout` on every verify command, and
+a harder bundle download and bundle text ([Evidence bundle](#evidence-bundle-opentab-evidencev1),
+[Trust](#trust)). Where 0.1.3 differs, this page says so.
 
 ## What each command checks
 
@@ -49,8 +58,11 @@ the bundle of OpenTab's latest recorded run that the web app serves.
 4. the attached amount equals `total − settled_total`, read from `tabOf` at the block before, and is positive;
 5. exactly one transfer left the bureau in the transaction: that amount, to the tab's snapshot seller wallet;
 6. after the block, the tab's settled total equals the close's total and the bureau holds 0 CCD;
-7. `TabSettled.acked` equals whether the CloseAck signature verifies with the seller's key;
-8. the sender is the buyer wallet or the line owner.
+7. `TabSettled.acked` equals whether the CloseAck signature verifies with the seller's key.
+
+Who sent it is a fact, not a check (`sent by: the buyer wallet`, `the line owner` or `another
+account`): the contract accepts a settleTab from any account, and the buyer's signed close and the
+exact amount are what bind it. 0.1.3 failed any sender other than the buyer wallet or the line owner.
 
 **line** (an `openLine`): `LineOpened(line_id, commitment)` with
 `commitment = H(terms_hash ‖ H(ConsentAttestationV1))`; the terms name this network and bureau, are
@@ -62,17 +74,48 @@ matches the terms and the tier. A CI line (attested by a `ciAttestors` key) whos
 `vaa_tx` are both zero names no anchors: it is reported as "identity proof: none anchored" instead of
 failing. Any other line, or a CI line that names anchors, still needs both.
 
+The report names both anchors and says that their binding to the line is **attested, not
+re-derived** (`identity proof binding`): the anchors hold only hashes, so the kit cannot recompute
+that the identity proof is about this line's terms; it relies on the attestor's signature over the
+attestation that names them. `verify demo` fails a bundle in which two lines name the same CCDVRA or
+CCDVAA anchor, counting the bundle's `lines` entries and the lines its openLine transactions open
+(a line checked both ways counts once). It cannot see reuse across bundles: that would need an
+index of every line's anchors.
+
 **tab** (an `openTab`): `TabOpened` for the tab, line and seller; `H(agreement)` is the tab's
 `agreement_hash`; the buyer signed with the line's session key and the seller with the key the tab
 snapshotted; `tabOf` has the agreed wallet, limit, cycle, grace and lanes; then each settlement.
 
 **tx**: the transaction's calls, events (decoded for tab_bureau, CIS-8004 and CIS-8), transfers and
 fee, plus the checks of its kind: registry calls must log their registry event (`setAgentWallet`
-must set a wallet that is not the owner), `settleTab`, `openLine` and `openTab` run the checks above,
-`reportDefault` re-proves the default (evidence hash = H(the reported vouchers), every voucher
-signed by the line's session key and issued in the reported cycle), anchors must come from the
-anchor account, an exact payment must be a CCD transfer. A DRP-1 anchor (`anchorDRP`, inferred from
-its payload) must be a `RegisterData` of exactly `"OTDRP1" ‖ <32-byte root>` from the anchor
+must set a wallet that is neither the owner nor an alias of the owner's account), `settleTab`,
+`openLine` and `openTab` run the checks above, anchors must come from the anchor account, an exact
+payment must be a CCD transfer. A transaction of kind `other` (a report anchor, for example) is
+only checked to be finalized and successful, and the report says so (`kind checks: none`).
+
+`reportDefault` is re-derived with the contract's own rules (`report_default` and `seller_key_for`
+in `contracts/tab_bureau/src/contract.rs`; `proven_total` and `report_opens_at` in `rules.rs`):
+
+- the evidence hash is H(the reported vouchers), and the tab was not Closed before the block;
+- every voucher names this network, bureau and tab, is signed by the line's session key, and was
+  issued between the tab's opening and the end of the reported cycle, both ends included (a voucher
+  counts for every cycle from the opening on, so a later cycle's report may carry an earlier
+  cycle's voucher);
+- the vouchers are on strictly increasing lanes below the tab's lane count;
+- proven = the sum, over the tab's lanes, of the larger of the recorded total and the voucher's
+  acked total, capped at the settled total plus the limit; it must exceed both the settled total and
+  what earlier reports proved, before the block;
+- after the block the tab is Defaulted, with that reported total;
+- the block came no earlier than the cycle's report window opened (cycle end + grace + settle
+  window);
+- a report sent by anyone but the seller's owner or wallet carries a `ReportV1` signed with the key
+  the contract uses: the seller's current session key while the seller record still belongs to the
+  tab's seller owner, else the key the tab snapshotted at openTab.
+
+0.1.3 summed the vouchers alone, accepted only vouchers issued in the reported cycle (end
+excluded), and only said whether a signed report was attached.
+
+A DRP-1 anchor (`anchorDRP`, inferred from its payload) must be a `RegisterData` of exactly `"OTDRP1" ‖ <32-byte root>` from the anchor
 account; the kit reports the root. Recomputing that root from the pack needs the pack and its key,
 which only the claimant holds: that is `drp verify` (`services/drp`), not the verify kit.
 
@@ -98,6 +141,10 @@ the block before and at the transaction's block (`src/verify/ops.ts`):
 
 The views at a block include the block's other transactions, so a same-block transaction that
 touched the same records would make these checks fail; the bureau's history has none.
+
+**Every bureau transaction** these commands check (settlement, line, tab, tx, and each item of
+`verify demo`) is also checked to have run a module the kit pins: see
+[The bureau module](#the-bureau-module).
 
 **Expectations a bundle can add** (`transactions[].expect`, checked by `verify demo`):
 
@@ -139,12 +186,18 @@ against the indexer's decoded events and values; the expectations above that onl
 answer, against the node; each line of `lines` with `verifyLine` against the node, so each
 attestation's signature and attestor and its anchors; and, when the bundle carries receipt logs,
 every voucher and receipt under the receipt rules with its signature verified (at most 2,000 signed
-messages a record; the rest are counted and left to `verify demo`). The hosted records (what
-`latest.json` serves), the repair records and the CI contract-operation records carry no receipt
-log, so the page checks no voucher or receipt of theirs; the CI golden-path records do. Left to `verify demo`: each tab's
-agreement, each settlement's close voucher, transfer and the bureau's balance after it, each
-default report's vouchers, the registry events and the views around the bureau's housekeeping and
-review calls.
+messages a record, a chunk at a time; the rest are counted and left to `verify demo`). The CI
+golden-path records and the hosted records from 28 Nov 2026 on carry receipt logs (the 28 Nov
+records hold the 400-call burst's); the hosted records of 25 and 26 Nov 2026, the repair records
+and the CI contract-operation records carry none, so the page checks no voucher or receipt of
+theirs. The page also checks, on the node, that the registries run the module refs the kit pins
+(again once a passed check is 60 s old; a changed registry fails the agent and line checks rather
+than leaving them unchecked), and, for each bureau transaction and line, that the bureau ran one of
+its pinned modules in that block. It sums the transaction rows and gives one verdict for the whole
+record: the worst of the rows, the signatures, the receipt logs, the lines, the node checks and
+whether the record names the deployed bureau. Left to `verify demo`: each tab's agreement, each
+settlement's close voucher, transfer and the bureau's balance after it, each default report's
+vouchers, the registry events and the views around the bureau's housekeeping and review calls.
 
 **receipts**: see the receipt log below.
 
@@ -177,15 +230,21 @@ is checked); its card is fetched from whatever `agent_uri` the chain names, thro
 SSRF-safe fetch.
 
 Checks 1 to 4 and 6 come from the chain and the card alone; check 5 is the Concordium Agent Registry's own
-verdict, reported next to them. Every agent is checked even when another fails, 3 at a time, within
-`--timeout` (default 60 s) from the command's start, with node reads, card fetches and check-badge
-requests retried as below.
+verdict, reported next to them. When that service never answers (failures in transit, or HTTP 429
+or 5xx until its retries end), 0.1.4 reports check 5 as `not checked` and decides the agent on its
+other checks, and the summary counts those agents; 0.1.3 failed every agent then. A verdict the
+service does give, `badge_valid: false` included, still decides the check. Every agent is checked
+even when another fails, 3 at a time, within `--timeout` (default 60 s) from the command's start,
+with node reads, card fetches and check-badge requests retried as below.
 
 The web app runs the same six checks for OpenTab's agents on `/verify` and `/agents`, with the
 CLI's own `verifyAgent` in the browser: the registry is read from the node there, the card is hashed
-and its signature verified there, and the card bytes, the CIS-8 registrations and the hosted verdict,
-which a browser cannot read across origins, are read by its server; each check says where it was
-read (`apps/web/README.md`).
+and its signature verified there. Three reads are made by the web app's server, and the page takes
+them on its word: the card bytes, because an `agent_uri` may name any origin while the page's
+Content-Security-Policy lets it connect only to its own services and the node, so the server fetches
+cards with the CLI's SSRF-safe fetch; and the CIS-8 registrations and the hosted check-badge's
+verdict, because the CLI's code for those reads runs only in Node. Each check says where it was read
+(`apps/web/README.md`).
 
 ## When the node is busy
 
@@ -200,9 +259,13 @@ By default the kit reads the public testnet node, which rate-limits (HTTP 429, w
 - **Waits**: 0.25–0.5 s before the second attempt, doubling up to 4–8 s (random within each range,
   so the 8 checks of `verify demo` do not retry in step); at most 12 attempts and 60 s per read. Each
   attempt also has the client's 30 s gRPC deadline.
-- **`verify demo` and `verify agents`**: one deadline for the whole command, `--timeout` seconds
-  (default 60) from its start, the bundle download, the genesis check, the card fetches (a pinned
-  badge's card in `verify demo` included) and the check-badge requests included. No retry or wait
+- **Every verify command** (from 0.1.4; in 0.1.3 only `verify demo` and `verify agents`): one
+  deadline for the whole command, `--timeout` seconds (default 60) from its start. For `verify tx`,
+  `settlement`, `line`, `tab` and `receipts` it bounds every node read, the indexer lookup (within
+  15 s or the time left, whichever is shorter) and any download, and the command ends by the
+  deadline plus one second. For `verify demo` and `verify agents` it covers the node reads, the
+  bundle download, the genesis check, the card fetches (a pinned badge's card in `verify demo`
+  included) and the check-badge requests. No retry or wait
   starts past it; a read still waiting at the deadline is abandoned and its gRPC call cancelled
   (the node sees the stream reset, rather than held open until the client's own 30 s deadline).
   When reads were retried, the report says how many (`node reads retried: N`).
@@ -225,7 +288,10 @@ By default the kit reads the public testnet node, which rate-limits (HTTP 429, w
   suspended) …`, adding that what was in flight then ran out of time when something did), as does
   an error that ends the command before its items.
 - **HTTP**: `verify demo` downloads its bundle once, within 20 s or the time left; offline, it says
-  so (`bundle_unavailable`, with the cause, such as `getaddrinfo ENOTFOUND`). `verify agents` asks
+  so (`bundle_unavailable`, with the cause, such as `getaddrinfo ENOTFOUND`). From 0.1.4 it follows
+  at most five redirects, by hand: an https URL may redirect only to https, and never to this machine
+  (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`) unless the URL it started from is on this machine
+  too. The body is read as it streams and refused once it passes 16 MiB, whatever size it declared. `verify agents` asks
   again for a card after a timeout, a refused, dropped or unresolved connection, or HTTP 429 or 5xx
   (up to 4 attempts of up to 15 s, waits of 0.5–1 s, 1–2 s and 2–4 s, or the server's `Retry-After`
   up to 10 s); a 404, a card over 64 KiB or a refused address is an answer and fails at once. The
@@ -275,9 +341,12 @@ of record are committed there:
   zero. It holds receipt logs only when its spec names them (the 28 Nov records hold the 400-call
   burst's), and `verify demo` re-checks them.
 
-`<PUBLIC_BASE_URL>/evidence/latest.json` serves the newest hosted record, else the newest golden-path
-default record. The schema is `evidenceBundleSchema` in `packages/cli/src/bundle.ts`; it is parsed
-strictly (unknown fields are refused), at most 16 MiB.
+`<OPENTAB_PUBLIC_BASE_URL>/evidence/latest.json` serves the newest hosted record, else the newest
+golden-path default record. The schema is `evidenceBundleSchema` in `packages/cli/src/bundle.ts`; it
+is parsed strictly (unknown fields are refused), at most 16 MiB. From 0.1.4 it also refuses control
+characters (C0, DEL, C1), line and paragraph separators and bidirectional controls in every
+free-text field, and every report and error prints such characters escaped (ESC as `\u001b`), so a
+crafted label cannot move the cursor or reorder what the report shows.
 
 ```json
 {
@@ -363,7 +432,8 @@ installed it, keeping the address and the state. It is the module of 20 Nov,
 byte-identical, and all 110 views returned the same bytes after the upgrade as before it. Upgrade
 [`e2ddc385…f1c9`](https://ccdexplorer.io/testnet/transaction/e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9)
 had installed that 20 Nov module. Before that the instance ran
-`cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d`, a regular build of the same source.
+`cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d`, a host build with no build info, so it
+cannot be checked as a verifiable build.
 The transactions of the 19 Nov run records ran on that module. The first golden path on the new module
 is [`2026-11-20-golden-path-003024Z`](../e2e/runs/2026-11-20-golden-path-003024Z.json) (CI). Every bureau
 transaction that run sent finalized after the upgrade block; it also reuses the CI sellers'
@@ -392,8 +462,18 @@ cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1 --source ta
 `cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1` downloads the archive from the
 link in its build info, and CCDExplorer shows the module as verified. Then check that the module is the
 one the instance runs: the module reference is the SHA-256 of `tab_bureau-sourcelink.wasm.v1`, and
-`getInstanceInfo` for `<13064,0>` returns `1d75944d…0ab0`. The verify kit does not run this check. It checks transactions
-and views against whichever module the instance runs.
+`getInstanceInfo` for `<13064,0>` returns `1d75944d…0ab0`.
+
+The verify kit (from 0.1.4) runs this check for every bureau transaction it verifies. It reads, from
+the node, the module `<13064,0>` held at the end of the block before the transaction and at the end
+of the transaction's block, and fails the transaction (`the bureau ran a pinned module in this
+block`) unless both are among the three the instance has run (`TESTNET_BUREAU_MODULES` in
+`packages/cli/src/verify/expectRules.ts`, tied by a test to `docs/deployments/testnet.json`):
+`1d75944d…0ab0` since 26 Nov 2026, `0e9c4127…1229` from 20 to 26 Nov 2026 and `cca64e76…a93d` from 18
+to 20 Nov 2026. Both blocks matter because the kit reads the bureau's views at both, and a view
+answers with whatever code the instance holds. With `OPENTAB_BUREAU` set to another instance the
+check is left out. The web app's `/verify` runs the same check per transaction and line. 0.1.3 does
+not run it.
 
 ## Rejection dry-runs
 
@@ -411,9 +491,14 @@ or a signature already public on chain. It is skipped unless `LIVE=1`:
 pnpm --dir e2e/testnet test:live
 ```
 
-Every tab is Closed now and no standing key is flagged. So the checks that need an Active tab or a
-flagged owner run at blocks of that run. All of them come after the upgrade to the verifiable build
-(height 51037877), so they run the current module.
+The checks that need an Active tab or a flagged owner run at blocks of that run, whose tabs are
+Closed now. All of them come after the upgrade to the verifiable build (height 51037877), so they
+run the current module. The state of the CI line and its owner at the last finalized block changes
+(line 0 runs out on 19 Dec 2026, and a nightly that stops after its default leaves a Defaulted tab
+and `CI_OWNER` flagged for the next 24 hours, as tab 50 did on 29 Nov 2026). So the test reads that state first and derives the code
+an `openTab` with bad signatures must get, in the contract's order: NotFound, LineNotActive,
+Expired, Flagged, then BadSignature (`e2e/testnet/src/liveFacts.ts`). The table below is the run of
+20 Nov 2026, when the answer was BadSignature.
 
 Results (LOCAL, 20 Nov 2026: a developer machine, the public testnet node, read-only): 33 dry-runs,
 all answered as expected.
@@ -492,3 +577,9 @@ show fails. `verify agents` reports the hosted check-badge's verdict as one chec
 own. The agent list says which tokens are OpenTab's, with their names, roles, `staged` labels and
 `cardSigned` flags (`cardSigned` makes check 6 strict); everything else about each agent is read on
 chain or from the card the chain pins.
+
+A bundle's own words are claims, and 0.1.4 prints them as such: the run's label as `evidence bundle
+<id> (claimed: …)`, its time as `generated (claimed)` and each transaction's label as `tx <hash>
+(claimed: …)`. Nothing checks them, nor the counts, timings or nonces they state; only what the
+checks re-derive from the chain is evidence. The kit also trusts its pinned list of bureau modules
+([The bureau module](#the-bureau-module)) and of registry module refs.

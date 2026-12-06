@@ -1,4 +1,5 @@
 import { EnvError, parseAgentCard } from '@opentab/agent-kit';
+import { ClientError } from '@opentab/client';
 import { contractAddress } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import {
@@ -7,6 +8,7 @@ import {
   createLapseApp,
   drillSettingsProblems,
   INITIAL_STATE,
+  KEYD_TIMEOUT_MS,
   LapseStatusSchema,
   lapseCard,
   loadDrillConfig,
@@ -14,6 +16,7 @@ import {
   MemoryStateStore,
   PROBE_MAX_TAB_LIMIT_MICROCCD,
   STAGED_NOTICE,
+  TEAM_SELLER_TOKENS,
 } from '../src/index.js';
 import { AGENT_TOKEN, FakeTab, memoryLogger } from './fixtures.js';
 
@@ -115,6 +118,22 @@ describe('clientTabs', () => {
     expect(f.calls.map((c) => c.method)).toEqual(['discover']);
   });
 
+  it('attaches the tab a failed openTab opened on chain instead of failing the drill (COR-15)', async () => {
+    const f = fakeClient();
+    f.client.openTab = async (req: unknown) => {
+      f.calls.push({ method: 'openTab', args: [req] });
+      throw new ClientError('submitted_unconfirmed', 'tab 77 with this agreement is open on chain: attach it', { details: { agreementHash: 'aa'.repeat(32), tabId: '77' } });
+    };
+    const tabs = clientTabs({ client: f.client as never, offerUrl: 'https://meter.opentab.example/v1/agents/41', sellerToken: 12n, limit: 1n, cycleMs: 120_000n, maxLanes: 1 });
+    expect(await tabs.openTab()).toBe(f.tab);
+    expect(f.calls.at(-1)).toEqual({ method: 'attach', args: [77n, { url: 'https://meter.opentab.example/v1/agents/41', maxPricePerCall: 1_000_000n }] });
+    // An error that names no tab is the drill's.
+    f.client.openTab = async () => {
+      throw new ClientError('handshake_failed', 'refused');
+    };
+    await expect(tabs.openTab()).rejects.toMatchObject({ code: 'handshake_failed' });
+  });
+
   it('asks for the offer by POST when the query says so (Notary)', async () => {
     const f = fakeClient();
     const tabs = clientTabs({ client: f.client as never, offerUrl: 'https://notary.opentab.example/v1/lint/bulk', offerMethod: 'POST', sellerToken: 12n, limit: 1n, cycleMs: 120_000n, maxLanes: 1 });
@@ -128,7 +147,7 @@ describe('configuration', () => {
   const drill = {
     ...serve,
     METER_URL: 'https://meter.opentab.example',
-    METER_SELLER_TOKEN: '12',
+    METER_SELLER_TOKEN: '1494',
     AGENT_TOKEN: '41',
     LINE_ID: '3',
     FACILITATOR_URL: 'https://facilitator.opentab.example',
@@ -163,6 +182,26 @@ describe('configuration', () => {
     expect(loadDrillConfig(drill)).toMatchObject({ probeWaitMs: 0, probePollMs: 2_000 });
     expect(loadDrillConfig({ ...drill, PROBE_WAIT_MS: '900000', PROBE_POLL_MS: '1000' }, 'probe')).toMatchObject({ probeWaitMs: 900_000, probePollMs: 1_000 });
     expect(() => loadDrillConfig({ ...drill, PROBE_WAIT_MS: '7200000' }, 'probe')).toThrow(/PROBE_WAIT_MS/);
+  });
+
+  it("targets only the team's sellers: another seller would get a staged default on its books", () => {
+    expect(TEAM_SELLER_TOKENS).toEqual([1494n, 1495n]);
+    expect(loadDrillConfig({ ...drill, METER_SELLER_TOKEN: '1495' }, 'probe').meterSellerToken).toBe(1495n);
+    for (const command of ['run', 'cure', 'probe'] as const) {
+      expect(() => loadDrillConfig({ ...drill, METER_SELLER_TOKEN: '1253' }, command), command).toThrow(/METER_SELLER_TOKEN/);
+    }
+    expect(drillSettingsProblems({ ...drill, METER_SELLER_TOKEN: '12' }, 'run')).toEqual(['METER_SELLER_TOKEN']);
+    // Where the team's sellers are registered under other tokens (a fresh deployment), they are named.
+    expect(loadDrillConfig({ ...drill, METER_SELLER_TOKEN: '2001', DRILL_SELLER_TOKENS: '2001,2002' }).meterSellerToken).toBe(2001n);
+    expect(() => loadDrillConfig({ ...drill, DRILL_SELLER_TOKENS: '2001,2002' })).toThrow(/METER_SELLER_TOKEN/);
+    expect(() => loadDrillConfig({ ...drill, DRILL_SELLER_TOKENS: '1494;1495' })).toThrow(/DRILL_SELLER_TOKENS/);
+  });
+
+  it('waits at least 60 s for keyd, above its worst case of about 45 s', () => {
+    expect(KEYD_TIMEOUT_MS).toBeGreaterThanOrEqual(60_000);
+    expect(loadDrillConfig(drill).keydTimeoutMs).toBe(KEYD_TIMEOUT_MS);
+    expect(loadDrillConfig({ ...drill, KEYD_TIMEOUT_MS: '90000' }).keydTimeoutMs).toBe(90_000);
+    expect(() => loadDrillConfig({ ...drill, KEYD_TIMEOUT_MS: '10000' })).toThrow(/KEYD_TIMEOUT_MS/);
   });
 
   it('a POST query is for probe only: run buys by GET', () => {

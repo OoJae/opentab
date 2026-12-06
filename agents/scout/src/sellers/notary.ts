@@ -32,6 +32,22 @@ export interface HttpNotaryOptions {
   readonly baseUrl: string;
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
+  /** Attempts per lint, the first included, when Notary answers 429 or 503 (default 4). */
+  readonly attempts?: number;
+  /** The first wait after a 429 or 503 without `Retry-After`, doubling (default 1 s). */
+  readonly baseDelayMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/** Answers that mean "busy, ask again later": the free lint's shared limiter is full, or Notary is restarting. */
+const BUSY_STATUSES = new Set([429, 503]);
+/** Longest wait Scout honours from a `Retry-After` header. */
+const MAX_RETRY_AFTER_MS = 10_000;
+
+/** The wait a `Retry-After` header asks for (seconds), within {@link MAX_RETRY_AFTER_MS}; null when absent or unreadable. */
+function retryAfterMs(header: string | null): number | null {
+  if (header === null || !/^\d{1,6}$/.test(header.trim())) return null;
+  return Math.min(MAX_RETRY_AFTER_MS, Number(header.trim()) * 1000);
 }
 
 /** {@link NotaryPort} over Notary's HTTP API. */
@@ -39,21 +55,38 @@ export class HttpNotary implements NotaryPort {
   readonly #base: string;
   readonly #fetch: typeof fetch;
   readonly #timeoutMs: number;
+  readonly #attempts: number;
+  readonly #baseDelayMs: number;
+  readonly #sleep: (ms: number) => Promise<void>;
 
   constructor(opts: HttpNotaryOptions) {
     this.#base = opts.baseUrl.replace(/\/+$/, '');
     this.#fetch = opts.fetch ?? fetch;
     this.#timeoutMs = opts.timeoutMs ?? 10_000;
+    this.#attempts = Math.max(1, opts.attempts ?? 4);
+    this.#baseDelayMs = opts.baseDelayMs ?? 1_000;
+    this.#sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
+  /**
+   * Notary's free lint of `token`'s card. A 429 or 503 (Notary's free lint shares one limiter among
+   * all callers) is asked again after a wait: the `Retry-After` it gives (at most 10 s), else 1 s
+   * doubling, up to `attempts` in all.
+   */
   async lint(token: bigint): Promise<NotaryLint> {
-    const res = await this.#fetch(`${this.#base}/v1/lint`, {
-      method: 'POST',
-      headers: { accept: 'application/json', 'content-type': 'application/json' },
-      body: JSON.stringify({ token: token.toString() }),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(this.#timeoutMs),
-    });
+    let res: Response;
+    for (let attempt = 1; ; attempt++) {
+      res = await this.#fetch(`${this.#base}/v1/lint`, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify({ token: token.toString() }),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(this.#timeoutMs),
+      });
+      if (!BUSY_STATUSES.has(res.status) || attempt >= this.#attempts) break;
+      await res.body?.cancel().catch(() => undefined);
+      await this.#sleep(retryAfterMs(res.headers.get('retry-after')) ?? this.#baseDelayMs * 2 ** (attempt - 1));
+    }
     const body = await readBody(res, MAX_BYTES);
     if (!res.ok || body === null) throw new Error(`notary answered ${res.status}`);
     const parsed = LintSchema.safeParse(JSON.parse(UTF8.decode(body)));

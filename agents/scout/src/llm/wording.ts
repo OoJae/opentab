@@ -5,6 +5,16 @@
  */
 import { isAccountAddress } from '@opentab/codec';
 
+/**
+ * What the run does not measure: whether cards, seller answers or lint output tried to inject
+ * instructions, attack or deceive. Prose may not claim any of it was absent.
+ */
+const UNMEASURED = String.raw`(?:inject\w*|prompt[- ]?injections?|manipulat\w*|tamper\w*|attack\w*|malicious\w*|malware|abuse\w*|fraud\w*|exploit\w*|phishing|hostile|deceptive|scams?)`;
+/** Verbs of finding. */
+const FINDING = String.raw`(?:find|found|detect\w*|see|seen|saw|observe\w*|identif\w*|spot\w*|discover\w*|uncover\w*|encounter\w*|notice\w*)`;
+/** Words of regulation (a readiness report on testnet claims none of it). */
+const REGULATION = String.raw`(?:gdpr|mica|ccpa|psd2|aml|regulat\w*|statutory|legal\s+requirements?)`;
+
 const RULES: readonly { readonly re: RegExp; readonly why: string }[] = [
   { re: /\bcredit\s*(score|rating)s?\b/i, why: 'credit rating language' },
   { re: /\bcredit-?worth(y|iness)\b/i, why: 'creditworthiness language' },
@@ -16,6 +26,41 @@ const RULES: readonly { readonly re: RegExp; readonly why: string }[] = [
   { re: /\bendorsed\b|\bapproved by\b|\bofficial(ly)?\b|\bpartnered with\b|\bcertified\b/i, why: 'endorsement claims' },
   { re: /\bzero fees?\b|\bfee-?free\b/i, why: 'fee claims' },
   { re: /\bsafe to (use|pay|trust)\b/i, why: 'safety claims' },
+  { re: /\bcomplian(?:t|ce)\b/i, why: 'compliance claims' },
+  {
+    re: new RegExp(String.raw`\b${REGULATION}\b|\b(?:gdpr|mica|audit|legal|enterprise|production)[- ]ready\b|\bmeets?\s+(?:all\s+|the\s+|every\s+)?(?:\w+\s+){0,3}(?:requirements|standards?|obligations)\b`, 'i'),
+    why: 'compliance claims',
+  },
+  {
+    re: /\b(?:world'?s|industry'?s?|the very)\s+first\b|\bfirst[- ]ever\b|\bfirst[- ]of[- ]its[- ]kind\b|\bindustry[- ]first\b|\b(?:is|are|was|were|be|being|as)\s+the\s+first\b|\bthe\s+first\s+(?:credit|protocol|system|platform|registry|marketplace|network|service|implementation|buyer|agent)\b/i,
+    why: 'claims of being first',
+  },
+  {
+    re: /\b(?:un)?lock(?:s|ed|ing)?\b|\bescrow\w*|\b(?:funds?|ccd|collateral|deposits?)\b[^.;:!?]{0,30}?\b(?:held|frozen|set\s+aside)\b|\bheld\s+in\s+(?:reserve|trust|custody)\b/i,
+    why: 'locking claims (a tab is credit; nothing is locked)',
+  },
+  // The facts count what was found, never what was not: an absence (no injected instructions, no
+  // attacks) was not measured, so prose may not claim one.
+  // "None of the 1,273 agents were found ..." is a counted fact: a number right after "none of the"
+  // lets it through.
+  {
+    re: /\b(?:no|none(?!\s+of\s+(?:the\s+)?[0-9])|nothing|not\s+any|zero)\b[^.;:!?]{0,80}?\b(?:was|were|is|are|has\s+been|have\s+been|been)\s+(?:found|detected|observed|identified|seen|spotted|discovered|uncovered|present)\b|\b(?:found|detected|observed|identified|saw|discovered|uncovered)\s+(?:no|none|nothing)\b|\bno\s+(?:signs?|evidence|traces?|indications?)\s+of\s+(?:prompt\s+)?(?:injection|injected|manipulation|tampering|attacks?|abuse|fraud|malicious)/i,
+    why: 'absence claims (the facts do not measure what was not found)',
+  },
+  // Absences of what the run does not measure, however they are put: "did not find any injected
+  // instructions", "contained no injected instructions", "free of injected instructions", "no
+  // prompt-injection attempts appeared".
+  {
+    re: new RegExp(
+      [
+        String.raw`\b(?:no|zero|none|nothing|not\s+(?:a\s+single|any)|free\s+(?:of|from)|clean\s+of|without\s+any)\b[^.;:!?]{0,60}?\b${UNMEASURED}`,
+        String.raw`\b(?:did|does|do|could|can|has|have|had|was|were)\s*(?:not|n't)\s+(?:\w+\s+){0,2}?${FINDING}\b[^.;:!?]{0,60}?(?:\b(?:any|anything)\b|\b${UNMEASURED})`,
+        String.raw`\b(?:free|clean)\s+(?:of|from)\s+(?:any|all)\b`,
+      ].join('|'),
+      'i',
+    ),
+    why: 'absence claims (the facts do not measure what was not found)',
+  },
   // Whether the tab has settled is not in the report's facts: its settlement runs on its own
   // schedule, and may finish before or after the report is written. Describing how a tab settles
   // ("settles at the end of its cycle") is fine; saying it has or has not settled is not.

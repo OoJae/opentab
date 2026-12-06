@@ -16,7 +16,14 @@ import {
   utf8,
 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
-import { type CardSignatureStatus, HandshakeError, type HandshakeErrorCode, HandshakeInitiator, type HandshakeTransport } from '../src/index.js';
+import {
+  type CardSignatureStatus,
+  HandshakeError,
+  type HandshakeErrorCode,
+  HandshakeInitiator,
+  type HandshakeRequest,
+  type HandshakeTransport,
+} from '../src/index.js';
 import {
   BUREAU,
   BUYER_BADGE,
@@ -188,6 +195,58 @@ describe('construction and request validation', () => {
   });
 });
 
+describe('the buyer\'s own price caps', () => {
+  it('are required, checked before any read, and carried to the outcome for the tab', async () => {
+    const world = makeWorld();
+    const transport = makeTransport(makeResponder(world));
+    const buyer = makeInitiator(world, transport);
+    const { maxPricePerCall: _cap, ...noCap } = REQUEST;
+    const { cycleBudget: _budget, ...noBudget } = REQUEST;
+    await expectCode(buyer.open(noCap as unknown as HandshakeRequest), 'invalid_request');
+    await expectCode(buyer.open(noBudget as unknown as HandshakeRequest), 'invalid_request');
+    await expectCode(buyer.open({ ...REQUEST, maxPricePerCall: 0n }), 'invalid_request');
+    await expectCode(buyer.open({ ...REQUEST, cycleBudget: 1n << 64n }), 'invalid_request');
+    expect(transport.sent).toHaveLength(0);
+    expect(world.chain.calls).toHaveLength(0);
+    const out = await buyer.open(REQUEST);
+    expect(out.caps).toEqual({ maxPricePerCall: CCD / 100n, cycleBudget: 2n * CCD });
+  });
+
+  it('refuses a seller that quotes more than the buyer\'s caps, before any read', async () => {
+    const world = makeWorld();
+    const transport = makeTransport(makeResponder(world));
+    const buyer = makeInitiator(world, transport);
+    const above = await buyer.open({ ...REQUEST, offeredPricePerCall: CCD / 100n + 1n }).catch((e: unknown) => e);
+    expect(above).toMatchObject({ code: 'price_above_cap', message: "the seller quotes up to 10001 microCCD a call, above this buyer's 10000" });
+    await expectCode(buyer.open({ ...REQUEST, maxPricePerCall: 5n * CCD, cycleBudget: CCD, offeredPricePerCall: 2n * CCD }), 'price_above_cap');
+    expect(transport.sent).toHaveLength(0);
+    expect(world.chain.calls).toHaveLength(0);
+    await expect(buyer.open({ ...REQUEST, offeredPricePerCall: CCD / 100n })).resolves.toMatchObject({ caps: { maxPricePerCall: CCD / 100n } });
+  });
+});
+
+describe('the grace period', () => {
+  it('refuses a grace below the buyer\'s floor, by default a tenth of the cycle', async () => {
+    const world = makeWorld();
+    const none = makeTransport(makeResponder(world, { graceMs: () => 0n }));
+    const err = await makeInitiator(world, none).open(REQUEST).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'agreement_mismatch', message: "agreement.graceMs 0 is below this buyer's floor of 360000 ms for a 3600000 ms cycle" });
+    const short = makeTransport(makeResponder(world, { graceMs: (c) => c / 10n - 1n }));
+    await expectCode(makeInitiator(world, short).open(REQUEST), 'agreement_mismatch');
+    // The responder's default grace meets the default floor.
+    await expect(makeInitiator(world, makeTransport(makeResponder(world))).open(REQUEST)).resolves.toMatchObject({ agreement: { graceMs: 360_000n } });
+  });
+
+  it('takes the buyer\'s own floor, clamped to the cycle', async () => {
+    const world = makeWorld();
+    const none = makeTransport(makeResponder(world, { graceMs: () => 0n }));
+    await expect(makeInitiator(world, none, { minGraceMs: () => 0n }).open(REQUEST)).resolves.toMatchObject({ agreement: { graceMs: 0n } });
+    const whole = makeTransport(makeResponder(world, { graceMs: (c) => c }));
+    await expect(makeInitiator(world, whole, { minGraceMs: (c) => c * 2n }).open(REQUEST)).resolves.toMatchObject({ agreement: { graceMs: 3_600_000n } });
+    await expectCode(makeInitiator(world, makeTransport(makeResponder(world)), { minGraceMs: (c) => c / 5n }).open(REQUEST), 'agreement_mismatch');
+  });
+});
+
 describe('preflight: nothing is sent when the chain says the tab cannot open', () => {
   const cases: [string, (w: World) => void, HandshakeErrorCode][] = [
     ['unregistered seller', (w) => w.chain.sellers.delete(SELLER_TOKEN), 'seller_not_registered'],
@@ -312,6 +371,27 @@ describe('preflight: nothing is sent when the chain says the tab cannot open', (
     });
     await expectCode(initiator.open(REQUEST), 'card_unavailable');
     expect(transport.sent).toHaveLength(0);
+  });
+
+  it("waits for the badge check's own card fetch before it answers card_unavailable, so the next handshake never joins a stale fetch", async () => {
+    const world = makeWorld();
+    const transport = makeTransport(makeResponder(world));
+    let badgeSettled = false;
+    const initiator = makeInitiator(world, transport, {
+      cards: { verifiedCard: async () => Promise.reject(new Error('card fetch failed: HTTP 503')) },
+      badges: {
+        verifyBadge: () =>
+          new Promise<never>((_, reject) =>
+            setTimeout(() => {
+              badgeSettled = true;
+              reject(new Error('card fetch failed: HTTP 503'));
+            }, 30),
+          ),
+      },
+    });
+    await expectCode(initiator.open(REQUEST), 'card_unavailable');
+    // Before, the refusal came at once, with the badge check's fetch (shared with later calls) still under way.
+    expect(badgeSettled).toBe(true);
   });
 
   it('refuses a signer whose key is not a session key, or that signs with another key', async () => {

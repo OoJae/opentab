@@ -13,7 +13,7 @@ stays in keyd; tab-gate reaches it over keyd's socket.
 | `GET /.well-known/ccd-tab/terms` | the canonical (JCS) terms document; `H(bytes)` is every agreement's `terms_hash` |
 | `POST /tab/:id/close` | `{ ack, sig }` or `409 close_mismatch` with a lane snapshot |
 | `GET /tab/:id` | for the tab's buyer only (`CCD-TAB-AUTH`, below): receipted, settled, outstanding, `settlementDue`, `pastDue`, lane snapshot; `401` for anyone else |
-| `GET /healthz`, `GET /metrics` | health; Prometheus counters (paid calls, refusals, handshakes, reports, check_spend reads) and the handshake latency histograms (below) |
+| `GET /healthz`, `GET /metrics` | health; Prometheus counters (charged calls, refusals, rate-limited requests, handshakes, reports, check_spend reads, the finalized-block watcher; "Metrics" below) and the handshake latency histograms (below) |
 | every priced route | paid by a voucher (batch-settlement) or by x402 `exact`, then proxied |
 | `POST /mcp` (with `MCP_TOOLS`) | priced routes as MCP tools, each call paid in `_meta["x402/payment"]` (below) |
 
@@ -34,6 +34,76 @@ nothing) when an answer should not cost the route price, for example a partial o
   answer unpaid, without `PAYMENT-RESPONSE`, and can use the same payment again); any other value
   settles in full.
 - The gate removes the header from every answer, so buyers never see it.
+
+## Limits on paid calls
+
+| Limit | Refuses | Setting |
+|---|---|---|
+| charges no voucher acknowledges yet, per tab | `409 unproven_limit` with `limit` and `unproven`, before the call is claimed; nothing is charged | `MAX_UNPROVEN_MICROCCD` (two calls of the highest price plus 16 of the lowest; `0` turns it off) |
+| refused paid, status and close requests, per client | `429 rate_limited` with `Retry-After`, before any chain read | `PAID_REFUSAL_BURST` (60), `PAID_REFUSAL_PER_MINUTE` (60); a burst of 0 turns it off |
+| a tab id more than 100 above the highest tab id the gate knows exists, after the gate raised the bound from the chain (at most once per 10 s) | `402 unknown_tab` (`404` on `GET /tab/:id`, `400` on a close), without a read of that id | `MAX_TAB_ID_AHEAD` (100; the seller SDK's `maxTabIdAhead`, whose own default is 1000) |
+| a voucher dated more than 15 s ahead of the gate's clock, or at or after the tab's `close_requested_at` or the line's `valid_until` | `402 voucher_stale`, `403 tab_not_active`, `403 line_expired` | the seller SDK's `maxFutureSkewMs` |
+
+**Unacknowledged charges.** A voucher proves its lane's charges up to its `acked_cumulative`, and
+a default report proves nothing more, so the last call on each lane stays unproven until the buyer
+calls on that lane again. A buyer that stops calling could otherwise leave one call per lane
+unpaid, up to 16 per tab. The gate bounds what a tab may leave unacknowledged at once (less what
+is already settled). The default is two calls of the highest price plus the lowest price on each of
+the 16 lanes a tab can have. On Meter's prices that is 6.08 CCD: its 3 CCD ask stands
+unacknowledged at most twice at a time, while 0.005 CCD data calls still run on all 16 lanes. On a
+gate with one price (Notary's 2 CCD lint) the default never refuses, since one call per lane is the
+most a tab can leave unacknowledged there anyway; `MAX_UNPROVEN_MICROCCD` bounds it further (4 CCD:
+two lints at a time). The refused buyer's lane is rewound and nothing is charged; it goes on on a
+lane that holds a receipt, or after a call in flight ends. The bound must be at least the highest
+price, or the gate refuses to start.
+
+**Refused requests.** A voucher, a status request or a close is checked against the chain (the
+tab, its line, check_spend) before its signature can be, because the signing key is the line's. So
+a client sending forged ones with fresh tab ids would make the gate read the public node for each.
+The gate keeps a token bucket per client (as `TRUST_PROXY` finds it, "Handshake checks" below).
+Each paid, status, close or MCP request takes a token before anything is read for it, and a client
+with none left is answered `429`. The token goes back as soon as the request is admitted to a call
+(its voucher or payment checked out, before the upstream is called), or when its answer is not a
+refusal. A refusal is a `400`, `401`, `402`, `403`, `404`, `413` or `503` the gate gave itself,
+without a receipt, before admitting the request (an upstream's own answer never counts), and a
+refused paid MCP tool call. So:
+
+- requests sent at once are counted at once: a client never has more requests being checked against
+  the chain than it has tokens, however many it sends together;
+- a `503` (the chain could not be read for the request) counts, so while the node is failing a
+  client's forged requests are not read for free; an honest buyer retrying through an outage is
+  slowed to the refill rate (one a second by default) once its burst is spent;
+- refusals beyond the burst take the bucket below zero (down to minus the burst), so a flood is
+  paid back at the refill rate;
+- a buyer whose calls are served is not slowed by how many it makes (Scout's 16-lane bursts): a
+  call holds its token only while it is checked (an exact payment through `/verify`), not while the
+  upstream answers or the payment settles, so only more than `PAID_REFUSAL_BURST` (60) of its calls
+  being checked at the same moment would wait;
+- a tab whose buyer's signature verified here in the last 10 minutes (a paid call admitted, a status
+  request or a close answered) skips the bucket: a client address can be shared (Railway's outbound
+  address serves other tenants), and requests naming such a tab cost no chain read the gate has not
+  just made (its tab and line are cached), so another client draining the address's bucket with
+  forged requests cannot stop that buyer's calls, status reads and closes.
+
+`409`s (a lane or voucher in flight, which an honest buyer retries) do not count. A request without
+a payment header is answered `402` from the price table and never limited.
+`tabgate_rate_limited_total{route}` (`paid`, `status`, `close`, `mcp`) counts the `429`s.
+
+**Tab ids.** Tab ids are the bureau's counter. A tab id more than `MAX_TAB_ID_AHEAD` (100) above the
+highest tab id the gate knows exists (a tab in its store at start, a tab it read, a `TabOpened` event)
+is refused without reading that id, so forged ids cost nothing beyond it, and those within it are
+read at most once per 30 s each, by all clients together. When more than 100 tabs opened bureau-wide
+since the gate last saw one (the finalized-block watcher was down that long, `tabgate_watcher_*` on
+`/metrics`), the first such id makes the gate raise the bound from the chain: it reads the tabs 100,
+200, 400... above the bound while they exist, then narrows down (at most 16 reads, at most once per
+10 s, and never the id asked for), so a new tab is found again within seconds. A gate with an empty
+store bounds nothing until it reads its first tab or sees one open.
+
+**Pending timeout.** A tab call in flight longer than `PENDING_TIMEOUT_MS` is stale: a replay of
+its voucher is served again, and another voucher on its lane closes it with a zero-charge receipt.
+The default is the larger of 120 s and `UPSTREAM_TIMEOUT_MS` + 30 s, and the gate refuses to start
+when `UPSTREAM_TIMEOUT_MS` is at or above `PENDING_TIMEOUT_MS`, so a slow call is never served twice
+while it still runs.
 
 ## MCP tools (spec §4.1)
 
@@ -78,7 +148,7 @@ configured off (`src/handshake.ts`; `main.ts` builds them from `registryAdapters
 | the buyer's badge, recomputed locally | `403 badge_invalid`, unless the seller policy has `admitBadgeInvalid`; `503 chain_unavailable` when its card could not be fetched (admitted under the same policy) | `agentOf`, one card fetch (SSRF-safe, hashed against `metadata_hash`) | `HANDSHAKE_BADGE_CHECK` |
 | every credential of the line owner valid through the line's `valid_until` | `403 owner_credential_expired` | `getAccountInfo` | `HANDSHAKE_CREDENTIAL_CHECK` |
 | this seller's card hashes to its `metadata_hash`, declares `aud.url`, and, when it carries a signature (spec §2.12), is signed by a key CIS-8 binds to the seller's owner | `503 card_unavailable`, `403 url_not_in_card`, `503 card_signature_invalid` | `agentOf`, one card fetch; `ownerOfKey` per signing key of a signed card | `HANDSHAKE_CARD_CHECK` |
-| per buyer badge, as soon as the line authenticates it, before the badge and credential reads | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_BADGE_BURST` (5), `HANDSHAKE_BADGE_PER_MINUTE` (6) |
+| per buyer badge, as soon as the line authenticates it, before the badge and credential reads (a replayed hello gives its token back) | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_BADGE_BURST` (5), `HANDSHAKE_BADGE_PER_MINUTE` (6) |
 | per client, before the body is read | `429 rate_limited` with `Retry-After` | none | `HANDSHAKE_SOURCE_BURST` (30), `HANDSHAKE_SOURCE_PER_MINUTE` (60) |
 
 The badge and credential reads start only once the line pins the presented key and names the
@@ -92,12 +162,53 @@ fetches its own card and logs an error when handshakes would be refused for it (
 declare the handshake URL`, `own card is missing or does not hash to its on-chain metadata_hash`);
 it still starts, since the tabs already open keep being served.
 
-The per-client limit counts the socket's remote address, or with `TRUST_PROXY=1` the last
-`X-Forwarded-For` entry: set it only behind a proxy that appends the address it saw, as an agent's
-edge on Railway does (it forwards the header Railway's proxy set; a client's own entries come
-before it). Without the header the gate counts the socket address, which behind the edge is the
-edge's own: every client then shares one bucket (30 at once, then 60 a minute), which shows as
-`rate_limited` on `/metrics`. A burst of 0 turns a limit off.
+Every per-client limit (this one, and the bucket of refused requests in "Limits on paid calls")
+finds the client as `TRUST_PROXY` says:
+
+- `railway`: `X-Real-IP`, which Railway's public edge sets to the client's address (it replaces
+  any copy the client sent), then the leftmost `X-Forwarded-For` entry. Railway's handling of
+  `X-Forwarded-For` varies (sometimes appended, sometimes stripped), so it comes second. An agent's
+  edge in front of the gate forwards both headers as Railway set them.
+- `caddy`: the last `X-Forwarded-For` entry, behind a proxy that appends the address it saw (the
+  self-hosted Caddy front, a local edge); a client's own entries come before it.
+- `none` (or `0`, the default): the socket's remote address.
+- `1`, the older spelling, is `railway` when Railway runs the process (it sets
+  `RAILWAY_PROJECT_ID`, `RAILWAY_SERVICE_ID` and `RAILWAY_ENVIRONMENT_ID`) and `caddy` elsewhere.
+
+An IPv6 client counts as its /64, and an IPv4-mapped IPv6 address as its IPv4 address. Each mode
+falls back to the socket address, which behind the edge is the edge's own: every client then
+shares one bucket (30 at once, then 60 a minute), which shows as `rate_limited` on `/metrics`. A
+burst of 0 turns a limit off.
+
+### New tabs
+
+The bureau counts a seller's `max_new_tabs_per_day` for the seller as a whole and accepts any tab
+limit above 0, so one owner's lines could take every new tab of the day with 1-microCCD tabs. The
+gate's handshake (the responder's `localPolicy`) refuses, on top of the on-chain policy:
+
+| Limit | Refuses | Setting |
+|---|---|---|
+| a proposed tab limit under the floor | `422 limit_out_of_range` | `HANDSHAKE_MIN_TAB_LIMIT_MICROCCD` (1000000, 1 CCD; `0` or `1`: no floor) |
+| a new tab past the line owner's count for the UTC day | `429 daily_budget_exhausted` with `Retry-After` up to 00:00 UTC | `HANDSHAKE_NEW_TABS_PER_OWNER_PER_DAY` (3; `0`: no cap beyond the on-chain policy) |
+
+Scout's tabs (20 CCD with Meter, 5 CCD with Notary) are above the floor, and the Lapse probe's
+(1 CCD) is at it. The count of new tabs:
+
+- is kept per line owner: an account and all its aliases count as one owner; for a T1/T2 line it
+  is also kept per identity (the line's subject key), so one identity cannot pass it through
+  several owner accounts. A T0 line names no identity, so one person with several accounts, each
+  with a T0 line, still gets the count per account;
+- counts agreements as the gate signs them, so an agreement whose tab is never opened still
+  counts, and a failed `openTab` retried with a new handshake counts twice; an agreement the gate
+  could not sign gives its count back;
+- is kept in the store file (`STORE_PATH`), so a restart or a deploy does not reset it; several
+  instances of one seller would need one shared store.
+
+Runs that open several tabs a day with one seller under one owner (repeated hosted runs, Lapse
+drills, retries) reach the cap: raise `HANDSHAKE_NEW_TABS_PER_OWNER_PER_DAY` on the gate for such
+days. The cap does not stop several owners together from using up the seller's on-chain
+`max_new_tabs_per_day` (20 in the policies Meter and Notary registered with): with 3 a day per
+owner, 7 owners do.
 
 ### The A2A binding (spec §5.1)
 
@@ -129,12 +240,12 @@ Quantiles come from the buckets, for example
 without the P1 checks, over fakes with configurable delays:
 
 ```sh
-rtk proxy pnpm --dir services/tab-gate exec tsx scripts/preflight.ts            # node reads and HTTPS GETs only
-CHAIN_MS=150 CARD_MS=650 rtk proxy pnpm --dir services/tab-gate exec tsx scripts/bench-handshake.ts
+pnpm --dir services/tab-gate exec tsx scripts/preflight.ts            # node reads and HTTPS GETs only
+CHAIN_MS=150 CARD_MS=650 pnpm --dir services/tab-gate exec tsx scripts/bench-handshake.ts
 ```
 
-Measured 26 Nov 2026 on a laptop shared with other jobs (load average 6 to 20), 30 handshakes per
-cell (15 in `e2e/local`), p50 / p95 in ms. "Gate" is the gate's answer; "buyer" is the buyer's whole
+LOCAL SIMULATION: measured 26 Nov 2026 on a laptop shared with other jobs (load average 6 to 20),
+over fakes with the delays shown, 30 handshakes per cell (15 in `e2e/local`), p50 / p95 in ms. "Gate" is the gate's answer; "buyer" is the buyer's whole
 `open()`, its own checks of the seller included:
 
 | Setting | P0 cold | P0 warm | P1 cold | P1 warm |
@@ -144,7 +255,7 @@ cell (15 in `e2e/local`), p50 / p95 in ms. "Gate" is the gate's answer; "buyer" 
 | bench, reads 50 ms, cards 100 ms: buyer | 228 / 254 | 222 / 270 | 426 / 556 | 260 / 410 |
 | bench, reads 150 ms, cards 650 ms: gate | 312 / 343 | 310 / 321 | 966 / 972 | 311 / 318 |
 | bench, reads 150 ms, cards 650 ms: buyer | 628 / 695 | 624 / 653 | 1,785 / 1,810 | 623 / 634 |
-| `e2e/local` (HTTP, keyd sockets, no delay): buyer | 32.0 / 35.2 | 30.9 / 40.0 | 36.4 / 43.3 | 30.2 / 32.7 |
+| `e2e/local` (LOCAL SIMULATION: HTTP, keyd sockets, no delay): buyer | 32.0 / 35.2 | 30.9 / 40.0 | 36.4 / 43.3 | 30.2 / 32.7 |
 
 150 ms and 650 ms are the p50 of one testnet node read and of one cold fetch of Meter's card,
 measured from the same laptop (`LIVE=1 pnpm --dir packages/handshake bench`). Cold, the gate waits
@@ -156,8 +267,9 @@ cache. Handshakes are rare (one per tab), so most hosted ones will be cold; thei
 The bench also runs each binding (`BINDINGS`, default `http,http-edge,a2a`): `http` straight into
 the gate (the table above), `http-edge` through agent-kit's edge in front of the gate, and `a2a`
 through agent-kit's A2A route relaying to the gate, the last two as Meter and Notary serve them.
-Measured 26 Nov 2026 (load average about 3 to 5), 30 handshakes per cell, p50 / p95 in ms. "Seller"
-is the seller's answer (the agent and the gate); "buyer" is the whole `open()`:
+LOCAL SIMULATION: measured 26 Nov 2026 on the same laptop (load average about 3 to 5), 30 handshakes
+per cell, p50 / p95 in ms. "Seller" is the seller's answer (the agent and the gate); "buyer" is the
+whole `open()`:
 
 | Setting | P0 cold | P0 warm | P1 cold | P1 warm |
 |---|---|---|---|---|
@@ -176,8 +288,9 @@ which is within run-to-run noise: +0.5, +0.4, −0.7 and +0.1 ms at p50 in the t
 were within 0.2 ms. Its extra work is one more JSON parse and JCS serialization of the envelope each
 way, and the JSON-RPC wrapping. With network-like delays the difference is lost in the noise.
 
-In `e2e/local` (real HTTP and keyd, `test/a2a.test.ts`) the buyer's handshake through the agent
-takes 34.0 / 38.3 cold and 31.9 / 36.1 warm over HTTP, 33.3 / 39.0 and 32.4 / 34.1 over A2A.
+In `e2e/local` (LOCAL SIMULATION: real HTTP and keyd on one machine, `test/a2a.test.ts`) the
+buyer's handshake through the agent takes 34.0 / 38.3 cold and 31.9 / 36.1 warm over HTTP, 33.3 /
+39.0 and 32.4 / 34.1 over A2A.
 
 ## Tab status authentication (an addition to spec §4)
 
@@ -222,8 +335,11 @@ as they are, because only a caller holding a voucher or close signed by the line
   their voucher header. Any inbound `x-opentab-paid` is always stripped. The upstream's bypass
   check is three lines: compare the header with the secret in constant time and skip its own x402.
 
-The proxy drops hop-by-hop headers, asks the upstream for `accept-encoding: identity` and removes
-any `content-encoding`, because the receipt hashes the exact bytes the buyer receives.
+The proxy drops hop-by-hop headers both ways (with `Expect`, `Proxy-Connection` and every field a
+`Connection` header names), asks the upstream for `accept-encoding: identity` and removes any
+`content-encoding`, because the receipt hashes the exact bytes the buyer receives. The gate reads a
+request body in full before it forwards it, so a client's `Expect: 100-continue` is the gate's own
+server's to answer; forwarded, fetch would refuse it and the call would fail `502`.
 
 Payment headers (`PAYMENT-SIGNATURE`, `X-PAYMENT`, `PAYMENT-RESPONSE`) never reach the upstream in
 full mode, nor on a tab-paid call in passthrough mode: an `exact` PAYMENT-SIGNATURE is a
@@ -234,8 +350,10 @@ Upstream response bodies are streamed by the proxy, never buffered there. A pass
 to the client as it arrives. A tab-paid body is necessarily read in full before the answer is sent,
 because its `ReceiptV1` (with `response_hash`) travels in the `PAYMENT-RESPONSE` header: the seller
 middleware reads it chunk by chunk, hashing as it goes, up to 8 MiB; a larger body is cut off there
-(the upstream stream is cancelled) and answered `502` charged 0. An exact-paid body is read in full
-before settling (below).
+(the upstream stream is cancelled) and answered `502` charged 0. A body that fails part way (the
+upstream reset, or `UPSTREAM_TIMEOUT_MS`, which covers the body too, fired while it streamed) is
+answered `502 upstream_failed` charged 0 with its receipt, so the lane moves on at once instead of
+staying busy for the pending timeout. An exact-paid body is read in full before settling (below).
 
 The proxy reads every upstream body through a reader it takes when the upstream answers, so the
 body stays locked and reachable after the fetch `Response` object is dropped. undici cancels the
@@ -268,6 +386,7 @@ this gate's offer (network, asset, amount, payTo) and reads the transfer's sende
 | `/settle` answers `success: false` with a transaction (submitted, not confirmed: finalization timed out, or the transfer did not match) | `402 exact_payment_refused` / `settlement_unconfirmed`, body withheld, `PAYMENT-RESPONSE` naming the transaction, logged as an error | unknown: the transfer may still finalize; the payment stays pending |
 | `/settle` does not answer (or answers something unreadable) | `402 exact_payment_refused` / `settlement_unavailable` (`settlement_failed`), logged as a warning | unknown: the facilitator's ledger has the outcome; the payment stays pending |
 | settled, then anything fails before the answer | `502 delivery_failed` with `PAYMENT-RESPONSE`, logged as an error | yes; the payment stays settled, and sent again its call is served |
+| settled and answered, but the answer is not written in full (the client, or the edge in front of the gate, gave up) | the write is dropped, logged as a warning | yes; the payment stays settled, and sent again its call is served |
 | a pending payment sent again | `/settle` again (the facilitator replays its record, or resumes the transfer it submitted); once settled, the call is served as below, else the answer above | at most once |
 | a settled payment whose call was not delivered, sent again | the call is served once, without settling again, with the recorded `PAYMENT-RESPONSE`; an upstream failure keeps the payment settled and carries the settlement too | yes (earlier) |
 | a payment this gate has no record of that `/verify` reports settled (`extra.settled`) | served once without `/settle`; `PAYMENT-RESPONSE` is `{ success: true, transaction, network, payer }` from that answer | yes (earlier) |
@@ -293,9 +412,14 @@ signed payload, so one signed transfer is one payment whatever its envelope):
 - **settled**: the facilitator settled it; the call is not delivered yet. Sent again, the payment's
   call is served once without settling again. The upstream is called again for it: the body of an
   answer that was not delivered is not kept.
-- **delivered**: written just before the answer is handed to the HTTP server, once per payment and
-  once per settlement transaction. Every later replay gets `payment_already_used` with the
-  settlement, and nothing reaches the facilitator or the upstream.
+- **delivered**: written once the whole answer has been handed to the HTTP server (the server read
+  the last byte of its body), once per payment and once per settlement transaction. Until then the
+  request keeps its claim on the payment, so the same payment sent meanwhile is answered
+  `payment_in_flight`; a write dropped first leaves the payment settled. An answer nothing has read
+  in full after 15 minutes is cut off (the connection is dropped) as its claim goes, logged as a
+  warning, so it can never be recorded delivered after the same payment was served again. Every
+  later replay gets `payment_already_used` with the settlement, and nothing reaches the facilitator
+  or the upstream.
 
 Each record also keeps the binding of the header that created it: the SHA-256 of the JCS form of
 the whole payment header (accepted offer, signed payload, extensions with the buyer's payment
@@ -308,9 +432,12 @@ A record only moves forward. `main.ts` keeps the records in the table `tabgate_e
 seller store's SQLite file (`STORE_PATH`), on its own connection, in WAL mode with
 `synchronous = FULL`, so the state survives a restart; delivered records are kept for good, because
 the facilitator reports a payment settled for good. Without a store (`createTabGate` without
-`exactPayments`) the records live in memory and a restart loses them. If the process stops after
-a call is recorded delivered and before its bytes reach the buyer, the payment is not served
-again: the buyer gets the settlement on a replay, not the body.
+`exactPayments`) the records live in memory and a restart loses them. A call is recorded delivered
+only after its answer was handed over, so a process that stops while it writes leaves the payment
+settled, and the same payment sent again is served. Bytes the HTTP server has taken can still be
+lost on the way (the gate cannot see the buyer's side); a replay then gets the settlement, not the
+body. If recording the delivery itself fails after the write, the error is logged and the payment
+stays settled.
 
 A payment this gate has no record of but the facilitator reports settled is served once. That
 happens when the facilitator settled it without this gate's record (for example a store that was
@@ -338,6 +465,25 @@ the signed payment), and so is a call served for a payment settled earlier (`ser
 exact payment settled earlier`, a warning). `ExactOffer.log` takes the sink; `main.ts` passes its
 JSON-lines logger, and without one, warnings and errors go to stderr.
 
+## Metrics
+
+Besides the handshake histograms and the MCP counter above, `/metrics` carries:
+
+- `tabgate_paid_calls_total{payment,via}`: charged calls, `payment` `tab` (a receipt with
+  `charged > 0`) or `exact` (a delivered exact payment), `via` `http` or `mcp`. A zero-charge receipt
+  (an upstream error, `ccd-tab-charge: 0`, a body too large or one that failed) is not a paid call.
+  Like every counter here it starts at 0 when the process starts, so a deploy resets it: compare its
+  increase over a window, not its value with an all-time count;
+- `tabgate_refusals_total{status}`: `402` and `403` answers of calls that were not admitted;
+- `tabgate_rate_limited_total{route}`: requests refused by the per-client bucket of refused requests;
+- `tabgate_reports_total{outcome}`, `tabgate_check_spend_reads`, `tabgate_check_spend_invalidations`;
+- the finalized-block watcher: `tabgate_watcher_streams_total`, `tabgate_watcher_errors_total`,
+  `tabgate_watcher_blocks_total`, `tabgate_watcher_last_block_height` and
+  `tabgate_watcher_last_block_seconds` (Unix time the gate received the last finalized block). A
+  stream stuck reconnecting shows as growing errors and a last block that stops moving; the check_spend
+  cache then relies on its 30 s TTL alone. Each stream error is logged as a warning
+  (`finalized-block stream failed; reconnecting`).
+
 ## API
 
 ```ts
@@ -363,9 +509,9 @@ Environment variables, listed in [.env.example](.env.example): `PUBLIC_URL`, `UP
 price for every priced route; at least €0.05 at the chain's CCD/EUR rate, spec §4: at start the gate
 reads `microGTUPerEuro` and logs a warning when the price is under that floor, without refusing to
 start, since the rate moves),
-`PAY_TO`, `STORE_PATH` (the receipt store, and the exact payments' delivery state in a table of the same file), the handshake settings (`HANDSHAKE_*`, `TRUST_PROXY`: "Handshake checks" above; `HANDSHAKE_A2A_URL`: "The A2A binding"), `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
+`PAY_TO`, `STORE_PATH` (the receipt store, and the exact payments' delivery state in a table of the same file), the handshake settings (`HANDSHAKE_*`, `TRUST_PROXY` (`0`/`none`, `caddy`, `railway`, or `1`): "Handshake checks" above; `HANDSHAKE_A2A_URL`: "The A2A binding"), `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
 `GRPC_STREAM_TIMEOUT_MS`, default 24 h, because the web-sdk applies a client's call deadline to streams too), `REPORT_INTERVAL_MS`,
-`UPSTREAM_TIMEOUT_MS`, `MAX_REQUEST_BYTES` (1 MiB; larger bodies get 413, also on unpaid passthrough calls), `MCP_TOOLS`
+`UPSTREAM_TIMEOUT_MS` (30 s), `PENDING_TIMEOUT_MS`, `MAX_UNPROVEN_MICROCCD`, `PAID_REFUSAL_BURST`, `PAID_REFUSAL_PER_MINUTE` and `MAX_TAB_ID_AHEAD` ("Limits on paid calls" above), `HANDSHAKE_MIN_TAB_LIMIT_MICROCCD` and `HANDSHAKE_NEW_TABS_PER_OWNER_PER_DAY` ("New tabs" above), `MAX_REQUEST_BYTES` (1 MiB; larger bodies get 413, also on unpaid passthrough calls), `MCP_TOOLS`
 (the MCP endpoint's tools, above; every route must be in `PRICES`; full mode only). At start it checks the node is testnet and the seller is registered, and
 takes `payTo` from the seller's registered snapshot wallet.
 
@@ -374,7 +520,7 @@ takes `payTo` from the seller's registered snapshot wallet.
 ```sh
 pnpm --dir services/tab-gate start                                   # tsx src/main.ts
 docker build -f services/tab-gate/Dockerfile -t opentab-tab-gate .   # from the repo root
-rtk proxy pnpm --dir services/tab-gate exec vitest run
+pnpm --dir services/tab-gate exec vitest run
 pnpm --dir services/tab-gate typecheck
 ```
 
@@ -394,6 +540,7 @@ finishes before anything is served. `e2e/local/test/exact.test.ts` (LOCAL SIMULA
 real facilitator, gates over HTTP and the buyer client's `ExactPayer`: a facilitator that stops
 after the transfer landed, a gate that stops while it waits for `/settle`, and three transfers
 signed with one nonce.
+`test/limits.test.ts` covers the limits on paid calls, a body that fails part way and the metrics.
 `test/handshake.test.ts` runs the handshake with the real P1 adapters over an in-memory chain and
 cards served over HTTP (`test/handshakeWorld.ts`): every refusal of the table above, at the gate and
 at the buyer, and the metrics.
@@ -403,9 +550,32 @@ bureau; `startLoop({ handshakeChecks: true })` runs them with every handshake ch
 `FinalizedBlockWatcher`, `registryAdapters` (the handshake's chain, badges, cards and credentials),
 `HttpRelayClient`, `SqliteSellerStore` and `KeydClient`.
 
-## Needs funded testnet accounts
+## Proven on testnet
 
-- A seller registered with `registerSeller`, its session key bound in CIS-8, and a live line and tab.
-- `reportDefault` relayed by the facilitator's funded relay account R.
-- x402 `exact` through the live facilitator (sponsor S pays the fee).
-- Measuring finalization-to-403 at a second gate on testnet.
+Meter's and Notary's hosted gates run against `tab_bureau` <13064,0>; the hosted record of 28 Nov
+2026 ([`e2e/runs/2026-11-28-hosted-211449Z.md`](../../e2e/runs/2026-11-28-hosted-211449Z.md))
+re-checks with `opentab verify demo --bundle`:
+
+- a seller registered with `registerSeller` ([`0ace9c2d…`](https://ccdexplorer.io/testnet/transaction/0ace9c2def2825fff46cb55fa1910850c3de36a4541fe8b0b9585bcae2823682),
+  19 Nov, CI), and live lines and tabs served through the gate: Scout's tab 33 with Meter, opened by
+  [`8731bba0…`](https://ccdexplorer.io/testnet/transaction/8731bba0fa9320581a13bafe88cca072ff366d24b949e017cd1b77092c1719c6)
+  and settled with Meter's close ack eight times, the last by
+  [`c0b1c063…`](https://ccdexplorer.io/testnet/transaction/c0b1c0631e1c04b7894a5c07344cf42e64a62d69fa62b896e3f45511c345b088)
+  (1,363 calls, 28 Nov); a burst of 400 calls on 16 lanes on tab 46, settled once by
+  [`91a26f10…`](https://ccdexplorer.io/testnet/transaction/91a26f101fd125162d653246ff88c213e6f02a0fa7a9008966b29369f0c0af70);
+  two Notary lints on tab 48, settled by [`d942c65b…`](https://ccdexplorer.io/testnet/transaction/d942c65bf9ec035c644e8182ba17b34836ef1ce83da8fd8e9fdf74f3e48d6f2a);
+- `reportDefault` relayed by the facilitator's relay account: Meter's gate reported the STAGED
+  Lapse-1's default from its own vouchers, [`fc24fa47…`](https://ccdexplorer.io/testnet/transaction/fc24fa47f7da2df9b8f2531f1afc71a1137f640928e117bb728ac31f2e936777)
+  (28 Nov), sent by SPONSOR2;
+- a default refused at a second gate: Notary's gate refused Lapse-3 STAGED's handshake `403
+  owner_defaulted` 4.6 s after the block of that report (28 Nov), and in the CI golden path of the
+  same day ([`e2e/runs/2026-11-28-golden-path-115933Z.md`](../../e2e/runs/2026-11-28-golden-path-115933Z.md))
+  CI seller 2's gate answered a fresh handshake `403 owner_defaulted` 2.2 s after `DefaultReported`
+  finalized;
+- an x402 `exact` CCD payment through a gate (CI seller 2's tab-gate, run locally against testnet
+  with a facilitator whose sponsor paid the fee):
+  [`7ed6dc33…`](https://ccdexplorer.io/testnet/transaction/7ed6dc336b387e8cf38ecea37e3cf9418ce90640b4a3ae863bd3eec8d84a71b7)
+  (0.05 CCD, 28 Nov, CI).
+
+Not yet measured on testnet: the time from a finalized `DefaultReported` to a refused paid call of
+a tab already open at a second gate (the finalized-block watcher dropping its check_spend answer).

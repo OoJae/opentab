@@ -5,14 +5,14 @@ The OpenTab web app (Vite 8 + React 19) and the small Hono server that serves it
 | Route | What it does |
 |---|---|
 | `/` | What OpenTab is, how the loop works, where to check it, and what it does not promise (STAGED and LOCAL SIMULATION labels). |
-| `/line/:agent` | Line terms and consent, a preview of a Human Consent Request. Shows the plain-language `LineTermsV1` and the hash of its exact bytes (computed in the browser with `@opentab/codec`) before either prompt. Prompt 1: a V1 eligibility proof in Concordium Browser Wallet, bound to `contextString = hex(terms_hash)` and `resourceId` = the buyer token, attested by the Bureau. Prompt 2: `tab_bureau.openLine` as a sponsored transaction built by the facilitator and signed in the wallet. |
-| `/init` | The onboarding companion for `opentab init`: decodes an unsigned `InitRequestV1` from the URL fragment, shows exactly what each step signs, and sends the steps through the wallet in order. `opentab init` without `--owner-key` prints one such link per owner call (`packages/cli/src/commands/initLink.ts`); the page then tells the person to run `init` again with the step and the transaction hash. |
+| `/line/:agent` | Line terms and consent, a preview of a Human Consent Request. Shows the plain-language `LineTermsV1` and the hash of its exact bytes (computed in the browser with `@opentab/codec`) before either prompt. Prompt 1: a V1 eligibility proof in Concordium Browser Wallet, bound to `contextString = hex(terms_hash)` and `resourceId` = the buyer token, attested by the Bureau. Prompt 2: `tab_bureau.openLine` as a sponsored transaction built by the facilitator and signed in the wallet. It offers only the proofs the attestor's `GET /config` lists in `tiers` (T0 only on the hosted deployment), and shows text from the URL only once it is a valid token id. |
+| `/init` | The onboarding companion for `opentab init`: decodes an unsigned `InitRequestV1` from the URL fragment, shows exactly what each step signs, titled by the call it sends (the link's label is shown only as the link's words), and sends the steps through the wallet in order. Sending the unsponsored owner calls from a real Browser Wallet has not been tried yet; `/build` says so. `opentab init` without `--owner-key` prints one such link per owner call (`packages/cli/src/commands/initLink.ts`); the page then tells the person to run `init` again with the step and the transaction hash. |
 | `/build` | Build with OpenTab: what another team needs, a buyer's path (`opentab init`, the consent page and starter limits, keyd, the buyer SDK example `packages/client/examples/buyer.ts` shown as it is) and a seller's (`init --role seller`, tab-gate in full or passthrough mode, its variables), and the checks. Commands come from `src/guides/commands.ts`; `packages/cli/test/webCommands.test.ts` parses each with the CLI's options and against what npm has, and labels mark what is not on npm yet or runs from a checkout. |
 | `/guides/agent-wallet` | The agentWallet guide: why the agentWallet must not be the owner, the 162-byte `setAgentWallet` message and the parameter field by field, the nonce, the hosted MCP cross-check, spike S1's transaction rebuilt and its signature verified in the browser with the codec, `opentab init`, the by-hand web-sdk code (`src/guides/agentWalletByHand.ts`, shown as it is and tested against the codec), the checks, and a dated count of Active testnet agents with a separate agentWallet (`src/guides/walletCount.ts`, from `scripts/testnet/count-agent-wallets.ts`, read-only). |
-| `/dashboard` | Measured figures from the indexer, ours vs external, each saying what it counts ([below](#dashboard-dashboard)): paid calls per settlement, the facilitator's paid calls per transaction it put on chain (not per settlement), the three-line € ledger, the usage split with CI's part, and Notary's badge repairs paid and completed. A null (or a figure an older indexer does not publish) is shown as "not measured yet"; registry checks per call, which the indexer does not publish, as "not published by the indexer yet". |
+| `/dashboard` | Measured figures from the indexer, ours vs external, each saying what it counts ([below](#dashboard-dashboard)): paid calls per settlement, the facilitator's paid calls per transaction it put on chain (not per settlement), the three-line € ledger, the usage split with CI's part, and Notary's badge repairs paid and completed. A null (or a figure an older indexer does not publish) is shown as "not measured yet". The split table has an "Of which STAGED" column for the staged defaulter's part of ours ("included, not reported" until the indexer reports it). |
 | `/agents` | OpenTab's agents (below): for each one, its token and badge, owner and agentWallet with CCDExplorer links, the hosted check-badge's verdict, the card signature with its signer's namespace, key and CIS-8 binding, the card's A2A endpoint, its MCP endpoint (from the card's `services`) and its handshake bindings, links to the card and the hosted check-badge, and the six checks of `opentab verify agents`. |
-| `/standing`, `/standing/:key` | Payment standing of an owner account (T0) or a subject key (T1/T2), its facts and explanation, and a human review request. |
-| `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; each line the record lists re-derived on the node with the CLI's `verifyLine` (its attestation's signature and attestor, its anchors); and, when the record carries receipt logs (the CI golden-path records; not the hosted, repair or contract-operation records), every voucher and receipt re-verified in the browser, up to 2,000 signed messages a record; what is left to `opentab verify demo` is named per record; and OpenTab's agents with the six checks of `opentab verify agents` (below). `/verify` shows the published bundle (the newest hosted record, else the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
+| `/standing`, `/standing/:key` | Payment standing of an owner account (T0) or a subject key (T1/T2), its facts and explanation, and a human review request. The form says how a review proceeds (a person decides; a change is an admin `clearFlag` or `resolveDefault` whose only trace on chain is the decision's SHA-256), that a flag ends by itself 24 hours (`flagTtlMs`) after the last default report against it, or sooner once the defaulted tabs are settled, and what the optional contact is used for and how it is kept (no web or API route returns it). |
+| `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; each line the record lists re-derived on the node with the CLI's `verifyLine` (its attestation's signature and attestor, its anchors); and, when the record carries receipt logs (the CI golden-path records and the hosted records from 28 Nov 2026 on; not the repair or contract-operation records, nor the hosted records of 25 and 26 Nov 2026), every voucher and receipt re-verified in the browser, up to 2,000 signed messages a record, a chunk at a time; a summary of the transaction rows and one verdict for the whole record; what is left to `opentab verify demo` is named per record; and OpenTab's agents with the six checks of `opentab verify agents` (below). `/verify` shows the published bundle (the newest hosted record, else the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
 
 The page never asks for, sees or stores a key or a recovery phrase. Every signature happens in the
 wallet, after the person approves it there.
@@ -38,8 +38,11 @@ step outside its allow-list (see below).
 
 ## Hand-over formats
 
-Both are base64url (no padding) of UTF-8 JSON in the URL fragment, `#p=<payload>`, so they never
-reach a server. Unknown fields are refused.
+Both are base64url (no padding) of UTF-8 JSON in the URL fragment, `#p=<payload>`, so loading the
+page does not send them to this site's server. They do not stay in the browser: the consent page
+sends the terms to the Bureau attestor for the proof and to the facilitator, which builds the
+sponsored `openLine` (`POST /sponsor/build`, as `/init` does for `registerSeller`), and every step's
+transaction carries its parameter on chain. Unknown fields are refused.
 
 `LineProposalV1` (for `/line/:agent#p=`), amounts in microCCD, times in milliseconds:
 
@@ -60,7 +63,7 @@ Without a proposal the page offers a form and lists the owner's active `ccdtab:s
     { "kind": "update", "label": "Register the session key", "contract": { "index": "12801", "subindex": "0" },
       "receiveName": "CIS-8.registerExternalKey", "maxEnergy": "30000", "parameter": "<hex>" },
     { "kind": "sponsored", "label": "Register as a seller", "entrypoint": "registerSeller", "parameter": "<hex>" },
-    { "kind": "openLine", "label": "Open the line", "buyerToken": "7", "proposal": { "v": 1, "...": "LineProposalV1" } }
+    { "kind": "openLine", "label": "Open the line", "buyerToken": "9", "proposal": { "v": 1, "...": "LineProposalV1" } }
   ] }
 ```
 
@@ -70,9 +73,25 @@ Without a proposal the page offers a form and lists the owner's active `ccdtab:s
   configured bureau; the energy limit is 1 to 1,000,000. The wallet signs and pays for them.
 - `sponsored` steps are built by the facilitator (`/sponsor/build`) and signed in the wallet.
 - `openLine` steps link to the consent page with the proposal.
-- Parameters the codec can decode are shown field by field and must decode: CIS-8
+- Every parameter but `setMetadata`'s is shown field by field and must decode: CIS-8
   `registerExternalKey` (its `solana-ed25519` proof must verify for the sender), CIS-8004
-  `setAgentWallet` and `registerSeller`. Every step also shows its raw bytes and their SHA-256.
+  `setAgentWallet` (its token must be the link's `agent`, its wallet not the sender) and
+  `registerSeller` (its seller token must be the link's `agent`) with `@opentab/codec`; CIS-8004
+  `register` (the agent_uri and card hash; no external reference or initial metadata) and
+  `setAgentURI` (the token, which must be the link's `agent`, the URI and the hash it pins) with
+  `@opentab/onboard`'s own codecs (`packages/onboard/src/cis8004.ts`, imported by path). Every step
+  also shows its raw bytes and their SHA-256.
+- A link without `agent` may not carry a call that acts on an agent (`setAgentWallet`,
+  `setAgentURI`, `setMetadata`, `registerSeller`, `openLine`): `opentab init` names the agent in
+  every link after `register`. An `openLine` step's `buyerToken` must be the link's `agent`.
+- The card URI a `register` or `setAgentURI` pins must be an https URL in printable ASCII without
+  credentials, as `@opentab/onboard` builds them, so no control, bidi or look-alike character can
+  make it read as another URI.
+- Each step is titled by its call (`callTitle` in `src/lib/initPayload.ts`: the words `opentab init`
+  labels its links with, which a test keeps equal to `companionLabel`), never by the link's `label`,
+  which the page shows only as "The link calls this step “…”" when it differs. A notice asks the
+  owner to use only a link their own `opentab init` printed and to compare the decoded values with
+  their terminal.
 
 Browser Wallet's `sendTransaction` takes JSON parameters plus a schema, not bytes. The page passes the
 codec's bytes as hex with the type schema `ByteArray(n)`, whose serialization is exactly those bytes
@@ -95,11 +114,12 @@ imported from `opentab/bundle`; documented in `docs/verify-kit.md`), the same fi
   ladder step or none, and every DRP-1 anchor;
 - each line the bundle lists (`lines`), re-derived from its openLine on the node with the CLI's own
   `verifyLine` ([below](#lines-and-their-attestations));
-- what it carries in receipt logs, if any: the hosted records (`latest.json`), the repair records
-  and the CI contract-operation records (loaded from a file; the app does not serve them) carry
-  none, so no voucher or receipt of theirs is checked here, and the page says "This
-  record carries no receipt log, so no voucher or receipt signature is checked here" instead of a
-  count of zero. The CI golden-path records carry one per tab:
+- what it carries in receipt logs, if any: the repair records, the CI contract-operation records
+  and the hosted records of 25 and 26 Nov 2026 carry none, so no voucher or receipt of theirs is
+  checked here, and the page says "This record carries no receipt log, so no voucher or receipt
+  signature is checked here" instead of a count of zero. The CI golden-path records carry one per
+  tab, and the hosted records from 28 Nov 2026 on one (400 calls each; `test/bundle.test.ts` checks
+  this against `e2e/runs`):
 - every receipt log (`opentab-receipts/v1`) under the CLI's offline receipt rules, imported from
   `opentab/receipts` (the same code `opentab verify receipts` runs): each message names the log's
   network, bureau and tab, each receipt answers its voucher, charges at most its `max_price` and
@@ -108,8 +128,15 @@ imported from `opentab/bundle`; documented in `docs/verify-kit.md`), the same fi
   indexer decodes them (`GET /v1/bureau/tabs/:tabId`, `GET /v1/bureau/lines/:lineId`);
 - every voucher and receipt signature, re-verified in the browser: a message passes when it decodes
   as `VoucherV1` or `ReceiptV1`, names this network and bureau, and its ed25519 signature verifies
-  with the log's buyer or seller key. At most 2,000 messages are checked in the page; the rest are
-  counted and left to `opentab verify demo`;
+  with the log's buyer or seller key. At most 2,000 messages are checked in the page, 50 per task
+  (`checkSignaturesInChunks` in `src/lib/bundle.ts`), so the page keeps painting and answering input
+  while they run and counts them as it goes; the rest are counted and left to `opentab verify demo`;
+- a summary of the transaction rows ("✗ 1 of 20 transactions fails a check", "! … could not be
+  checked in full", "✓ All 20 transactions are on chain as the record expects") and, above every
+  summary, one verdict for the whole record: the worst of the partial-record mark, whether the
+  record names the deployed bureau (`<13064,0>` from `docs/deployments/testnet.json`, not the site's
+  `config.json`, as `verify demo` requires), the transactions, the signatures, the receipt logs, the
+  lines and the node checks. A green summary cannot sit above a failing row;
 - what the page leaves to `opentab verify demo` for this record, from the kinds of its
   transactions (`leftToCli` in `src/lib/bundle.ts`): each tab's agreement and both its
   signatures, each settlement's close voucher, its transfer and the bureau's balance after it, each
@@ -155,8 +182,10 @@ kit's own rules, imported from `opentab/browser` (`packages/cli/src/verify/expec
 - `expect.capStepped`: `true` needs a `CapStepped` for the settled tab's line whose `k` equals the
   standing key's `k` after the block; `false` needs no `CapStepped`. The row also says whether the
   settlement carried a CloseAck (`TabSettled.acked`): a ladder step needs one.
-- `anchorDRP` / `expect.drpRoot`: a `RegisterData` of exactly `"OTDRP1" ‖ root` from the anchor
-  account the verifier publishes (`GET /config`), carrying the root the bundle names. The row shows
+- `anchorDRP` / `expect.drpRoot`: a `RegisterData` of exactly `"OTDRP1" ‖ root` from one of the
+  pinned DRP-1 anchor accounts (`TESTNET_DRP_ANCHOR_ACCOUNTS`, ANCHOR_DRP and ANCHOR, as
+  `verify demo` pins them; the account a verifier service publishes is not taken), carrying the
+  root the bundle names. The row shows
   the payload, the root in it and the expected root. The page cannot recompute the root: that needs
   the DRP-1 pack and its key, which only the claimant holds (`drp verify` in `services/drp`).
 - `expect.payeeAgent`: a CCD transfer to the registry agentWallet of that agent at the block
@@ -175,7 +204,10 @@ kit's own rules, imported from `opentab/browser` (`packages/cli/src/verify/expec
 The node must be on testnet (its genesis is checked first). Reads that hit the public node's rate
 limit (HTTP 429) or a slow spell are asked again, at most 6 times with waits from about 0.5 s up to
 4 s; two transactions are checked at a time. A read that still fails marks the transaction "not
-checked on the node", never failed. The settlement and tab checks of the same transactions (the
+checked on the node", never failed. Reads are shared for the page's visit with the rules of the
+CLI's cache (`memoChain` in `src/lib/nodeChecks.ts`, after `packages/cli/src/verify/memo.ts`): a
+finalized transaction and a read at a named block are kept; a transaction not finalized yet, a view
+at the last finalized block and a failed read are read again. The settlement and tab checks of the same transactions (the
 close, the transfer, the agreement) need the rest of the verify kit and are left to
 `opentab verify demo`; lines are checked as above. A bundle without such expectations and without
 lines makes no node read.
@@ -199,11 +231,12 @@ The server serves the run records of one directory (`EVIDENCE_DIR`, by default t
 | Path | What it serves |
 |---|---|
 | `GET /evidence/latest.json` | the newest hosted record (`YYYY-MM-DD-hosted-HHMMSSZ`: the deployed agents' own activity, not CI, built by `scripts/evidence/hosted-bundle.ts`), else the newest default-path record (`YYYY-MM-DD-golden-path-HHMMSSZ`, the one the nightly workflow verifies); never an extended record, even a newer one (`no-cache`) |
-| `GET /evidence/index.json` | `{ "format": "opentab-evidence-index/v1", "latest": "<id>" \| null, "records": [{ "id", "kind": "default" \| "extended" \| "hosted" \| "repair", "bytes" }] }`, newest first (`no-cache`) |
-| `GET /evidence/<id>.json` | one record by run id, extended ones (`YYYY-MM-DD-golden-path-extended-HHMMSSZ`), hosted ones and badge repairs (`YYYY-MM-DD-notary-repair-HHMMSSZ`, e2e/testnet/notary-repair.ts) included (one hour) |
+| `GET /evidence/index.json` | `{ "format": "opentab-evidence-index/v1", "latest": "<id>" \| null, "records": [{ "id", "kind": "default" \| "extended" \| "hosted" \| "repair" \| "ops", "bytes" }] }`, newest first (`no-cache`) |
+| `GET /evidence/<id>.json` | one record by run id, extended ones (`YYYY-MM-DD-golden-path-extended-HHMMSSZ`), hosted ones, badge repairs (`YYYY-MM-DD-notary-repair-HHMMSSZ`, e2e/testnet/notary-repair.ts) and CI contract operations (`YYYY-MM-DD-contract-ops-HHMMSSZ`, e2e/testnet/contract-ops.ts: closeLine, pruneExpired, raiseLimit, closeTab) included (one hour); a partial record (`…-partial.json`) is not served |
 
 An id must match the runner's pattern and name a regular file found by listing the directory (not a
-link, not a directory, at most 16 MiB); the file is opened without following links. Anything else
+link, not a directory, at most 16 MiB, the CLI's bundle limit, which the page's fetch shares); the
+file is opened without following links. Anything else
 under `/evidence/` is 404, so a request cannot reach another file. When the directory does not
 exist, `/evidence/*` is served from the build as before. With `EVIDENCE_URL=/evidence/latest.json`,
 `/verify` shows the latest hosted record (else the latest default-path one) and lists every record
@@ -211,14 +244,18 @@ from `index.json` (next to the configured bundle), each marked hosted or CI; `/v
 one. An id that is not a run id is refused without a
 request.
 
-Above the bundle, "The bureau module" shows the module the bureau runs, as the indexer reads it at
-the last finalized block (`GET /v1/bureau/module`), and whether it equals the verifiable build's
-module in `docs/deployments/verifiable-build.json` (bundled at build time,
-`src/lib/verifiableBuild.ts`). It also shows the module the indexer expects
+Above the bundle, "The bureau module" shows the module the bureau runs, read from the node in the
+browser (gRPC `GetInstanceInfo` at the last finalized block, after the genesis check, for the
+instance `docs/deployments/testnet.json` records; it must be `init_tab_bureau`) and as the indexer
+reads it (`GET /v1/bureau/module`), and whether each equals the verifiable build's module in
+`docs/deployments/verifiable-build.json` (bundled at build time, `src/lib/verifiableBuild.ts`). A
+site configured for another bureau gets a note saying the page checks the recorded one. It also shows the module the indexer expects
 (`EXPECTED_BUREAU_MODULE`) and every module change the indexer has seen (the init module and each
 upgrade, with CCDExplorer links). The admin's `upgrade` takes effect at once, without a timelock on
 testnet, so this history is how a visitor sees which code ran. An indexer without that route gets a
-note instead.
+note instead. The node checks of each bureau transaction and line also read the module the bureau
+ran in that block and require one of the CLI's `TESTNET_BUREAU_MODULES`, as `verify demo` does
+(`verifyBureauModule`).
 
 ## OpenTab's agents (`/agents`, `/verify`)
 
@@ -232,17 +269,19 @@ came from (`src/lib/agentChecks.ts`). Each check says where it was read:
 
 | Check | Read | Checked |
 |---|---|---|
-| registered in CIS-8004 `<12802,0>`, Active, agentWallet set and not the owner | `agentOf` from the node (`NODE_URL`, gRPC-web) in the browser, every agent at the node's last finalized block | in the browser |
-| the card at agent_uri hashes to the on-chain metadata_hash | the card's bytes by the server (another origin, no CORS) | SHA-256 in the browser, against the browser's own chain read |
-| the hosted check-badge answers `badge_valid: true` | by the server (another origin) | the server's verdict, as the CLI reads it |
+| registered in CIS-8004 `<12802,0>`, Active, agentWallet set and not the owner | `agentOf` from the node (`NODE_URL`, gRPC-web) in the browser, every agent at the node's last finalized block, after both registries' module refs and init names were checked against the pins in `@opentab/registry/browser` (`src/lib/moduleRefs.ts`, as the CLI's registry reader checks them, again after 60 s; a changed registry fails the registry check of every agent, and the server's read is not used instead) | in the browser |
+| the card at agent_uri hashes to the on-chain metadata_hash | the card's bytes by the server, with the CLI's SSRF-safe fetch (agent_uri may name any origin, and the page's CSP `connect-src` allows only its own services and the node) | SHA-256 in the browser, against the browser's own chain read |
+| the hosted check-badge answers `badge_valid: true` | by the server, with the CLI's check-badge read | the server's verdict, as the CLI reads it |
 | the card signature verifies with a CIS-8 key its owner bound (strict: every agent here is listed `cardSigned`, so an unsigned card fails) | CIS-8 `ownerOfKey` for the signing keys by the server | the JWS (`@opentab/registry/browser`, the code the CLI runs) and the binding rules (Active, the agent's owner, the same key) in the browser |
 
 A check fails only on what was read: a card the server could not fetch, bytes that are not the
 pinned card, an invalid or missing signature, a key bound to someone else, `badge_valid: false`.
 What could not be read (CIS-8, the hosted check-badge, the server itself, or a server read of an
 earlier pin, which the browser sees by comparing the server's `agentOf` with its own) is "not
-checked", never failed. When the browser cannot read the node, the server's `agentOf` is used and
-the three chain checks say "read by the server". The card's fields (A2A endpoint, MCP endpoint,
+checked", never failed; so is a card fetch the server's 45 s deadline cut (`outOfTime` in
+`/agents.json`). When the browser cannot read the node, or its read of one agent fails, the server's
+`agentOf` is used for that agent, the three chain checks say "read by the server", and the sources
+line counts how many agents fell back to it. The card's fields (A2A endpoint, MCP endpoint,
 handshake bindings) are shown only from a card whose bytes hash to the pin; the page notes which
 card members the signature does not cover (`services`, `registrations`: only the metadata_hash
 pins them). The A2A endpoint and the bindings are read with `@opentab/handshake/card`, as a buyer
@@ -252,8 +291,12 @@ What the page takes on the server's word: the CIS-8 registrations it applies the
 and the hosted check-badge's verdict (as the CLI takes the hosted service's). A server that lied
 about CIS-8 could make a signature by a key the owner never bound pass the binding rules; it cannot
 make other card bytes pass, because the browser hashes them against its own `agentOf`. The page
-says so next to its sources. The browser could read `ownerOfKey` itself over gRPC-web; it does not
-yet.
+says so next to its sources. A browser could make both reads itself (`ownerOfKey` is a plain
+`invokeContract` over gRPC-web, and the hosted check-badge answers any origin, once its origin is
+in the page's CSP `connect-src`), but the CLI's code for them imports Node-only modules
+(`@opentab/registry`'s root entry), so the page uses the server's reads, made with that code, until
+browser entries for them exist. The cards stay on the server either way: an agent_uri may name any
+origin, and only the server fetches it, with the CLI's SSRF-safe fetch.
 
 ### `GET /agents.json`
 
@@ -265,7 +308,8 @@ through `@opentab/registry`'s SSRF-safe fetch (the host resolved once to a publi
 3 redirects; passed on byte for byte as base64url), CIS-8 `ownerOfKey` for the card's signing keys
 when the bytes are the pinned card (the reads `readCardSigners` makes: at most 4 keys, stopping at
 the first binding that stands), and the hosted check-badge. Only the listed tokens are read: a
-request names nothing that is fetched. Each read is a value or the reason it failed.
+request names nothing that is fetched. Each read is a value or the reason it failed; a card fetch
+the refresh deadline cut says so (`outOfTime: true`).
 
 Bounded and cached: 3 agents at a time, one 45 s deadline for every read and retry wait of a
 refresh, one refresh at a time. A complete answer is reused for 2 minutes, one with a failed read
@@ -307,8 +351,15 @@ ours.
 | € ledger: first cycle (the indexer's `firstCycleAllIn`) | openLine (once per line), openTab and first settleTab fees, over the calls the first settlements proved; not the identity proof's CCDVRA/CCDVAA anchors the verifier sends before each line, so the page does not call it all-in | CI lines left out |
 
 An indexer deployed before `ci` and `paidCallsSource` gets "included, not reported" in the CI
-column and a ratio label that names both possible sources. Registry checks per call is not
-published by the indexer; the page says so rather than "not measured yet".
+column and a ratio label that names both possible sources.
+
+"Ours" also holds the staged defaulter: the agents `docs/deployments/testnet.json` marks `staged`
+(Lapse-1, Lapse-2, Lapse-3) and their owner's accounts. The split table has an "Of which STAGED"
+column, read from an optional `staged` share in the summary (each metric of `ours`, by the STAGED
+accounts in `docs/provenance.md`). The indexer does not report it yet, so the column reads
+"included, not reported" and a note under the table names the staged agents and says to read every
+default and cure in ours as possibly staged. The page has no tile for registry checks per paid
+call: the indexer does not publish that figure.
 
 ## Server
 
@@ -324,8 +375,11 @@ published by the indexer; the page says so rather than "not measured yet".
   repository's `e2e/testnet/cards`, which the image contains). One file per repair run, never
   rewritten, so a pinned URL keeps serving what it pinned; the name must match that pattern and be
   a regular file found by listing the directory (at most 64 KiB), else 404 (one hour);
-- `/assets/*` immutable for a year; other build files for an hour; any extension-less path gets
-  `index.html` (`no-store`); a missing file is 404; other methods are 405;
+- `/assets/*` immutable for a year; other build files for an hour; every path the app has a page
+  for (`src/routes.ts`, the router's own `matchRoute`) gets `index.html` (`no-store`); an
+  extension-less path the app has no page for gets `index.html` with status 404, so a person still
+  sees the app's "Page not found" page; a path with a segment that starts with a dot (`/.git/config`,
+  `/.env`) is 404 for every method; a missing file is 404; other methods are 405;
 - on every response: a Content-Security-Policy with scripts and styles from this origin only (no
   inline script, no `unsafe-eval`; `wasm-unsafe-eval` lets the wallet SDK compile its WebAssembly),
   `connect-src` limited to the configured services and the node (`NODE_URL`), `frame-ancestors 'none'`; HSTS; `nosniff`;
@@ -362,8 +416,8 @@ is served from `EVIDENCE_DIR` when that directory exists, else from the build (p
 pnpm --dir apps/web dev          # Vite dev server; /config.json from the same variables (local defaults), /evidence/* from e2e/runs, /agents.json live (read-only)
 pnpm --dir apps/web build        # dist/
 pnpm --dir apps/web start        # tsx server.ts, serves dist/ (needs the variables above)
-rtk proxy pnpm --dir apps/web exec vitest run
-LIVE=1 rtk proxy pnpm --dir apps/web exec vitest run test/nodeChecks.live.test.ts   # read-only testnet node
+pnpm --dir apps/web exec vitest run
+LIVE=1 pnpm --dir apps/web exec vitest run test/nodeChecks.live.test.ts   # read-only testnet node
 pnpm --dir apps/web typecheck
 docker build -f apps/web/Dockerfile -t opentab-web .   # from the repository root
 ```
@@ -382,8 +436,12 @@ adapter is tested against a fake `window.concordium` with the real SDK (JSON to 
 `ByteArray` parameter path). A smoke run of the built app in Chromium under the production CSP
 verified bundle signatures, loaded the SDK chunk and computed an anchor hash with its WebAssembly.
 
-Not exercised without testnet and the extension: a real Browser Wallet V1 proof and
-`sendSponsoredTransaction` (spikes S4 and S6), `sendTransaction` with the `ByteArray` parameter
-schema, and the live indexer, attestor and facilitator. Opening a line needs a funded sponsor, the
-ANCHOR account for the proof anchors, an allow-listed attestor key, and a testnet identity in the
-owner's Browser Wallet. The custom domain only changes the environment and the services' CORS lists.
+Proven on testnet: the consent page with a real Browser Wallet (2.12.2), a V1 proof through the
+hosted attestor and a sponsored zero-amount `openLine` signed in the wallet (spikes S4 and S6,
+`docs/decisions.md`, 25 Nov 2026): line 3 (Scout, openLine `a4c151de…3781b79`) and line 4 (Lapse-1,
+`1cb74369…1bebd054`), both passing `opentab verify line`, and line 5 (Lapse-3, `a6f34107…98319fa`,
+26 Nov 2026). Not shown on testnet yet: `/init` sending an owner's unsponsored calls from a real
+Browser Wallet (`sendTransaction` with the `ByteArray` parameter schema), which `/build` says. Opening
+a line needs a funded sponsor, the ANCHOR account for the proof anchors, an allow-listed attestor
+key, and a testnet identity in the owner's Browser Wallet. The custom domain only changes the
+environment and the services' CORS lists.

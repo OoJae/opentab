@@ -10,8 +10,13 @@
  *   gate when the wait is short (`maxWaitMs`) and fail fast with {@link RateLimitedError} otherwise;
  *   nothing is sent while the gate is closed.
  *
- * OpenTab uses the hosted service for CI and asynchronous cross-checks only. Decisions on the hot
- * path read the chain directly (chain.ts) and recompute badges locally (badge.ts).
+ * OpenTab uses the hosted service only as a second opinion next to its own work, never as the
+ * source of a decision: CI; onboarding (the CLI's `opentab init` and the registration scripts),
+ * which compares every MCP-built parameter and message byte for byte with the codec's and stops the
+ * step on a difference (an unreachable MCP is noted and skipped); Notary, whose MCP builders are
+ * cross-checked locally the same way; and the hosted check-badge, which Meter and Scout read next to
+ * their own badge recomputation. Decisions on the hot path read the chain directly (chain.ts) and
+ * recompute badges locally (badge.ts).
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';

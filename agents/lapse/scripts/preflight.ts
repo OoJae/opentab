@@ -2,7 +2,7 @@
  * Read-only preflight of the STAGED refusal drill (docs/runbooks/lapse-drill.md): whether the next
  * step can run.
  *
- *   rtk proxy pnpm --dir agents/lapse preflight [--phase start|probe|cured] [--drill-id <id>]
+ *   pnpm --dir agents/lapse preflight [--phase start|probe|cured] [--drill-id <id>]
  *       [--lapse3-line <id>] [--lapse1-line 4] [--lapse1-tab-limit 10000000] [--lapse3-tab-limit 1000000] [--json]
  *
  * It sends nothing but testnet node reads (tab_bureau, CIS-8004 and CIS-8 views; account info for

@@ -2,9 +2,12 @@
  * Sets OpenTab's secret Railway variables from the local key files, without a secret ever
  * appearing in argv, output or logs:
  *
- *   pnpm exec tsx scripts/deploy/railway-secrets.ts --dry-run                 names and sizes only
- *   pnpm exec tsx scripts/deploy/railway-secrets.ts [--service scout]... [--environment production]
- *     [--opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE]...
+ *   pnpm exec tsx scripts/deploy/railway-secrets.ts                           names and sizes only (dry run)
+ *   pnpm exec tsx scripts/deploy/railway-secrets.ts --execute --service scout [--service …]
+ *     [--environment production] [--opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE]...
+ *
+ * Nothing is set without --execute. With --execute, production (the default environment) also needs
+ * each service named with --service, so one command never rewrites every service's keys.
  *
  * For each service in infra/railway/topology.ts it reads the files its secret variables come from
  * (`<keys dir>/<file>` for wallet exports and verifier keys, `<keyd dir>/<name>.key.json` for keyd
@@ -13,7 +16,7 @@
  *   railway variable set <NAME> --stdin --service <service> --environment <env> --skip-deploys
  *
  * with the value on stdin. infra/entrypoint.mjs turns them back into 0600 files on a tmpfs.
- * Variables a person sets (ANTHROPIC_API_KEY, OPERATOR_TOKEN, REOWN_PROJECT_ID) are listed, never
+ * Variables a person sets (ANTHROPIC_API_KEY, OPERATOR_TOKEN, ALERT_WEBHOOK) are listed, never
  * set. Opt-in secrets (`optIn` in the topology: the indexer's daily anchor key) are set only when
  * named with --opt-in. The railway CLI must be logged in and linked to the project (`railway link`).
  *
@@ -23,7 +26,8 @@
  *
  * Options: --keys-dir (default OPENTAB_KEYS_DIR or ~/opentab-keys), --keyd-dir (default
  * KEYD_KEY_DIR or ~/.opentab/keyd), --service (repeatable; default every service),
- * --opt-in <service>.<NAME> (repeatable), --environment (default production), --dry-run.
+ * --opt-in <service>.<NAME> (repeatable), --environment (default production), --execute (without it,
+ * a dry run; --dry-run is accepted and changes nothing).
  */
 import { spawn } from 'node:child_process';
 import { lstat, readFile } from 'node:fs/promises';
@@ -193,6 +197,7 @@ async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
       'dry-run': { type: 'boolean', default: false },
+      execute: { type: 'boolean', default: false },
       service: { type: 'string', multiple: true },
       environment: { type: 'string', default: 'production' },
       'opt-in': { type: 'string', multiple: true },
@@ -206,6 +211,11 @@ async function main(): Promise<number> {
     keydDir: values['keyd-dir'] ?? process.env.KEYD_KEY_DIR ?? path.join(homedir(), '.opentab', 'keyd'),
   };
   const wanted = values.service ?? null;
+  const dryRun = !values.execute || values['dry-run'];
+  if (!dryRun && values.environment === 'production' && wanted === null) {
+    process.stderr.write(`--execute in production sets only the services named with --service; known: ${SERVICES.map((s) => s.name).join(', ')}\n`);
+    return 2;
+  }
   const services = SERVICES.filter((s) => wanted === null || wanted.includes(s.name));
   if (wanted !== null && services.length !== wanted.length) {
     process.stderr.write(`unknown service; known: ${SERVICES.map((s) => s.name).join(', ')}\n`);
@@ -220,9 +230,9 @@ async function main(): Promise<number> {
     }
   }
   const prepared = await prepare(services, dirs, optIn);
-  if (values['dry-run']) {
+  if (dryRun) {
     process.stdout.write(describe(prepared));
-    process.stdout.write('dry run: nothing was set.\n');
+    process.stdout.write('dry run: nothing was set (add --execute, and --service for each service, to set them).\n');
     return prepared.problems.length === 0 ? 0 : 1;
   }
   if (prepared.problems.length > 0) {

@@ -1,8 +1,8 @@
 /**
  * The reverse proxy to the upstream API.
  *
- * - Hop-by-hop headers, `host`, and every copy of the internal paid-call header the client sent are
- *   dropped. Payment headers (`PAYMENT-SIGNATURE`, `X-PAYMENT`, `PAYMENT-RESPONSE`) are dropped on
+ * - Hop-by-hop headers (with `expect`, `proxy-connection` and every field `connection` names),
+ *   `host`, and every copy of the internal paid-call header the client sent are dropped. Payment headers (`PAYMENT-SIGNATURE`, `X-PAYMENT`, `PAYMENT-RESPONSE`) are dropped on
  *   every call the gate paid for, and in full mode on every call: an `exact` PAYMENT-SIGNATURE is a
  *   sender-signed transaction awaiting the sponsor's signature, and a voucher is the buyer's
  *   commitment; neither is the upstream's business. Only an unpaid passthrough call keeps them, for
@@ -31,18 +31,37 @@ export const INTERNAL_PAID_HEADER = 'x-opentab-paid';
 /** x402 payment headers (v2 and v1) a client may send; the upstream only sees them on unpaid passthrough calls. */
 export const PAYMENT_HEADERS: ReadonlySet<string> = new Set(['payment-signature', 'x-payment', 'payment-response']);
 
+/**
+ * Headers never forwarded, either way: RFC 9110's hop-by-hop fields, `host` and `content-length`
+ * (the gate sets its own), `proxy-connection` (an old hop-by-hop spelling) and `expect`. The gate
+ * reads a request body in full before it forwards it, so a `100-continue` is the gate's to answer,
+ * and fetch refuses a request that carries it (the call would fail 502). The fields a `connection`
+ * header names are dropped too ({@link connectionNamed}).
+ */
 const HOP_BY_HOP = new Set([
   'connection',
   'keep-alive',
   'proxy-authenticate',
   'proxy-authorization',
+  'proxy-connection',
   'te',
   'trailer',
   'transfer-encoding',
   'upgrade',
   'host',
   'content-length',
+  'expect',
 ]);
+
+/** The fields the `connection` header of `headers` names (RFC 9110 §7.6.1), lower-cased. */
+function connectionNamed(headers: Headers): Set<string> {
+  const named = new Set<string>();
+  for (const token of (headers.get('connection') ?? '').split(',')) {
+    const name = token.trim().toLowerCase();
+    if (name !== '') named.add(name);
+  }
+  return named;
+}
 
 export interface ProxyOptions {
   /** Upstream base URL; the request path is appended to its path. */
@@ -145,9 +164,10 @@ export interface UpstreamRequest {
 export async function forwardRequest(req: UpstreamRequest, opts: ProxyOptions, paid: boolean): Promise<Response> {
   const headers = new Headers();
   const stripPayment = paid || !opts.forwardUnpaidPayment;
+  const named = connectionNamed(req.headers);
   for (const [name, value] of req.headers) {
     const n = name.toLowerCase();
-    if (HOP_BY_HOP.has(n) || n === INTERNAL_PAID_HEADER) continue;
+    if (HOP_BY_HOP.has(n) || named.has(n) || n === INTERNAL_PAID_HEADER) continue;
     if (stripPayment && PAYMENT_HEADERS.has(n)) continue;
     headers.append(name, value);
   }
@@ -170,9 +190,10 @@ export async function forwardRequest(req: UpstreamRequest, opts: ProxyOptions, p
     });
   }
   const out = new Headers();
+  const namedBack = connectionNamed(res.headers);
   for (const [name, value] of res.headers) {
     const n = name.toLowerCase();
-    if (HOP_BY_HOP.has(n) || n === 'content-encoding') continue;
+    if (HOP_BY_HOP.has(n) || namedBack.has(n) || n === 'content-encoding') continue;
     out.append(name, value);
   }
   if (res.status === 204 || res.status === 304) {

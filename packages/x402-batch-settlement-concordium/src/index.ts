@@ -10,6 +10,7 @@ export {
   type BatchOffer,
   BindingError,
   type Corrective,
+  type CorrectiveLane,
   correctiveOf,
   decodePaymentResponse,
   type DecodedPaymentResponse,

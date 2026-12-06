@@ -40,8 +40,8 @@ pnpm --dir agents/lapse preflight [--phase start|probe|cured] [--drill-id <id>] 
 Reports are JSON, labelled STAGED. `run`: the drill id, how it got its tab (`opened`, `attached`,
 `renewed` with the `retired` drill), tab id, calls (never above the switch), answered and refused
 calls, `stoppedBy` (`switch`, `seller_refused`, `error`, `aborted`), `settled: false`,
-receipted/settled/outstanding microCCD, `evidence` (what the seller can prove from this run's
-answered calls, and whether that is a default at all), the drill timeline (cycle end, grace end,
+receipted/settled/outstanding microCCD, `evidence` (what a default report from this run's answered
+calls proves, less what is settled, and whether that is a default at all), the drill timeline (cycle end, grace end,
 report window opening) and any timing the opened tab does not have. `cure`: `cured`, the settleTab
 transaction, amount, status before and after. `probe`: a `verdict`: `owner_defaulted` (the seller's
 handshake answered 403 `owner_defaulted`, the evidence the probe is after, with the seller's
@@ -73,7 +73,11 @@ another tab (the stray one holds no voucher, so nothing on it can be reported). 
 The seller proves a default from the buyer's own vouchers, and a voucher states the cumulative of the
 receipts before it on its lane: the proof is what each lane's last answered voucher acknowledges, and
 one call proves nothing. `SWITCH_AFTER_CALLS` is therefore at least 2, and a run whose answered calls
-prove nothing (one call, or answers at charge 0) logs an error.
+prove nothing (one call, or answers at charge 0) logs an error. The report's `provableMicroCcd`
+counts as the contract's `reportDefault` does (`@opentab/seller`'s `provenTotal`), over the tab read
+again on chain at the end of the run: per lane the larger of the recorded cumulative and the
+acknowledged one, summed over every lane, capped at settled + limit, less what is settled. So a
+lane settled in an earlier cycle still counts on an attached or renewed tab.
 
 A probe dials only when it can show something: it reads its line's standing first and sends nothing
 while the owner is not flagged (a seller would open a real tab). It proposes at most 1 CCD whatever
@@ -112,11 +116,13 @@ that differs: with the deployed settings the default becomes reportable 2 min + 
 | `BADGE_PARAMS` | JSON badge block from `build_agent_badge` |
 | `RUN_ON_START` | `off` (default), `run`, `cure` or `probe`: the command `serve` runs once at start. With `off`, `serve` logs whether the drill settings are complete |
 | `DRILL_ID` | names the drill; a value new to the state file starts a new drill (see Drills) |
-| `METER_URL`, `METER_SELLER_TOKEN` | Meter's origin and token (the offer must name it) |
+| `METER_URL`, `METER_SELLER_TOKEN` | Meter's origin and token (the offer must name it). A drill leaves its tab unpaid, so the token must be one of the team's sellers: Meter (1494) or Notary (1495) by default |
+| `DRILL_SELLER_TOKENS` | the team's seller tokens a drill may target, comma-separated (default `1494,1495`); set it only where the team's sellers are registered under other tokens |
 | `METER_QUERIES` | optional JSON menu `[{ id, path, description }]` (`{token}` placeholder); default `/v1/agents/{token}`, `/wallet-history`, `/badge` |
 | `AGENT_TOKEN`, `LINE_ID` | Lapse's own CIS-8004 token and credit line |
 | `FACILITATOR_URL` | the facilitator (openTab, settleTab) |
 | `KEYD_SOCKET`, `KEYD_BUYER_KEY` | keyd holds the line's session key (default name `buyer`) |
+| `KEYD_TIMEOUT_MS` | per keyd request, default and minimum 60 000: above keyd's worst case of about 45 s, so a slow answer is not given up on while keyd commits it |
 | `WALLET_KEY_FILE` | the agent wallet's key export, loaded by path at runtime (outside the repo) |
 | `GRPC_HOST`, `GRPC_PORT` | testnet node |
 | `SWITCH_AFTER_CALLS` | default 120, at least 2 |
@@ -130,7 +136,7 @@ that differs: with the deployed settings the default becomes reportable 2 min + 
 ## Run
 
 ```sh
-rtk proxy pnpm --dir agents/lapse exec vitest run
+pnpm --dir agents/lapse exec vitest run
 pnpm --dir agents/lapse typecheck
 docker build -f agents/lapse/Dockerfile -t opentab-lapse .
 LIVE_LLM=1 pnpm --dir agents/lapse exec vitest run test/live.test.ts   # real API, a few cents
@@ -145,12 +151,18 @@ runs over fake reads of the 26 Nov testnet state. Nothing calls the chain, keyd 
 preflight script itself (`scripts/preflight.ts`) makes live reads only: testnet node views and
 HTTPS GETs.
 
-## Needs funded testnet accounts and the domain
+## Proven on testnet (as of 29 Nov 2026)
 
-- `O3` with a line opened by C's real V1 eligibility proof and signature; `W_lapse1` funded;
-  Lapse-1 registered with its session key bound and held by keyd; the same for Lapse-2 under `O3p`.
-- For the refusal drill, a second line under `O3` for Lapse-3 (token 1513, keyd key `lapse3`),
-  opened while `O3` is not flagged, and `LINE_ID` set on `lapse-3`.
-- Meter (with tab-gate) running at `METER_URL`, registered as a seller.
-- `PUBLIC_BASE_URL` before the cards are pinned on chain.
-- See `docs/runbooks/lapse-drill.md` for the STAGED refusal drill and the opt-in drill with volunteer teams.
+The STAGED refusal drill of 28 Nov 2026, in
+[`e2e/runs/2026-11-28-hosted-211449Z.md`](../../e2e/runs/2026-11-28-hosted-211449Z.md):
+
+- Lapse-1 opened tab 47 with Meter on line 4
+  ([cf8ae148…](https://ccdexplorer.io/testnet/transaction/cf8ae148394074643842a71b01115dcf43bcf2728c650fdcbfa552e00817112a)),
+  paid 6 calls and stopped; Meter's gate proved the default from its vouchers
+  ([fc24fa47…](https://ccdexplorer.io/testnet/transaction/fc24fa47f7da2df9b8f2531f1afc71a1137f640928e117bb728ac31f2e936777)).
+- Lapse-3, armed before the report, was refused by Notary's gate with `403 owner_defaulted` 4.6 s
+  after the block of `DefaultReported`.
+- Lapse-1 cured with one `settleTab`
+  ([7486c59f…](https://ccdexplorer.io/testnet/transaction/7486c59fdedd0dc0ca93a1cbe7dc3e2d149721fc0a0e26c7a925506e919a3e62)).
+
+Still open: the opt-in drill with a volunteer team (`docs/runbooks/lapse-drill.md`) has not run.

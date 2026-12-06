@@ -195,17 +195,35 @@ export function encodeReceiptObject(r: ReceiptObject): string {
   return Buffer.from(JSON.stringify(pick(r)), 'utf8').toString('base64');
 }
 
-// Sellers may add fields to a lane (the voucher a receipt answers, for example); only these four are used.
+// Sellers may add fields to a lane; these six are used. A lane moves only on a receipt sent with the
+// buyer-signed voucher it answers (`voucher`, `voucherSig`), which keyd is given too.
 const laneReceiptSchema = z
-  .object({ lane: z.number().int().min(0).max(MAX_LANES - 1), seq: z.string().regex(U64_RE), receipt: z.string(), sig: z.string() })
+  .object({
+    lane: z.number().int().min(0).max(MAX_LANES - 1),
+    seq: z.string().regex(U64_RE),
+    receipt: z.string(),
+    sig: z.string(),
+    voucher: z.string().optional(),
+    voucherSig: z.string().optional(),
+  })
   .loose();
 const correctiveSchema = z.object({ tabId: z.string().regex(U64_RE), lanes: z.array(laneReceiptSchema).max(MAX_LANES) }).loose();
 
-/** A seller-signed corrective lane snapshot `{ tabId, lanes: [{ lane, seq, receipt, sig }] }`. */
+/** One lane of a corrective snapshot: the seller's receipt and, when sent, the voucher it answers. */
+export interface CorrectiveLane {
+  lane: number;
+  seq: string;
+  receipt: string;
+  sig: string;
+  voucher?: string;
+  voucherSig?: string;
+}
+
+/** A seller-signed corrective lane snapshot `{ tabId, lanes: [{ lane, seq, receipt, sig, voucher, voucherSig }] }`. */
 export interface Corrective {
   readonly tabId: bigint;
   /** In the `{ lanes }` shape @opentab/client's `parseLaneSnapshot` reads. */
-  readonly snapshot: { readonly lanes: readonly { lane: number; seq: string; receipt: string; sig: string }[] };
+  readonly snapshot: { readonly lanes: readonly CorrectiveLane[] };
 }
 
 /**
@@ -224,7 +242,15 @@ export function correctiveOf(pr: PaymentRequired, network: string): Corrective |
     if (c === undefined) continue;
     const parsed = correctiveSchema.safeParse(c);
     if (parsed.success) {
-      const lanes = parsed.data.lanes.map((l) => ({ lane: l.lane, seq: l.seq, receipt: l.receipt, sig: l.sig }));
+      const lanes = parsed.data.lanes.map(
+        (l): CorrectiveLane => ({
+          lane: l.lane,
+          seq: l.seq,
+          receipt: l.receipt,
+          sig: l.sig,
+          ...(l.voucher === undefined || l.voucherSig === undefined ? {} : { voucher: l.voucher, voucherSig: l.voucherSig }),
+        }),
+      );
       return { tabId: BigInt(parsed.data.tabId), snapshot: { lanes } };
     }
   }

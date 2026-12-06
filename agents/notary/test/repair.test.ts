@@ -4,7 +4,7 @@ import { fromHex, toHex } from '@opentab/codec';
 import { decodeSetAgentUriParams, encodeSetAgentUriParams } from '@opentab/onboard';
 import { evaluateBadge } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
-import { cardHosts, lintSubject, PROSE_ROUTE, type RepairDeps, repairCard, type RepairResult } from '../src/index.js';
+import { cardHosts, lintSubject, PROSE_ROUTE, proseFloor, type RepairDeps, repairCard, type RepairResult } from '../src/index.js';
 import { AGENT_URI, agentView, FakeChain, FakeHost, FakeMcp, goodCardJson, legacyCardJson, OTHER, OWNER, sha, TOKEN, utf8, WALLET } from './fixtures.js';
 
 const BASE = 'https://notary.opentab.example';
@@ -95,6 +95,70 @@ describe('repairCard', () => {
     expect(rejected.prose).toBe('rejected');
     expect(rejected.card.utf8).not.toContain('evil.example');
     expect(JSON.parse(rejected.card.utf8)['description']).toBe('x');
+  });
+
+  it('fails a card no prose edit can repair before asking the model, and says the model was not asked', async () => {
+    const fake = new FakeClaudeClient({ [PROSE_ROUTE]: [fakeMessage.json({ description: 'Answers questions about probes.', skills: [], explanations: [] })] });
+    const claude = createClaude({ client: fake, maxRetries: 0 });
+    const nameless = { ...legacyCardJson() };
+    delete nameless['name'];
+    const out = await repairCard({ token: '5' }, { ...setup(nameless).deps, claude });
+    expect(out).toMatchObject({ ok: false, status: 422, error: 'repair_incomplete' });
+    expect(out.modelCalled).toBeUndefined();
+    expect(fake.requests).toHaveLength(0);
+    // So is an agent with no agentWallet for the badge to name.
+    const { deps, chain } = setup();
+    chain.agent = agentView({ agentWallet: null, metadataHash: chain.agent?.metadataHash ?? null });
+    expect(await repairCard({ token: '5' }, { ...deps, claude })).toMatchObject({ ok: false, error: 'no_agent_wallet' });
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it('asks the model when prose could still repair the card, and says so', async () => {
+    // A description over the card schema's 8192 characters: only a prose edit can shorten it.
+    const long = setup(goodCardJson({ description: 'x'.repeat(9_000), capabilities: {} }));
+    const fake = new FakeClaudeClient({ [PROSE_ROUTE]: [fakeMessage.json({ description: 'Answers questions about probes.', skills: [], explanations: [] })] });
+    const out = await repairCard({ token: '5' }, { ...long.deps, claude: createClaude({ client: fake, maxRetries: 0 }) });
+    expect(out.modelCalled).toBe(true);
+    const r = await ok(out);
+    expect(r.prose).toBe('edited');
+    expect(fake.requests).toHaveLength(1);
+    // Without a model nothing shortens it: the guards refuse it after the (absent) prose step.
+    const none = await repairCard({ token: '5' }, setup(goodCardJson({ description: 'x'.repeat(9_000), capabilities: {} })).deps);
+    expect(none).toMatchObject({ ok: false, error: 'repair_incomplete' });
+    expect(none.modelCalled).toBeUndefined();
+  });
+
+  it('holds a model slot only around the model, and is refused repairs_busy when every slot is taken', async () => {
+    const { deps, chain } = setup();
+    const fake = new FakeClaudeClient({ [PROSE_ROUTE]: [fakeMessage.json({ description: null, skills: [], explanations: [] })] });
+    const claude = createClaude({ client: fake, maxRetries: 0 });
+    let held = 0;
+    const slots = (busy: boolean) => ({
+      busy,
+      run: async <T,>(fn: () => Promise<T>): Promise<T | null> => {
+        if (busy) return null;
+        held++;
+        return fn();
+      },
+    });
+    const reads = chain.reads;
+    // All taken: refused before anything is read or asked.
+    const refused = await repairCard({ token: '5' }, { ...deps, claude, modelSlots: slots(true) });
+    expect(refused).toMatchObject({ ok: false, status: 429, error: 'repairs_busy' });
+    expect(refused.modelCalled).toBeUndefined();
+    expect(chain.reads).toBe(reads);
+    expect(fake.requests).toHaveLength(0);
+    // A free slot is taken for the model step only.
+    expect(await repairCard({ token: '5' }, { ...deps, claude, modelSlots: slots(false) })).toMatchObject({ ok: true, modelCalled: true });
+    expect(held).toBe(1);
+    // Without a model no slot is needed.
+    expect((await repairCard({ token: '5' }, { ...deps, modelSlots: slots(true) })).ok).toBe(true);
+  });
+
+  it('proseFloor leaves the least prose an edit could: a short description, short skill descriptions, no examples', () => {
+    const floor = proseFloor(goodCardJson({ description: 'x'.repeat(9_000), skills: [{ id: 'probe', name: 'Probe', description: 'y'.repeat(9_000), tags: [], examples: ['z'.repeat(9_000)] }, { name: 'no id' }] }));
+    expect(floor['description']).toBe('.');
+    expect(floor['skills']).toEqual([{ id: 'probe', name: 'Probe', description: '.', tags: [], examples: [] }, { name: 'no id' }]);
   });
 
   it("checks model explanations against the agent's own registry record", async () => {

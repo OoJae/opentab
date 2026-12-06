@@ -1,4 +1,4 @@
-import { decodeCloseAckV1, decodeReceiptV1, ed25519Sign, fromHex, ReceiptV1Codec, responseHash, toHex, utf8 } from '@opentab/codec';
+import { decodeCloseAckV1, decodeReceiptV1, ed25519Sign, fromHex, ReceiptV1Codec, responseHash, sha256, toHex, utf8 } from '@opentab/codec';
 import { encodeTabAuthHeader, encodeTabStatusRequestV1, TAB_AUTH_HEADER } from '@opentab/keyd';
 import type { PaymentRequirements } from '@x402/core/types';
 import { Hono } from 'hono';
@@ -261,6 +261,56 @@ describe('tabPayment middleware', () => {
     expect(pulled).toBeLessThan(20);
   });
 
+  it('completes a call whose body fails part way as a 502 charged 0, with a receipt, and frees the lane', async () => {
+    const f = setup();
+    const a = app(f);
+    a.get('/data/reset', () => {
+      let sent = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent) controller.error(new Error('connection reset'));
+          else controller.enqueue(utf8('{"partial":'));
+          sent = true;
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    const { res, init } = await call(f, a, '/data/reset');
+    expect(res.status).toBe(502);
+    const text = await res.text();
+    expect(JSON.parse(text)).toMatchObject({ error: 'upstream_failed' });
+    const { receipt } = acceptReceipt(f, res);
+    expect(receipt).toMatchObject({ seq: 1n, charged: 0n });
+    expect(toHex(receipt.responseHash)).toBe(toHex(responseHash(text)));
+    expect(await f.store.pendingCalls(f.tabId)).toHaveLength(0);
+    // The same voucher replays the stored answer; the next voucher on the lane is served at once.
+    const replay = await a.request('/data/reset', init);
+    expect(replay.status).toBe(502);
+    expect(replay.headers.get('PAYMENT-RESPONSE')).toBe(res.headers.get('PAYMENT-RESPONSE'));
+    const next = await call(f, a, '/data/x');
+    expect(next.res.status).toBe(200);
+    expect(acceptReceipt(f, next.res).receipt).toMatchObject({ seq: 2n, charged: CCD });
+  });
+
+  it('tells onReceipt about each receipt it signs, never about a replay, and ignores a callback that throws', async () => {
+    const f = setup();
+    const seen: bigint[] = [];
+    const a = app(f, { onReceipt: (r) => seen.push(r.charged) });
+    const first = await call(f, a, '/data/x');
+    acceptReceipt(f, first.res);
+    expect((await a.request('/data/x', first.init)).status).toBe(200);
+    acceptReceipt(f, (await call(f, a, '/data/missing')).res);
+    expect(seen).toEqual([CCD, 0n]);
+    const throwing = app(f, {
+      onReceipt: () => {
+        throw new Error('metrics down');
+      },
+    });
+    const next = await call(f, throwing, '/data/x');
+    expect(next.res.status).toBe(200);
+    expect(acceptReceipt(f, next.res).receipt.charged).toBe(CCD);
+  });
+
   it('sends a corrective 402: all lanes in the body, the voucher lane in PAYMENT-REQUIRED', async () => {
     const f = setup();
     const a = app(f);
@@ -377,6 +427,59 @@ describe('close and status routes', () => {
       pastDue: null,
     });
     expect((await a.request('/tab/99', { headers: { [TAB_AUTH_HEADER]: statusAuth(f.clock.now, 99n) } })).status).toBe(404);
+  });
+
+  it('GET /tab/:id?cycle=n answers the lanes as of the end of cycle n, each with the voucher it answers', async () => {
+    const f = setup({ now: T0 + 60_000n });
+    const a = app(f);
+    const first = (await call(f, a, '/data/x')).payment;
+    acceptReceipt(f, (await call(f, a, '/data/x', { lane: 1 })).res);
+    f.clock.now = T0 + HOUR + 60_000n;
+    acceptReceipt(f, (await call(f, a, '/data/x', { lane: 1 })).res);
+    const auth = { [TAB_AUTH_HEADER]: statusAuth(f.clock.now) };
+    type Lanes = { lanes: { lane: number; seq: string; receipt: string; voucher?: string; voucherSig?: string }[]; cycle?: string };
+    // Without the query: each lane's last receipt, with its voucher.
+    const now = (await (await a.request('/tab/7', { headers: auth })).json()) as Lanes;
+    expect(now.cycle).toBeUndefined();
+    expect(now.lanes.map((l) => [l.lane, l.seq])).toEqual([
+      [0, '1'],
+      [1, '2'],
+    ]);
+    // As of the end of cycle 0: lane 1 stands at its receipt 1, and the body says which cycle it is.
+    const res = await a.request('/tab/7?cycle=0', { headers: auth });
+    expect(res.status).toBe(200);
+    const end0 = (await res.json()) as Lanes;
+    expect(end0.cycle).toBe('0');
+    expect(end0.lanes.map((l) => [l.lane, l.seq])).toEqual([
+      [0, '1'],
+      [1, '1'],
+    ]);
+    // Every receipt comes with the buyer-signed voucher it answers.
+    const lane0 = end0.lanes[0]!;
+    expect(lane0.voucher).toBe(toHex(first.voucherBytes));
+    expect(lane0.voucherSig).toBe(toHex(first.sig));
+    expect(toHex(decodeReceiptV1(fromHex(lane0.receipt)).voucherHash)).toBe(toHex(sha256(fromHex(lane0.voucher!))));
+    // A cycle that is not a u32 decimal is refused.
+    for (const bad of ['x', '-1', '01', '4294967296']) {
+      expect((await a.request(`/tab/7?cycle=${bad}`, { headers: auth })).status).toBe(400);
+    }
+    // The query does not let anyone else read the tab.
+    expect((await a.request('/tab/7?cycle=0')).status).toBe(401);
+  });
+
+  it('GET /tab/:id?cycle=n answers a cycle that ends after every voucher with the latest lanes, also on a tab with year-long cycles', async () => {
+    // 2^32 cycles of 366 days end past what the store can take as an instant: it used to be a 500.
+    const f = setup({ now: T0 + 60_000n, tab: { cycleMs: 366n * 24n * HOUR } });
+    const a = app(f);
+    acceptReceipt(f, (await call(f, a, '/data/x')).res);
+    const auth = { [TAB_AUTH_HEADER]: statusAuth(f.clock.now) };
+    for (const n of ['0', '1', '4294967295']) {
+      const res = await a.request(`/tab/7?cycle=${n}`, { headers: auth });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { cycle: string; lanes: { lane: number; seq: string; voucher?: string }[] };
+      expect(body.cycle).toBe(n);
+      expect(body.lanes.map((l) => [l.lane, l.seq, l.voucher !== undefined])).toEqual([[0, '1', true]]);
+    }
   });
 
   it('GET /tab/:id answers 401 without a fresh request signed by the line key, and leaks nothing', async () => {

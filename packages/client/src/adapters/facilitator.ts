@@ -73,19 +73,22 @@ export class HttpFacilitator implements FacilitatorPort {
   }
 
   async #request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
+    // One deadline over the request and reading its answer to the end.
+    const signal = AbortSignal.timeout(this.#timeoutMs);
     let res: Response;
+    let bytes: Uint8Array | null;
     try {
       res = await this.#fetch(`${this.#base}${path}`, {
         method,
         headers: body === undefined ? { accept: 'application/json' } : { 'content-type': 'application/json', accept: 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         redirect: 'error',
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        signal,
       });
+      bytes = await readBody(res, MAX_RESPONSE_BYTES, signal);
     } catch (e) {
       throw new ClientError('facilitator_unreachable', `${method} ${path} failed: ${(e as Error).message}`, { cause: e });
     }
-    const bytes = await readBody(res, MAX_RESPONSE_BYTES);
     if (bytes === null) throw new ClientError('malformed_response', `${method} ${path}: the answer is too large`, { status: res.status });
     let json: unknown = null;
     try {

@@ -96,7 +96,11 @@ describe('/verify: what the page says it checks', () => {
     await screen.findByText(NO_RECEIPTS);
     const lead = document.querySelector('.lead')?.textContent ?? '';
     expect(lead).toContain('Each line the record lists is re-derived from its openLine on the node with the CLI’s own verifyLine');
-    expect(lead).toContain('When the record carries receipt logs (the CI golden-path records do; the hosted, repair and contract-operation records do not)');
+    // The hosted records from 28 Nov 2026 on publish their receipt logs (400 calls in each); the earlier hosted ones do not.
+    expect(lead).toContain(
+      'When the record carries receipt logs (the CI golden-path records and the hosted records from 28 Nov 2026 on do; the repair and contract-operation records, and the hosted records of 25 and 26 Nov 2026, do not)',
+    );
+    expect(lead).not.toContain('the hosted, repair and contract-operation records do not');
     // The browser checks at most MAX_BROWSER_SIGNATURES of them; the lead says so.
     expect(lead).toContain('every voucher and receipt in them, up to 2,000 signed messages a record, is re-verified in this browser');
     expect(lead).toContain('opentab verify demo checks more: each tab’s agreement, each settlement’s close voucher and transfer');
