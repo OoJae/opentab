@@ -10,6 +10,7 @@ import type { CliIo } from '../io.js';
 import type { CardFetchResult } from '../liveCards.js';
 import type { AgentRegistryReader } from '../verify/agents.js';
 import type { VerifyChain } from '../verify/chain.js';
+import type { BureauDryRunner } from '../verify/dryRun.js';
 import type { Erc8004VerifyDeps } from '../verify/erc8004.js';
 import type { TabSettler } from './tab.js';
 
@@ -35,6 +36,11 @@ export interface CommandEnv {
   verifyChain(opts?: VerifyChainOptions): Promise<VerifyChain>;
   /** The CIS-8004 reads of `verify agents`, retried like the verify kit's (same options). */
   agentRegistry(opts?: VerifyChainOptions): Promise<AgentRegistryReader>;
+  /**
+   * The dry runs of `verify attacks` (InvokeInstance at a block, as an account, with CCD attached),
+   * retried like the verify kit's reads (same options). Absent in an environment that cannot make them.
+   */
+  bureauDryRun?(opts?: VerifyChainOptions): Promise<BureauDryRunner>;
   /** null when OPENTAB_INDEXER_URL is not set. */
   indexer(): IndexerPort | null;
   onboardChain(): Promise<OnboardChain>;

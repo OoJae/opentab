@@ -6,4 +6,5 @@
  * the hosted-registry MCP client among it.
  */
 export { closeGrpcClient, createTestnetGrpcClient } from '@opentab/registry';
+export { GrpcBureauDryRunner } from './verify/dryRun.js';
 export { GrpcVerifyChain } from './verify/grpc.js';

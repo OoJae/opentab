@@ -18,6 +18,7 @@ import type { EventsOptions, IndexerPort, IndexedBureauEvent } from './indexer.j
 import type { CliIo } from './io.js';
 import type { AgentRegistryReader } from './verify/agents.js';
 import type { VerifyChain } from './verify/chain.js';
+import type { BureauDryRunner } from './verify/dryRun.js';
 
 type NodeClient = ReturnType<typeof createTestnetGrpcClient>;
 
@@ -62,6 +63,10 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
     verifyChain: async (opts?: VerifyChainOptions): Promise<VerifyChain> => {
       const [{ GrpcVerifyChain }, node] = await Promise.all([import('./liveNode.js'), client()]);
       return new GrpcVerifyChain(node, config.bureau, { retry: { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) } });
+    },
+    bureauDryRun: async (opts?: VerifyChainOptions): Promise<BureauDryRunner> => {
+      const [{ GrpcBureauDryRunner }, node] = await Promise.all([import('./liveNode.js'), client()]);
+      return new GrpcBureauDryRunner(node, config.bureau, { retry: { now: () => io.now(), ...(opts?.deadlineAt === undefined ? {} : { deadlineAt: opts.deadlineAt }) } });
     },
     agentRegistry: async (opts?: VerifyChainOptions): Promise<AgentRegistryReader> => {
       const [{ NodeAgentRegistry }, node] = await Promise.all([import('./verify/agentReads.js'), client()]);
