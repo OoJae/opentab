@@ -34,6 +34,19 @@ import type { HeldTab, PaymentMethod } from './policy.js';
 /** Largest seller response Scout reads (bytes). */
 export const MAX_PAID_RESPONSE_BYTES = 1024 * 1024;
 
+/**
+ * A tab call's receipt as the seller sent it in `PAYMENT-RESPONSE`. The buyer client verified it
+ * (the seller's signature, the voucher it answers, the response hash) before it answered the call.
+ */
+export interface PaidReceipt {
+  /** The ReceiptV1 bytes (domain tag ‖ body), exactly as signed. */
+  readonly receipt: Uint8Array;
+  /** The seller's ed25519 signature over {@link receipt}. */
+  readonly sig: Uint8Array;
+  /** H(VoucherV1) of the voucher the receipt answers (its `commitment_id`). */
+  readonly commitmentId: Uint8Array;
+}
+
 /** One paid call's outcome. */
 export interface PaidResult {
   readonly method: PaymentMethod;
@@ -42,6 +55,8 @@ export interface PaidResult {
   readonly body: Uint8Array | null;
   /** microCCD the seller charged for this call (0 when nothing was charged). */
   readonly charged: bigint;
+  /** A tab call's receipt; absent for an exact payment and for a call the seller did not receipt. */
+  readonly receipt?: PaidReceipt;
 }
 
 /** One settled tab cycle. */
@@ -726,14 +741,18 @@ export class ClientPayments implements PaymentsPort {
       if (!this.#unsettledSince.has(seller.id) && tab.status().outstanding > 0n) this.#unsettledSince.set(seller.id, startedAt);
       const header = res.headers.get(PAYMENT_RESPONSE_HEADER);
       let charged = 0n;
+      let receipt: PaidReceipt | undefined;
       if (header !== null) {
         try {
-          charged = parsePaymentResponse(header).charged;
+          const pr = parsePaymentResponse(header);
+          charged = pr.charged;
+          receipt = { receipt: pr.receipt, sig: pr.sig, commitmentId: pr.commitmentId };
         } catch (e) {
           if (!(e instanceof ClientError)) throw e;
         }
       }
-      return { method, status: res.status, body: await readBody(res, MAX_PAID_RESPONSE_BYTES), charged };
+      const body = await readBody(res, MAX_PAID_RESPONSE_BYTES);
+      return { method, status: res.status, body, charged, ...(receipt === undefined ? {} : { receipt }) };
     }
     const walletTask = this.#o.walletTask ?? (<T>(task: () => Promise<T>) => task());
     const { response, payment } = await walletTask(() => this.#o.client.payExact(url, init));
