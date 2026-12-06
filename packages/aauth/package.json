@@ -1,0 +1,23 @@
+{
+  "name": "@opentab/aauth",
+  "version": "0.0.0",
+  "private": true,
+  "description": "AAuth agent tokens for OpenTab session keys: enrolment at an AAuth agent provider, signed requests, and their verification",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@opentab/codec": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}
