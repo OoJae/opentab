@@ -1158,8 +1158,10 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     client a day) and the 100-anchor reserve for new owners stay the defence; the residual (about
     ten addresses can spend the 500-a-day anchor budget with unsigned terms) is accepted on testnet
     and listed for mainnet.
-  - COR-6: Notary uses the same bound on unprovable charges as Meter (twice the highest price plus
-    16 times the lowest: 36 CCD at 2 CCD per lint); no tighter Notary-specific bound.
+  - COR-6: Notary keeps the default bound on unprovable charges (twice the highest price plus 16
+    times the lowest: 36 CCD at its one price of 2 CCD). With one price it never binds: 16 lanes of
+    one unacknowledged 2 CCD call each (32 CCD) is the most a tab can leave unproven, which is
+    accepted; `MAX_UNPROVEN_MICROCCD` is left unset.
   - DOC-7: `opentab mcp --settle-on-exit` stays opt-in. Settling the current cycle stops the tab
     taking vouchers until the cycle ends, which would surprise a default user; the exit and
     near-deadline warnings print the exact settle command.
