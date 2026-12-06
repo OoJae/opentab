@@ -468,17 +468,19 @@ archive (`tab_bureau.wasm.v1.tar`), the module the bureau runs (`tab_bureau-sour
 same build without the link (`tab_bureau.wasm.v1`, never deployed) and their `SHA256SUMS` are attached to
 the GitHub release [`tab_bureau-v2`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v2); the
 26 Nov build's files are in [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1).
-The repository, and with it the releases and the links, is private until submission, so until then only
-people with access to the repository can download them. With the files in one directory:
+The repository and its releases are public (since 6 Dec 2026), so anyone can download them. With the
+files in one directory:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
 cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1 --source tab_bureau.wasm.v1.tar
 ```
 
-`verify-build` prints "Source and module match." Once the release is public, the module alone is enough:
+`verify-build` prints "Source and module match." The module alone is also enough:
 `cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1` downloads the archive from the
-link in its build info, and CCDExplorer shows the module as verified. Then check that the module is the
+link in its build info (checked on 6 Dec 2026, for this module and the 26 Nov one). CCDExplorer
+checked both modules while the repository was still private, got a 404 for the link and shows them
+as "Unverifiable"; that status is CCDExplorer's to refresh. Then check that the module is the
 one the instance runs: the module reference is the SHA-256 of `tab_bureau-sourcelink.wasm.v1`, and
 `getInstanceInfo` for `<13064,0>` returns `ab406c91…d96d`.
 

@@ -9,7 +9,7 @@ import deployment from '../../../../docs/deployments/testnet.json' with { type: 
 import { CommandBlock, RepoLink } from '../components/guide.js';
 import { CodeBlock, Label, Notice } from '../components/ui.js';
 import { COMMANDS, FACILITATOR, METER, WEB_APP } from '../guides/commands.js';
-import { NPM_CLI } from '../guides/links.js';
+import { NPM_CLI, REPO_URL } from '../guides/links.js';
 import { useFragmentTarget, useTitle } from '../hooks.js';
 import { formatCcd } from '../lib/format.js';
 import { Link } from '../router.js';
@@ -84,7 +84,8 @@ export function BuildPage() {
               </>
             ) : null}{' '}
             The buyer SDK (<code>@opentab/client</code>), keyd and tab-gate are not
-            published: commands marked <Label kind="checkout" /> run in a clone of the repository.
+            published: commands marked <Label kind="checkout" /> run in a clone of the public repository
+            (<code>git clone {REPO_URL}</code>, then <code>pnpm install</code>).
           </p>
         </Notice>
       </section>

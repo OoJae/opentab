@@ -258,7 +258,7 @@ record the transfer. With outside teams using the sponsor, spend rises with thei
   ```
 
   The monitor runs on Railway, like the services. `uptime.yml` runs the same checks from GitHub,
-  scheduled every 15 minutes once the repository is public (30 while it is private), but GitHub
+  scheduled every 15 minutes since the repository went public on 6 Dec 2026 (30 before), but GitHub
   started it only about three times a day on 26–28 Nov (runs 5.8 to 10.2 hours apart). Count its
   runs afterwards:
 

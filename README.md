@@ -59,7 +59,7 @@ Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
   CCDExplorer can rebuild it and compare the result. The archive is attached, with the module and
   `SHA256SUMS`, to the release [`tab_bureau-v2`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v2)
   (the previous build's to [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1));
-  the repository, and with it the releases and the links, is private until submission. See
+  both releases are public, so `verify-build --module` alone fetches the archive from the link. See
   [`docs/verify-kit.md`](docs/verify-kit.md#the-bureau-module) and
   [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
 - **Seven agents** in the CIS-8004 Agent Registry ([`docs/deployments/testnet.json`](docs/deployments/testnet.json)):
@@ -77,8 +77,8 @@ Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
   Lapse-3 and the database are not probed) and serves the measured availability at
   [uptime-production-ed3c518e.up.railway.app/v1/uptime.md](https://uptime-production-ed3c518e.up.railway.app/v1/uptime.md). It runs on Railway too, so a Railway-wide outage
   shows there as a gap, not as up time. [`.github/workflows/uptime.yml`](.github/workflows/uptime.yml)
-  runs the same checks from GitHub: it is scheduled every 30 minutes while the repository is private,
-  but GitHub started it only about three times a day on 26–28 Nov.
+  runs the same checks from GitHub: it is scheduled every 15 minutes (every 30 before the repository
+  went public on 6 Dec 2026), but GitHub started it only about three times a day on 26–28 Nov.
 - **Paid calls on tabs.** Meter sells decoded registry data at 0.005 CCD a call on a tab (3 CCD for
   `ask`), or 30 CCD as one x402 exact payment ([`agents/meter/README.md`](agents/meter/README.md)); Notary
   sells card lints on tabs and badge repairs for 30 CCD exact

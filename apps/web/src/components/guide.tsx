@@ -1,6 +1,6 @@
 /** Parts the long-form pages share (/build, /guides/*): a command with its labels, a repository link. */
 import { COMMANDS, type CommandName } from '../guides/commands.js';
-import { repoFile } from '../guides/links.js';
+import { REPO_URL, repoFile } from '../guides/links.js';
 import { CodeBlock, Label } from './ui.js';
 
 /** One command of guides/commands.ts, labelled when it is not on npm yet or runs from a checkout. */
@@ -16,7 +16,8 @@ export function CommandBlock({ name }: { name: CommandName }) {
       ) : null}
       {'checkout' in c && c.checkout ? (
         <p className="small">
-          <Label kind="checkout" /> runs in a clone of the repository after <code>pnpm install</code>.
+          <Label kind="checkout" /> runs in a clone of the public repository (<code>git clone {REPO_URL}</code>)
+          after <code>pnpm install</code>.
         </p>
       ) : null}
       <CodeBlock label={`Command: ${name}`}>{c.text}</CodeBlock>

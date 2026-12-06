@@ -61,12 +61,7 @@ makes each payment, under fixed caps.
 
 ## Reporting a vulnerability
 
-**Today the repository is private.** If you can read it, open a draft security advisory on this
-repository (Security, then Advisories, then "New draft security advisory"), or tell the repository
-owner (`OoJae` on GitHub) directly. Please do not open an issue or a pull request for it. The same
-goes for the hosted services at `*.useopentab.com`.
-
-<!-- owner: add a contact address for people without access to the repository, if wanted -->
-
-**Once the repository is public**, private vulnerability reporting will be turned on: use "Report a
-vulnerability" on the repository's Security tab ([`docs/runbooks/go-public.md`](docs/runbooks/go-public.md)).
+Use "Report a vulnerability" on the repository's Security tab (private vulnerability reporting is on
+since the repository went public on 6 Dec 2026), or tell the repository owner (`OoJae` on GitHub)
+directly. Please do not open an issue or a pull request for it. The same goes for the hosted services
+at `*.useopentab.com`.

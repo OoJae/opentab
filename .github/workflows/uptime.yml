@@ -1,6 +1,6 @@
 # Checks that the public endpoints of the hosted services answer (scripts/ops/uptime.ts). Scheduled
-# every 30 minutes while the repository is private (each run bills a job-minute; set */15 once it is
-# public, when Actions minutes are free). GitHub delays or drops scheduled runs: it started this one
+# every 15 minutes (every 30 while the repository was private, when each run billed a job-minute;
+# the repository went public on 6 Dec 2026). GitHub delays or drops scheduled runs: it started this one
 # about three times a day on 26-28 Nov (runs 5.8 to 10.2 hours apart), so its runs are spot checks
 # from outside Railway. The uptime monitor on Railway (services/uptime) runs the same checks once a
 # minute and serves the measured availability. For app, index, pay, verify, meter, notary, scout,
@@ -27,7 +27,7 @@ name: uptime
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:

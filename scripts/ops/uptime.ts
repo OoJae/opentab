@@ -1,6 +1,6 @@
 /**
  * Uptime check of OpenTab's public endpoints. `.github/workflows/uptime.yml` runs it (scheduled
- * every 30 minutes), and the uptime monitor on Railway (`services/uptime`) runs `checkEndpoint` on
+ * every 15 minutes), and the uptime monitor on Railway (`services/uptime`) runs `checkEndpoint` on
  * every endpoint once a minute. It needs no secret, installs nothing, reads no chain and sends HTTPS
  * GETs and HEADs, plus two read-only POSTs (an MCP `tools/list` and an empty A2A hello):
  *

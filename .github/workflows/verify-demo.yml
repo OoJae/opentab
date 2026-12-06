@@ -9,8 +9,8 @@
 # than 30 s in all (0.1.2 took 40 to 50 s when measured on 28 Nov 2026), so a regression in the record, the
 # CLI, its dependencies, the web app or the node shows here first. The time is in the job summary.
 # No checkout, no install of the workspace, no secret; reads only.
-# Scheduled every 6 hours (GitHub may start a scheduled run late or skip one); it bills about a
-# job-minute per run while the repository is private.
+# Scheduled every 6 hours (GitHub may start a scheduled run late or skip one). The repository is
+# public, so its runs bill no Actions minutes.
 name: verify-demo
 
 on:

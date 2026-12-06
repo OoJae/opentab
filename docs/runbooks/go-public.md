@@ -1,9 +1,9 @@
 # Runbook: making the repository public
 
-The repository `OoJae/opentab` is private, and with it the release `tab_bureau-v1` (the bureau's
-source archive) and every link into GitHub. This is the checklist for the day it becomes public.
-Who: the repository owner, who alone can change its visibility and settings. Written 29 Nov 2026;
-none of it has been done yet. Nothing here sends a transaction.
+The repository `OoJae/opentab` went public on 6 Dec 2026, with this checklist; the switch and what
+was checked are in [`docs/decisions.md`](../decisions.md) (6 Dec 2026). It was the checklist for that
+day. Who: the repository owner, who alone can change its visibility and settings. Written 29 Nov
+2026. Nothing here sends a transaction.
 
 Go through it in order. Items 1 to 4 come **before** the switch: once the repository is public,
 its whole history, its releases, and the logs and artifacts of past workflow runs can be read and

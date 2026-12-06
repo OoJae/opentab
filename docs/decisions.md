@@ -1206,3 +1206,28 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   `9244be75bf72947dfc90252f6ed2c41d69618e13f634d9375981c46f2c56ad4b` and from O3p (Lapse-2, token
   1498) `45140c15b10f09e00d5f30dfd1908d19ce1dafce6fa0a09d0b93673cb983b364`; both badge_valid; the
   Bureau's `CARD_SHA256` names card `2992985d…d8a1`. `opentab verify agents` passes 7 of 7.
+- 6 Dec 2026 (owner approved): **the repository is public**, with its history as it was, following
+  [`docs/runbooks/go-public.md`](runbooks/go-public.md). Before the switch, CI's gitleaks scan of
+  the whole history passed (job `secrets` on `9b4bfe4`, once the run-record exception also took the
+  EVM line record's 33-byte compressed `buyerKey`; `infra/test/gitleaks.test.ts`). After it:
+  - protections: a ruleset on `main` (no deletion, no force push, the checks `typescript`,
+    `contract` and `secrets` required; the admin role may bypass), secret scanning with push
+    protection, private vulnerability reporting (`SECURITY.md` now points to it), read-only default
+    workflow permissions and approval for every outside contributor's workflow runs. The
+    `testnet-nightly` environment keeps its branch policy and has no required reviewer, so the
+    scheduled nightlies still run;
+  - `uptime.yml` is scheduled every 15 minutes (it was every 30 while each run billed a minute);
+  - `cargo concordium verify-build --module` with no `--source`, so from the source link in the build
+    info, printed "Source and module match." for `ab406c91…d96d` (the module of the release
+    `tab_bureau-v2`) and for `1d75944d…0ab0` (its bytes fetched from the node). CCDExplorer shows both
+    modules as "Unverifiable": it fetched the link while the repository was private and got a 404.
+    The links answer 200 now; refreshing that status is up to CCDExplorer;
+  - opened without a sign-in: both releases and their archives, the CLI's CHANGELOG (npm's link) and
+    the 22 repository file links of the web app's guides and `/build` (which now says where the clone
+    comes from);
+  - uptime 9 of 9; `npx -y @useopentab/cli@0.1.3 verify demo` in an empty directory with a cold
+    cache: 66 PASS, 0 FAIL, checked in 27.8 s.
+  The same day the uptime monitor's `ALERT_WEBHOOK` was set to a private ntfy.sh topic (a test
+  message was sent to it; the topic is a credential and stays out of the repository), and Postgres was
+  backed up with `pg_dump` through a temporary TCP proxy that was removed afterwards (the dump holds
+  review contacts, so it is kept off the repository and off Railway).
