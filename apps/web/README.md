@@ -5,7 +5,7 @@ The OpenTab web app (Vite 8 + React 19) and the small Hono server that serves it
 | Route | What it does |
 |---|---|
 | `/` | What OpenTab is, how the loop works, where to check it, and what it does not promise (STAGED and LOCAL SIMULATION labels). |
-| `/line/:agent` | Line terms and consent, a preview of a Human Consent Request. Shows the plain-language `LineTermsV1` and the hash of its exact bytes (computed in the browser with `@opentab/codec`) before either prompt. Prompt 1: a V1 eligibility proof in Concordium Browser Wallet, bound to `contextString = hex(terms_hash)` and `resourceId` = the buyer token, attested by the Bureau. Prompt 2: `tab_bureau.openLine` as a sponsored transaction built by the facilitator and signed in the wallet. It offers only the proofs the attestor's `GET /config` lists in `tiers` (T0 only on the hosted deployment), and shows text from the URL only once it is a valid token id. |
+| `/line/:agent` | Line terms and consent, a preview of a Human Consent Request. Shows the plain-language `LineTermsV1` and the hash of its exact bytes (computed in the browser with `@opentab/codec`) before either prompt. Prompt 1: a V1 eligibility proof in Concordium Browser Wallet, bound to `contextString = hex(terms_hash)` and `resourceId` = the buyer token, attested by the Bureau. Prompt 2: `tab_bureau.openLine` as a sponsored transaction built by the facilitator and signed in the wallet. It offers only the proofs the attestor's `GET /config` lists in `tiers` (T0 only on the hosted deployment), and shows text from the URL only once it is a valid token id. The buyer session key may be either form of spec §1.2, an ed25519 key under `ccdtab:session-v1` or an EVM key (compressed secp256k1) under `eip155:<chain id>`; the page says which, shows an EVM key's EIP-55 address, and looks the key up in CIS-8 by its whole key id (namespace, key type, key). |
 | `/init` | The onboarding companion for `opentab init`: decodes an unsigned `InitRequestV1` from the URL fragment, shows exactly what each step signs, titled by the call it sends (the link's label is shown only as the link's words), and sends the steps through the wallet in order. Sending the unsponsored owner calls from a real Browser Wallet has not been tried yet; `/build` says so. `opentab init` without `--owner-key` prints one such link per owner call (`packages/cli/src/commands/initLink.ts`); the page then tells the person to run `init` again with the step and the transaction hash. |
 | `/build` | Build with OpenTab: what another team needs, a buyer's path (`opentab init`, the consent page and starter limits, keyd, the buyer SDK example `packages/client/examples/buyer.ts` shown as it is) and a seller's (`init --role seller`, tab-gate in full or passthrough mode, its variables), and the checks. Commands come from `src/guides/commands.ts`; `packages/cli/test/webCommands.test.ts` parses each with the CLI's options and against what npm has, and labels mark what is not on npm yet or runs from a checkout. |
 | `/guides/agent-wallet` | The agentWallet guide: why the agentWallet must not be the owner, the 162-byte `setAgentWallet` message and the parameter field by field, the nonce, the hosted MCP cross-check, spike S1's transaction rebuilt and its signature verified in the browser with the codec, `opentab init`, the by-hand web-sdk code (`src/guides/agentWalletByHand.ts`, shown as it is and tested against the codec), the checks, and a dated count of Active testnet agents with a separate agentWallet (`src/guides/walletCount.ts`, from `scripts/testnet/count-agent-wallets.ts`, read-only). |
@@ -51,9 +51,16 @@ transaction carries its parameter on chain. Unknown fields are refused.
   "maxCycleMs": "86400000", "validUntil": "1797600000000", "credentialType": "individual", "tier": 0 }
 ```
 
-`credentialType` and `tier` are optional. The page adds the owner (the agent's owner from the
-indexer, which must be the connected wallet account), a random nonce and an expiry 30 minutes ahead.
-Without a proposal the page offers a form and lists the owner's active `ccdtab:session-v1` keys.
+`credentialType` and `tier` are optional. For an EVM session key (spec §1.2) `sessionKey` is the
+33-byte compressed secp256k1 key (66 hex, starting `02` or `03`, a point of the curve) and
+`sessionKeyNamespace` names its CIS-8 namespace, `eip155:<chain id>` (1 to 32 digits, no leading
+zero), e.g. `"sessionKeyNamespace": "eip155:84532"`. An ed25519 key leaves `sessionKeyNamespace` out
+(or gives `ccdtab:session-v1`); any other pairing of length and namespace is refused with the
+reason. The page adds the owner (the agent's owner from the indexer, which must be the connected
+wallet account), a random nonce and an expiry 30 minutes ahead. Without a proposal the page offers
+a form and lists the owner's active session keys of both forms: ed25519 keys under
+`ccdtab:session-v1`, and EVM keys of type `secp256k1-compressed` under `eip155:<chain id>`, by
+their address.
 
 `InitRequestV1` (for `/init#p=`):
 
@@ -74,7 +81,10 @@ Without a proposal the page offers a form and lists the owner's active `ccdtab:s
 - `sponsored` steps are built by the facilitator (`/sponsor/build`) and signed in the wallet.
 - `openLine` steps link to the consent page with the proposal.
 - Every parameter but `setMetadata`'s is shown field by field and must decode: CIS-8
-  `registerExternalKey` (its `solana-ed25519` proof must verify for the sender), CIS-8004
+  `registerExternalKey` (an ed25519 key under `ccdtab:session-v1` whose `solana-ed25519` proof
+  must verify for the sender, or, in a buyer's link only, an EVM key, `secp256k1-compressed` under
+  `eip155:<chain id>`, whose `ethereum-personal-sign` proof must verify for the sender and recover
+  the key; the page shows its address), CIS-8004
   `setAgentWallet` (its token must be the link's `agent`, its wallet not the sender) and
   `registerSeller` (its seller token must be the link's `agent`) with `@opentab/codec`; CIS-8004
   `register` (the agent_uri and card hash; no external reference or initial metadata) and
@@ -83,7 +93,9 @@ Without a proposal the page offers a form and lists the owner's active `ccdtab:s
   also shows its raw bytes and their SHA-256.
 - A link without `agent` may not carry a call that acts on an agent (`setAgentWallet`,
   `setAgentURI`, `setMetadata`, `registerSeller`, `openLine`): `opentab init` names the agent in
-  every link after `register`. An `openLine` step's `buyerToken` must be the link's `agent`.
+  every link after `register`. An `openLine` step's `buyerToken` must be the link's `agent`, and its
+  proposal's session key must be one of the two forms above; the step names the key's scheme (and an
+  EVM key's address).
 - The card URI a `register` or `setAgentURI` pins must be an https URL in printable ASCII without
   credentials, as `@opentab/onboard` builds them, so no control, bidi or look-alike character can
   make it read as another URI.

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { decodeRegisterSellerParams, fromHex, sha256, toHex } from '@opentab/codec';
+import { decodeRegisterSellerParams, evmAddress, fromHex, sha256, toHex } from '@opentab/codec';
 import { fireEvent, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { fakeServices, OTHER, OWNER, WalletError } from './fakes.js';
-import { CARD_URI, encodeInit, initRequest, proposal, registerAgentParam, registerSellerParam, setAgentUriParam } from './payloads.js';
+import { EVM_NAMESPACE, EVM_SESSION_PUB, fakeServices, OTHER, OWNER, WalletError } from './fakes.js';
+import { CARD_URI, encodeInit, evmProposal, evmRegisterKeyParam, initRequest, proposal, registerAgentParam, registerSellerParam, setAgentUriParam } from './payloads.js';
 import { renderAt } from './render.js';
 
 const stepItems = (): HTMLElement[] => screen.getAllByRole('listitem').filter((li) => li.classList.contains('card'));
@@ -166,5 +166,28 @@ describe('/init', () => {
     const link = (await screen.findByRole('link', { name: /line terms for agent #7/i })) as HTMLAnchorElement;
     expect(link.getAttribute('href')?.startsWith('/line/7#p=')).toBe(true);
     expect(screen.getByText('100 CCD')).toBeTruthy();
+    expect(screen.getByText('ed25519')).toBeTruthy();
+    expect(screen.queryByText('EVM address')).toBeNull();
+  });
+
+  it('says an openLine step pins an EVM key, with its address and namespace', async () => {
+    renderAt(`/init#p=${encodeInit(initRequest({ role: 'buyer', agent: '7', steps: [{ kind: 'openLine', label: 'Open the line', buyerToken: '7', proposal: evmProposal }] }))}`, fakeServices());
+    await screen.findByRole('link', { name: /line terms for agent #7/i });
+    expect(screen.getByText(`EVM (secp256k1, signs with EIP-191 personal_sign), under ${EVM_NAMESPACE}`)).toBeTruthy();
+    expect(screen.getByText(evmAddress(EVM_SESSION_PUB))).toBeTruthy();
+  });
+
+  it('shows a buyer’s EVM key binding with its verified proof and address, and sends its exact bytes', async () => {
+    const services = fakeServices();
+    const parameter = evmRegisterKeyParam();
+    const link = initRequest({ role: 'buyer', agent: '7', steps: [{ kind: 'update', label: 'Bind the session key in CIS-8', contract: { index: '12801', subindex: '0' }, receiveName: 'CIS-8.registerExternalKey', maxEnergy: '30000', parameter }] });
+    renderAt(`/init#p=${encodeInit(link)}`, services);
+    await screen.findByText('Step 1: Bind the session key in CIS-8');
+    expect(screen.getByText(/The key ownership proof \(ethereum-personal-sign\) verifies for this account/)).toBeTruthy();
+    expect(screen.getByText(new RegExp(evmAddress(EVM_SESSION_PUB)))).toBeTruthy();
+    await connect();
+    fireEvent.click(stepButton(0));
+    await screen.findByText('Sent.');
+    expect(toHex(services.wallet.updates[0]?.update.parameter ?? new Uint8Array())).toBe(parameter);
   });
 });

@@ -38,6 +38,7 @@ import {
   type ExternalKeyId,
   fromHex,
   policyHash,
+  PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN,
   type SellerView,
   setAgentWalletMessage,
   cis8CanonicalMessage,
@@ -47,6 +48,7 @@ import {
   toHex,
   utf8,
   verifyCis8Canonical,
+  verifyCis8EvmProof,
 } from '@opentab/codec';
 import { type AgentView, localBadgeFor } from './badgeHelper.js';
 import { decodeRegisterAgentParams, decodeSetAgentUriParams } from '../src/cis8004.js';
@@ -156,6 +158,8 @@ export class FakeChain implements OnboardChain {
   readonly landed = new Map<string, Landed>();
   /** Every send call, resends included. */
   readonly sends: string[] = [];
+  /** The parameter of every transaction that reached the chain, by entrypoint. */
+  readonly #landedParams: { receiveName: string; parameter: Uint8Array }[] = [];
   readonly dryRuns: string[] = [];
   nextToken = 100n;
   testnet = true;
@@ -248,6 +252,11 @@ export class FakeChain implements OnboardChain {
     return l.outcome;
   }
 
+  /** The parameters of the transactions that reached the chain calling `receiveName`. */
+  sentParams(receiveName: string): Uint8Array[] {
+    return this.#landedParams.filter((l) => l.receiveName === receiveName).map((l) => l.parameter);
+  }
+
   /** Count of distinct transactions that reached the chain. */
   get txCount(): number {
     return this.landed.size;
@@ -264,6 +273,7 @@ export class FakeChain implements OnboardChain {
     const receiveName = ReceiveName.toString(p.receiveName);
     const contract = contractAddress(p.address.index, p.address.subindex);
     const param = new Uint8Array(Parameter.toBuffer(p.message));
+    this.#landedParams.push({ receiveName, parameter: param });
     const base = { txHash: hash, blockHash: toHex(bytes32(`block ${hash}`)), sender };
     const forced = this.rejectOnChain.get(receiveName);
     const r: Applied = forced === undefined ? this.#apply(sender, contract, receiveName, param, true) : { ok: false, code: forced };
@@ -333,8 +343,13 @@ export class FakeChain implements OnboardChain {
       }
       if (contractAddressEqual(contract, TESTNET_CIS8) && receiveName === 'CIS-8.registerExternalKey') {
         const p = decodeRegisterExternalKeyParams(param);
-        const input = { account: senderBytes, externalKey: p.externalKey, proofScheme: p.proof.scheme };
-        if (!verifyCis8Canonical(input, p.proof.signature)) return { ok: false, code: -1 };
+        // As the module does: the proof scheme picks the check (an EVM key's r||s||v over EIP-191, or ed25519).
+        const proofInput = { account: senderBytes, externalKey: p.externalKey };
+        const verified =
+          p.proof.scheme === PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN
+            ? verifyCis8EvmProof(proofInput, p.proof.signature)
+            : verifyCis8Canonical({ ...proofInput, proofScheme: p.proof.scheme }, p.proof.signature);
+        if (!verified) return { ok: false, code: -1 };
         const id = toHex(encodeExternalKeyId(p.externalKey));
         if (this.keys.get(id)?.status === 'Active') return { ok: false, code: -2 };
         if (commit) this.keys.set(id, { owner: sender, status: 'Active' });

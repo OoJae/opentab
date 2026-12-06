@@ -1,4 +1,4 @@
-import { contractAddress, ed25519KeyId, encodeCloseLineParams, encodeRegisterSellerParams, fromHex, toHex } from '@opentab/codec';
+import { contractAddress, ed25519KeyId, encodeCloseLineParams, encodeRegisterSellerParams, fromHex, secp256k1PublicKey, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { consentUrl } from '../src/consent.js';
 import type { ContractUpdate } from '../src/ports.js';
@@ -39,6 +39,40 @@ describe('consentUrl', () => {
     expect(() => consentUrl('http://opentab.example', { tokenId: 1n, owner: OWNER, sessionKeyHex: 'ab'.repeat(32), bureau: BUREAU })).toThrow();
     expect(() => consentUrl('https://opentab.example', { tokenId: 1n, owner: 'x', sessionKeyHex: 'ab'.repeat(32), bureau: BUREAU })).toThrow();
     expect(() => consentUrl('https://opentab.example', { tokenId: 1n, owner: OWNER, sessionKeyHex: 'AB'.repeat(32), bureau: BUREAU })).toThrow();
+  });
+
+  describe('an EVM session key (spec §1.2)', () => {
+    /** TEST ONLY: a fixed secp256k1 key. */
+    const EVM = toHex(secp256k1PublicKey(new Uint8Array(32).fill(0x46)));
+    const NS = 'eip155:84532';
+
+    it('carries the 33-byte key and its eip155 namespace', () => {
+      const url = consentUrl('https://opentab.example', { tokenId: 7n, owner: OWNER, sessionKeyHex: EVM, sessionKeyNamespace: NS, bureau: BUREAU }, NOW);
+      expect(proposalOf(url)).toEqual({
+        v: 1,
+        sessionKey: EVM,
+        sessionKeyNamespace: NS,
+        lineLimit: '100000000',
+        perSellerMax: '25000000',
+        maxCycleMs: '86400000',
+        validUntil: String(NOW + 30 * 86_400_000),
+      });
+    });
+
+    it.each([
+      ['no namespace', EVM, undefined, 'needs its eip155:<chain id> namespace'],
+      ['eip155:0', EVM, 'eip155:0', 'no leading zero'],
+      ['a chain id with a leading 0', EVM, 'eip155:084532', 'no leading zero'],
+      ['the ed25519 namespace', EVM, 'ccdtab:session-v1', 'must be eip155:<chain id>'],
+      ['33 bytes with a bad prefix', `04${EVM.slice(2)}`, NS, 'must start with 02 or 03'],
+      ['33 bytes off the curve', `02${'00'.repeat(32)}`, NS, 'not a point on the secp256k1 curve'],
+      ['an ed25519 key under eip155', 'ab'.repeat(32), NS, 'takes no namespace'],
+      ['34 bytes', `${EVM}00`, NS, 'must be 32 bytes (ed25519) or 33 bytes (EVM)'],
+    ])('refuses %s', (_n, sessionKeyHex, sessionKeyNamespace, words) => {
+      expect(() =>
+        consentUrl('https://opentab.example', { tokenId: 7n, owner: OWNER, sessionKeyHex, ...(sessionKeyNamespace === undefined ? {} : { sessionKeyNamespace }), bureau: BUREAU }, NOW),
+      ).toThrow(expect.objectContaining({ code: 'invalid_input', message: expect.stringContaining(words) }));
+    });
   });
 });
 

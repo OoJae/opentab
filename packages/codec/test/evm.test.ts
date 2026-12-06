@@ -45,6 +45,7 @@ import {
   toChecksumAddress,
   toHex,
   utf8,
+  verifyCis8EvmProof,
 } from '../src/index.js';
 
 interface Vector {
@@ -204,6 +205,27 @@ describe('the CIS-8 ethereum-personal-sign proof', () => {
     expect(parseEthereumSignature(v0).recovery).toBe(0);
     const id = secp256k1KeyId(fromHex(TEST_ONLY.publicKeyCompressed, 33));
     expect(() => encodeCis8EvmRegisterParams(id, high)).toThrow(/low-S/);
+  });
+
+  it('verifies the recorded viem proof, and nothing else, with verifyCis8EvmProof', () => {
+    const id = secp256k1KeyId(fromHex(TEST_ONLY.publicKeyCompressed, 33));
+    const input = { account: accountAddressFromBase58(TEST_ONLY.account), externalKey: id };
+    const sig = fromHex(TEST_ONLY.signature!, 65);
+    expect(verifyCis8EvmProof(input, sig)).toBe(true);
+    // v 0/1 is accepted as 27/28 is; the other recovery id names another key.
+    expect(verifyCis8EvmProof(input, Uint8Array.of(...sig.subarray(0, 64), sig[64]! - 27))).toBe(true);
+    expect(verifyCis8EvmProof(input, Uint8Array.of(...sig.subarray(0, 64), sig[64] === 27 ? 28 : 27))).toBe(false);
+    // Another account, another contract, another namespace, the 64-byte session form, a flipped bit.
+    expect(verifyCis8EvmProof({ ...input, account: new Uint8Array(32).fill(1) }, sig)).toBe(false);
+    expect(verifyCis8EvmProof({ ...input, contract: { index: 9n, subindex: 0n } }, sig)).toBe(false);
+    expect(verifyCis8EvmProof({ ...input, externalKey: secp256k1KeyId(id.publicKey, 'eip155:1') }, sig)).toBe(false);
+    expect(verifyCis8EvmProof(input, sig.subarray(0, 64))).toBe(false);
+    const flipped = Uint8Array.from(sig);
+    flipped[5] = flipped[5]! ^ 1;
+    expect(verifyCis8EvmProof(input, flipped)).toBe(false);
+    // Not an EVM key id: refused without throwing.
+    expect(verifyCis8EvmProof({ ...input, externalKey: { ...id, namespace: 'ccdtab:session-v1' } }, sig)).toBe(false);
+    expect(verifyCis8EvmProof({ ...input, externalKey: { namespace: 'eip155:84532', keyType: 'ed25519', publicKey: new Uint8Array(32) } }, sig)).toBe(false);
   });
 });
 

@@ -22,10 +22,12 @@ import { type Report, ReportBuilder } from '../report.js';
 import { ccd, lineOf, sessionKeyFacts, type VerifyContext } from '../verify/common.js';
 import type { CommandEnv } from './env.js';
 
-export function lineOpen(env: CommandEnv, a: { tokenId: bigint; owner: string; sessionKeyHex: string }): Report {
+/** `sessionKeyNamespace` is the eip155 namespace of a 33-byte EVM session key; absent for ed25519. */
+export function lineOpen(env: CommandEnv, a: { tokenId: bigint; owner: string; sessionKeyHex: string; sessionKeyNamespace?: string }): Report {
   const web = env.config.webUrl;
   const rb = new ReportBuilder(`open a line for agent ${a.tokenId}`);
-  const url = consentUrl(web, { tokenId: a.tokenId, owner: a.owner, sessionKeyHex: a.sessionKeyHex, bureau: env.config.bureau });
+  const namespace = a.sessionKeyNamespace === undefined ? {} : { sessionKeyNamespace: a.sessionKeyNamespace };
+  const url = consentUrl(web, { tokenId: a.tokenId, owner: a.owner, sessionKeyHex: a.sessionKeyHex, ...namespace, bureau: env.config.bureau });
   rb.check('consent URL built', true, 'the owner opens it, approves the terms and signs openLine in Browser Wallet');
   rb.fact('consent URL', url);
   return rb.build();

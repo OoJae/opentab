@@ -16,7 +16,17 @@ import {
   TransactionSummaryType,
   type BlockItemSummary,
 } from '@concordium/web-sdk';
-import { contractAddress, ed25519KeyId, fromHex, toHex } from '@opentab/codec';
+import {
+  cis8CanonicalMessage,
+  cis8EvmCanonicalMessage,
+  contractAddress,
+  ed25519KeyId,
+  fromHex,
+  PROOF_SCHEME_SOLANA_ED25519,
+  secp256k1KeyId,
+  toHex,
+  verifyCis8EvmProof,
+} from '@opentab/codec';
 import { generateKeyFile } from '@opentab/keyd';
 import { describe, expect, it } from 'vitest';
 import { DirCardStore, SafeCardFetcher } from '../src/adapters/cards.js';
@@ -279,14 +289,81 @@ describe('KeydSessionKeys', () => {
     expect(sig).toHaveLength(64);
   });
 
-  it('refuses an EVM buyer key by name: it is bound with an ethereum-personal-sign proof, not here', async () => {
-    const dir = path.join(await tempDir(), 'keyd');
-    await generateKeyFile(dir, 'scout-evm', 'buyer', { keyType: 'secp256k1', namespace: 'eip155:84532' });
-    const keys = new KeydSessionKeys(dir);
-    await expect(keys.ensure('scout-evm', 'buyer', { mustExist: true })).rejects.toThrow(
-      expect.objectContaining({ code: 'key_mismatch', message: expect.stringContaining('opentab-keyd cis8-proof --key scout-evm') }),
-    );
-    await expect(keys.signCis8('scout-evm', new TextEncoder().encode('CIS-8/v1/canonical' + 'x'.repeat(10)))).rejects.toThrow(expect.objectContaining({ code: 'key_mismatch' }));
+  describe('an EVM buyer session key (spec §1.2)', () => {
+    const NS = 'eip155:84532';
+    const evm = { mustExist: false, keyType: 'secp256k1', namespace: NS } as const;
+    const account = bytes32('owner');
+
+    it('generates a secp256k1 key under its namespace once, then loads the same key', async () => {
+      const keys = new KeydSessionKeys(path.join(await tempDir(), 'keyd'));
+      const a = await keys.ensure('scout-evm', 'buyer', evm);
+      expect(a.publicKey).toHaveLength(33);
+      expect([2, 3]).toContain(a.publicKey[0]);
+      expect(a.keyId).toEqual(secp256k1KeyId(a.publicKey, NS));
+      const b = await keys.ensure('scout-evm', 'buyer', { ...evm, mustExist: true });
+      expect(toHex(b.publicKey)).toBe(toHex(a.publicKey));
+    });
+
+    it('reuses a key keyd created, and signs its own binding with a 65-byte ethereum-personal-sign proof', async () => {
+      const dir = path.join(await tempDir(), 'keyd');
+      await generateKeyFile(dir, 'scout-evm', 'buyer', { keyType: 'secp256k1', namespace: NS });
+      const keys = new KeydSessionKeys(dir);
+      const key = await keys.ensure('scout-evm', 'buyer', { ...evm, mustExist: true });
+      const input = { account, externalKey: key.keyId };
+      const sig = await keys.signCis8('scout-evm', cis8EvmCanonicalMessage(input));
+      expect(sig).toHaveLength(65);
+      expect([27, 28]).toContain(sig[64]);
+      expect(verifyCis8EvmProof(input, sig)).toBe(true);
+      expect(verifyCis8EvmProof({ account: bytes32('other'), externalKey: key.keyId }, sig)).toBe(false);
+    });
+
+    it('signs nothing but its own ethereum-personal-sign binding', async () => {
+      const keys = new KeydSessionKeys(path.join(await tempDir(), 'keyd'));
+      const key = await keys.ensure('scout-evm', 'buyer', evm);
+      const other = await keys.ensure('other-evm', 'buyer', evm);
+      // Another EVM key's binding, the same key under another chain, and its own key under the ed25519 scheme.
+      for (const canonical of [
+        cis8EvmCanonicalMessage({ account, externalKey: other.keyId }),
+        cis8EvmCanonicalMessage({ account, externalKey: secp256k1KeyId(key.publicKey, 'eip155:1') }),
+        cis8CanonicalMessage({ account, externalKey: key.keyId, proofScheme: PROOF_SCHEME_SOLANA_ED25519 }),
+      ]) {
+        await expect(keys.signCis8('scout-evm', canonical)).rejects.toThrow(expect.objectContaining({ code: 'key_mismatch', message: expect.stringContaining('signs only its own') }));
+      }
+      await expect(keys.signCis8('scout-evm', new TextEncoder().encode('CIS-8/v1/canonical' + 'x'.repeat(10)))).rejects.toThrow(expect.objectContaining({ code: 'invalid_input' }));
+      await expect(keys.signCis8('scout-evm', new TextEncoder().encode('CCD-TAB/v1/voucher....'))).rejects.toThrow(expect.objectContaining({ code: 'invalid_input' }));
+    });
+
+    it('refuses a key file of the other type, or under another namespace, by name', async () => {
+      const dir = path.join(await tempDir(), 'keyd');
+      await generateKeyFile(dir, 'scout-evm', 'buyer', { keyType: 'secp256k1', namespace: NS });
+      await generateKeyFile(dir, 'scout', 'buyer');
+      const keys = new KeydSessionKeys(dir);
+      await expect(keys.ensure('scout-evm', 'buyer', { mustExist: true })).rejects.toThrow(
+        expect.objectContaining({ code: 'key_mismatch', message: expect.stringContaining(`is an EVM (secp256k1) key under ${NS}, not the ed25519 key asked for`) }),
+      );
+      await expect(keys.ensure('scout-evm', 'buyer', { mustExist: true })).rejects.toThrow(expect.objectContaining({ message: expect.stringContaining(`--key-type secp256k1 --namespace ${NS}`) }));
+      await expect(keys.ensure('scout', 'buyer', { ...evm, mustExist: true })).rejects.toThrow(
+        expect.objectContaining({ code: 'key_mismatch', message: expect.stringContaining('is an ed25519 key, not the EVM (secp256k1) key asked for') }),
+      );
+      await expect(keys.ensure('scout-evm', 'buyer', { ...evm, namespace: 'eip155:1' })).rejects.toThrow(
+        expect.objectContaining({ code: 'key_mismatch', message: expect.stringContaining(`bound under ${NS}, not eip155:1`) }),
+      );
+    });
+
+    it.each([
+      ['a seller key', 'seller', evm, 'only a buyer session key may be an EVM'],
+      ['an attestor key', 'attestor', evm, 'only a buyer session key may be an EVM'],
+      ['no namespace', 'buyer', { mustExist: false, keyType: 'secp256k1' }, 'needs its eip155:<chain id> namespace'],
+      ['eip155:0', 'buyer', { ...evm, namespace: 'eip155:0' }, 'needs its eip155:<chain id> namespace'],
+      ['a chain id with a leading 0', 'buyer', { ...evm, namespace: 'eip155:084532' }, 'needs its eip155:<chain id> namespace'],
+      ['the ed25519 namespace', 'buyer', { ...evm, namespace: 'ccdtab:session-v1' }, 'needs its eip155:<chain id> namespace'],
+      ['a namespace for an ed25519 key', 'buyer', { mustExist: false, namespace: NS }, 'only for an EVM (secp256k1) key'],
+    ] as const)('refuses an EVM request with %s, and makes no key', async (_n, role, opts, words) => {
+      const dir = path.join(await tempDir(), 'keyd');
+      const keys = new KeydSessionKeys(dir);
+      await expect(keys.ensure('k', role, opts)).rejects.toThrow(expect.objectContaining({ code: 'invalid_input', message: expect.stringContaining(words) }));
+      await expect(fsp.readdir(dir)).rejects.toThrow();
+    });
   });
 
   it('refuses a key directory with group or world access', async () => {

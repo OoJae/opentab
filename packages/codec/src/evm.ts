@@ -303,6 +303,26 @@ export function parseEthereumSignature(signature: Uint8Array): EthereumSignature
 }
 
 /**
+ * Whether `signature` is the key's `ethereum-personal-sign` proof for `input` (the counterpart of
+ * `verifyCis8Canonical` for an EVM key): 65 bytes `r‖s‖v` of the shape CIS-8 accepts
+ * ({@link parseEthereumSignature}), whose `r‖s` verifies under the key over the EIP-191 digest of
+ * {@link cis8EvmCanonicalMessage}, and whose `v` recovers that same key. Returns `false` (never
+ * throws) for a malformed proof or a key id that is not an `eip155` compressed secp256k1 key.
+ */
+export function verifyCis8EvmProof(input: Cis8EvmProofInput, signature: Uint8Array): boolean {
+  try {
+    const { recovery } = parseEthereumSignature(signature);
+    const message = cis8EvmCanonicalMessage(input);
+    const rs = signature.subarray(0, SECP256K1_SIGNATURE_LENGTH);
+    if (!secp256k1VerifyEip191(rs, message, input.externalKey.publicKey)) return false;
+    const recovered = secp256k1.Signature.fromCompact(rs).addRecoveryBit(recovery).recoverPublicKey(eip191Digest(message));
+    return bytesEqual(recovered.toRawBytes(true), input.externalKey.publicKey);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The CIS-8 `registerExternalKey` parameter binding an EVM key: the key id, the
  * `ethereum-personal-sign` proof (65 bytes, shape-checked) and no metadata.
  */

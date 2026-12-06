@@ -1,5 +1,19 @@
 import path from 'node:path';
-import { Cis8CanonicalMessageCodec, type ContractAddress, ed25519KeyId, ed25519Sign, encodeExternalKeyId, formatContractAddress, fromHex, toHex } from '@opentab/codec';
+import {
+  Cis8CanonicalMessageCodec,
+  type ContractAddress,
+  decodeRegisterExternalKeyParams,
+  ed25519KeyId,
+  ed25519PublicKey,
+  ed25519Sign,
+  encodeExternalKeyId,
+  evmAddress,
+  formatContractAddress,
+  fromHex,
+  secp256k1KeyId,
+  secp256k1PublicKey,
+  toHex,
+} from '@opentab/codec';
 import { type AgentWalletProofInput, generateKeyFile } from '@opentab/keyd';
 import { agentBadge, verifyCardSignature } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
@@ -194,6 +208,185 @@ describe('buyers and operators', () => {
     const agent = await h.chain.agentOf(BigInt(r.plan.tokenId ?? '0'));
     expect(agent).toMatchObject({ agentUri: 'https://ci.opentab.invalid/cards/probe.json', metadataHash: null, agentWallet: WALLET });
     expect(h.cards.stored.size).toBe(0);
+  });
+});
+
+describe('an EVM buyer session key (spec §1.2)', () => {
+  const NS = 'eip155:84532';
+  const evmKey = { name: 'scout-evm', role: 'buyer', keyType: 'secp256k1', namespace: NS } as const;
+  /** TEST ONLY: a fixed secp256k1 key that is not the one keyd generates. */
+  const STRANGER = toHex(secp256k1PublicKey(new Uint8Array(32).fill(0x46)));
+  /** TEST ONLY: a fixed ed25519 key. */
+  const ED_PUB = ed25519PublicKey(new Uint8Array(32).fill(0x47));
+
+  /** Runs a buyer to the owner's consent step, hosting the card when asked. */
+  async function toConsent(h: Awaited<ReturnType<typeof harness>>, overrides: Parameters<typeof h.run>[0] = {}): Promise<RunResult> {
+    h.cards.hostAll(BASE);
+    let r = await h.run(overrides);
+    if (r.state === 'pending_hosting') {
+      h.cards.hostAll(BASE);
+      r = await h.run(overrides);
+    }
+    return r;
+  }
+
+  /** The session keys port, recording what the session key signs and what the owner sends to CIS-8. */
+  function recording(h: Awaited<ReturnType<typeof harness>>): { keys: SessionKeys; signed: Uint8Array[] } {
+    const signed: Uint8Array[] = [];
+    return {
+      signed,
+      keys: {
+        ensure: (name, role, opts) => h.keys.ensure(name, role, opts),
+        signCis8: async (name, canonical) => (signed.push(canonical), h.keys.signCis8(name, canonical)),
+        signCard: (name, card) => h.keys.signCard(name, card),
+      },
+    };
+  }
+
+  it('binds the key with an ethereum-personal-sign proof and stops at a consent URL naming its namespace', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: evmKey });
+    const { keys, signed } = recording(h);
+    const r = await toConsent(h, { keys });
+    expect(r).toMatchObject({ state: 'awaiting_owner', step: 'role' });
+    const plan = await h.saved();
+    const pk = fromHex(plan.sessionKey?.publicKey ?? '', 33);
+    expect([2, 3]).toContain(pk[0]);
+    const keyId = secp256k1KeyId(pk, NS);
+    expect(plan.sessionKey?.keyIdHex).toBe(toHex(encodeExternalKeyId(keyId)));
+    expect(plan.steps.sessionKey.data).toMatchObject({ namespace: NS, keyType: 'secp256k1-compressed', evmAddress: evmAddress(pk), publicKey: toHex(pk) });
+    expect(await h.chain.ownerOfKey(keyId)).toEqual({ owner: OWNER, status: 'Active' });
+
+    // keyd signed exactly one message: the CIS-8 canonical bytes for this key, owner and scheme.
+    expect(signed).toHaveLength(1);
+    const message = Cis8CanonicalMessageCodec.decode(signed[0] as Uint8Array);
+    expect(message.proofScheme).toBe('ethereum-personal-sign');
+    expect(message.externalKey).toEqual(keyId);
+    // The owner sent registerExternalKey with the 65-byte proof.
+    const sent = h.chain.sentParams('CIS-8.registerExternalKey').map((b) => decodeRegisterExternalKeyParams(b));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.proof.scheme).toBe('ethereum-personal-sign');
+    expect(sent[0]?.proof.signature).toHaveLength(65);
+    expect(sent[0]?.externalKey).toEqual(keyId);
+
+    const proposal = JSON.parse(Buffer.from(new URL(r.consentUrl ?? '').hash.replace(/^#p=/, ''), 'base64url').toString('utf8')) as Record<string, unknown>;
+    expect(proposal).toMatchObject({ v: 1, sessionKey: toHex(pk), sessionKeyNamespace: NS });
+    expect(parsePlan(JSON.parse(JSON.stringify(plan)))).toEqual(plan);
+    expect(plan.spec.sessionKey).toEqual({ name: 'scout-evm', role: 'buyer', mustExist: false, expectedPublicKey: null, keyType: 'secp256k1', namespace: NS });
+  });
+
+  it('keeps an ed25519 buyer as it was: no key type or namespace in the plan, none in the link', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: { name: 'scout', role: 'buyer' } });
+    const r = await toConsent(h);
+    const plan = await h.saved();
+    expect(plan.spec.sessionKey).toEqual({ name: 'scout', role: 'buyer', mustExist: false, expectedPublicKey: null });
+    expect(plan.sessionKey?.publicKey).toHaveLength(64);
+    expect(plan.steps.sessionKey.data.keyType).toBeUndefined();
+    const proposal = JSON.parse(Buffer.from(new URL(r.consentUrl ?? '').hash.replace(/^#p=/, ''), 'base64url').toString('utf8')) as Record<string, unknown>;
+    expect(Object.keys(proposal).sort()).toEqual(['lineLimit', 'maxCycleMs', 'perSellerMax', 'sessionKey', 'v', 'validUntil']);
+  });
+
+  it('reuses an EVM key keyd already holds, and skips a binding already on chain for the owner', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: { ...evmKey, mustExist: true } });
+    const made = await generateKeyFile(path.join(h.dir, 'keyd'), 'scout-evm', 'buyer', { keyType: 'secp256k1', namespace: NS });
+    const pub = toHex(made.secret.publicKey);
+    made.secret.destroy();
+    h.chain.keys.set(toHex(encodeExternalKeyId(secp256k1KeyId(fromHex(pub, 33), NS))), { owner: OWNER, status: 'Active' });
+    const r = await toConsent(h);
+    expect(r.state).toBe('awaiting_owner');
+    const plan = await h.saved();
+    expect(plan.sessionKey?.publicKey).toBe(pub);
+    expect(plan.steps.sessionKey.notes).toContain('key already bound to the owner');
+  });
+
+  it('refuses an EVM key bound to someone else', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: evmKey });
+    const info = await h.keys.ensure('scout-evm', 'buyer', { mustExist: false, keyType: 'secp256k1', namespace: NS });
+    h.chain.keys.set(toHex(encodeExternalKeyId(info.keyId)), { owner: OTHER, status: 'Active' });
+    const r = await h.run();
+    expect(r).toMatchObject({ state: 'failed', step: 'sessionKey', error: { code: 'key_taken' } });
+  });
+
+  it('refuses a proof that does not recover the key, and sends nothing for it', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: evmKey });
+    const keys: SessionKeys = {
+      ensure: (name, role, opts) => h.keys.ensure(name, role, opts),
+      // The other recovery id: r and s still verify against some key, but not against this one.
+      signCis8: async (name, canonical) => {
+        const sig = await h.keys.signCis8(name, canonical);
+        sig[64] = sig[64] === 27 ? 28 : 27;
+        return sig;
+      },
+      signCard: (name, card) => h.keys.signCard(name, card),
+    };
+    const r = await h.run({ keys });
+    expect(r).toMatchObject({ state: 'failed', step: 'sessionKey', error: { code: 'key_mismatch' } });
+    expect(r.error?.message).toContain('ethereum-personal-sign');
+    expect(h.chain.txCount).toBe(2);
+  });
+
+  it('refuses a keys port that answers with a key of the wrong form', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: evmKey });
+    const keys: SessionKeys = {
+      ensure: async (name, role, opts) => {
+        const k = await h.keys.ensure(name, role, opts);
+        const off = fromHex(`02${'00'.repeat(32)}`, 33);
+        return { ...k, publicKey: off, keyId: { ...k.keyId, publicKey: off } };
+      },
+      signCis8: (name, canonical) => h.keys.signCis8(name, canonical),
+      signCard: (name, card) => h.keys.signCard(name, card),
+    };
+    const r = await h.run({ keys });
+    expect(r).toMatchObject({ state: 'failed', step: 'sessionKey', error: { code: 'key_mismatch' } });
+    expect(r.error?.message).toContain('not a usable EVM key');
+  });
+
+  it('refuses a key file of the other type, or one bound under another chain, by name', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: evmKey });
+    const ed = await generateKeyFile(path.join(h.dir, 'keyd'), 'scout-evm', 'buyer');
+    ed.secret.destroy();
+    const r = await h.run();
+    expect(r).toMatchObject({ state: 'failed', step: 'sessionKey', error: { code: 'key_mismatch' } });
+    expect(r.error?.message).toContain('is an ed25519 key, not the EVM (secp256k1) key asked for');
+
+    const g = await harness('buyer', { name: 'Scout', sessionKey: { ...evmKey, namespace: 'eip155:1' } });
+    const other = await generateKeyFile(path.join(g.dir, 'keyd'), 'scout-evm', 'buyer', { keyType: 'secp256k1', namespace: NS });
+    other.secret.destroy();
+    const r2 = await g.run();
+    expect(r2).toMatchObject({ state: 'failed', step: 'sessionKey', error: { code: 'key_mismatch' } });
+    expect(r2.error?.message).toContain(`bound under ${NS}, not eip155:1`);
+
+    const e = await harness('buyer', { name: 'Scout', sessionKey: { name: 'scout', role: 'buyer' } });
+    const evmFile = await generateKeyFile(path.join(e.dir, 'keyd'), 'scout', 'buyer', { keyType: 'secp256k1', namespace: NS });
+    evmFile.secret.destroy();
+    const r3 = await e.run();
+    expect(r3).toMatchObject({ state: 'failed', step: 'sessionKey', error: { code: 'key_mismatch' } });
+    expect(r3.error?.message).toContain(`--key-type secp256k1 --namespace ${NS}`);
+  });
+
+  it('refuses another expected EVM key', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: { ...evmKey, expectedPublicKey: STRANGER } });
+    const r = await h.run();
+    expect(r).toMatchObject({ state: 'failed', step: 'sessionKey', error: { code: 'key_mismatch' } });
+    expect(r.error?.message).toContain('not the expected public key');
+  });
+
+  it('refuses a saved plan whose EVM key was edited, and makes no link', async () => {
+    const h = await harness('buyer', { name: 'Scout', sessionKey: evmKey });
+    expect((await toConsent(h)).state).toBe('awaiting_owner');
+    const plan = await h.saved();
+    const bound = plan.sessionKey as NonNullable<Plan['sessionKey']>;
+    for (const sessionKey of [
+      { ...bound, publicKey: STRANGER },
+      { publicKey: STRANGER, keyIdHex: toHex(encodeExternalKeyId({ ...secp256k1KeyId(fromHex(STRANGER, 33), NS), namespace: 'eip155:0' })) },
+      // A valid ed25519 key, but under eip155: not a key form the consent page takes.
+      { publicKey: toHex(ED_PUB), keyIdHex: toHex(encodeExternalKeyId(ed25519KeyId(ED_PUB, NS))) },
+    ]) {
+      await h.store.save({ ...plan, sessionKey });
+      const again = await h.run();
+      expect(again).toMatchObject({ state: 'failed', step: 'role', error: { code: 'key_mismatch' } });
+      expect(again.error?.message).not.toContain('small order');
+      expect(again.consentUrl).toBeUndefined();
+    }
   });
 });
 

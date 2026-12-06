@@ -4,7 +4,8 @@
  * the bytes the wallet will sign, and refuses anything outside the allow-list: only the testnet
  * registries and the configured bureau, only onboarding entrypoints, never attached CCD.
  *
- * Every call but `CIS-8004.setMetadata` is decoded: CIS-8's registerExternalKey, CIS-8004's
+ * Every call but `CIS-8004.setMetadata` is decoded: CIS-8's registerExternalKey (an ed25519 session
+ * key, or a buyer's EVM session key, with a proof that must verify for the sender), CIS-8004's
  * setAgentWallet and tab_bureau's registerSeller with @opentab/codec, CIS-8004's `register` and
  * `setAgentURI` with @opentab/onboard's own codecs (packages/onboard/src/cis8004.ts, the bytes
  * `opentab init` builds; imported by path, as it needs nothing but @opentab/codec). A parameter
@@ -28,22 +29,29 @@ import {
   decodeRegisterExternalKeyParams,
   decodeRegisterSellerParams,
   decodeSetAgentWalletParams,
+  evmAddress,
   fromHex,
+  isEip155Namespace,
   KEY_TYPE_ED25519,
+  KEY_TYPE_SECP256K1_COMPRESSED,
+  PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN,
   PROOF_SCHEME_SOLANA_ED25519,
+  type RegisterExternalKeyParams,
   SESSION_KEY_NAMESPACE,
+  sessionKeyScheme,
   sha256,
   TESTNET_CIS8,
   TESTNET_CIS8004,
   toHex,
   verifyCis8Canonical,
+  verifyCis8EvmProof,
 } from '@opentab/codec';
 import { z } from 'zod';
 import { decodeRegisterAgentParams, decodeSetAgentUriParams } from '../../../../packages/onboard/src/cis8004.js';
 import { decodeJsonBase64url, encodeJsonBase64url, PayloadError } from './base64url.js';
 import { describeFields } from './fields.js';
 import { accountAddress, hexUpTo, text, u64String } from './schemas.js';
-import { type LineProposal, lineProposalSchema } from './terms.js';
+import { type LineProposal, lineProposalSchema, proposalKeyProblem } from './terms.js';
 
 /** Most energy an onboarding update may reserve. */
 export const MAX_UPDATE_ENERGY = 1_000_000n;
@@ -200,21 +208,45 @@ function cardUriChecks(agentUri: string | null): string[] {
   return ['The card URI is a plain https URL in printable ASCII, shown exactly as it will be pinned.'];
 }
 
-function decodeKnown(receiveName: string, parameter: Uint8Array, sender: string, agent: string | undefined): DecodedParameter | null {
+/**
+ * The checks on a session key registration (`CIS-8.registerExternalKey`). Buyers and sellers
+ * onboard a session key only, so any other namespace (an attestor's, say) would bind the key to this
+ * account for something the page does not describe. The key is either
+ *  - ed25519 under `ccdtab:session-v1` with a `solana-ed25519` proof, or
+ *  - for a buyer only, an EVM key (`secp256k1-compressed`, 33 bytes) under `eip155:<chain id>` with
+ *    an `ethereum-personal-sign` proof (spec §1.2): a seller's session key stays ed25519.
+ * Either way the proof must verify for the signing account.
+ */
+function keyRegistrationChecks(p: RegisterExternalKeyParams, sender: string, role: InitRequest['role']): string[] {
+  const key = p.externalKey;
+  const account = accountAddressFromBase58(sender);
+  if (key.keyType === KEY_TYPE_SECP256K1_COMPRESSED) {
+    if (role !== 'buyer') throw new PayloadError('only a buyer binds an EVM (secp256k1) session key; a seller session key is ed25519');
+    if (!isEip155Namespace(key.namespace)) throw new PayloadError('the EVM key registration is not under an eip155:<chain id> namespace');
+    if (p.proof.scheme !== PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN) throw new PayloadError('the EVM key registration does not carry an ethereum-personal-sign proof');
+    if (sessionKeyScheme(key) !== 'secp256k1') throw new PayloadError('the EVM key is not a 33-byte compressed secp256k1 key starting 02 or 03');
+    if (!verifyCis8EvmProof({ account, externalKey: key }, p.proof.signature)) throw new PayloadError('the key ownership proof does not verify for this account');
+    return [
+      'The key ownership proof (ethereum-personal-sign) verifies for this account (CIS-8 canonical message).',
+      `The key is an EVM session key under ${key.namespace}, address ${evmAddress(key.publicKey)}: it signs ccd-tab messages with EIP-191 personal_sign.`,
+    ];
+  }
+  if (key.keyType !== KEY_TYPE_ED25519 || p.proof.scheme !== PROOF_SCHEME_SOLANA_ED25519) {
+    throw new PayloadError('the key registration is not an ed25519 key with a solana-ed25519 proof');
+  }
+  if (key.namespace !== SESSION_KEY_NAMESPACE) throw new PayloadError(`the key registration is not a ${SESSION_KEY_NAMESPACE} session key`);
+  if (!verifyCis8Canonical({ account, externalKey: key, proofScheme: p.proof.scheme }, p.proof.signature)) {
+    throw new PayloadError('the key ownership proof does not verify for this account');
+  }
+  return ['The key ownership proof verifies for this account (CIS-8 canonical message).'];
+}
+
+function decodeKnown(receiveName: string, parameter: Uint8Array, req: Pick<InitRequest, 'sender' | 'agent' | 'role'>): DecodedParameter | null {
+  const { sender, agent } = req;
   switch (receiveName) {
     case 'CIS-8.registerExternalKey': {
       const p = decodeRegisterExternalKeyParams(parameter);
-      if (p.externalKey.keyType !== KEY_TYPE_ED25519 || p.proof.scheme !== PROOF_SCHEME_SOLANA_ED25519) {
-        throw new PayloadError('the key registration is not an ed25519 key with a solana-ed25519 proof');
-      }
-      // Buyers and sellers onboard a session key only; any other namespace (an attestor's, say)
-      // would bind the key to this account for something the page does not describe.
-      if (p.externalKey.namespace !== SESSION_KEY_NAMESPACE) {
-        throw new PayloadError(`the key registration is not a ${SESSION_KEY_NAMESPACE} session key`);
-      }
-      const ok = verifyCis8Canonical({ account: accountAddressFromBase58(sender), externalKey: p.externalKey, proofScheme: p.proof.scheme }, p.proof.signature);
-      if (!ok) throw new PayloadError('the key ownership proof does not verify for this account');
-      return { fields: describeFields(p), checks: ['The key ownership proof verifies for this account (CIS-8 canonical message).'] };
+      return { fields: describeFields(p), checks: keyRegistrationChecks(p, sender, req.role) };
     }
     case 'CIS-8004.setAgentWallet': {
       const p = decodeSetAgentWalletParams(parameter);
@@ -276,6 +308,8 @@ export function prepareInit(fragmentValue: string, bureauIndex: bigint): Prepare
     const where = `step ${i + 1}`;
     if (step.kind === 'openLine') {
       if (step.buyerToken !== req.agent) throw new PayloadError(`${where}: the line is for agent #${step.buyerToken}, not agent #${req.agent ?? ''}, the one this link onboards`);
+      const keyProblem = proposalKeyProblem(step.proposal);
+      if (keyProblem !== null) throw new PayloadError(`${where}: the line proposal's session key is not usable: ${keyProblem}`);
       return {
         kind: 'openLine',
         label: step.label,
@@ -288,7 +322,7 @@ export function prepareInit(fragmentValue: string, bureauIndex: bigint): Prepare
     const fingerprint = toHex(sha256(parameter));
     const decode = (receiveName: string): DecodedParameter | null => {
       try {
-        return decodeKnown(receiveName, parameter, req.sender, req.agent);
+        return decodeKnown(receiveName, parameter, req);
       } catch (e) {
         throw new PayloadError(`${where}: ${e instanceof PayloadError ? e.message : `the parameter does not decode as ${receiveName}`}`);
       }

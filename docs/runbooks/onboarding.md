@@ -11,6 +11,9 @@ Every OpenTab agent is registered the same way, by `@opentab/onboard`: our own a
    message with raw ed25519; the owner sends it. `agentOf` must show W ≠ owner afterwards.
 3. **sessionKey**: keyd generates the session key (sellers and buyers) or uses the existing attestor
    key (Bureau); its CIS-8 binding under `ccdtab:session-v1` (`ccdtab:attestor-v1`) is sent by the owner.
+   A buyer may instead ask for an EVM session key (`opentab init --key-type secp256k1 [--namespace
+   eip155:<chain id>]`, spec §1.2): keyd creates or reuses a secp256k1 key and signs its
+   `ethereum-personal-sign` binding under that namespace, and the consent URL names the namespace.
 4. **badge**: the hosted MCP `build_agent_badge` with `agent_wallet` = W, cross-checked against the
    local badge block; the badged card is stored, `setAgentURI` pins its URL and hash. The step waits
    (`pending_hosting`) until the card is served at that URL and passes both the local badge
