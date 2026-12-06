@@ -50,7 +50,7 @@ Each file is a JSON array with two cases. Each case has exactly these keys, in t
 
 The domain tag is not a field; rebuild `bytes` as `tag ‖ encode(fields)`.
 
-### EVM signatures (draft 0.7)
+### EVM signatures (draft 0.8)
 
 Every case signed by a **buyer** session key (`TabAgreementV1/1`, `VoucherV1/1` and `/2`,
 `CloseVoucherV1/1` and `/2`) has one more key, `evm`: the same `bytes` signed by the TEST-ONLY EVM
