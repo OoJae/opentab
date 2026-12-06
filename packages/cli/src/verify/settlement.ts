@@ -2,13 +2,14 @@
  * `opentab verify settlement <txHash>`: a settleTab is checked against public chain data only.
  *
  * - the transaction is a finalized, successful `tab_bureau.settleTab` on this bureau;
- * - the close it carries is for this network and bureau, signed by the line's pinned session key,
- *   and its CloseAck (when present) by the tab's seller key, matching `TabSettled.acked`;
+ * - the close it carries is for this network and bureau, signed by the line's pinned session key
+ *   (in that key's scheme, spec §2.0: ed25519, or EIP-191 secp256k1 for an EVM key), and its
+ *   CloseAck (when present) by the tab's ed25519 seller key, matching `TabSettled.acked`;
  * - it logged `TabSettled` for the close's tab and cycle;
  * - the attached amount is exactly `total − settled_total` before the block, and is > 0;
  * - exactly one transfer left the bureau in it: that amount, to the tab's snapshot seller wallet;
  * - after the block the tab's settled total is the close's total and the bureau holds 0 CCD;
- * - with pinned bureau modules in the context, the bureau ran one of them in the block.
+ * - with the bureau's module history in the context, the bureau ran the module it lists for the block.
  *
  * Who sent it is reported (`sent by`), not checked: the contract accepts a settleTab from any
  * account, since the buyer's signature and the exact amount already bind it.
@@ -17,12 +18,12 @@ import {
   accountAddressToBase58,
   bytesEqual,
   closeAckFor,
+  CloseVoucherV1Codec,
   contractAddressEqual,
   decodeSellerOfResult,
   decodeSettleTabParams,
   ed25519Verify,
   encodeCloseAckV1,
-  encodeCloseVoucherV1,
   encodeSellerOfParams,
 } from '@opentab/codec';
 import { type Report, ReportBuilder } from '../report.js';
@@ -72,7 +73,7 @@ export async function verifySettlement(ctx: VerifyContext, hash: string): Promis
 
   const line = await lineOf(ctx, before.lineId, tx.blockHash);
   if (rb.check('the tab’s line exists', line !== null) && line !== null) {
-    rb.check('close signed by the line’s pinned session key', ed25519Verify(params.buyerSig, encodeCloseVoucherV1(close), line.sessionKey.publicKey));
+    rb.check('close signed by the line’s pinned session key', CloseVoucherV1Codec.verifySession(close, params.buyerSig, line.sessionKey));
     // The contract lets any account send a settleTab: the buyer's signed close and the attached
     // amount are what make it valid. Who sent it is reported, not checked.
     const owner = accountAddressToBase58(line.owner);

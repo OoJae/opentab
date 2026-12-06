@@ -15,10 +15,15 @@ import {
   encodeLineOfParams,
   encodeStandingOfParams,
   encodeTabOfParams,
+  evmAddress,
+  type ExternalKeyId,
   type LineView,
   type Standing,
   type StandingKey,
+  sessionKeyHash,
+  sessionKeyScheme,
   type TabView,
+  toHex,
 } from '@opentab/codec';
 import type { ReportBuilder } from '../report.js';
 import type { ContractCall, TxRecord, VerifyChain } from './chain.js';
@@ -39,10 +44,18 @@ export interface VerifyContext {
    */
   readonly badges?: PinnedBadgeCheck;
   /**
-   * Every module the bureau instance may have run (expectRules.ts `TESTNET_BUREAU_MODULES` for the
-   * testnet bureau). With it, and a chain that reads instance modules, each bureau transaction is
-   * checked to have run one of them ({@link verifyBureauModule}): the kit trusts the bureau's own
-   * views, which answer with whatever code the instance holds. Absent: not checked.
+   * Which module the bureau instance ran at each block, as its deployment record says
+   * (moduleHistory.ts `TESTNET_BUREAU_HISTORY` for the testnet bureau). With it, and a chain that
+   * reads instance modules, each bureau transaction is checked to have run, at the end of the block
+   * before it and at the end of its own, exactly the module the record lists for that block
+   * ({@link verifyBureauModule}): the kit trusts the bureau's own views, which answer with whatever
+   * code the instance holds. It takes the place of `bureauModules`.
+   */
+  readonly bureauHistory?: BureauModuleHistory;
+  /**
+   * Modules the bureau instance may have run, at any block (expectRules.ts `TESTNET_BUREAU_MODULES`
+   * for the testnet bureau): the check when no `bureauHistory` is given, which then accepts any of
+   * them at any block. Neither given: not checked.
    */
   readonly bureauModules?: readonly PinnedModule[];
 }
@@ -55,26 +68,160 @@ export interface PinnedModule {
   readonly note: string;
 }
 
+/** One module in a bureau's history, and the upgrade that installed it. */
+export interface ModuleRun extends PinnedModule {
+  /** The upgrade transaction that installed it; null for the module the instance was created with. */
+  readonly upgradeTx: string | null;
+}
+
+/** The modules a bureau instance ran, in order: what its deployment record says (moduleHistory.ts). */
+export interface BureauModuleHistory {
+  /** The record, named in the report (`docs/deployments/testnet.json`). */
+  readonly source: string;
+  /** The module the instance was created with, then each upgrade's, oldest first. */
+  readonly runs: readonly ModuleRun[];
+}
+
+/** The name of the module check, the same with a history or a set of modules. */
+export const MODULE_CHECK = 'the bureau ran a pinned module in this block';
+
+const shortRef = (ref: string): string => `${ref.slice(0, 8)}…${ref.slice(-4)}`;
+
 /**
- * The module the bureau held at the end of the block before `tx`'s and at the end of `tx`'s block
- * are both among `ctx.bureauModules`, so the transaction ran pinned code, and so did the views the
- * kit reads at either block (the state before it, at the parent block, and after it). Left out when
- * the context pins no modules or its chain cannot read them.
+ * The bureau ran the modules the context pins in `tx`'s block. The kit reads, from the node, the
+ * module the instance held at the end of the block before `tx`'s and at the end of `tx`'s block, so
+ * the check covers the code that ran the transaction and the views the kit reads at either block
+ * (the state before it, at the parent block, and after it).
+ *
+ * - With `ctx.bureauHistory`: each must be the module the record lists for that block. Each upgrade
+ *   is placed at the block of its transaction, which must be a finalized `tab_bureau.upgrade` of this
+ *   bureau to that module ({@link placeUpgrades}); a module rules from the end of its upgrade's
+ *   block until the end of the block before the next upgrade's.
+ * - Otherwise with `ctx.bureauModules`: each must be one of them.
+ *
+ * Left out when the context pins neither or its chain cannot read instance modules.
  */
 export async function verifyBureauModule(ctx: VerifyContext, tx: TxRecord, rb: ReportBuilder): Promise<void> {
-  const pins = ctx.bureauModules;
   const read = ctx.chain.instanceModule?.bind(ctx.chain);
-  if (pins === undefined || read === undefined) return;
+  if (read === undefined) return;
+  if (ctx.bureauHistory !== undefined) {
+    await verifyModuleAtBlock(ctx, ctx.bureauHistory, read, tx, rb);
+    return;
+  }
+  const pins = ctx.bureauModules;
+  if (pins === undefined) return;
   const [before, after] = await Promise.all([read(ctx.bureau, tx.parentBlock), read(ctx.bureau, tx.blockHash)]);
   const describe = (ref: string): { ok: boolean; text: string } => {
     const pin = pins.find((p) => p.ref === ref);
     return pin === undefined
       ? { ok: false, text: `${ref}, not a module pinned for <${ctx.bureau.index},${ctx.bureau.subindex}>` }
-      : { ok: true, text: `${ref.slice(0, 8)}…${ref.slice(-4)}, ${pin.note}` };
+      : { ok: true, text: `${shortRef(ref)}, ${pin.note}` };
   };
   const b = describe(before);
   const a = describe(after);
-  rb.check('the bureau ran a pinned module in this block', b.ok && a.ok, before === after ? a.text : `before the block ${b.text}; after it ${a.text}`);
+  rb.check(MODULE_CHECK, b.ok && a.ok, before === after ? a.text : `before the block ${b.text}; after it ${a.text}`);
+}
+
+/** The block of each run's upgrade (null for the first run), or why the record cannot be placed. */
+export type UpgradePlacement = { readonly ok: true; readonly heights: readonly (bigint | null)[] } | { readonly ok: false; readonly why: string };
+
+const placements = new WeakMap<VerifyChain, WeakMap<BureauModuleHistory, Promise<UpgradePlacement>>>();
+
+/**
+ * Finds the block of each upgrade in `history` on the chain: its transaction must be finalized,
+ * have succeeded, and call `tab_bureau.upgrade` on `ctx.bureau` naming that run's module (the first
+ * 32 bytes of `UpgradeParams`), and the upgrades must come in block order. Kept per chain and
+ * history once placed, so a tab's settlements find the upgrades once.
+ */
+export function placeUpgrades(ctx: VerifyContext, history: BureauModuleHistory): Promise<UpgradePlacement> {
+  let byHistory = placements.get(ctx.chain);
+  if (byHistory === undefined) placements.set(ctx.chain, (byHistory = new WeakMap()));
+  const known = byHistory.get(history);
+  if (known !== undefined) return known;
+  const placing = place(ctx, history);
+  byHistory.set(history, placing);
+  const forget = (): void => {
+    if (byHistory.get(history) === placing) byHistory.delete(history);
+  };
+  placing.then((p) => {
+    if (!p.ok) forget();
+  }, forget);
+  return placing;
+}
+
+async function place(ctx: VerifyContext, history: BureauModuleHistory): Promise<UpgradePlacement> {
+  const where = `<${ctx.bureau.index},${ctx.bureau.subindex}>`;
+  const heights = await Promise.all(
+    history.runs.map(async (run): Promise<bigint | string | null> => {
+      if (run.upgradeTx === null) return null;
+      const lists = `${history.source} lists the upgrade to ${shortRef(run.ref)} as transaction ${run.upgradeTx}`;
+      const found = await ctx.chain.transaction(run.upgradeTx);
+      if (found.status !== 'finalized') return `${lists}, which is ${found.status} on this node`;
+      if (!found.tx.ok) return `${lists}, which failed`;
+      const call = bureauCall(ctx, found.tx, 'upgrade');
+      const named = call !== undefined && call.parameter.length >= 32 ? toHex(call.parameter.subarray(0, 32)) : null;
+      if (named !== run.ref) {
+        return named === null ? `${lists}, which is no tab_bureau.upgrade of ${where}` : `${lists}, which upgrades ${where} to ${named} instead`;
+      }
+      return found.tx.blockHeight;
+    }),
+  );
+  const why = heights.find((h): h is string => typeof h === 'string');
+  if (why !== undefined) return { ok: false, why };
+  const placed = heights as (bigint | null)[];
+  for (let i = 2; i < placed.length; i++) {
+    if (placed[i]! < placed[i - 1]!) return { ok: false, why: `the upgrades ${history.source} lists are not in block order (${placed.slice(1).join(', ')})` };
+  }
+  return { ok: true, heights: placed };
+}
+
+async function verifyModuleAtBlock(
+  ctx: VerifyContext,
+  history: BureauModuleHistory,
+  read: (contract: ContractAddress, blockHash: string) => Promise<string>,
+  tx: TxRecord,
+  rb: ReportBuilder,
+): Promise<void> {
+  const placement = await placeUpgrades(ctx, history);
+  if (!placement.ok) {
+    rb.check(MODULE_CHECK, false, placement.why);
+    return;
+  }
+  const { heights } = placement;
+  const [before, after] = await Promise.all([read(ctx.bureau, tx.parentBlock), read(ctx.bureau, tx.blockHash)]);
+  const where = `<${ctx.bureau.index},${ctx.bureau.subindex}>`;
+  /** The run the record lists at the end of block `height`: the last one installed by then. */
+  const runAt = (height: bigint): number => {
+    let at = 0;
+    heights.forEach((h, i) => {
+      if (h !== null && h <= height) at = i;
+    });
+    return at;
+  };
+  const span = (i: number): string => {
+    const from = heights[i];
+    const next = heights[i + 1];
+    if (from === null || from === undefined) return next === undefined || next === null ? 'at every block' : `until block ${next - 1n}`;
+    return next === undefined || next === null ? `from block ${from} on` : `for blocks ${from} to ${next - 1n}`;
+  };
+  const named = (i: number): string => `${shortRef(history.runs[i]!.ref)} (${history.runs[i]!.note}) ${span(i)}`;
+  const side = (ran: string, height: bigint): { ok: boolean; text: string; run: number } => {
+    const i = runAt(height);
+    const run = history.runs[i]!;
+    if (ran === run.ref) return { ok: true, text: `${shortRef(ran)}, ${run.note}`, run: i };
+    const listed = history.runs.some((r) => r.ref === ran);
+    return {
+      ok: false,
+      text: listed
+        ? `at the end of block ${height} ${where} ran ${shortRef(ran)}, but ${history.source} lists ${named(i)}`
+        : `at the end of block ${height} ${where} ran ${ran}, a module ${history.source} does not list; it lists ${named(i)}`,
+      run: i,
+    };
+  };
+  const b = side(before, tx.blockHeight - 1n);
+  const a = side(after, tx.blockHeight);
+  const detail = !(b.ok && a.ok) ? [b, a].filter((s) => !s.ok).map((s) => s.text).join('; ') : b.run === a.run ? a.text : `before the block ${b.text}; after it ${a.text}`;
+  rb.check(MODULE_CHECK, b.ok && a.ok, detail);
 }
 
 /** What a setAgentURI pinned: the agent, its URI and the card hash, at the transaction's block. */
@@ -141,6 +288,25 @@ export async function standingOf(ctx: VerifyContext, key: StandingKey, blockHash
 
 export async function bureauConfig(ctx: VerifyContext, blockHash?: string): Promise<BureauConfig> {
   return decodeConfigResult(await ctx.chain.bureauView('config', new Uint8Array(), blockHash));
+}
+
+/**
+ * The facts naming a line's session key: its id (namespace, key type and public key in hex), the
+ * hash the terms pin (`session_key_hash`), and for an EVM key its EIP-55 address.
+ */
+export function sessionKeyFacts(key: ExternalKeyId): [string, string][] {
+  const facts: [string, string][] = [
+    ['session key', `${key.namespace} / ${key.keyType} / ${toHex(key.publicKey)}`],
+    ['session key hash', toHex(sessionKeyHash(key))],
+  ];
+  if (sessionKeyScheme(key) === 'secp256k1') {
+    try {
+      facts.push(['session key address (EIP-55)', evmAddress(key.publicKey)]);
+    } catch {
+      facts.push(['session key address (EIP-55)', 'none: the key is not a point of secp256k1']);
+    }
+  }
+  return facts;
 }
 
 /** Runs `f`; a thrown decode error becomes a failed check named `name`. */

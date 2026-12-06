@@ -4,7 +4,8 @@
  * cannot pass a log the CLI fails. Browser-safe: it needs only @opentab/codec.
  *
  * Per call: both messages decode, name the log's network, bureau and tab; (optionally) the voucher
- * is signed by the log's buyer key and the receipt by its seller key; the receipt answers that
+ * is signed by the log's buyer key, in that key's scheme (spec §2.0: ed25519, or EIP-191 secp256k1
+ * for an EVM key named by `buyerKeyId`), and the receipt by its ed25519 seller key; the receipt answers that
  * voucher (`voucher_hash` = its commitment id, same lane and seq), charges at most `max_price` and
  * states `charged_cumulative = acked_cumulative + charged`; the request and response hashes match
  * the raw data when the log carries it.
@@ -16,15 +17,19 @@ import {
   bytesEqual,
   commitmentId,
   contractAddressEqual,
+  decodeExternalKeyId,
   decodeReceiptV1,
   decodeVoucherV1,
+  ed25519KeyId,
   ed25519Verify,
+  type ExternalKeyId,
   fromHex,
   parseContractAddress,
   type ReceiptV1,
   receiptHash,
   requestHash,
   toHex,
+  verifySessionSignature,
   type VoucherV1,
 } from '@opentab/codec';
 import type { ReceiptLog } from '../bundle.js';
@@ -52,12 +57,26 @@ export interface ReceiptRuleOptions {
   readonly signatures?: boolean;
 }
 
+/**
+ * The buyer session key id of a log: `buyerKeyId` when it names one (an EVM key always does), else
+ * the `ccdtab:session-v1` ed25519 key `buyerKey`.
+ */
+export function receiptLogBuyerKeyId(log: Pick<ReceiptLog, 'buyerKey' | 'buyerKeyId'>): ExternalKeyId {
+  return log.buyerKeyId === undefined ? ed25519KeyId(fromHex(log.buyerKey, 32)) : decodeExternalKeyId(fromHex(log.buyerKeyId));
+}
+
 /** Applies every offline rule to `log` for the network `genesis`. Never throws for log content. */
 export function checkReceiptLog(log: ReceiptLog, genesis: Uint8Array, opts: ReceiptRuleOptions = {}): ReceiptRules {
   const signatures = opts.signatures ?? true;
   const tabId = BigInt(log.tabId);
   const bureau = parseContractAddress(log.bureau);
-  const buyerKey = fromHex(log.buyerKey, 32);
+  let buyerKey: ExternalKeyId | null;
+  try {
+    buyerKey = receiptLogBuyerKeyId(log);
+  } catch {
+    // A log the schema did not parse: its vouchers verify under no key.
+    buyerKey = null;
+  }
   const sellerKey = fromHex(log.sellerKey, 32);
   const decoded: DecodedCall[] = [];
   const failures: string[] = [];
@@ -79,7 +98,7 @@ export function checkReceiptLog(log: ReceiptLog, genesis: Uint8Array, opts: Rece
       if (!bytesEqual(m.genesis, genesis) || !contractAddressEqual(m.bureau, bureau) || m.tabId !== tabId) fail(i, `${what} names another network, bureau or tab`);
     }
     if (signatures) {
-      if (!ed25519Verify(fromHex(call.voucherSig, 64), fromHex(call.voucher), buyerKey)) fail(i, 'voucher signature does not verify with the buyer key');
+      if (buyerKey === null || !verifySessionSignature(buyerKey, fromHex(call.voucherSig, 64), fromHex(call.voucher))) fail(i, 'voucher signature does not verify with the buyer key');
       if (!ed25519Verify(fromHex(call.receiptSig, 64), fromHex(call.receipt), sellerKey)) fail(i, 'receipt signature does not verify with the seller key');
     }
     if (!bytesEqual(receipt.voucherHash, commitmentId(voucher)) || receipt.lane !== voucher.lane || receipt.seq !== voucher.seq) fail(i, 'receipt does not answer this voucher');

@@ -36,6 +36,7 @@ import type { BundleTx, TxKind } from '../bundle.js';
 import { type Report, ReportBuilder } from '../report.js';
 import type { ContractCall, TxRecord } from './chain.js';
 import { attempt, bureauCall, bureauEvents, ccd, finalizedTx, HASH_RE, lineOf, type PinnedModule, standingOf, tabOf, verifyBureauModule, type VerifyContext } from './common.js';
+import { TESTNET_BUREAU_HISTORY } from './moduleHistory.js';
 
 type Expect = NonNullable<BundleTx['expect']>;
 
@@ -207,16 +208,19 @@ export async function verifyCapStep(ctx: VerifyContext, tx: TxRecord, expected: 
  */
 export const TESTNET_ANCHOR_ACCOUNT = '4HT2tWdvyiZ4TcZ6WnCWJhs8Vid8PTREVvTh597b9aTaYXMGeo';
 
+export { bureauModuleHistory, TESTNET_BUREAU_HISTORY } from './moduleHistory.js';
+
 /**
  * Every module the testnet bureau `<13064,0>` has run (docs/deployments/testnet.json `moduleRef` and
- * `previousModuleRefs`, docs/deployments/verifiable-build.json), newest first. All three are pinned,
- * so a record of any day still checks; the note says which build each is.
+ * `previousModuleRefs`, by way of {@link TESTNET_BUREAU_HISTORY}), newest first, each once; the
+ * note says which build each is and when it ran. A context that pins these as `bureauModules`
+ * accepts any of them at any block; `opentab verify` pins the history itself (`bureauHistory`),
+ * which says which one ran at each block.
  */
-export const TESTNET_BUREAU_MODULES: readonly PinnedModule[] = [
-  { ref: '1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0', note: 'the verifiable build with its source link, run since 26 Nov 2026' },
-  { ref: '0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229', note: 'the same verifiable build before its source link, run from 20 to 26 Nov 2026' },
-  { ref: 'cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d', note: 'a host build with no build info, so not checkable as a verifiable build, run from 18 to 20 Nov 2026' },
-];
+export const TESTNET_BUREAU_MODULES: readonly PinnedModule[] = [...TESTNET_BUREAU_HISTORY.runs]
+  .reverse()
+  .filter((run, i, newestFirst) => newestFirst.findIndex((r) => r.ref === run.ref) === i)
+  .map(({ ref, note }) => ({ ref, note }));
 
 /**
  * The testnet accounts that may send a DRP-1 (`OTDRP1`) anchor (docs/provenance.md): ANCHOR_DRP,
@@ -316,7 +320,7 @@ export type KindChecks = (ctx: VerifyContext, tx: TxRecord, kind: TxKind, rb: Re
  * One transaction, alone or as a bundle entry (`entry` fixes the kind and the expected values): an
  * expected rejection (`expect.rejectCode`), else finalized and succeeded with `kindChecks` for its
  * kind (`inferKind` names the kind without an entry), a bureau kind's module checked against
- * `ctx.bureauModules` when the context pins them; then `expect.capStepped`, `expect.drpRoot`,
+ * `ctx.bureauHistory` (or `ctx.bureauModules`) when the context pins them; then `expect.capStepped`, `expect.drpRoot`,
  * `expect.payeeAgent`, the setAgentURI pin (`agentToken`, `agentUri`, `metadataHash`) and
  * `expect.badgeValid`, and the sender, amount, tab and line expectations. `verifyTx` passes every kind check of the
  * verify kit; the web app's /verify page passes the ones it can run in a browser.

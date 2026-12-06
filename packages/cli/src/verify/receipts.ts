@@ -3,7 +3,7 @@
  * signed bytes, then (optionally) against the tab on chain.
  *
  * Per call: both messages decode, name the log's network, bureau and tab; the voucher is signed by
- * the buyer key and the receipt by the seller key; the receipt answers that voucher (`voucher_hash`
+ * the buyer key (in its scheme, spec §2.0) and the receipt by the seller key; the receipt answers that voucher (`voucher_hash`
  * = its commitment id, same lane and seq), charges at most `max_price` and states
  * `charged_cumulative = acked_cumulative + charged`; the request and response hashes match the raw
  * data when the log carries it.
@@ -14,11 +14,11 @@
  * On chain (unless offline): the buyer key is the line's pinned session key, the seller key is the
  * tab's seller key, and every lane's settled record is covered by the receipts.
  */
-import { bytesEqual, contractAddressEqual, fromHex, parseContractAddress } from '@opentab/codec';
+import { bytesEqual, contractAddressEqual, type ExternalKeyId, externalKeyIdEqual, fromHex, parseContractAddress } from '@opentab/codec';
 import type { ReceiptLog } from '../bundle.js';
 import { type Report, ReportBuilder } from '../report.js';
 import { ccd, lineOf, tabOf, type VerifyContext } from './common.js';
-import { checkReceiptLog } from './receiptRules.js';
+import { checkReceiptLog, receiptLogBuyerKeyId } from './receiptRules.js';
 
 /** At most this many failing calls are listed one by one; the rest are counted. */
 const MAX_LISTED = 20;
@@ -29,7 +29,12 @@ export async function verifyReceipts(log: ReceiptLog, ctx: VerifyContext | null,
   const bureau = parseContractAddress(log.bureau);
   rb.check('log names this network', bytesEqual(fromHex(log.genesis, 32), genesis));
   if (ctx !== null) rb.check('log names this bureau', contractAddressEqual(bureau, ctx.bureau));
-  const buyerKey = fromHex(log.buyerKey, 32);
+  let buyerKey: ExternalKeyId | null = null;
+  try {
+    buyerKey = receiptLogBuyerKeyId(log);
+  } catch {
+    // A log the schema did not parse: the voucher checks fail, and so does the key check below.
+  }
   const sellerKey = fromHex(log.sellerKey, 32);
   const { failures, decoded, lanes, total } = checkReceiptLog(log, genesis);
   rb.check('every voucher and receipt verifies', failures.length === 0, failures.length === 0 ? `${decoded.length} calls on ${lanes.size} lanes` : `${failures.length} problems`);
@@ -44,7 +49,10 @@ export async function verifyReceipts(log: ReceiptLog, ctx: VerifyContext | null,
     const tab = await tabOf(ctx, tabId);
     if (rb.check('the tab exists on chain', tab !== null) && tab !== null) {
       const line = await lineOf(ctx, tab.lineId);
-      rb.check('buyer key is the line’s pinned session key', line !== null && bytesEqual(line.sessionKey.publicKey, buyerKey));
+      // A log that names the whole key id must name the pinned one; an ed25519 log names its public key.
+      const pinned =
+        line !== null && buyerKey !== null && (log.buyerKeyId === undefined ? bytesEqual(line.sessionKey.publicKey, buyerKey.publicKey) : externalKeyIdEqual(line.sessionKey, buyerKey));
+      rb.check('buyer key is the line’s pinned session key', pinned);
       rb.check('seller key is the tab’s seller key', bytesEqual(tab.sellerKey, sellerKey));
       const uncovered = tab.lanes.flatMap((rec, lane) => {
         const last = lanes.get(lane)?.at(-1)?.receipt;

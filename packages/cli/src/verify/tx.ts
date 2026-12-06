@@ -23,10 +23,10 @@ import {
   ed25519Verify,
   encodeReportV1,
   encodeSellerOfParams,
-  encodeVoucherV1,
   TESTNET_CIS8,
   TESTNET_CIS8004,
   toHex,
+  VoucherV1Codec,
   vouchersHash,
 } from '@opentab/codec';
 import { agentBadge, isAccountAlias } from '@opentab/registry';
@@ -87,7 +87,8 @@ const iso = (ms: bigint): string => (ms >= -8_640_000_000_000_000n && ms <= 8_64
  *   vouchers' hash, issued at the end of the cycle) with the key the contract checks: its current
  *   pinned key while the seller record still belongs to the tab's seller owner, else the tab's
  *   snapshot key;
- * - each voucher names this network, bureau and tab, is signed by the line's session key, and was
+ * - each voucher names this network, bureau and tab, is signed by the line's session key (in that
+ *   key's scheme, spec §2.0: ed25519, or EIP-191 secp256k1 for an EVM key), and was
  *   issued between the tab's opening and the end of the reported cycle, both included (a voucher
  *   counts for every cycle from the opening on, so a later cycle's report may carry an earlier
  *   cycle's lane heads);
@@ -120,7 +121,8 @@ async function verifyDefault(ctx: VerifyContext, tx: TxRecord, rb: ReportBuilder
   params.vouchers.forEach(({ voucher, sig }, i) => {
     const which = `voucher ${i + 1} (lane ${voucher.lane}, seq ${voucher.seq})`;
     rb.check(`${which} names this network, bureau and tab`, voucher.tabId === params.tabId && bytesEqual(voucher.genesis, ctx.genesis) && contractAddressEqual(voucher.bureau, ctx.bureau));
-    rb.check(`${which} signed by the line’s session key`, ed25519Verify(sig, encodeVoucherV1(voucher), line.sessionKey.publicKey));
+    // In the scheme of the line's pinned key (spec §2.0): ed25519, or EIP-191 secp256k1 for an eip155 key.
+    rb.check(`${which} signed by the line’s session key`, VoucherV1Codec.verifySession(voucher, sig, line.sessionKey));
     rb.check(
       `${which} issued between the tab’s opening and the end of cycle ${params.cycle}`,
       voucher.issuedAt >= before.openedAt && voucher.issuedAt <= end,
