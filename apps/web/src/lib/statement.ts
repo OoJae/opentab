@@ -125,7 +125,13 @@ export function lineComplete(line: LineRecord): boolean {
 
 export interface StatementTotals {
   readonly settlements: number;
+  /** On time and acknowledged by the seller: what the standing record's `onTimeCycles` counts. */
   readonly onTime: number;
+  /**
+   * On time without the seller's acknowledgement (settled with an empty `ack_sig`): the standing
+   * record counts these apart (`onTimeUnackedCycles`), and they never step a line's cap.
+   */
+  readonly onTimeUnacked: number;
   readonly late: number;
   readonly defaults: number;
   /** The sum of every settlement listed; null when one does not carry its amount. */
@@ -138,12 +144,22 @@ export function statementTotals(tabs: readonly TabStatement[]): StatementTotals 
   const settlements = tabs.flatMap((t) => t.settlements);
   return {
     settlements: settlements.length,
-    onTime: settlements.filter((s) => s.onTime).length,
+    onTime: settlements.filter((s) => s.onTime && s.acked).length,
+    onTimeUnacked: settlements.filter((s) => s.onTime && !s.acked).length,
     late: settlements.filter((s) => !s.onTime).length,
     defaults: tabs.reduce((n, t) => n + t.entries.filter((e) => e.kind === 'defaultReported').length, 0),
     listed: tabs.every((t) => t.listedTotal !== null) ? tabs.reduce((sum, t) => sum + (t.listedTotal ?? 0n), 0n) : null,
     bureau: tabs.reduce((sum, t) => sum + t.bureauTotal, 0n),
   };
+}
+
+/**
+ * `17 (16 on time, 1 late)`. On-time settlements the seller did not acknowledge are counted apart,
+ * as the standing record counts them, so the three figures add up to the settlements.
+ */
+export function settlementCounts(t: StatementTotals): string {
+  const unacked = t.onTimeUnacked === 0 ? '' : `${t.onTimeUnacked} on time without the seller’s acknowledgement, `;
+  return `${t.settlements} (${t.onTime} on time, ${unacked}${t.late} late)`;
 }
 
 /**
@@ -166,8 +182,14 @@ export function reconcile(input: {
   return { ok: problems.length === 0, problems };
 }
 
-/** The CSV columns, one row per settlement. `amount_ccd` is exact (up to six decimals); `block_time` is ISO UTC. */
-export const CSV_COLUMNS = ['line', 'tab', 'seller', 'cycle', 'amount_ccd', 'on_time', 'tx_hash', 'block_time'] as const;
+/**
+ * The CSV columns, one row per settlement. `amount_ccd` is exact (up to six decimals); `block_time`
+ * is ISO UTC; `acked` says whether the seller acknowledged the close (an on-time settlement without
+ * it is not an on-time cycle of the standing record); `calls` is what the close voucher proved, the
+ * figure the indexer's per-call ledger divides by (empty when the event does not carry it). The last
+ * two were added after the first eight, so a reader of those keeps its columns.
+ */
+export const CSV_COLUMNS = ['line', 'tab', 'seller', 'cycle', 'amount_ccd', 'on_time', 'tx_hash', 'block_time', 'acked', 'calls'] as const;
 
 function csvField(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
@@ -181,7 +203,20 @@ export function statementCsv(settlements: readonly Settlement[]): string {
     return ha < hb ? -1 : ha > hb ? 1 : 0;
   });
   const rows = ordered.map((s) =>
-    [s.lineId, s.tabId, s.sellerToken, s.cycle, s.amount === null ? '' : ccdInputValue(s.amount), s.onTime ? 'true' : 'false', s.txHash, s.at].map(csvField).join(','),
+    [
+      s.lineId,
+      s.tabId,
+      s.sellerToken,
+      s.cycle,
+      s.amount === null ? '' : ccdInputValue(s.amount),
+      s.onTime ? 'true' : 'false',
+      s.txHash,
+      s.at,
+      s.acked ? 'true' : 'false',
+      s.calls ?? '',
+    ]
+      .map(csvField)
+      .join(','),
   );
   return `${[CSV_COLUMNS.join(','), ...rows].join('\r\n')}\r\n`;
 }

@@ -20,6 +20,7 @@ import {
   lineTabIds,
   reconcile,
   type Settlement,
+  settlementCounts,
   statementCsv,
   statementTotals,
   type TabEntry,
@@ -243,7 +244,7 @@ function Totals({ line, tabs, read, children }: { line: LineRecord; tabs: readon
       <Facts
         items={[
           ['Tabs', String(n)],
-          ['Settlements', `${totals.settlements} (${totals.onTime} on time, ${totals.late} late)`],
+          ['Settlements', settlementCounts(totals)],
           ['Settled to sellers', totals.listed === null ? 'unknown: a settlement does not say its amount' : formatCcd(totals.listed)],
           ['The bureau’s settled totals', formatCcd(totals.bureau)],
           ['Defaults reported', String(totals.defaults)],
@@ -274,8 +275,8 @@ function Totals({ line, tabs, read, children }: { line: LineRecord; tabs: readon
         Download CSV
       </button>
       <p className="muted small">
-        One row per settlement: line, tab, seller agent, cycle, amount in CCD, on time, transaction hash and block time (UTC). Made in
-        this browser from what this page shows.
+        One row per settlement: line, tab, seller agent, cycle, amount in CCD, on time, transaction hash, block time (UTC), whether the
+        seller acknowledged the close, and the calls its close voucher proved. Made in this browser from what this page shows.
       </p>
     </section>
   );

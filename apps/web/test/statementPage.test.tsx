@@ -84,6 +84,16 @@ describe('/statement/:lineId', () => {
     expect(screen.getByText('4 (2 on time, 2 late)')).toBeTruthy();
   });
 
+  it('counts an on-time settlement the seller did not acknowledge apart, as the standing record does', async () => {
+    const s = services();
+    const tab = statementTabs()['32'];
+    s.indexer.tabs.set('32', { ...tab, events: tab.events.map((e) => (e.kind === 'TabSettled' ? { ...e, data: { ...e.data, acked: 'false' } } : e)) });
+    renderAt('/statement/3', s);
+    await screen.findByTestId('reconciliation');
+    expect(screen.getByText('4 (1 on time, 1 on time without the seller’s acknowledgement, 2 late)')).toBeTruthy();
+    expect(within(tabSection('32')).getByText('on time, not acknowledged by the seller')).toBeTruthy();
+  });
+
   it('says where the totals do not match, and shows no check', async () => {
     const s = services();
     const tab = statementTabs()['33'];
@@ -154,11 +164,11 @@ describe('/statement/:lineId', () => {
     expect(blobs[0]?.type).toBe('text/csv;charset=utf-8');
     const text = await blobs[0]?.text();
     expect(text?.split('\r\n')).toEqual([
-      'line,tab,seller,cycle,amount_ccd,on_time,tx_hash,block_time',
-      `3,32,1494,0,20,true,${tx(0x21)},2026-11-25T14:03:22.000Z`,
-      `3,33,1494,0,6.49,false,${tx(0x31)},2026-11-25T15:30:10.000Z`,
-      `3,33,1494,3,6.495,true,${tx(0x32)},2026-11-25T16:57:26.000Z`,
-      `3,35,1495,3,0.008,false,${tx(0x52)},2026-11-26T09:10:00.000Z`,
+      'line,tab,seller,cycle,amount_ccd,on_time,tx_hash,block_time,acked,calls',
+      `3,32,1494,0,20,true,${tx(0x21)},2026-11-25T14:03:22.000Z,true,20`,
+      `3,33,1494,0,6.49,false,${tx(0x31)},2026-11-25T15:30:10.000Z,true,1298`,
+      `3,33,1494,3,6.495,true,${tx(0x32)},2026-11-25T16:57:26.000Z,true,1299`,
+      `3,35,1495,3,0.008,false,${tx(0x52)},2026-11-26T09:10:00.000Z,true,2`,
       '',
     ]);
   });
