@@ -23,6 +23,8 @@
  *   and the upstream keeps its own x402 path.
  * - A request body is read into memory only up to `maxRequestBytes` (413 beyond it); the tab
  *   middleware has already read a paid call's body under the same kind of bound.
+ * - With AAuth on (`aauth.ts`), the client's own `x-aauth-*` headers are dropped and the gate's
+ *   (the verified agent, and how it relates to the tab's buyer) are set.
  */
 import type { Context } from 'hono';
 
@@ -77,6 +79,8 @@ export interface ProxyOptions {
   readonly forwardUnpaidPayment: boolean;
   /** Largest request body forwarded, in bytes. Default 1 MiB (the tab middleware's default). */
   readonly maxRequestBytes?: number;
+  /** AAuth is on: no `x-aauth-*` header of the client's reaches the upstream (only the gate's own). */
+  readonly stripAAuthHeaders?: boolean;
 }
 
 /** Default bound on a forwarded request body. */
@@ -135,8 +139,11 @@ export function upstreamUrl(base: URL, pathAndQuery: string): URL {
   return target;
 }
 
-/** Forwards the request; `paid` tells whether the tab middleware admitted it. */
-export async function forward(c: Context, opts: ProxyOptions, paid: boolean): Promise<Response> {
+/**
+ * Forwards the request; `paid` tells whether the tab middleware admitted it. `extra`: headers the
+ * gate sets on the forwarded call (AAuth's).
+ */
+export async function forward(c: Context, opts: ProxyOptions, paid: boolean, extra: Readonly<Record<string, string>> = {}): Promise<Response> {
   const url = new URL(c.req.url);
   const method = c.req.method;
   const limit = opts.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
@@ -146,7 +153,7 @@ export async function forward(c: Context, opts: ProxyOptions, paid: boolean): Pr
     if (read === null) return tooLarge(limit);
     body = read;
   }
-  return forwardRequest({ method, pathAndQuery: url.pathname + url.search, headers: c.req.raw.headers, ...(body === undefined ? {} : { body }) }, opts, paid);
+  return forwardRequest({ method, pathAndQuery: url.pathname + url.search, headers: c.req.raw.headers, ...(body === undefined ? {} : { body }) }, opts, paid, extra);
 }
 
 /** A request for the upstream, already read: the path and query are the upstream's. */
@@ -161,7 +168,7 @@ export interface UpstreamRequest {
  * Forwards a request built here (an MCP tool call's route) or read from the client ({@link forward}),
  * under the same header rules.
  */
-export async function forwardRequest(req: UpstreamRequest, opts: ProxyOptions, paid: boolean): Promise<Response> {
+export async function forwardRequest(req: UpstreamRequest, opts: ProxyOptions, paid: boolean, extra: Readonly<Record<string, string>> = {}): Promise<Response> {
   const headers = new Headers();
   const stripPayment = paid || !opts.forwardUnpaidPayment;
   const named = connectionNamed(req.headers);
@@ -169,8 +176,10 @@ export async function forwardRequest(req: UpstreamRequest, opts: ProxyOptions, p
     const n = name.toLowerCase();
     if (HOP_BY_HOP.has(n) || named.has(n) || n === INTERNAL_PAID_HEADER) continue;
     if (stripPayment && PAYMENT_HEADERS.has(n)) continue;
+    if (opts.stripAAuthHeaders === true && n.startsWith('x-aauth-')) continue;
     headers.append(name, value);
   }
+  for (const [name, value] of Object.entries(extra)) headers.set(name, value);
   headers.set('accept-encoding', 'identity');
   if (paid && opts.passthroughSecret !== null) headers.set(INTERNAL_PAID_HEADER, opts.passthroughSecret);
   const { method, body } = req;

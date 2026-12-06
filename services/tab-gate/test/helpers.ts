@@ -26,6 +26,7 @@ import {
   VoucherV1Codec,
   zeroHash,
 } from '@opentab/codec';
+import type { AAuthVerifier } from '@opentab/aauth';
 import type { HandshakeChain, LocalPolicy } from '@opentab/handshake';
 import { createLocalSigners, type LocalSigners } from '@opentab/keyd';
 import { type BureauPort, type ChainEventHandler, type ChainEventSource, type RelayPort, SqliteSellerStore } from '@opentab/seller';
@@ -162,6 +163,9 @@ export interface FixtureExtras {
   handshakeChecks?: HandshakeChecks;
   /** The handshake's local policy on new tabs (default: none). */
   localPolicy?: LocalPolicy;
+  /** With `config.aauth`: the verifier and the log (`aauth.test.ts`). */
+  aauthVerifier?: AAuthVerifier;
+  aauthLog?: (level: 'info' | 'warn', msg: string, fields: Record<string, unknown>) => void;
 }
 
 export async function fixture(over: Partial<TabGateConfig> = {}, extra: FixtureExtras = {}): Promise<Fixture> {
@@ -204,6 +208,8 @@ export async function fixture(over: Partial<TabGateConfig> = {}, extra: FixtureE
     clock: () => BigInt(clock.ms),
     ...(extra.exact === undefined ? {} : { exact: extra.exact }),
     ...(extra.exactPayments === undefined ? {} : { exactPayments: extra.exactPayments }),
+    ...(extra.aauthVerifier === undefined ? {} : { aauthVerifier: extra.aauthVerifier }),
+    ...(extra.aauthLog === undefined ? {} : { aauthLog: extra.aauthLog }),
     });
   } catch (e) {
     store.close();

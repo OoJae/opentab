@@ -322,6 +322,43 @@ has it as a prefix. Spec draft 0.2 does not define this message or the header; t
 additions to §2 and §4. The corrective lane snapshots of a `402` and of a `409 close_mismatch` stay
 as they are, because only a caller holding a voucher or close signed by the line key ever gets them.
 
+## AAuth agent tokens (opt-in)
+
+Off unless `AAUTH_ISSUERS` is set. A buyer agent may present an AAuth agent token (AAuth Protocol
+draft -11) on any request: a JWT from an AAuth agent provider, such as Concordium's
+(`https://aauth-testnet.agentcards.site`), that names the agent's badge and binds its session key
+(`cnf`), with each request signed by that key (RFC 9421: `Signature-Input`, `Signature`,
+`Signature-Key: sig=jwt;jwt="…"`, `Content-Digest` with a body). The provider issues a token only
+for a key that is Active in CIS-8 under `ccdtab:session-v1` and linked by a live CIS-8004 badge of
+the same owner, and only to whoever proves the key. Scout (`AAUTH_PROVIDER`) and `opentab mcp`
+(`--aauth-provider`) present one; `@opentab/aauth` is the client and the verifier.
+
+The gate verifies it when present and says what it found. It never refuses a request for it: a
+request without AAuth, or with an AAuth signature that does not verify, is served exactly as
+before, and the voucher still decides what is paid.
+
+1. **Verification** (`src/aauth.ts`): the request signature over the method, `AAUTH_AUTHORITY` (the
+   host buyers sign for: default the host of `PUBLIC_URL`, the right one behind the agent's edge),
+   the path and query, the body's digest and the token; `created` within 60 s; the token signed by
+   a key in its issuer's published JWKS (`/.well-known/aauth-agent.json`, then its `jwks_uri`;
+   cached, refetched for an unknown `kid` at most once a minute), `typ` `aa-agent+jwt`, `iss` in
+   `AAUTH_ISSUERS`, not expired; the request signed by the token's `cnf` key.
+2. **The tab.** On a paid call (HTTP or an MCP tool call), whether the token is the tab's buyer:
+   `match` when its key is the line's pinned session key and its badge the line's buyer agent with
+   the line's owner, `key_only` when only the key is, `mismatch` otherwise. The voucher already
+   proves the key; the token adds that a live badge linked it when the provider issued it (at most
+   an hour ago) and a standard identity the upstream can read without ccd-tab.
+3. **What it says.** The forwarded call carries `x-aauth-agent` (the token's `sub`), `x-aauth-issuer`,
+   `x-aauth-badge` (the CIS-8004 token id, when the badge is in this network's registry) and, on a
+   paid call, `x-aauth-tab-buyer` (`match`, `key_only` or `mismatch`). While AAuth is on, a client's
+   own `x-aauth-*` headers are always dropped, so the upstream can trust them. `/metrics` counts
+   `tabgate_aauth_requests_total{result}` (`match`, `key_only`, `mismatch`, `verified` for a request
+   that is not a paid call, `invalid`) and `tabgate_aauth_invalid_total{code}`; the log has one line
+   per agent token (`AAuth agent`: agent, issuer, badge, expiry, result, tab) and, at most once a
+   minute per reason, `AAuth signature not verified; request served without it`.
+
+Nothing is sent to the buyer: receipts, terms and every answer are unchanged.
+
 ## Modes
 
 - **full**: every priced call is paid here. Voucher calls go through the seller middleware; `exact`
@@ -482,7 +519,9 @@ Besides the handshake histograms and the MCP counter above, `/metrics` carries:
   `tabgate_watcher_last_block_seconds` (Unix time the gate received the last finalized block). A
   stream stuck reconnecting shows as growing errors and a last block that stops moving; the check_spend
   cache then relies on its 30 s TTL alone. Each stream error is logged as a warning
-  (`finalized-block stream failed; reconnecting`).
+  (`finalized-block stream failed; reconnecting`);
+- with AAuth on: `tabgate_aauth_requests_total{result}` and `tabgate_aauth_invalid_total{code}`
+  ("AAuth agent tokens" above).
 
 ## API
 
@@ -512,7 +551,8 @@ start, since the rate moves),
 `PAY_TO`, `STORE_PATH` (the receipt store, and the exact payments' delivery state in a table of the same file), the handshake settings (`HANDSHAKE_*`, `TRUST_PROXY` (`0`/`none`, `caddy`, `railway`, or `1`): "Handshake checks" above; `HANDSHAKE_A2A_URL`: "The A2A binding"), `HOST`, `PORT` (8403), `GRPC_*` (the finalized-block watcher streams on its own client with
 `GRPC_STREAM_TIMEOUT_MS`, default 24 h, because the web-sdk applies a client's call deadline to streams too), `REPORT_INTERVAL_MS`,
 `UPSTREAM_TIMEOUT_MS` (30 s), `PENDING_TIMEOUT_MS`, `MAX_UNPROVEN_MICROCCD`, `PAID_REFUSAL_BURST`, `PAID_REFUSAL_PER_MINUTE` and `MAX_TAB_ID_AHEAD` ("Limits on paid calls" above), `HANDSHAKE_MIN_TAB_LIMIT_MICROCCD` and `HANDSHAKE_NEW_TABS_PER_OWNER_PER_DAY` ("New tabs" above), `MAX_REQUEST_BYTES` (1 MiB; larger bodies get 413, also on unpaid passthrough calls), `MCP_TOOLS`
-(the MCP endpoint's tools, above; every route must be in `PRICES`; full mode only). At start it checks the node is testnet and the seller is registered, and
+(the MCP endpoint's tools, above; every route must be in `PRICES`; full mode only), `AAUTH_ISSUERS`
+and `AAUTH_AUTHORITY` ("AAuth agent tokens" above; off while unset). At start it checks the node is testnet and the seller is registered, and
 takes `payTo` from the seller's registered snapshot wallet.
 
 ## Run

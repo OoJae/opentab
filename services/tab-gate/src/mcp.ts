@@ -61,6 +61,8 @@ export interface McpDeps {
   readonly onAdmitted?: () => void;
   /** A tool call that carried a payment was refused (the per-client refusal bucket, `refusals.ts`). */
   readonly onRefused?: () => void;
+  /** The headers AAuth sets on a tool call paid on tab `tabId` (null: an exact payment); `aauth.ts`. */
+  readonly upstreamHeaders?: (tabId: bigint | null) => Promise<Record<string, string>>;
 }
 
 /** The route price of a tool as listed: its route path read as the price table reads paths. */
@@ -125,16 +127,19 @@ export function mcpHandler(deps: McpDeps): (req: Request) => Promise<Response> {
   pipeline.use('*', (c, next) =>
     exactMw !== undefined && exactPayload(c.req.header(PAYMENT_SIGNATURE_HEADER)) !== null ? exactMw(c, next) : tab(c as unknown as Context<TabPaymentEnv>, next),
   );
-  pipeline.post(`${TOOL_REQUEST_PREFIX}:name`, (c) => {
+  pipeline.post(`${TOOL_REQUEST_PREFIX}:name`, async (c) => {
     forwarded.add(c.req.raw);
     deps.onAdmitted?.();
     const { upstream } = c.env.call;
     const headers = new Headers({ accept: 'application/json' });
     if (upstream.body !== null) headers.set('content-type', 'application/json');
+    const paid = c.get('opentab');
+    const extra = deps.upstreamHeaders === undefined ? {} : await deps.upstreamHeaders(paid?.tabId ?? null);
     return forwardRequest(
       { method: upstream.method, pathAndQuery: upstream.pathAndQuery, headers, ...(upstream.body === null ? {} : { body: upstream.body }) },
       deps.proxy,
-      c.get('opentab') !== undefined,
+      paid !== undefined,
+      extra,
     );
   });
 

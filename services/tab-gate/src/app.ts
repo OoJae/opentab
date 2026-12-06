@@ -14,11 +14,15 @@
  * - `GET /healthz`, `GET /metrics` (handshake latency by outcome, and the timings of its checks
  *   and chain reads: `handshake.ts`).
  *
+ * With `aauth` configured, a request that presents an AAuth agent token is verified and the
+ * agent named to the upstream (`aauth.ts`); nothing else changes, with it or without it.
+ *
  * The reporter submits reportDefault through the facilitator relay once a cycle's report window
  * opens; a chain event source (finalized-block watcher) invalidates the check_spend cache.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { caip2FromGenesis, type ContractAddress, MAX_LANES } from '@opentab/codec';
+import type { AAuthVerifier } from '@opentab/aauth';
+import { caip2FromGenesis, type ContractAddress, MAX_LANES, TESTNET_CIS8004 } from '@opentab/codec';
 import {
   createHandshakeHandler,
   HANDSHAKE_PATH,
@@ -58,13 +62,14 @@ import {
 import { type Context, Hono } from 'hono';
 import type { PaymentRequirements } from '@x402/core/types';
 import { MCP_PATH } from '@opentab/mcp/wire';
+import { GateAAuth, type GateAAuthConfig } from './aauth.js';
 import { clientSource } from './clientAddress.js';
 import { exactPayload, exactPayment, type ExactOffer, ExactPaymentLog, exactRequirement } from './exact.js';
 import { type HandshakeChecks, type HandshakeLimits, proxyModeOfLimits, timedChain, timedChecks } from './handshake.js';
 import { type McpConfig, mcpHandler } from './mcp.js';
 import { Metrics } from './metrics.js';
 import { maxPrice, minPrice, type PriceRule, priceOf } from './prices.js';
-import { forward } from './proxy.js';
+import { DEFAULT_MAX_REQUEST_BYTES, forward } from './proxy.js';
 import { RecentTabs, RefusalLimiter, REFUSED_STATUSES } from './refusals.js';
 import { TERMS_PATH, termsDocument } from './terms.js';
 
@@ -124,6 +129,13 @@ export interface TabGateConfig {
   readonly handshakeA2aUrl?: string;
   /** Serve these priced routes as MCP tools at `POST /mcp` (full mode only). Default: no MCP endpoint. */
   readonly mcp?: McpConfig;
+  /**
+   * Verify AAuth agent tokens from these issuers when a request presents one, and name the agent to
+   * the upstream (`aauth.ts`). Default: off (requests' AAuth headers are forwarded untouched, as any header).
+   */
+  readonly aauth?: GateAAuthConfig;
+  /** The CIS-8004 registry an agent token's badge must be in to be a tab's buyer. Default testnet `<12802,0>`. */
+  readonly cis8004?: ContractAddress;
 }
 
 export interface TabGateDeps {
@@ -161,6 +173,10 @@ export interface TabGateDeps {
   /** Clock of the check_spend cache TTL, ms. Default Date.now. */
   readonly cacheNow?: () => number;
   readonly onReport?: (outcome: ReportOutcome) => void;
+  /** With `config.aauth`: the verifier (default: one over its issuers with the global fetch; tests). */
+  readonly aauthVerifier?: AAuthVerifier;
+  /** With `config.aauth`: one line per agent token, and refused AAuth signatures (once a minute per code). */
+  readonly aauthLog?: (level: 'info' | 'warn', msg: string, fields: Record<string, unknown>) => void;
 }
 
 export interface TabGate {
@@ -380,6 +396,24 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   const exact = cfg.mode === 'full' ? deps.exact : undefined;
   const exactAccept = (): PaymentRequirements | undefined =>
     exact === undefined ? undefined : exactRequirement(exact, network, cfg.payTo, cfg.sellerToken);
+  const aauth =
+    cfg.aauth === undefined
+      ? undefined
+      : new GateAAuth({
+          config: cfg.aauth,
+          publicUrl,
+          registry: { network, cis8004: cfg.cis8004 ?? TESTNET_CIS8004 },
+          metrics,
+          // The tab middleware has just read the tab and its line: both are in the cache.
+          buyerOf: async (tabId) => {
+            const tab = await gate.tab(tabId);
+            const line = tab === null ? null : await gate.line(tab.lineId);
+            return line === null ? null : { buyerToken: line.buyerToken, owner: line.owner, sessionKey: line.sessionKey };
+          },
+          maxRequestBytes: cfg.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES,
+          ...(deps.aauthVerifier === undefined ? {} : { verifier: deps.aauthVerifier }),
+          ...(deps.aauthLog === undefined ? {} : { log: deps.aauthLog }),
+        });
   const proxy = {
     upstream: cfg.upstream,
     fetch: deps.fetch ?? fetch,
@@ -387,6 +421,7 @@ export function createTabGate(deps: TabGateDeps): TabGate {
     passthroughSecret: cfg.mode === 'passthrough' ? (cfg.passthroughSecret ?? null) : null,
     forwardUnpaidPayment: cfg.mode === 'passthrough',
     ...(cfg.maxRequestBytes === undefined ? {} : { maxRequestBytes: cfg.maxRequestBytes }),
+    ...(aauth === undefined ? {} : { stripAAuthHeaders: true }),
   };
 
   // One log for HTTP and MCP: an exact payment pays for one call, whichever way it arrives.
@@ -406,6 +441,8 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   app.get('/healthz', (c) => c.json({ status: 'ok', mode: cfg.mode, sellerToken: cfg.sellerToken.toString() }));
   app.get('/metrics', (c) => c.text(metrics.render(), 200, { 'content-type': 'text/plain; version=0.0.4' }));
   app.get(TERMS_PATH, () => new Response(terms.bytes, { status: 200, headers: { 'content-type': 'application/json' } }));
+  // AAuth: every later route (the handshake, status, close, MCP and paid calls) sees the verified agent.
+  if (aauth !== undefined) app.use('*', aauth.middleware());
   app.all(HANDSHAKE_PATH, handshakeHonoHandler(handshake, { sourceOf }));
   // Before any chain read of a paid call, a status request or a close, the request takes a token of
   // its client's bucket (requests sent at once are counted at once). It gives it back once it is
@@ -478,6 +515,7 @@ export function createTabGate(deps: TabGateDeps): TabGate {
         const scope = refusalScope.getStore();
         if (scope !== undefined) scope.refused++;
       },
+      ...(aauth === undefined ? {} : { upstreamHeaders: (tabId: bigint | null) => aauth.upstreamHeaders(tabId) }),
     });
     app.all(MCP_PATH, (c) => mcp(c.req.raw));
   }
@@ -518,7 +556,9 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   );
   app.all('*', async (c) => {
     admitted();
-    return forward(c, proxy, c.get('opentab') !== undefined);
+    const paid = c.get('opentab');
+    const extra = aauth === undefined ? {} : await aauth.upstreamHeaders(paid?.tabId ?? null);
+    return forward(c, proxy, paid !== undefined, extra);
   });
 
   let detach: (() => void) | undefined;

@@ -210,6 +210,7 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
     if (env.handshakeA2aUrl !== null) await checkOwnCard(checks.cards, env.sellerToken, env.handshakeA2aUrl, log);
   }
   if (env.handshakeA2aUrl !== null) log('info', 'handshake A2A binding relayed from the agent', { handshakeA2aUrl: env.handshakeA2aUrl });
+  if (env.aauth !== null) log('info', 'AAuth agent tokens verified when presented', { issuers: env.aauth.issuers, authority: env.aauth.authority });
   const exact =
     env.exactPriceMicroCcd === null
       ? null
@@ -251,6 +252,7 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
         ...(env.paidRefusalLimit === null ? {} : { paidRefusalLimit: env.paidRefusalLimit }),
         ...(env.handshakeA2aUrl === null ? {} : { handshakeA2aUrl: env.handshakeA2aUrl }),
         ...(env.mcpTools === null ? {} : { mcp: { tools: env.mcpTools } }),
+        ...(env.aauth === null ? {} : { aauth: env.aauth }),
         ...(env.passthroughSecretFile === null ? {} : { passthroughSecret: readSecret(env.passthroughSecretFile) }),
       },
       signer: keyd.seller(env.keydSellerKey),
@@ -266,6 +268,7 @@ export async function buildLiveGate(env: TabGateEnv, log: GateLog): Promise<Buil
       // Its own client: a stream on `grpc` would be cut at every GRPC_TIMEOUT_MS deadline.
       events: finalizedWatcher(createTestnetGrpcClient(env.grpcStream), env.bureau, log),
       ...(exact === null || deliveries === null ? {} : { exact, exactPayments: new ExactPaymentLog({ store: deliveries }) }),
+      ...(env.aauth === null ? {} : { aauthLog: (level: 'info' | 'warn', msg: string, fields: Record<string, unknown>) => log(level, msg, fields) }),
     });
     return { gate, close };
   } catch (e) {

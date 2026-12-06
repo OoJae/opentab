@@ -2,10 +2,12 @@
  * Environment configuration of tab-gate. Everything is validated at startup; a bad value stops the
  * process. Secrets are never in the environment, only paths to owner-only files.
  */
+import { isServerIdentifier } from '@opentab/aauth';
 import { type ContractAddress, isAccountAddress, parseContractAddress } from '@opentab/codec';
 import type { LocalPolicy, RateLimitOptions } from '@opentab/handshake';
 import { type PaidTool, parsePaidTools } from '@opentab/mcp/wire';
 import { z } from 'zod';
+import type { GateAAuthConfig } from './aauth.js';
 import { DEFAULT_GATE_MAX_TAB_ID_AHEAD, defaultMaxUnproven, pendingTimeoutFor, type TabGateMode } from './app.js';
 import { proxyModeOf } from './clientAddress.js';
 import { checkMcpTools } from './mcp.js';
@@ -73,6 +75,11 @@ export interface TabGateEnv {
   readonly handshakeA2aUrl: string | null;
   /** The priced routes served as MCP tools at `POST /mcp` (`MCP_TOOLS`); null: no MCP endpoint. */
   readonly mcpTools: readonly PaidTool[] | null;
+  /**
+   * AAuth agent tokens verified when a request presents one (`AAUTH_ISSUERS`, comma-separated issuer
+   * identifiers; `AAUTH_AUTHORITY`, the host buyers sign for, default the PUBLIC_URL host); null: off.
+   */
+  readonly aauth: GateAAuthConfig | null;
 }
 
 /**
@@ -151,6 +158,17 @@ const schema = z.object({
     .optional(),
   // A JSON list of tools over priced routes (@opentab/mcp's PaidTool), e.g. Meter's meterMcpToolsJson().
   MCP_TOOLS: z.string().min(2).max(256 * 1024).optional(),
+  // AAuth (aauth.ts): the agent providers whose tokens are verified, e.g. https://aauth-testnet.agentcards.site.
+  AAUTH_ISSUERS: z
+    .string()
+    .max(4096)
+    .transform((s) => s.split(',').map((x) => x.trim()).filter((x) => x !== ''))
+    .refine((l) => l.length > 0 && l.every((x) => isServerIdentifier(x)), 'comma-separated https issuer identifiers (no path, no trailing slash)')
+    .optional(),
+  AAUTH_AUTHORITY: z
+    .string()
+    .regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?$/, 'a lower-case host[:port]')
+    .optional(),
 });
 
 /** A token bucket of `burst` requests refilled at `perMinute`; null when the burst is 0 (off). */
@@ -189,6 +207,7 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
   if (maxUnproven !== null && maxUnproven < top) {
     throw new Error(`MAX_UNPROVEN_MICROCCD (${maxUnproven}) is below the highest price (${top}): every call of that route would be refused`);
   }
+  if (e.AAUTH_AUTHORITY !== undefined && e.AAUTH_ISSUERS === undefined) throw new Error('AAUTH_AUTHORITY needs AAUTH_ISSUERS');
   const minTabLimit = e.HANDSHAKE_MIN_TAB_LIMIT_MICROCCD ?? DEFAULT_LOCAL_POLICY.minTabLimit;
   let mcpTools: PaidTool[] | null = null;
   if (e.MCP_TOOLS !== undefined) {
@@ -237,5 +256,9 @@ export function loadEnv(env: Readonly<Record<string, string | undefined>>): TabG
     // WHATWG canonical form: aud.url is compared byte for byte.
     handshakeA2aUrl: e.HANDSHAKE_A2A_URL === undefined ? null : new URL(e.HANDSHAKE_A2A_URL).href,
     mcpTools,
+    aauth:
+      e.AAUTH_ISSUERS === undefined
+        ? null
+        : { issuers: e.AAUTH_ISSUERS, authority: e.AAUTH_AUTHORITY ?? new URL(e.PUBLIC_URL).host },
   };
 }
