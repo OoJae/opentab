@@ -11,6 +11,7 @@
 import {
   acceptSigningBytes,
   type AgentCardSignatureJson,
+  type AnyHandshakeHello,
   base64urlEncode,
   bytesEqual,
   type CloseAckV1,
@@ -23,7 +24,6 @@ import {
   type ContractAddress,
   encodeReceiptV1,
   type HandshakeAccept,
-  type HandshakeHello,
   helloSigningBytes,
   type LimitV1,
   LimitV1Codec,
@@ -47,7 +47,7 @@ import { KEY_NAME_RE, type KeyInfo, keyInfo, type LoadedKey } from './keys/key.j
 import { type LaneSyncResult, PolicyEngine, type PruneResult } from './policy/engine.js';
 import { MAX_STATE_BYTES, type StateStore } from './policy/store.js';
 import type { TabDirectory } from './policy/tabs.js';
-import { assertRoleAllowed, type SigningMethod } from './roles.js';
+import { assertKeyTypeAllowed, assertRoleAllowed, type SigningMethod } from './roles.js';
 import type { SignedVoucher, VoucherPolicy } from './signer.js';
 import type { KeydBackend } from './signers.js';
 import { type DrpRequestV1, encodeDrpRequestV1 } from './drpRequest.js';
@@ -284,9 +284,13 @@ export class KeydCore {
     return this.#engine.pruneClosed(() => this.#closed);
   }
 
-  signHello(name: string, hello: HandshakeHello): Promise<Uint8Array> {
+  /**
+   * The buyer's hello. It names this key as `iss.sessionKey` (an ed25519 key) or `iss.sessionKeyId`
+   * (any other key, such as an EVM key; spec §5), and is signed in the key's scheme.
+   */
+  signHello(name: string, hello: AnyHandshakeHello): Promise<Uint8Array> {
     return this.#sign('signHello', name, (key, ctx) => {
-      return helloSigningBytes(checkHello(hello, key.secret.publicKey, ctx));
+      return helloSigningBytes(checkHello(hello, key.keyId, ctx));
     });
   }
 
@@ -311,7 +315,7 @@ export class KeydCore {
         checkDomain(voucher, ctx, 'voucher');
         return VoucherV1Codec.encode(voucher);
       },
-      (key, release) => this.#engine.voucher(key.secret.publicKey, voucher, policy, release),
+      (key, release) => this.#engine.voucher(key.keyId, voucher, policy, release),
     );
   }
 
@@ -323,7 +327,7 @@ export class KeydCore {
         checkDomain(close, ctx, 'close');
         return CloseVoucherV1Codec.encode(close);
       },
-      (key, release) => this.#engine.close(key.secret.publicKey, close, release),
+      (key, release) => this.#engine.close(key.keyId, close, release),
     );
   }
 
@@ -401,7 +405,8 @@ export class KeydCore {
    * and signs the JWS signing input under its fixed protected header, whose `kid` names this key's
    * CIS-8 key id. Returns the `AgentCardSignature` to append to the card's `signatures`. No policy
    * state; the audit entry's message hash is SHA-256 of the signing input. Refused, and audited,
-   * with `method_disabled` when this keyd does not serve card signing (`cardSigning`).
+   * with `method_disabled` when this keyd does not serve card signing (`cardSigning`), and with
+   * `key_type_unsupported` for a secp256k1 key (a card signature is ed25519 EdDSA).
    */
   async signCard(name: string, card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson> {
     let prot: string | undefined;
@@ -436,7 +441,7 @@ export class KeydCore {
       },
       async (key, messageHash) => {
         result = await this.#engine.resync(
-          key.secret.publicKey,
+          key.keyId,
           receipt,
           signature,
           async (r) => {
@@ -479,8 +484,8 @@ export class KeydCore {
     return { genesis: this.#genesis, bureau: this.#bureau, now: this.#now(), maxSkewMs: this.#maxSkewMs };
   }
 
-  #keyFields(key: LoadedKey): Pick<AuditRecord, 'keyName' | 'keyId'> {
-    return { keyName: key.name, keyId: toHex(key.keyIdHash) };
+  #keyFields(key: LoadedKey): Pick<AuditRecord, 'keyName' | 'keyId' | 'keyType'> {
+    return { keyName: key.name, keyId: toHex(key.keyIdHash), ...auditKeyType(key) };
   }
 
   async #record(record: AuditRecord): Promise<void> {
@@ -537,6 +542,7 @@ export class KeydCore {
     try {
       key = this.#key(name);
       assertRoleAllowed(method, key.role, key.name);
+      assertKeyTypeAllowed(method, key.secret.keyType, key.name);
       const failure = this.#failure ?? this.#engine.failure;
       if (failure !== null) throw new KeydError('persist_failed', `keyd stopped signing: ${failure}; restart it`);
       let bytes: Uint8Array;
@@ -555,6 +561,7 @@ export class KeydCore {
           method,
           keyName: key?.name ?? (typeof name === 'string' && KEY_NAME_RE.test(name) ? name : null),
           keyId: key === undefined ? null : toHex(key.keyIdHash),
+          ...(key === undefined ? {} : auditKeyType(key)),
           messageHash,
           outcome: 'refused',
           error: error.code,
@@ -563,6 +570,11 @@ export class KeydCore {
       throw error;
     }
   }
+}
+
+/** The audit `keyType` of a key: `secp256k1` for an EVM key; absent for an ed25519 key (entries as before). */
+function auditKeyType(key: LoadedKey): Pick<AuditRecord, 'keyType'> {
+  return key.secret.keyType === 'secp256k1' ? { keyType: 'secp256k1' } : {};
 }
 
 function mib(bytes: number): string {

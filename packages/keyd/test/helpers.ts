@@ -13,10 +13,13 @@ import {
   contractAddress,
   ed25519PublicKey,
   type HandshakeHello,
+  keccak256,
   type ReceiptV1,
   ReceiptV1Codec,
   receiptHash,
   requestHash,
+  secp256k1PublicKey,
+  secp256k1SignEip191,
   sha256,
   type TabAgreementV1,
   testnetGenesis,
@@ -48,6 +51,13 @@ export const BUYER_PUB = ed25519PublicKey(BUYER_SEED);
 export const SELLER_PUB = ed25519PublicKey(SELLER_SEED);
 export const ATTESTOR_PUB = ed25519PublicKey(ATTESTOR_SEED);
 export const CI_PUB = ed25519PublicKey(CI_SEED);
+
+/**
+ * The TEST-ONLY EVM buyer session key (secp256k1) of spec/vectors (`evm`) and spec §2a:
+ * keccak256("opentab TEST-ONLY seed: evm session key"). Never funded or bound.
+ */
+export const EVM_SECRET = keccak256(utf8('opentab TEST-ONLY seed: evm session key'));
+export const EVM_PUB = secp256k1PublicKey(EVM_SECRET);
 
 export const BUREAU: ContractAddress = contractAddress(4242n, 0n);
 export const OTHER_BUREAU: ContractAddress = contractAddress(4243n, 0n);
@@ -131,6 +141,11 @@ export function sellerSign(r: ReceiptV1, seed: Uint8Array = SELLER_SEED): Uint8A
 /** `v` with the buyer's signature (ed25519 is deterministic: the same signature keyd returned), as the seller keeps it. */
 export function signedVoucher(v: VoucherV1, seed: Uint8Array = BUYER_SEED): SignedVoucher {
   return { voucher: v, signature: VoucherV1Codec.sign(v, seed) };
+}
+
+/** `v` with the EVM key's EIP-191 signature (deterministic, as keyd returns it), as the seller keeps it. */
+export function evmSignedVoucher(v: VoucherV1, secret: Uint8Array = EVM_SECRET): SignedVoucher {
+  return { voucher: v, signature: secp256k1SignEip191(VoucherV1Codec.encode(v), secret) };
 }
 
 /**

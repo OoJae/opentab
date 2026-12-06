@@ -4,13 +4,13 @@
  */
 import {
   type AgentCardSignatureJson,
+  type AnyHandshakeHello,
   type CloseAckV1,
   type CloseVoucherV1,
   type ConsentAttestationV1,
   type ExternalKeyId,
   fromHex,
   type HandshakeAccept,
-  type HandshakeHello,
   type LimitV1,
   type ReceiptV1,
   type ReportV1,
@@ -38,7 +38,7 @@ import type { TabStatusRequestV1 } from './statusRequest.js';
 export interface KeydBackend {
   identity(name: string): Promise<KeyInfo>;
   status(): Promise<KeydStatus>;
-  signHello(name: string, hello: HandshakeHello): Promise<Uint8Array>;
+  signHello(name: string, hello: AnyHandshakeHello): Promise<Uint8Array>;
   signAccept(name: string, accept: HandshakeAccept): Promise<Uint8Array>;
   signAgreement(name: string, agreement: TabAgreementV1): Promise<Uint8Array>;
   signVoucher(name: string, voucher: VoucherV1, policy: VoucherPolicy): Promise<Uint8Array>;
@@ -73,8 +73,13 @@ export type KeydSellerSigner = SellerSigner & DrpRequestSigner & LimitSigner & C
 /** An attestor signer that can also sign the operator agent's card. */
 export type KeydAttestorSigner = AttestorSigner & CardSigner;
 
+/** Bytes of a key's public key: 33 for a secp256k1 key (`keyType` set), else 32. */
+export function publicKeyLength(info: KeyInfo): 32 | 33 {
+  return info.keyType === 'secp256k1' ? 33 : 32;
+}
+
 export function keyIdFromInfo(info: KeyInfo): ExternalKeyId {
-  return { namespace: info.keyId.namespace, keyType: info.keyId.keyType, publicKey: fromHex(info.keyId.publicKey, 32) };
+  return { namespace: info.keyId.namespace, keyType: info.keyId.keyType, publicKey: fromHex(info.keyId.publicKey, publicKeyLength(info)) };
 }
 
 function identityOf(backend: KeydBackend, name: string) {
@@ -88,7 +93,10 @@ function identityOf(backend: KeydBackend, name: string) {
   };
   return {
     keyId: async (): Promise<ExternalKeyId> => keyIdFromInfo(await info()),
-    publicKey: async (): Promise<Uint8Array> => fromHex((await info()).publicKey, 32),
+    publicKey: async (): Promise<Uint8Array> => {
+      const i = await info();
+      return fromHex(i.publicKey, publicKeyLength(i));
+    },
   };
 }
 

@@ -7,7 +7,9 @@ import path from 'node:path';
 import type { ContractAddress } from '@opentab/codec';
 import { type AuditSink, FileAuditLog, MemoryAuditLog } from './audit/log.js';
 import { KeydCore, type KeydCoreOptions } from './core.js';
-import { keyFromSeed } from './keys/key.js';
+import { KeydError } from './errors.js';
+import { keyFromSecp256k1Secret, keyFromSeed, type LoadedKey } from './keys/key.js';
+import type { KeyType } from './keys/secret.js';
 import { FileStateStore, MemoryStateStore, type StateStore } from './policy/store.js';
 import { StaticTabDirectory, type TabDirectory } from './policy/tabs.js';
 import type { KeyRole } from './roles.js';
@@ -25,8 +27,21 @@ import {
 export interface LocalKeySpec {
   name: string;
   role: KeyRole;
-  /** 32-byte ed25519 seed (copied). */
+  /** 32 bytes (copied): the ed25519 seed, or the secp256k1 secret when `keyType` is `secp256k1`. */
   seed: Uint8Array;
+  /** `ed25519` (default) or `secp256k1` (an EVM buyer session key; buyer keys only). */
+  keyType?: KeyType;
+  /** The `eip155:<chain id>` namespace of a secp256k1 key (default `eip155:84532`). */
+  namespace?: string;
+}
+
+/** The {@link LoadedKey} of a spec. */
+export function localKey(spec: LocalKeySpec): LoadedKey {
+  if ((spec.keyType ?? 'ed25519') === 'ed25519') {
+    if (spec.namespace !== undefined) throw new KeydError('invalid_params', 'a namespace is given only for a secp256k1 key');
+    return keyFromSeed(spec.name, spec.role, spec.seed);
+  }
+  return keyFromSecp256k1Secret(spec.name, spec.role, spec.seed, spec.namespace);
 }
 
 export interface LocalKeyringOptions {
@@ -91,7 +106,7 @@ export class LocalKeyring {
           }));
     const audit = opts.auditLog === undefined ? new MemoryAuditLog() : await FileAuditLog.open(path.resolve(opts.auditLog));
     const coreOpts: KeydCoreOptions = {
-      keys: opts.keys.map((k) => keyFromSeed(k.name, k.role, k.seed)),
+      keys: opts.keys.map(localKey),
       bureau: opts.bureau,
       tabs,
       store,
@@ -132,8 +147,12 @@ export class LocalKeyring {
 }
 
 export interface LocalSignersOptions extends Omit<LocalKeyringOptions, 'keys' | 'tabs'> {
-  /** Each seed defaults to 32 random bytes. */
+  /** Each seed defaults to 32 random bytes. With `buyerKeyType: 'secp256k1'`, `buyerSeed` is the secp256k1 secret. */
   buyerSeed?: Uint8Array;
+  /** The buyer key's type: `ed25519` (default) or `secp256k1` (an EVM buyer session key). */
+  buyerKeyType?: KeyType;
+  /** The `eip155:<chain id>` namespace of a secp256k1 buyer key (default `eip155:84532`). */
+  buyerNamespace?: string;
   sellerSeed?: Uint8Array;
   attestorSeed?: Uint8Array;
   ciAttestorSeed?: Uint8Array;
@@ -161,7 +180,13 @@ export async function createLocalSigners(opts: LocalSignersOptions): Promise<Loc
     ...opts,
     tabs,
     keys: [
-      { name: 'buyer', role: 'buyer', seed: seed(opts.buyerSeed) },
+      {
+        name: 'buyer',
+        role: 'buyer',
+        seed: seed(opts.buyerSeed),
+        ...(opts.buyerKeyType === undefined ? {} : { keyType: opts.buyerKeyType }),
+        ...(opts.buyerNamespace === undefined ? {} : { namespace: opts.buyerNamespace }),
+      },
       { name: 'seller', role: 'seller', seed: seed(opts.sellerSeed) },
       { name: 'attestor', role: 'attestor', seed: seed(opts.attestorSeed) },
       { name: 'ci-attestor', role: 'ci-attestor', seed: seed(opts.ciAttestorSeed) },

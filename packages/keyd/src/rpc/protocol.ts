@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { type KeydErrorCode, KEYD_ERROR_CODES } from '../errors.js';
 import { KEY_NAME_RE } from '../keys/key.js';
 import { KEY_ROLES } from '../roles.js';
-import { acceptSchema, helloSchema } from '../validate.js';
+import { acceptSchema, anyHelloSchema } from '../validate.js';
 import {
   agreementWire,
   attestationWire,
@@ -52,6 +52,7 @@ export function rpcErrorCode(code: KeydErrorCode): number {
       return JSONRPC_ERROR.unknownKey;
     case 'role_forbidden':
     case 'ci_key_misuse':
+    case 'key_type_unsupported':
       return JSONRPC_ERROR.forbidden;
     case 'unavailable':
     case 'persist_failed':
@@ -75,7 +76,8 @@ const signed = <T extends z.ZodRawShape>(shape: T) => z.strictObject({ key: keyN
 export const METHOD_PARAMS = {
   identity: signed({}),
   status: z.strictObject({}),
-  signHello: signed({ hello: helloSchema }),
+  // Either hello form: `iss.sessionKey` (an ed25519 key) or `iss.sessionKeyId` (an EVM key).
+  signHello: signed({ hello: anyHelloSchema }),
   signAccept: signed({ accept: acceptSchema }),
   signAgreement: signed({ agreement: agreementWire.schema }),
   signVoucher: signed({ voucher: voucherWire.schema, policy: policyWire.schema }),
@@ -126,12 +128,18 @@ export const cardSignatureResultSchema = z.strictObject({
   signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
 });
 
+/** A key's public key: 32 bytes (ed25519) or 33 (a compressed secp256k1 key). */
+const publicKeyHex = z.union([hex(32), z.string().regex(/^0[23][0-9a-f]{64}$/)]);
+
 export const keyInfoSchema = z.strictObject({
   name: keyName,
   role: z.enum(KEY_ROLES),
-  publicKey: hex(32),
-  keyId: z.strictObject({ namespace: z.string().max(128), keyType: z.string().max(32), publicKey: hex(32) }),
+  publicKey: publicKeyHex,
+  keyId: z.strictObject({ namespace: z.string().max(128), keyType: z.string().max(32), publicKey: publicKeyHex }),
   keyIdHash: hex(32),
+  // Present on an EVM key only.
+  keyType: z.literal('secp256k1').optional(),
+  address: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
 });
 
 export const statusSchema = z.strictObject({
