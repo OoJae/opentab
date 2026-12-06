@@ -12,7 +12,8 @@
     "golden-path": "tsx golden-path.ts",
     "contract-ops": "tsx contract-ops.ts",
     "notary-repair": "tsx notary-repair.ts",
-    "evm-line": "tsx evm-line.ts"
+    "evm-line": "tsx evm-line.ts",
+    "kill-switch": "tsx kill-switch.ts"
   },
   "dependencies": {
     "@concordium/web-sdk": "12.0.2",

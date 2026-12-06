@@ -25,7 +25,7 @@ import { a2aTransport, fetchTransport, type HandshakeTransport, registryChain } 
 import { type KeydBuyerSigner, KeyFileAccountSigner, type SellerSigner } from '@opentab/keyd';
 import { type SellerTools, toolCallFetch } from '@opentab/mcp';
 import { RegistryReader } from '@opentab/registry';
-import { FinalizedBlockWatcher, GrpcBureauReader, HttpRelayClient, type ReportOutcome, SqliteSellerStore } from '@opentab/seller';
+import { type ChainEventSourceStats, FinalizedBlockWatcher, GrpcBureauReader, HttpRelayClient, type ReportOutcome, SqliteSellerStore } from '@opentab/seller';
 import { createTabGate, type HandshakeChecks, type HandshakeLimits, type McpConfig, parsePrices, type TabGate } from '@opentab/tab-gate';
 import { Hono } from 'hono';
 import { ACCOUNTS, BUREAU, BUYER, EXACT_PRICE, PRICES } from './config.js';
@@ -117,6 +117,8 @@ export interface GateHandle {
   readonly gate: TabGate;
   readonly url: string;
   readonly reports: ReportOutcome[];
+  /** The finalized-block watcher's counters: the last block whose events the gate's cache has applied. */
+  watcherStats(): ChainEventSourceStats;
   close(): Promise<void>;
 }
 
@@ -147,6 +149,9 @@ export async function startGate(o: {
   const server = await listen();
   const store = new SqliteSellerStore(o.storePath);
   const reports: ReportOutcome[] = [];
+  const events = new FinalizedBlockWatcher(o.streamGrpc, { bureau: BUREAU, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }, {
+    onError: (e) => log('watcher reconnect', { seller: o.sellerToken, error: e instanceof Error ? e.message : String(e) }),
+  });
   const gate = createTabGate({
     config: {
       genesis: testnetGenesis(),
@@ -167,9 +172,7 @@ export async function startGate(o: {
     relay: new HttpRelayClient({ baseUrl: o.facilitatorUrl, timeoutMs: 180_000 }),
     handshakeChain: registryChain({ client: o.grpc, bureau: BUREAU }),
     ...(o.p1 === undefined ? {} : { handshakeChecks: o.p1.checks }),
-    events: new FinalizedBlockWatcher(o.streamGrpc, { bureau: BUREAU, cis8: TESTNET_CIS8, cis8004: TESTNET_CIS8004 }, {
-      onError: (e) => log('watcher reconnect', { seller: o.sellerToken, error: e instanceof Error ? e.message : String(e) }),
-    }),
+    events,
     exact: { priceMicroCcd: EXACT_PRICE, feePayer: ACCOUNTS.SPONSOR, facilitatorUrl: o.facilitatorUrl, fetch },
     onReport: (r) => {
       reports.push(r);
@@ -189,6 +192,7 @@ export async function startGate(o: {
     gate,
     url: server.url,
     reports,
+    watcherStats: () => events.stats,
     async close() {
       gate.stop();
       await server.close();

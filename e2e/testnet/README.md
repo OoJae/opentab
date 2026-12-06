@@ -570,6 +570,80 @@ What `--execute` reads, always by path at runtime (the golden path's locations a
 To start over with a new key, point `GP_EVM_KEY_DIR` at an empty directory. CIS-8 binds a key to one
 account only, so a key bound elsewhere or revoked cannot be used again.
 
+## Kill switch (local runs only)
+
+`kill-switch.ts` proves the owner's kill switch, `closeLine`, end to end, CI accounts only and
+CI-labelled. The nightly workflow does not run it.
+
+1. **Line**: a fresh CI line from `CI_OWNER` for agent 1307. It pins `ci-probe`, as line 0 does, is
+   attested by the CI attestor, and has these terms: 2 CCD, 1 CCD per seller, valid 3 hours. Three
+   hours is less than the 6 hours the golden path wants left on a line, so no golden-path run ever
+   takes it for its own.
+2. **Tab**: a 1 CCD tab with CI seller 1, one-hour cycle. It is agreed over the handshake with a
+   local tab-gate, and `CI_WALLET` opens it (sponsored).
+3. **Three paid calls**, each 200 with a receipt.
+4. **closeLine**, the way the web app's `/close/<lineId>` page sends it. The facilitator's
+   `POST /sponsor/build` builds it and signs as sponsor. The web app's own `closeLine`
+   (`apps/web/src/lib/closeLine.ts`) checks the build byte for byte. A key-file stand-in for Browser
+   Wallet then signs it as `CI_OWNER` and sends it. The run checks that the chain logged
+   `LineClosed`, that the line is Closed, and that the tab is still Active with a close request.
+5. **The next paid call** must be refused with the answer `check_spend` now gives for the tab on
+   chain. The run waits until the gate's finalized-block watcher has applied the closeLine block,
+   then checks that the upstream API never sees the call and nothing is receipted. For an open tab
+   on a closed line the answer is `403 tab_not_active` (`TabNotActive`, 1), not `line_not_active`:
+   `check_spend` checks the tab, which now has a close request, before it checks the line.
+6. **settleTab after the close**: the tab settles what was used (OnTime, acked by seller 1). Then
+   seller 1's wallet closes the tab, and `CI_OWNER`'s open limits must be back where they were
+   before the line.
+7. **A new tab on the closed line**: the buyer SDK must refuse it before dialling
+   (`line_not_active`). A hello sent anyway must get `403 line_not_active` from the gate.
+8. **`opentab watch --owner <CI_OWNER>`** runs in a child process from the start. Its lines for the
+   line and the tab, the `LineClosed` line included, go in the record.
+9. **Verify**: `opentab verify tx <closeLine>`, `opentab verify settlement <settleTab>` and
+   `opentab verify demo --bundle <record>` must all pass, run in-process with the CLI of this commit.
+
+The record is `e2e/runs/<UTC date>-kill-switch-<HHMMSS>Z.json` (`opentab-evidence/v1`,
+`run.ci = true`), with a `.md` companion that gives the exact refusal. The first passing run is
+`e2e/runs/2026-12-06-kill-switch-165316Z`.
+
+```sh
+pnpm exec tsx e2e/testnet/kill-switch.ts             # dry run: reads only, signs and sends nothing
+pnpm exec tsx e2e/testnet/kill-switch.ts --execute   # the run (real testnet transactions)
+pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"
+```
+
+**What the dry run checks.** The testnet genesis. Whether a nightly-testnet run is going
+(`gh run list`); one that is going, or a `gh` that cannot answer, is a blocker. Agent 1307, the
+`ci-probe` key in CIS-8, and CI seller 1 as `docs/deployments/testnet-ci.json` records it.
+`CI_OWNER`'s flag, open defaults and credentials. The id the next line gets. Whether each key file
+and keyd key a run reads exists, without opening it. Each sender's balance. It exits 1 with
+`BLOCKER` notes when a run could not go ahead. Before it sends anything, a run repeats these checks.
+
+**Lines a run never closes.** It closes only the line its own `openLine` logged, and only if that
+line is an Active CI line of agent 1307 and `CI_OWNER` with the run's terms. It never closes
+lines 0, 3, 4 or 5, or any line the CI record names.
+
+**A run that stops** settles and closes its tab and closes its own line in its cleanup step. If the
+sponsored closeLine was never sent, `CI_OWNER` sends a plain `closeLine` instead. Every transaction
+hash is noted as soon as it is known in `<GP_STATE_DIR>/kill-switch/<runId>.json` (public values
+only).
+
+**What one run sends.** Five transactions:
+
+| Transaction | Paid by |
+|---|---|
+| `openLine` | `CI_OWNER` (about 50 CCD) |
+| `openTab`, `closeLine`, `settleTab`, `closeTab` | sponsored by `SPONSOR` (about 30 to 70 CCD each) |
+
+`CI_WALLET` moves 0.003 CCD to seller 1's wallet. A run takes about 2 minutes. It reads the same
+files as the golden path, by path:
+
+- the exports of `CI_OWNER`, `CI_WALLET`, `SPONSOR`, `SPONSOR2` and `CI_SELLER1_WALLET`. The
+  facilitator needs `SPONSOR2`, its relay, to start; the run relays nothing.
+- the keyd keys `ci-probe`, `ci-seller-1` and `ci-attestor`.
+
+Its keyd lane state and seller 1's receipt store are kept under `<GP_STATE_DIR>/kill-switch/`.
+
 ## Handshake P1 checks in the golden path
 
 Each run decides whether its local tab-gates run the handshake's P1 checks (`src/p1.ts`), with the
@@ -788,5 +862,18 @@ settlement of all 8 calls, and an HTTP hello at the front's origin refused `wron
 `test/contractOps.test.ts` covers the contract-ops run's pure parts: its arguments, the stale-line
 rules and preference, the standing after closeLine and pruneExpired, the raise it plans on the tab
 openTab will create, the run id, the bundle and the Markdown companion.
+
+`test/killSwitch.test.ts` covers the kill switch's parts:
+
+- its arguments and exit codes;
+- the lines a run never closes, and the check on the line it closes;
+- the refusal derived from `check_spend`, and its match against the gate's answer;
+- a voucher's `issued_at` from a payment header;
+- the nightly check;
+- the `opentab watch` lines of the run's line and tab;
+- the readiness report and the run state;
+- the bundle, label and companion;
+- the key-file wallet's refusals;
+- the dry run against faked chain reads.
 
 Nothing in these tests talks to a chain. The live path is the runner itself.
