@@ -24,7 +24,7 @@ import {
 } from '../../packages/codec/src/index.js';
 import { reportingSends, reportingSigns, sendReported } from '../../scripts/ops/review/adapters.js';
 import { parseReviewArgs } from '../../scripts/ops/review/cli.js';
-import { DECISION_FORMAT, DecisionError, decisionTemplate, evidenceHash, parseDecision, PLACEHOLDER } from '../../scripts/ops/review/decision.js';
+import { DECISION_FORMAT, DecisionError, decisionTemplate, duplicateTopLevelKey, evidenceHash, parseDecision, PLACEHOLDER } from '../../scripts/ops/review/decision.js';
 import { LIST_LIMIT, listDatabaseUrl, listReviews, listSql, type ReviewQueryable } from '../../scripts/ops/review/list.js';
 import {
   type AdminSender,
@@ -55,7 +55,7 @@ const FLAGGED: Standing = { ...ZERO, openLimits: 20_000_000n, openDefaults: 1, d
 /** The template with the operator's reasons written in. */
 function filledIn(template: string): string {
   const record = JSON.parse(template) as Record<string, unknown>;
-  return `${JSON.stringify({ ...record, reasons: 'The report was a test double; the seller withdrew it.' }, null, 2)}\n`;
+  return `${JSON.stringify({ ...record, reviewer: 'OPS-1', reasons: 'The report was a test double; the seller withdrew it.' }, null, 2)}\n`;
 }
 
 function decisionBytes(over: Record<string, unknown> = {}): Uint8Array {
@@ -128,6 +128,27 @@ describe('the decision record', () => {
     expect(msg({ reasons: `The seller withdrew the report. ${PLACEHOLDER}: the chain facts` })).toMatch(/^reasons: still the template/);
     expect(msg({ reviewer: `${PLACEHOLDER}` })).toMatch(/^reviewer: still the template/);
     expect(msg({ reasons: 'The owner was asked to fill in the seller’s form; the seller withdrew the report.' })).toBe('ok');
+  });
+
+  it('refuses a record whose template reviewer was not replaced', () => {
+    const t = decisionTemplate({ bureau: BUREAU_TEXT, reviewId: 'r-1', action: 'clear_flag', standingKey: OWNER, now: new Date('2026-11-26T10:00:00Z') });
+    const reasonsOnly = `${JSON.stringify({ ...(JSON.parse(t) as object), reasons: 'The seller withdrew the report.' }, null, 2)}\n`;
+    expect(() => parseDecision(utf8(reasonsOnly))).toThrow(/^reviewer: still the template's "FILL IN" text/);
+  });
+
+  it('refuses a field that appears twice, whatever the parser would keep', () => {
+    const twice = new TextDecoder().decode(decisionBytes()).replace('"reviewer":"OPS-1"', '"reviewer":"OPS-1","reviewer":"OPS-2"');
+    expect(() => parseDecision(utf8(twice))).toThrow(/^field reviewer appears twice$/);
+    // A repeated key inside a string value is text, not a field.
+    expect(parseDecision(decisionBytes({ reasons: 'It said {"reviewer":"x","reviewer":"y"} and \\"quoted\\" text.' }))).toMatchObject({ reviewer: 'OPS-1' });
+    expect(duplicateTopLevelKey('{"a":1,"b":[{"a":2}],"c":"a"}')).toBeNull();
+    expect(duplicateTopLevelKey('{"a":1, "b":2 ,\n "a" :3}')).toBe('a');
+  });
+
+  it('refuses a decision time in the future beyond the clock skew', () => {
+    const now = Date.parse('2026-12-06T05:00:00.000Z');
+    expect(parseDecision(decisionBytes({ decidedAt: '2026-12-06T05:04:59.000Z' }), now)).toMatchObject({ decidedAt: '2026-12-06T05:04:59.000Z' });
+    expect(() => parseDecision(decisionBytes({ decidedAt: '2026-12-06T05:05:01.000Z' }), now)).toThrow(/^decidedAt: .* is in the future/);
   });
 });
 

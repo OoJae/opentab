@@ -59,18 +59,60 @@ const FIELDS = new Set(['format', 'network', 'bureau', 'reviewId', 'action', 'st
 export const PLACEHOLDER = 'FILL IN';
 const unfilled = (s: string): boolean => s.includes(PLACEHOLDER);
 
-function text(o: Record<string, unknown>, field: string, ok: (s: string) => boolean, what: string): string {
-  const v = o[field];
-  if (typeof v !== 'string' || !ok(v)) throw new DecisionError(`${field}: ${what}`);
+/** How far ahead of the checking machine's clock `decidedAt` may be (clock skew). */
+export const DECIDED_AT_SKEW_MS = 5 * 60_000;
+
+/**
+ * The first top-level key that appears twice in a JSON object text, or null. JSON.parse keeps the
+ * last of two equal keys silently, but the evidence hash covers both, so a record that says one
+ * thing to a reader and another to the parser is refused. Only the top level is scanned: the record
+ * holds no nested object.
+ */
+export function duplicateTopLevelKey(text: string): string | null {
+  const seen = new Set<string>();
+  let depth = 0;
+  let expectKey = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      if (depth === 1 && expectKey) {
+        const key = JSON.parse(text.slice(i, j + 1)) as string;
+        if (seen.has(key)) return key;
+        seen.add(key);
+        expectKey = false;
+      }
+      i = j;
+    } else if (c === '{' || c === '[') {
+      depth++;
+      if (depth === 1 && c === '{') expectKey = true;
+    } else if (c === '}' || c === ']') {
+      depth--;
+    } else if (c === ',' && depth === 1) {
+      expectKey = true;
+    }
+  }
+  return null;
+}
+
+function field(o: Record<string, unknown>, name: string, ok: (s: string) => boolean, what: string): string {
+  const v = o[name];
+  if (typeof v !== 'string' || !ok(v)) throw new DecisionError(`${name}: ${what}`);
   return v;
 }
 
-/** Parses a decision record strictly (UTF-8 JSON, at most 64 KiB, no unknown field). */
-export function parseDecision(bytes: Uint8Array): Decision {
+/**
+ * Parses a decision record strictly (UTF-8 JSON, at most 64 KiB, no unknown or repeated field, a
+ * `decidedAt` not after `nowMs` beyond {@link DECIDED_AT_SKEW_MS}).
+ */
+export function parseDecision(bytes: Uint8Array, nowMs: number = Date.now()): Decision {
   if (bytes.length > 64 * 1024) throw new DecisionError('the decision record is larger than 64 KiB');
   let json: unknown;
+  let text: string;
   try {
-    json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    json = JSON.parse(text);
   } catch {
     throw new DecisionError('the decision record is not UTF-8 JSON');
   }
@@ -78,32 +120,35 @@ export function parseDecision(bytes: Uint8Array): Decision {
   const o = json as Record<string, unknown>;
   const unknown = Object.keys(o).filter((k) => !FIELDS.has(k));
   if (unknown.length > 0) throw new DecisionError(`unknown field ${unknown[0]}`);
-  text(o, 'format', (s) => s === DECISION_FORMAT, `must be ${DECISION_FORMAT}`);
-  text(o, 'network', (s) => s === 'testnet', 'must be testnet');
-  const action = text(o, 'action', (s) => (DECISION_ACTIONS as readonly string[]).includes(s), `one of ${DECISION_ACTIONS.join(', ')}`) as DecisionAction;
-  const tabId = o.tabId === undefined ? undefined : text(o, 'tabId', (s) => U64.test(s) && BigInt(s) < 1n << 64n, 'a u64 decimal string');
+  const repeated = duplicateTopLevelKey(text);
+  if (repeated !== null) throw new DecisionError(`field ${repeated} appears twice`);
+  field(o, 'format', (s) => s === DECISION_FORMAT, `must be ${DECISION_FORMAT}`);
+  field(o, 'network', (s) => s === 'testnet', 'must be testnet');
+  const action = field(o, 'action', (s) => (DECISION_ACTIONS as readonly string[]).includes(s), `one of ${DECISION_ACTIONS.join(', ')}`) as DecisionAction;
+  const tabId = o.tabId === undefined ? undefined : field(o, 'tabId', (s) => U64.test(s) && BigInt(s) < 1n << 64n, 'a u64 decimal string');
   if (action === 'resolve_default' && tabId === undefined) throw new DecisionError('tabId: resolve_default names the tab');
   if (action === 'clear_flag' && tabId !== undefined) throw new DecisionError('tabId: clear_flag names no tab');
   const txs = o.transactions;
   if (!Array.isArray(txs) || txs.length > 64 || !txs.every((t) => typeof t === 'string' && HEX32.test(t))) {
     throw new DecisionError('transactions: at most 64 transaction hashes of 64 lowercase hex digits');
   }
-  const decidedAt = text(o, 'decidedAt', (s) => ISO_UTC.test(s) && !Number.isNaN(Date.parse(s)), 'an ISO 8601 UTC time');
-  for (const field of ['reviewer', 'reasons'] as const) {
-    const v = o[field];
-    if (typeof v === 'string' && unfilled(v)) throw new DecisionError(`${field}: still the template's "${PLACEHOLDER}" text; write the decision's own`);
+  const decidedAt = field(o, 'decidedAt', (s) => ISO_UTC.test(s) && !Number.isNaN(Date.parse(s)), 'an ISO 8601 UTC time');
+  if (Date.parse(decidedAt) > nowMs + DECIDED_AT_SKEW_MS) throw new DecisionError(`decidedAt: ${decidedAt} is in the future; set the time of the decision`);
+  for (const name of ['reasons', 'reviewer'] as const) {
+    const v = o[name];
+    if (typeof v === 'string' && unfilled(v)) throw new DecisionError(`${name}: still the template's "${PLACEHOLDER}" text; write the decision's own`);
   }
   return {
     format: DECISION_FORMAT,
     network: 'testnet',
-    bureau: text(o, 'bureau', (s) => BUREAU.test(s), '`<index,subindex>`'),
-    reviewId: text(o, 'reviewId', (s) => REVIEW_ID.test(s), 'letters, digits and dashes, at most 64'),
+    bureau: field(o, 'bureau', (s) => BUREAU.test(s), '`<index,subindex>`'),
+    reviewId: field(o, 'reviewId', (s) => REVIEW_ID.test(s), 'letters, digits and dashes, at most 64'),
     action,
-    standingKey: text(o, 'standingKey', (s) => ACCOUNT.test(s) || HEX32.test(s), 'a base58 account or 64 lowercase hex digits'),
+    standingKey: field(o, 'standingKey', (s) => ACCOUNT.test(s) || HEX32.test(s), 'a base58 account or 64 lowercase hex digits'),
     ...(tabId === undefined ? {} : { tabId }),
     decidedAt,
-    reviewer: text(o, 'reviewer', (s) => s.trim().length > 0 && s.length <= 64, '1 to 64 characters (a role or initials)'),
-    reasons: text(o, 'reasons', (s) => s.trim().length > 0 && s.length <= 4000, '1 to 4000 characters'),
+    reviewer: field(o, 'reviewer', (s) => s.trim().length > 0 && s.length <= 64, '1 to 64 characters (a role or initials)'),
+    reasons: field(o, 'reasons', (s) => s.trim().length > 0 && s.length <= 4000, '1 to 4000 characters'),
     transactions: txs as string[],
   };
 }
@@ -135,7 +180,7 @@ export function decisionTemplate(o: {
     standingKey: o.standingKey,
     ...(o.tabId === undefined ? {} : { tabId: o.tabId }),
     decidedAt: o.now.toISOString(),
-    reviewer: 'OPERATOR',
+    reviewer: `${PLACEHOLDER}: a role or initials`,
     reasons: `${PLACEHOLDER}: what the request said, what the chain shows, and why this action.`,
     transactions: [],
   };
