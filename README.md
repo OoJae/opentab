@@ -167,6 +167,34 @@ Meter's MCP tools can be listed without a tab: the `tools/list` call is in
 | `.github/workflows/` | CI (typecheck, tests, web build, contract tests, secret scan, dependency audits), the image builds, the nightly testnet run, the scheduled `verify demo` and the uptime check |
 | `docs/` | Trust notes, provenance, decisions; the STRIDE threat model is [`docs/threat-model.md`](docs/threat-model.md); a DPIA draft ([`docs/dpia.md`](docs/dpia.md)); the dated [path to production](docs/path-to-production.md); operations runbooks in `docs/runbooks/` |
 
+## What protects the buyer
+
+A tab is credit that the seller extends, so most of the protocol protects sellers. The buyer is
+protected by its own signatures:
+
+- **The buyer caps every price.** Each voucher carries a `max_price` signed by the buyer's key. A
+  receipt that charges more, or whose running total doesn't add up, is refused by the client
+  ([`spec/ccd-tab-v1.md`](spec/ccd-tab-v1.md) §2.4 and §2.5).
+- **Failed calls cost nothing.** tab-gate charges 0 for an upstream answer of 400 or above, a body
+  that fails part way and a body over its size bound
+  ([`services/tab-gate/README.md`](services/tab-gate/README.md)).
+- **Every paid answer comes with signed evidence.** The seller's receipt hashes the request and the
+  exact response body. Before the client pays for the next call, it checks that hash against the
+  body it received, so the buyer keeps a seller-signed record of what it was sold.
+- **A seller can prove only what the buyer signed.** A default is proven from the buyer's own
+  vouchers and close statements, never from receipts alone. The last call on each lane is never
+  provable, and the proven debt is capped at the tab's settled total plus its limit (§3.7).
+- **The owner sets the ceilings.** No tab can exceed the line limit the owner approved, and keyd
+  refuses any voucher that would take a tab over its limit.
+- **Defaults have due process.** A cycle gets a grace period and a settle window before any report.
+  A default is cured by paying. A human review can resolve it (`POST /v1/review`), and the flag
+  expires after its TTL.
+
+What is missing: a buyer cannot yet contest an answer it has already acknowledged. OpenTab's client
+acknowledges a receipt once its signature, price and response hash check out; it does not judge
+whether the answer was good. A dispute window inside each cycle ("contest before settle") is a
+design on the [path to production](docs/path-to-production.md#designs-for-the-next-module).
+
 ## Honest limits
 
 See [`docs/trust-notes.md`](docs/trust-notes.md). In short: accountable is not the same as endorsed;

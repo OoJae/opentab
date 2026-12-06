@@ -8,6 +8,11 @@ What OpenTab does and does not guarantee. These notes are shown in the README an
 - **The seller underwrites.** Unlike the intermediary in x402's generic credit-backed model, nobody
   guarantees repayment. Each seller's exposure is bounded by the limit its session key signed within
   its on-chain policy. The bureau is a deterrent and a router of facts, not a debt collector.
+- **Buyers are protected by their own signatures, not by a chargeback.** Debt is proven only from
+  the buyer's vouchers and close statements, failed calls are charged 0, and every receipt binds the
+  exact response body. There is no dispute over the quality of an answer the buyer has acknowledged:
+  OpenTab's client acknowledges every receipt whose signature, price and response hash check out. A
+  contest window is a design on the [path to production](path-to-production.md#designs-for-the-next-module).
 - **Identity is not uniqueness.** T0 standing is per owner account. One person can hold several
   identities and many accounts per identity, so worst-case T0 extraction is about the T0 cap times
   the accounts used. T1 and T2 key standing to a verified document or company, which bounds it by
