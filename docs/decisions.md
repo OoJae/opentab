@@ -1506,3 +1506,14 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     `agent_wallet`, and the badge's owner is a separate account, as CIS-8004 intends. Agent 993's
     identity extension said the same (`the paying account owns no agent in the registry`), but it
     served the call anyway.
+- 6 Dec 2026: **`ws` moves to 8.23.1** (GHSA-37g9-w4hg-h9qr: memory exhaustion through unbounded
+  automatic pong responses, fixed in 8.23.0) by moving viem from 2.58.0 to 2.58.10, which pins
+  it. `@opentab/erc8004-export` pins viem 2.58.10, and the lockfile holds one viem and one `ws`,
+  inside every declared range: no override, and the CLI's shrinkwrap check (`npm ls`) passes.
+  viem's notes from 2.58.1 to 2.58.10 were read first: patch fixes (stricter transaction and
+  signature parsing, transports, chain data), none to `personal_sign` or message recovery. No code
+  in the repository uses viem's WebSocket transport or `ws`, so the running services were not
+  exposed; each takes the new tree at its next deploy, and the published CLI 0.1.6 at the next
+  release. `uuid` (GHSA-w5hq-g745-h8pq, every version below 11.1.1) stays open:
+  `@concordium/web-sdk` 12.1.0, the latest, still declares `^8.3.2` and never imports it, and an
+  override outside that range fails the shrinkwrap check.
