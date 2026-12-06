@@ -529,6 +529,39 @@ describe('startService', () => {
     }
   });
 
+  it('serves live runs only with LIVE_RUN=on, and refuses one while a held tab is due to settle', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'scout-start-'));
+    const app = 'https://app.useopentab.com';
+    const off = await startService({ ...SERVICE_ENV, PORT: String(await freePort()), OUTPUT_DIR: dir, LINE_ID: '3' }, { build: async () => fakeLive(dir, { n: 0 }), setInterval: () => 0, clearInterval: () => {} });
+    try {
+      await off.ready;
+      const res = await fetch(`http://127.0.0.1:${off.port}/v1/live-run`, { method: 'POST', headers: { origin: app } });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ error: 'live_run_off' });
+    } finally {
+      await off.close();
+    }
+
+    const svc = await startService(
+      { ...SERVICE_ENV, PORT: String(await freePort()), OUTPUT_DIR: dir, LINE_ID: '3', LIVE_RUN: 'on' },
+      { build: async () => fakeLive(dir, { n: 0 }), setInterval: () => 0, clearInterval: () => {} },
+    );
+    try {
+      const url = `http://127.0.0.1:${svc.port}`;
+      await svc.ready;
+      await tick();
+      // Meter's tab 33 has a finished cycle to settle: the settlement check would send a settleTab.
+      const res = await fetch(`${url}/v1/live-run`, { method: 'POST', headers: { origin: app } });
+      expect(res.status).toBe(409);
+      expect(res.headers.get('access-control-allow-origin')).toBe(app);
+      expect(res.headers.get('retry-after')).toBe('60');
+      expect(await res.json()).toMatchObject({ error: 'settling' });
+      expect(await (await fetch(`${url}/v1/live-run/latest`)).json()).toMatchObject({ enabled: true, tab: { seller: 'meter', tabId: '33' }, startedToday: 0, run: null });
+    } finally {
+      await svc.close();
+    }
+  });
+
   it('builds nothing paid without LINE_ID or runs', async () => {
     const port = await freePort();
     let builds = 0;

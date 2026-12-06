@@ -313,6 +313,41 @@ export const serviceEnvShape = {
   /** Onboarding's card directory and the pinned card's hash; unset: the development card. */
   CARDS_DIR: envFields.cardsDir(),
   CARD_SHA256: envFields.cardSha256(),
+  /**
+   * `on`: a visitor may start a live run (`POST /v1/live-run`), a few paid calls on the tab Scout
+   * already holds with `LIVE_RUN_SELLER` (src/liveRun.ts). Off by default.
+   */
+  LIVE_RUN: z.enum(['off', 'on']).default('off'),
+  /** Paid calls per live run. */
+  LIVE_RUN_CALLS: envFields.int(1, 50, 20),
+  /** Least time from one live run's start to the next (ms). */
+  LIVE_RUN_MIN_INTERVAL_MS: envFields.int(10_000, 86_400_000, 180_000),
+  /** Most live runs per UTC day. */
+  LIVE_RUN_DAILY_CAP: envFields.int(1, 1_000, 30),
+  /**
+   * The tab credit a live run must leave for the scheduled report (microCCD); unset: what a report
+   * run may put on the tab at most (`MAX_PAID_CALLS` calls at the tab's per-call maximum).
+   */
+  LIVE_RUN_RESERVE_MICROCCD: z.string().regex(/^(0|[1-9][0-9]{0,19})$/, 'microCCD as a decimal integer').transform((s) => BigInt(s)).optional(),
+  /** The `SELLERS` id of the seller a live run pays (a Meter seller). */
+  LIVE_RUN_SELLER: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, 'a SELLERS id').default('meter'),
+  /** The web origins allowed to call the live-run routes from a browser (CORS), comma-separated. */
+  LIVE_RUN_CORS_ORIGINS: z
+    .string()
+    .max(4096)
+    .default('https://app.useopentab.com')
+    .transform((s, ctx) => {
+      const out: string[] = [];
+      for (const part of s.split(',').map((x) => x.trim()).filter((x) => x !== '')) {
+        const parsed = OriginSchema.safeParse(part);
+        if (!parsed.success) {
+          ctx.addIssue({ code: 'custom', message: 'comma-separated origins such as https://app.opentab.example' });
+          return z.NEVER;
+        }
+        out.push(parsed.data);
+      }
+      return out;
+    }),
 } as const;
 
 export type ServiceEnv = z.infer<z.ZodObject<typeof serviceEnvShape>>;

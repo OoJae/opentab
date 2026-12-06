@@ -4,7 +4,8 @@
  * `GET /v1/report.md`, and each one by run id at `GET /v1/reports/<runId>.json|.md` (the latest,
  * and every earlier report whose hash was anchored, so an anchor always points at bytes anyone can
  * fetch). Serving a report costs nothing: no model call, no payment. Private per-owner files are
- * never served.
+ * never served. With `LIVE_RUN=on`, visitors may start live runs (src/liveRun.ts): a few paid calls on
+ * a held tab, streamed as server-sent events, never while a scheduled report run holds the run lock.
  *
  * The HTTP server starts first; the paid side (keyd, the wallet signer, the saved tabs) is built
  * after it, in the background, and tried again while it fails, so a slow seller or a key problem
@@ -15,7 +16,8 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { agentCards, createAgentApp, createLogger, type AgentApp, type Logger, startServer } from '@opentab/agent-kit';
 import { READINESS_SKILL_ID, scoutCard } from './card.js';
-import { DEFAULT_SETTLE_DEADLINE_MS, loadRunEnv, loadServiceEnv, type RunEnv } from './config.js';
+import { DEFAULT_SETTLE_DEADLINE_MS, loadRunEnv, loadServiceEnv, type RunEnv, type ServiceEnv } from './config.js';
+import { type LiveRunConfig, type LiveRunPaidSide, type LiveRunRoutesOptions, LiveRuns, mountLiveRun, RunLock } from './liveRun.js';
 import type { SettlementGate } from './money/settlement.js';
 import { FileReportStore } from './report/store.js';
 import { retryAnchor, runReport, settleTabs } from './run.js';
@@ -28,6 +30,8 @@ export interface ScoutAppOptions {
   readonly store: Pick<FileReportStore, 'latest' | 'published' | 'publishedRuns'>;
   readonly publicBaseUrl: string;
   readonly log: Logger;
+  /** The live-run routes (`/v1/live-run…`); absent: not mounted. */
+  readonly liveRun?: LiveRunRoutesOptions;
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
@@ -83,7 +87,40 @@ export function createScoutApp(opts: ScoutAppOptions): AgentApp {
     if (m[2] === '.md') return c.body(report.markdown, 200, { ...headers, 'content-type': 'text/markdown; charset=utf-8' });
     return c.body(UTF8.decode(report.json), 200, { ...headers, 'content-type': 'application/json; charset=utf-8' });
   });
+  if (opts.liveRun !== undefined) mountLiveRun(app, opts.liveRun);
   return app;
+}
+
+/** The live-run limits the service variables describe. */
+export function liveRunConfig(env: Pick<ServiceEnv, 'LIVE_RUN_CALLS' | 'LIVE_RUN_MIN_INTERVAL_MS' | 'LIVE_RUN_DAILY_CAP' | 'LIVE_RUN_RESERVE_MICROCCD' | 'LIVE_RUN_SELLER'>): LiveRunConfig {
+  return {
+    calls: env.LIVE_RUN_CALLS,
+    minIntervalMs: env.LIVE_RUN_MIN_INTERVAL_MS,
+    dailyCap: env.LIVE_RUN_DAILY_CAP,
+    reserve: env.LIVE_RUN_RESERVE_MICROCCD ?? null,
+    sellerId: env.LIVE_RUN_SELLER,
+  };
+}
+
+/**
+ * What a live run uses of the built runner. The wallet counts as busy while a settlement check runs,
+ * a settlement is in flight or a held tab has a finished cycle to settle: a settleTab may then be
+ * sent during the run, and the run would no longer show the wallet's nonce unchanged.
+ */
+export function livePaidSide(live: LiveScout, subject: bigint, now: () => number): LiveRunPaidSide {
+  return {
+    sellers: live.deps.config.sellers,
+    payments: live.deps.payments,
+    reportMaxCalls: live.deps.config.policy.maxCalls,
+    subject,
+    walletBusy: () => {
+      const gate = live.deps.settlement;
+      if (gate?.settling === true) return 'a settlement check is running';
+      if ((gate?.inFlight ?? 0) > 0) return 'a settlement is in flight';
+      if (live.tabs?.deadlines(now()).some((d) => d.due === true) === true) return 'a tab has a finished cycle to settle';
+      return null;
+    },
+  };
 }
 
 export interface Schedules {
@@ -313,10 +350,29 @@ export async function startService(vars: Readonly<Record<string, string | undefi
   const cards = await agentCards({ cardsDir: env.CARDS_DIR, cardSha256: env.CARD_SHA256 }, () =>
     scoutCard({ publicBaseUrl: env.PUBLIC_BASE_URL, token: env.SCOUT_TOKEN, owner: env.SCOUT_OWNER, wallet: env.SCOUT_WALLET, bureau: env.BUREAU }),
   );
-  const app = createScoutApp({ card: cards.current, previousCards: cards.previous, store: new FileReportStore(env.OUTPUT_DIR), publicBaseUrl: env.PUBLIC_BASE_URL, log });
   const paid = env.LINE_ID !== undefined || env.RUN_EVERY_MS !== undefined || env.RUN_ON_START === 'run';
   let runner: RunnerState = { state: paid ? 'starting' : 'off', error: null, since: now() };
   let live: LiveScout | null = null;
+  // One holder at a time: a scheduled report run, the report anchor's later attempt or a live run.
+  const lock = new RunLock();
+  const liveRuns =
+    env.LIVE_RUN === 'on'
+      ? new LiveRuns({
+          config: liveRunConfig(env),
+          lock,
+          paid: () => (live !== null && runner.state === 'ready' ? livePaidSide(live, env.SCOUT_TOKEN, now) : null),
+          log,
+          now,
+        })
+      : null;
+  const app = createScoutApp({
+    card: cards.current,
+    previousCards: cards.previous,
+    store: new FileReportStore(env.OUTPUT_DIR),
+    publicBaseUrl: env.PUBLIC_BASE_URL,
+    log,
+    liveRun: { runs: liveRuns, corsOrigins: env.LIVE_RUN_CORS_ORIGINS },
+  });
   let schedules: Schedules | null = null;
   let stopped = false;
   const health = (): ScoutHealth => {
@@ -328,7 +384,7 @@ export async function startService(vars: Readonly<Record<string, string | undefi
   };
 
   const server = await startServer({ fetch: withScoutHealth(app, health) }, env.PORT, { log });
-  log('info', 'scout listening', { port: server.port, paid, scheduledRuns: env.RUN_EVERY_MS ?? null, runOnStart: env.RUN_ON_START === 'run', settleEveryMs: paid ? env.SETTLE_EVERY_MS : null });
+  log('info', 'scout listening', { port: server.port, paid, scheduledRuns: env.RUN_EVERY_MS ?? null, runOnStart: env.RUN_ON_START === 'run', settleEveryMs: paid ? env.SETTLE_EVERY_MS : null, liveRuns: liveRuns !== null });
 
   const sleep = hooks.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref()));
   const build = hooks.build ?? buildLiveScout;
@@ -378,25 +434,33 @@ export async function startService(vars: Readonly<Record<string, string | undefi
       }
     }
     const anchorAttempts = new Map<string, number>();
-    let running = false;
     schedules = startSchedules({
       runEveryMs: env.RUN_EVERY_MS ?? null,
       runOnStart,
       settleEveryMs: env.SETTLE_EVERY_MS,
       settleOnStart: true,
       run: async () => {
-        running = true;
+        // A live run in progress ends within a minute; the report waits for it.
+        const release = await lock.acquire('report');
         try {
           return await runReport(ready.deps, { dryRun: false });
         } finally {
-          running = false;
+          release();
         }
       },
       settle: async () => {
         await settleTabs(ready.deps, 'previous');
-        // Only between runs (a run anchors its own report), and only when no settlement is still in
-        // flight, so the anchor never keeps this job busy while it waits for the wallet.
-        if (!running && (ready.deps.settlement?.inFlight ?? 0) === 0) await retryAnchor(ready.deps, anchorAttempts);
+        // Only between runs (a run anchors its own report) and live runs, and only when no
+        // settlement is still in flight, so the anchor never keeps this job busy while it waits for
+        // the wallet.
+        if ((ready.deps.settlement?.inFlight ?? 0) !== 0) return;
+        const release = lock.tryAcquire('anchor');
+        if (release === null) return;
+        try {
+          await retryAnchor(ready.deps, anchorAttempts);
+        } finally {
+          release();
+        }
       },
       log,
       ...(hooks.setInterval === undefined ? {} : { setInterval: hooks.setInterval }),

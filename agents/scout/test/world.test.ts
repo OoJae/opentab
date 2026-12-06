@@ -9,9 +9,11 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fakeMessage } from '@opentab/agent-kit/testing';
-import { sha256, toHex } from '@opentab/codec';
+import { silentLogger } from '@opentab/agent-kit';
+import { ed25519Verify, fromHex, sha256, toHex } from '@opentab/codec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../src/cli.js';
+import { LiveRuns, RunLock } from '../src/liveRun.js';
 import { runReport, settleTabs } from '../src/run.js';
 import { CCD, PROSE, riskRecordFor, type FixtureAgent } from './support/fixtures.js';
 import { toolTurn } from './support/fakes.js';
@@ -234,6 +236,55 @@ describe('Scout over the local world', () => {
     expect(r.report.payments.decisions[0]).toMatchObject({ action: 'use_tab', txHash: null });
     expect(r.report.payments.paidCalls).toBe(fullRunCalls(w.agents));
     expect(w.node.sent).toHaveLength(1);
+  }, 60_000);
+
+  it('makes a live run on the held tab: receipts that verify under the tab\'s seller key, no chain transaction', async () => {
+    w = await startScoutWorld();
+    const deps = await w.scoutDeps();
+    scriptRun(w);
+    await runReport(deps, { dryRun: false });
+    const wallet = w.scout.wallet.address;
+    const sent = w.node.sent.length;
+    const nonce = w.node.nonceOf(wallet);
+    const held = deps.payments.held(w.seller);
+    if (held === null) throw new Error('the report opened no tab');
+    const subject = w.agents[0]?.token ?? 0n;
+    const runs = new LiveRuns({
+      config: { calls: 8, minIntervalMs: 10_000, dailyCap: 30, reserve: 0n, sellerId: 'meter', concurrency: 4 },
+      lock: new RunLock(),
+      paid: () => ({ sellers: deps.config.sellers, payments: deps.payments, reportMaxCalls: 0, subject, walletBusy: () => null }),
+      log: silentLogger,
+      now: w.clock.now,
+    });
+    const started = runs.start();
+    if (!started.ok) throw new Error(started.refusal.message);
+    const run = started.run;
+    await new Promise<void>((resolve) => {
+      const stop = run.listen(() => {
+        if (run.done) {
+          stop();
+          resolve();
+        }
+      });
+    });
+
+    const sellerKey = w.bureau.tabOf(held.tabId)?.sellerKey;
+    if (sellerKey === undefined) throw new Error('no tab on chain');
+    const calls = run.events.flatMap((e) => (e.type === 'call' ? [e.data] : []));
+    expect(calls).toHaveLength(8);
+    for (const c of calls) {
+      if (!c.ok) throw new Error(`call ${c.n} failed: ${c.error}`);
+      const bytes = fromHex(c.receipt);
+      expect(ed25519Verify(fromHex(c.sellerSig, 64), bytes, sellerKey)).toBe(true);
+      expect(c.receiptHash).toBe(toHex(sha256(bytes)));
+      expect([c.tabId, c.chargedMicroCcd, c.maxPriceMicroCcd]).toEqual([held.tabId.toString(), String(CCD), String(CCD)]);
+    }
+    expect(new Set(calls.map((c) => (c.ok ? `${c.lane}:${c.seq}` : ''))).size).toBe(8);
+    expect(run.events.at(-1)).toMatchObject({ type: 'summary', data: { outcome: 'done', receipted: 8, failed: 0, chargedMicroCcd: String(8n * CCD) } });
+    // Eight paid calls, no chain transaction, the wallet's nonce unchanged.
+    expect(w.node.sent).toHaveLength(sent);
+    expect(w.node.nonceOf(wallet)).toBe(nonce);
+    expect(deps.payments.held(w.seller)?.outstanding).toBe(held.outstanding + 8n * CCD);
   }, 60_000);
 
   it('runs through the CLI and settles the current cycle', async () => {
