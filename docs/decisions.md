@@ -1269,3 +1269,26 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   in Browser Wallet, a desktop browser extension, so a phone notification's button opens a page the
   owner finishes on a computer (`opentab line close` with the owner's key file is the other way).
   Closing stops new spending; it does not cancel what open tabs already owe.
+- 6 Dec 2026: **Watch it live**: a visitor of `/verify` can start a short paid run of Scout's and
+  watch it. With `LIVE_RUN=on`, `POST /v1/live-run` makes `LIVE_RUN_CALLS` (20) paid calls to Meter
+  (`GET /v1/agents/<Scout's token>`, 0.005 CCD each) on the tab Scout already holds, through the same
+  payments port, keyd key and lanes as a report run, so keyd's tab limit and cycle budget apply to
+  every voucher. `GET /v1/live-run/:id/events` streams one server-sent event per call (lane, seq,
+  charge, voucher hash, the receipt's bytes and the seller's signature) and then a summary. The page
+  checks each receipt in the browser against the seller key the indexer decodes from the tab, reads
+  the line's buyer wallet's next nonce from the node before and after the run, says "N paid calls,
+  0 chain transactions" only when it did not move, and links the tab's latest settleTab. Limits, all
+  checked before the first call:
+  - one run at a time, under a lock shared with the scheduled report and the report-anchor retry: a
+    run is refused (409) while either holds it, and a scheduled report waits for a live run to end
+    (about a minute) instead of skipping;
+  - no run while a settlement check runs, a settlement is in flight or a held tab is due (409), so
+    the nonce shows the run alone;
+  - at least `LIVE_RUN_MIN_INTERVAL_MS` (3 minutes) between runs and `LIVE_RUN_DAILY_CAP` (30) per
+    UTC day (429 with `Retry-After`); both counters are in memory and start again on a restart;
+  - the tab's credit (limit minus what is owed) must cover the run plus a reserve for the scheduled
+    report: `MAX_PAID_CALLS` times the tab's per-call maximum unless `LIVE_RUN_RESERVE_MICROCCD`
+    sets it (409 `low_headroom` otherwise). A live run never opens, reprices or settles a tab;
+  - a run stops after 3 failed calls; CORS answers only `LIVE_RUN_CORS_ORIGINS`
+    (`https://app.useopentab.com`); responses carry no key, file path or internal URL.
+  Off by default. The web app shows the card only when `SCOUT_URL` is set.

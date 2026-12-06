@@ -414,6 +414,7 @@ call: the indexer does not publish that figure.
 | `EVIDENCE_DIR` | the repository's `e2e/runs` | the run records served under `/evidence/` |
 | `CI_CARDS_DIR` | the repository's `e2e/testnet/cards` | the CI agent cards served under `/ci/cards/` |
 | `NODE_URL` | `https://grpc.testnet.concordium.com:20000` | the Concordium node the verify and agents pages read over gRPC-web (its origin; https, with the port); the server reads the same host and port over TLS gRPC for `/agents.json` (the public node answers both; a non-https URL makes `/agents.json` say it cannot read the node) |
+| `SCOUT_URL` | unset | Scout's public base URL; when set, `/verify` shows "Watch it live" (`src/components/WatchLive.tsx`), which starts one of Scout's live runs and checks each receipt and the wallet nonce in the browser. Scout must run with `LIVE_RUN=on` and this site's origin in `LIVE_RUN_CORS_ORIGINS` |
 | `PORT`, `HOST` | `8080`, `0.0.0.0` | listen address |
 | `DIST_DIR` | `apps/web/dist` | the Vite build |
 

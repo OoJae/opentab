@@ -171,6 +171,7 @@ The service (agent-kit `createAgentApp`) serves:
 | `POST /a2a/v1` | JSON-RPC; skill `readiness-report` returns the latest public report (Markdown and JSON). No model call, no payment. |
 | `GET /v1/report`, `GET /v1/report.md` | the latest public report, with `x-report-hash` |
 | `GET /v1/reports`, `GET /v1/reports/<runId>.json`, `GET /v1/reports/<runId>.md` | the published reports by run id: the latest, and every earlier one whose hash was anchored (with `x-report-hash` and `x-report-anchor-tx`), so each anchor points at bytes anyone can fetch |
+| `POST /v1/live-run`, `GET /v1/live-run/<id>/events`, `GET /v1/live-run/latest` | with `LIVE_RUN=on` (else 503 `live_run_off`): a live run for the web app's verify page (src/liveRun.ts), `LIVE_RUN_CALLS` paid calls to `LIVE_RUN_SELLER` on the tab Scout holds, through the same payments port and keyd. `POST` answers 202 with the run id, or a refusal with `Retry-After`: 429 `too_soon` / `daily_cap`, 409 `busy` (a live run, a scheduled report or an anchor retry holds the run lock), `settling` (a settlement check or settlement runs, or a held tab is due), `low_headroom`, `no_tab`, `tab_defaulted`, 503 `not_ready`. `events` is a server-sent event stream (`start`, one `call` per call with the receipt's bytes and the seller's signature, then `summary`; `Last-Event-ID` replays). `latest` names the tab and the latest run. CORS allows `LIVE_RUN_CORS_ORIGINS` only |
 
 The HTTP server starts first. When `LINE_ID` is set, or runs are configured, the paid side
 (keyd, the wallet signer, the saved tabs) is built after it, in the background, and tried again
@@ -213,6 +214,10 @@ run.
 | `RUN_EVERY_MS`, `SETTLE_EVERY_MS` | unset, 60 000 | service schedules; the settlement checks run whenever `LINE_ID` is set |
 | `RUN_ON_START` | `off` | `run`: one paid report at start, once per `RAILWAY_DEPLOYMENT_ID` |
 | `RAILWAY_DEPLOYMENT_ID` | set by Railway | compared only, for `RUN_ON_START` |
+| `LIVE_RUN` | `off` | `on` serves the live-run routes above; a run starts only once the paid side is ready (503 `not_ready` before) |
+| `LIVE_RUN_CALLS`, `LIVE_RUN_MIN_INTERVAL_MS`, `LIVE_RUN_DAILY_CAP` | 20, 180 000, 30 | calls per run (1 to 50), the least time between runs, runs per UTC day; the counters are kept in memory |
+| `LIVE_RUN_RESERVE_MICROCCD` | `MAX_PAID_CALLS` × the tab's per-call maximum | tab credit a live run must leave for the scheduled report; a run needs credit for its own calls plus this |
+| `LIVE_RUN_SELLER`, `LIVE_RUN_CORS_ORIGINS` | `meter`, `https://app.useopentab.com` | the `SELLERS` id paid (a Meter API seller), and the comma-separated origins allowed to call the routes from a browser |
 
 Logs are JSON lines (agent-kit `createLogger`): payment decisions, planner turns, Claude usage,
 settlements. No keys, no prompts, no seller bodies.
