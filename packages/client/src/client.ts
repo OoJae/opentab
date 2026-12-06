@@ -498,14 +498,18 @@ export class OpenTabClient {
   /**
    * A request to a seller (its URL checked), and how to send it with given headers. The caller's
    * `signal` goes with every send: it is how a caller bounds `fetch` without a tab and `payExact`.
+   * It is the caller's own signal, not the copy `new Request` makes of it: the copy follows the
+   * caller's signal through a weak reference only, so once nothing else holds the request it can
+   * be collected before the caller aborts, and the send would then never end.
    */
   async #request(input: string | URL | Request, init?: RequestInit): Promise<{ request: ExactRequest; send: (headers: Headers) => Promise<Response> }> {
     const req = new Request(input, init);
     const url = new URL(req.url);
     assertSellerUrl(url, this.#allowPrivate);
     const body = req.method === 'GET' || req.method === 'HEAD' ? null : new Uint8Array(await req.arrayBuffer());
+    const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : null;
     const send = (headers: Headers): Promise<Response> =>
-      this.#fetch(url, { method: req.method, headers, redirect: 'manual', signal: req.signal, ...(body === null ? {} : { body }) });
+      this.#fetch(url, { method: req.method, headers, redirect: 'manual', ...(signal === null ? {} : { signal }), ...(body === null ? {} : { body }) });
     return { request: { url, method: req.method, headers: req.headers, body }, send };
   }
 

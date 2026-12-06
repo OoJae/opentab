@@ -69,6 +69,10 @@
  * after the seller rotates its key, the seller's current key (`sellerOf`, while the seller record
  * still belongs to the tab's seller owner), as the contract's `seller_key_for` and keyd accept. The
  * close ack verifies against exactly the key the contract checks.
+ *
+ * The buyer's key: keyd's key id for it is the line's pinned session key, an ed25519 key or an EVM
+ * key (`eip155` / `secp256k1-compressed`, EIP-191). The buyer's own vouchers sent back in a seller
+ * snapshot verify under that key id in its scheme; seller-signed messages stay ed25519.
  */
 import {
   bytesEqual,
@@ -77,6 +81,7 @@ import {
   encodeCloseVoucherV1,
   encodeSettleTabParams,
   encodeVoucherV1,
+  type ExternalKeyId,
   type ReceiptV1,
   requestHash,
   type SellerView,
@@ -313,7 +318,8 @@ export class Tab {
   readonly #boundaries = new Map<number, HeldReceipt & { readonly before: number; readonly learned?: true }>();
   /** Per lane, the buyer-signed voucher the lane's head receipt answers (keyd may be told it again). */
   readonly #answered = new Map<number, SignedVoucher>();
-  #buyerKey: Uint8Array | null = null;
+  /** The line's session key id, from the signer (keyd): an ed25519 key or an EVM key. */
+  #buyerKeyId: ExternalKeyId | null = null;
   /** The issued_at of the last voucher signed per lane: each voucher gets a later one, so no two are alike. */
   readonly #lastIssued = new Map<number, bigint>();
   /**
@@ -616,7 +622,7 @@ export class Tab {
     const sellerKeys = await this.#keysFor(entry.sig, entry.receipt);
     const scope = { genesis: this.#d.genesis, bureau: this.#d.bureau, tabId: this.tabId, maxLanes: this.#lanes.count, sellerKeys };
     const receipt = verifySnapshotReceipt(scope, entry.lane, entry.receipt, entry.sig);
-    const voucher = verifySnapshotVoucher(receipt, entry.voucher, entry.voucherSig, await this.#ownKey());
+    const voucher = verifySnapshotVoucher(receipt, entry.voucher, entry.voucherSig, await this.#ownKeyId());
     return { receipt, answered: { voucher, signature: Uint8Array.from(entry.voucherSig!) } };
   }
 
@@ -852,10 +858,16 @@ export class Tab {
     }
   }
 
-  /** The line's session public key (the buyer's own vouchers in a snapshot verify against it). */
-  async #ownKey(): Promise<Uint8Array> {
-    this.#buyerKey ??= Uint8Array.from(await this.#d.signer.publicKey());
-    return this.#buyerKey;
+  /**
+   * The line's session key id, as keyd reports it (the buyer's own vouchers in a snapshot verify
+   * under it, in its scheme: ed25519, or EIP-191 for an EVM key).
+   */
+  async #ownKeyId(): Promise<ExternalKeyId> {
+    if (this.#buyerKeyId === null) {
+      const id = await this.#d.signer.keyId();
+      this.#buyerKeyId = { namespace: id.namespace, keyType: id.keyType, publicKey: Uint8Array.from(id.publicKey) };
+    }
+    return this.#buyerKeyId;
   }
 
   /** The cycle of a voucher time, or null when it is unknown. */
