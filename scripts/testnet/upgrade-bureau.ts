@@ -709,6 +709,9 @@ async function main(argv: string[]): Promise<number> {
 
   if (cli.module === undefined && buildRecord.module.path === undefined) throw new Error(`${buildRecordFile} names no module.path: pass the module file`);
   const modulePath = resolve(cli.module ?? join(REPO, buildRecord.module.path as string));
+  if (!existsSync(modulePath)) {
+    throw new Error(`module file ${modulePath} is missing: run the build of ${buildRecordFile} (reproduce), copy the saved build there, or pass the module's path as the first argument`);
+  }
   const fileBytes = new Uint8Array(readFileSync(modulePath));
   const local = checkModuleFile(fileBytes, buildRecord, modulePath, buildRecordFile);
   const newRef = local.ref;
