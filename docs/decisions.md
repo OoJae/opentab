@@ -1231,3 +1231,11 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   message was sent to it; the topic is a credential and stays out of the repository), and Postgres was
   backed up with `pg_dump` through a temporary TCP proxy that was removed afterwards (the dump holds
   review contacts, so it is kept off the repository and off Railway).
+- 6 Dec 2026 (the owner published it): **`@useopentab/cli` 0.1.4 is on npm** (shasum
+  `d577c81a7e932107d1e5663ffb9b873296f855c1`, the tarball packed from `bf584bf` and tested before;
+  the CLI source has not changed since). `npx -y @useopentab/cli@0.1.4 verify demo` in an empty
+  directory with a cold npm cache: 66 PASS, 0 FAIL, checked in 7.1 s, about 38 s with the install on
+  a laptop. The documented pins (the MCP host configs, `verify-demo.yml`, the docs) move from 0.1.3 to
+  0.1.4. 0.1.4 reads only the `OPENTAB_` variables, so the web app's guide commands now set
+  `OPENTAB_PUBLIC_BASE_URL` and `OPENTAB_FACILITATOR_URL` (they set the 0.1.3 names, which 0.1.4
+  ignores, and for `gate up` refuses); a test keeps the old names out of them.

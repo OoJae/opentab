@@ -96,10 +96,10 @@ describe('images.yml', () => {
 });
 
 describe('verify-demo.yml', () => {
-  it('runs `npx -y @useopentab/cli@0.1.3 verify demo` on a schedule in an empty directory and fails above 30 s', async () => {
+  it('runs `npx -y @useopentab/cli@0.1.4 verify demo` on a schedule in an empty directory and fails above 30 s', async () => {
     const yaml = await read('verify-demo.yml');
     expect(triggers(yaml)).toMatch(/schedule:\n {4}- cron: '[^']+'/);
-    expect(yaml).toContain('CLI_VERSION: 0.1.3');
+    expect(yaml).toContain('CLI_VERSION: 0.1.4');
     expect(yaml).toContain("BUDGET_SECONDS: '30'");
     expect(yaml).toContain('npx -y "@useopentab/cli@${CLI_VERSION}" verify demo');
     expect(yaml).toContain('dir="$(mktemp -d)"');

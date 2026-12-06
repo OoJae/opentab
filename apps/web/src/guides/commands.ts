@@ -1,7 +1,7 @@
 /**
  * Every command the /build page and the agentWallet guide show, in one place so the tests can check
  * each of them: an `opentab` command must parse with the CLI's own options (and, unless it is marked
- * `unreleased`, use only what @useopentab/cli 0.1.3, the latest on npm, has); a command run from a checkout must
+ * `unreleased`, use only what @useopentab/cli 0.1.4, the latest on npm, has); a command run from a checkout must
  * name files and scripts the repository has.
  */
 
@@ -15,7 +15,7 @@ export const METER = 'https://meter.useopentab.com';
 export interface Command {
   /** Shell text, shown as is. Lines may continue with a trailing backslash. */
   readonly text: string;
-  /** Needs a CLI version that is not on npm yet (npm has 0.1.3). */
+  /** Needs a CLI version that is not on npm yet (npm has 0.1.4). */
   readonly unreleased?: boolean;
   /** Runs from a checkout of the repository (not published as a package). */
   readonly checkout?: boolean;
@@ -24,9 +24,9 @@ export interface Command {
 const OWNER_FLAGS = '--owner <owner account> --wallet <agent wallet account>';
 
 export const COMMANDS = {
-  /** Buyer onboarding with key files: works with 0.1.0 (PUBLIC_BASE_URL makes 0.1.0 link the consent page on OpenTab's app). */
+  /** Buyer onboarding with key files. OPENTAB_PUBLIC_BASE_URL links the consent page on OpenTab's app (0.1.0 to 0.1.3 read PUBLIC_BASE_URL). */
   initBuyerKeyFiles: {
-    text: `PUBLIC_BASE_URL=${WEB_APP} npx @useopentab/cli init --role buyer --name "Acme Buyer" \\
+    text: `OPENTAB_PUBLIC_BASE_URL=${WEB_APP} npx @useopentab/cli init --role buyer --name "Acme Buyer" \\
   ${OWNER_FLAGS} \\
   --base-url https://cards.acme.example/buyer \\
   --owner-key ~/keys/owner.export --wallet-key ~/keys/agent-wallet.export`,
@@ -50,7 +50,7 @@ export const COMMANDS = {
    * owner's key file sends the call, as 0.1.0 has no companion link for it.
    */
   initWalletSignature: {
-    text: `PUBLIC_BASE_URL=${WEB_APP} npx @useopentab/cli init --role buyer --name "Acme Buyer" \\
+    text: `OPENTAB_PUBLIC_BASE_URL=${WEB_APP} npx @useopentab/cli init --role buyer --name "Acme Buyer" \\
   ${OWNER_FLAGS} \\
   --base-url https://cards.acme.example/buyer --owner-key ~/keys/owner.export \\
   --step setAgentWallet --wallet-signature <128 hex digits>`,
@@ -63,7 +63,7 @@ export const COMMANDS = {
   },
   /** A link to the consent page for an agent onboarded another way. */
   lineOpen: {
-    text: `PUBLIC_BASE_URL=${WEB_APP} npx @useopentab/cli line open --token <agent token> \\
+    text: `OPENTAB_PUBLIC_BASE_URL=${WEB_APP} npx @useopentab/cli line open --token <agent token> \\
   --owner <owner account> --session-key <session public key hex>`,
   },
   lineStatus: { text: 'npx @useopentab/cli line status <line id>' },
@@ -77,7 +77,7 @@ WALLET_KEY_FILE=~/keys/agent-wallet.export pnpm --dir packages/client exec tsx e
   tabStatus: { text: 'npx @useopentab/cli tab status <tab id>' },
   /** Seller onboarding: the base URL is the origin tab-gate will answer on. */
   initSeller: {
-    text: `PUBLIC_BASE_URL=${WEB_APP} npx @useopentab/cli init --role seller --name "Acme Data" \\
+    text: `OPENTAB_PUBLIC_BASE_URL=${WEB_APP} npx @useopentab/cli init --role seller --name "Acme Data" \\
   ${OWNER_FLAGS} \\
   --base-url https://api.acme.example --prices '{"GET /v1/*":"1000000"}' --max-tab-ccd 100 \\
   --owner-key ~/keys/owner.export --wallet-key ~/keys/agent-wallet.export`,
@@ -88,12 +88,12 @@ WALLET_KEY_FILE=~/keys/agent-wallet.export pnpm --dir packages/client exec tsx e
    * keeps; the page says to delete them (fixed in the next release).
    */
   gateUpFull: {
-    text: `FACILITATOR_URL=${FACILITATOR} npx @useopentab/cli gate up --seller-token <seller token> \\
+    text: `OPENTAB_FACILITATOR_URL=${FACILITATOR} npx @useopentab/cli gate up --seller-token <seller token> \\
   --key acme-data --upstream http://api:8080 --public-url https://api.acme.example \\
   --prices '{"GET /v1/*":"1000000"}' --mode full`,
   },
   gateUpPassthrough: {
-    text: `FACILITATOR_URL=${FACILITATOR} npx @useopentab/cli gate up --seller-token <seller token> \\
+    text: `OPENTAB_FACILITATOR_URL=${FACILITATOR} npx @useopentab/cli gate up --seller-token <seller token> \\
   --key acme-data --upstream http://api:8080 --public-url https://api.acme.example \\
   --prices '{"GET /v1/*":"1000000"}' --mode passthrough`,
   },

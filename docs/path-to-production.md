@@ -16,7 +16,7 @@ funds are at risk is in [`docs/threat-model.md`](threat-model.md) (§8) and
   credit lines (3, 4 and 5) were opened from owner consent in Browser Wallet with a V1 proof (T0).
 - On those lines: hosted paid runs, on-time and late settlements, a 400-call burst on 16 lanes, a
   STAGED default, its refusal (on 28 Nov also by a second seller) and its cure, all on testnet.
-  `@useopentab/cli` 0.1.3 is on npm.
+  `@useopentab/cli` 0.1.4 is on npm (since 6 Dec 2026).
 - An adversarial review of 28 Nov 2026 and the hardening round of 29 Nov: the fixes are in the
   repository and reach the hosted services when they are redeployed; what stays open is in the
   threat model's §6 (findings 19 to 36) and the decisions log (29 Nov).

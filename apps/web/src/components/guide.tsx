@@ -10,7 +10,7 @@ export function CommandBlock({ name }: { name: CommandName }) {
     <>
       {'unreleased' in c && c.unreleased ? (
         <p className="small">
-          <Label kind="unreleased" /> needs the next release of the CLI; npm has 0.1.3. From a checkout, run{' '}
+          <Label kind="unreleased" /> needs the next release of the CLI; npm has 0.1.4. From a checkout, run{' '}
           <code>pnpm --dir packages/cli opentab …</code> instead of <code>npx @useopentab/cli …</code>.
         </p>
       ) : null}

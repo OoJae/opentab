@@ -57,17 +57,17 @@ claude mcp add --transport stdio \
   --env OPENTAB_BUYER_TOKEN=<your agent token> \
   --env OPENTAB_LINE_ID=<your line id> \
   --env OPENTAB_WALLET_KEY_FILE=/path/to/agent-wallet.export \
-  meter -- npx -y @useopentab/cli@0.1.3 mcp --seller https://meter.useopentab.com --open-limit 20000000
+  meter -- npx -y @useopentab/cli@0.1.4 mcp --seller https://meter.useopentab.com --open-limit 20000000
 ```
 
 The version is pinned on purpose: the proxy reads the agent-wallet export and reaches keyd, so a
 host should start the release it was set up with, not whatever is newest on npm (threat model
 finding 17). Raise the pin deliberately when you update.
 
-As of 29 Nov 2026 the release on npm (0.1.3) predates the tab records, the takeover of stopped
-proxies' tabs, the sharing of idle tabs and the exit warnings described below: it records one tab
-per seller origin and settles only that one at start. Until the next release, run the proxy from a
-checkout (below), or settle every tab you paid on by hand (the recovery steps below).
+The tab records, the takeover of stopped proxies' tabs, the sharing of idle tabs and the exit
+warnings described below are in the release on npm since 0.1.4 (6 Dec 2026). 0.1.3 records one tab
+per seller origin and settles only that one at start: with 0.1.3, settle every tab you paid on by
+hand (the recovery steps below), or raise the pin.
 
 From a checkout of this repository (to run changes not yet on npm), run the proxy with the
 workspace's tsx:
@@ -86,7 +86,7 @@ Claude Desktop (`claude_desktop_config.json`):
   "mcpServers": {
     "meter": {
       "command": "npx",
-      "args": ["-y", "@useopentab/cli@0.1.3", "mcp", "--seller", "https://meter.useopentab.com", "--open-limit", "20000000"],
+      "args": ["-y", "@useopentab/cli@0.1.4", "mcp", "--seller", "https://meter.useopentab.com", "--open-limit", "20000000"],
       "env": {
         "FACILITATOR_URL": "https://pay.useopentab.com",
         "OPENTAB_BUYER_TOKEN": "<your agent token>",
