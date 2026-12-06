@@ -17,7 +17,7 @@ import path from 'node:path';
 import { agentCards, createAgentApp, createLogger, type AgentApp, type Logger, startServer } from '@opentab/agent-kit';
 import { READINESS_SKILL_ID, scoutCard } from './card.js';
 import { DEFAULT_SETTLE_DEADLINE_MS, loadRunEnv, loadServiceEnv, type RunEnv, type ServiceEnv } from './config.js';
-import { type LiveRunConfig, type LiveRunPaidSide, type LiveRunRoutesOptions, LiveRuns, mountLiveRun, RunLock } from './liveRun.js';
+import { CHECK_RUNNING, type LiveRunConfig, type LiveRunPaidSide, type LiveRunRoutesOptions, LiveRuns, mountLiveRun, RunLock } from './liveRun.js';
 import type { SettlementGate } from './money/settlement.js';
 import { FileReportStore } from './report/store.js';
 import { retryAnchor, runReport, settleTabs } from './run.js';
@@ -115,7 +115,7 @@ export function livePaidSide(live: LiveScout, subject: bigint, now: () => number
     subject,
     walletBusy: () => {
       const gate = live.deps.settlement;
-      if (gate?.settling === true) return 'a settlement check is running';
+      if (gate?.settling === true) return CHECK_RUNNING;
       if ((gate?.inFlight ?? 0) > 0) return 'a settlement is in flight';
       if (live.tabs?.deadlines(now()).some((d) => d.due === true) === true) return 'a tab has a finished cycle to settle';
       return null;

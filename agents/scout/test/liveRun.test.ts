@@ -13,7 +13,7 @@ import { SseParser } from '@opentab/indexer-client';
 import { describe, expect, it } from 'vitest';
 import { scoutCard } from '../src/card.js';
 import type { SellerConfig } from '../src/config.js';
-import { defaultReserve, type LiveRunConfig, type LiveRunPaidSide, LiveRuns, RunLock } from '../src/liveRun.js';
+import { CHECK_RUNNING, defaultReserve, type LiveRunConfig, type LiveRunPaidSide, LiveRuns, RunLock } from '../src/liveRun.js';
 import type { PaidResult } from '../src/money/payments.js';
 import type { HeldTab } from '../src/money/policy.js';
 import { FileReportStore } from '../src/report/store.js';
@@ -92,13 +92,13 @@ class FakePaidSide implements LiveRunPaidSide {
 
 const CONFIG: LiveRunConfig = { calls: 20, minIntervalMs: 180_000, dailyCap: 30, reserve: null, sellerId: 'meter' };
 
-async function world(opts: { readonly config?: Partial<LiveRunConfig>; readonly ready?: boolean; readonly off?: boolean } = {}) {
+async function world(opts: { readonly config?: Partial<LiveRunConfig>; readonly ready?: boolean; readonly off?: boolean; readonly checkWaitMs?: number } = {}) {
   const clock = { ms: T0 };
   const paid = new FakePaidSide();
   const lock = new RunLock();
   const runs = new LiveRuns({ config: { ...CONFIG, ...opts.config }, lock, paid: () => (opts.ready === false ? null : paid), log: silentLogger, now: () => clock.ms });
   const store = new FileReportStore(await mkdtemp(path.join(tmpdir(), 'scout-live-')));
-  const app = createScoutApp({ card, store, publicBaseUrl: BASE, log: silentLogger, liveRun: { runs: opts.off === true ? null : runs, corsOrigins: [APP_ORIGIN] } });
+  const app = createScoutApp({ card, store, publicBaseUrl: BASE, log: silentLogger, liveRun: { runs: opts.off === true ? null : runs, corsOrigins: [APP_ORIGIN], checkWaitMs: opts.checkWaitMs ?? 0 } });
   const post = () => app.request('/v1/live-run', { method: 'POST', headers: { origin: APP_ORIGIN } });
   return { clock, paid, lock, runs, app, post };
 }
@@ -232,6 +232,28 @@ describe('live runs', () => {
     const r = await notReady.post();
     expect(r.status).toBe(503);
     expect(await r.json()).toMatchObject({ error: 'not_ready' });
+  });
+
+  it('waits for a running settlement check rather than refuse, then refuses with a short Retry-After', async () => {
+    const w = await world({ checkWaitMs: 2_000 });
+    w.paid.busy = CHECK_RUNNING;
+    setTimeout(() => {
+      w.paid.busy = null;
+    }, 300);
+    const waited = await w.post();
+    expect(waited.status).toBe(202);
+    const { id } = (await waited.json()) as { id: string };
+    await readEvents(await w.app.request(`/v1/live-run/${id}/events`));
+
+    const short = await world({ checkWaitMs: 300 });
+    short.paid.busy = CHECK_RUNNING;
+    const res = await short.post();
+    expect(res.status).toBe(409);
+    expect(res.headers.get('retry-after')).toBe('5');
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({ error: 'settling', retryAfterSeconds: 5 });
+    expect(body).not.toHaveProperty('checkRunning');
+    expect(short.paid.paths).toEqual([]);
   });
 
   it('keeps a least interval between runs and a cap per UTC day, with Retry-After', async () => {
