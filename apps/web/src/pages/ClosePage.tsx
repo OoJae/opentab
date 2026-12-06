@@ -178,10 +178,13 @@ function CloseLine({ lineId, data }: { lineId: bigint; data: Loaded }) {
       <section aria-labelledby="what-title" className="card">
         <h2 id="what-title">What closing does</h2>
         <ul data-testid="close-effects">
-          <li>Spending on this line stops at once: from the block that closes it, the bureau answers that the line is not active.</li>
+          <li>
+            Spending on this line stops at once: from the block that closes it, the bureau refuses every new call on the line’s open tabs (each
+            now has a close request) and any new tab on the line.
+          </li>
           <li>
             Sellers refuse new calls on this line within a block: a seller’s gate drops what it knew of the line when it sees LineClosed, and
-            the bureau then refuses the line.
+            the bureau then refuses the call. On testnet the first call after a close was refused about a second after its block was final.
           </li>
           <li>Open tabs still settle what was already used; closing the line does not cancel that debt.</li>
           <li>The line cannot be reopened. To let the agent spend again, its owner approves a new line, with a new consent.</li>

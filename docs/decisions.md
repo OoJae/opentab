@@ -1392,7 +1392,7 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   "2 (1 on time, 1 on time without the seller's acknowledgement, 0 late)", so the CI owner's lines
   0, 1 and 6 give 30, 1 and 21, its standing counters exactly; the CSV gains `acked` and `calls`
   at the end, so a reader of the first eight columns keeps them (5e945ad, with tests; the web app
-  is not redeployed yet). The same day `/sellers` gained each seller's catalog (c37b74b): the
+  was deployed from b1911cb the same afternoon). The same day `/sellers` gained each seller's catalog (c37b74b): the
   terms document its card's `urn:ccd-tab:v1` extension names, checked against the policy's price
   schedule hash (`apps/web/README.md`, `GET /catalogs.json`).
 

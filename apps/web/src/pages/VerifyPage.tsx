@@ -1102,6 +1102,7 @@ const RUN_KIND_TEXT: Readonly<Record<EvidenceIndex['records'][number]['kind'], s
   repair: 'CI badge repair bought from Notary',
   ops: 'CI contract operations',
   evm: 'CI line on an EVM session key',
+  kill: 'CI kill switch: closeLine, then the next call refused',
 };
 
 /** The run records the server publishes next to the configured bundle (`index.json`), newest first. */

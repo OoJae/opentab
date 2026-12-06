@@ -579,8 +579,11 @@ Not covered by a dry-run without keys:
 - **Checks that come after a signature by a key we do not hold:** -7317 UnknownSeller, -7319
   DailyBudget, -7332 SameOwner and -7335 WalletChanged (`openTab`), and -7323 LaneRegressed and
   -7324 TotalMismatch (`settleTab`).
-- **States that do not exist on chain:** -7329 LineNotActive (no line is Closed), -7309
-  NoAgentWallet, and -7313 to -7315 (no available account fails the identity policy).
+- **States that do not exist on chain:** -7309 NoAgentWallet, and -7313 to -7315 (no available
+  account fails the identity policy). -7329 LineNotActive had no Closed line to run against on
+  20 Nov. Lines 2 and 7 are Closed now; the kill-switch run shows a seller's gate refusing a new tab
+  on line 7 (`line_not_active`) and open tab 64 refused `tab_not_active`
+  (`e2e/runs/2026-12-06-kill-switch-165316Z.md`).
 - **Outcomes that cannot occur on chain:** -7305 RegistryChanged and -7306 RegistryParse (the pinned
   registries have not changed), -7331 TransferFailed and -7334 Overflow. The CI tests in
   `contracts/tab_bureau` and `contracts/tab_bureau_props` cover them.

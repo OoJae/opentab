@@ -13,7 +13,9 @@
  *   accounts and lines only;
  * - `YYYY-MM-DD-evm-line-HHMMSSZ`: the CI line whose session key is an EVM key (spec §1.2): tabs on
  *   EIP-191 vouchers, a settlement, a default proven from EVM-signed vouchers and its cure
- *   (e2e/testnet/evm-line.ts), on CI accounts only.
+ *   (e2e/testnet/evm-line.ts), on CI accounts only;
+ * - `YYYY-MM-DD-kill-switch-HHMMSSZ`: the owner's closeLine on a fresh CI line with an open tab, the
+ *   next paid call refused, and the tab still settled (e2e/testnet/kill-switch.ts), on CI accounts only.
  *
  * A partial record (`<id>-partial.json`, a run that stopped part way) is not a run id, so it is
  * never listed or served.
@@ -32,28 +34,30 @@ import { z } from 'zod';
 /**
  * Run ids: the golden-path runner's (e2e/testnet/src/evidence.ts `runIdFor`), the hosted records'
  * (e2e/testnet/src/hosted.ts `hostedRunId`), the repair runner's (e2e/testnet/src/notaryRepair)
- * the contract-ops runner's (e2e/testnet/src/contractOps/plan.ts `opsRunIdFor`) and the EVM line's
- * (e2e/testnet/src/evmLine/plan.ts `evmRunIdFor`).
- * Groups: 1 date, 2 `extended-`, 3 `hosted`, 4 `notary-repair`, 5 `contract-ops`, 6 `evm-line`, 7 time.
+ * the contract-ops runner's (e2e/testnet/src/contractOps/plan.ts `opsRunIdFor`), the EVM line's
+ * (e2e/testnet/src/evmLine/plan.ts `evmRunIdFor`) and the kill switch's (e2e/testnet/src/killSwitch).
+ * Groups: 1 date, 2 `extended-`, 3 `hosted`, 4 `notary-repair`, 5 `contract-ops`, 6 `evm-line`,
+ * 7 `kill-switch`, 8 time.
  */
-export const EVIDENCE_ID = /^(\d{4}-\d{2}-\d{2})-(?:golden-path-(extended-)?|(hosted)-|(notary-repair)-|(contract-ops)-|(evm-line)-)(\d{6})Z$/;
+export const EVIDENCE_ID = /^(\d{4}-\d{2}-\d{2})-(?:golden-path-(extended-)?|(hosted)-|(notary-repair)-|(contract-ops)-|(evm-line)-|(kill-switch)-)(\d{6})Z$/;
 
 export const EVIDENCE_INDEX_FORMAT = 'opentab-evidence-index/v1';
 
-export const EVIDENCE_KINDS = ['default', 'extended', 'hosted', 'repair', 'ops', 'evm'] as const;
+export const EVIDENCE_KINDS = ['default', 'extended', 'hosted', 'repair', 'ops', 'evm', 'kill'] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
 export function isEvidenceId(id: string): boolean {
   return EVIDENCE_ID.test(id);
 }
 
-/** Whether a run id names a default-path run, one with optional legs, hosted activity, a badge repair, contract operations or the EVM line. Call with a valid id. */
+/** Whether a run id names a default-path run, one with optional legs, hosted activity, a badge repair, contract operations, the EVM line or the kill switch. Call with a valid id. */
 export function evidenceKind(id: string): EvidenceKind {
   const m = EVIDENCE_ID.exec(id);
   if (m?.[3] !== undefined) return 'hosted';
   if (m?.[4] !== undefined) return 'repair';
   if (m?.[5] !== undefined) return 'ops';
   if (m?.[6] !== undefined) return 'evm';
+  if (m?.[7] !== undefined) return 'kill';
   return m?.[2] === undefined ? 'default' : 'extended';
 }
 
@@ -70,7 +74,7 @@ export function latestOf(ids: readonly string[]): string | null {
 export function newestFirst(a: string, b: string): number {
   const at = (id: string): string => {
     const m = EVIDENCE_ID.exec(id);
-    return m === null ? '' : `${m[1]}T${m[7]}`;
+    return m === null ? '' : `${m[1]}T${m[8]}`;
   };
   const ka = at(a);
   const kb = at(b);

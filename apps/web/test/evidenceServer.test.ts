@@ -35,16 +35,20 @@ const HOSTED = '2026-11-20-hosted-203920Z';
 const OPS = '2026-11-25-contract-ops-223956Z';
 /** An EVM line record (e2e/testnet/evm-line.ts). */
 const EVM = '2026-12-07-evm-line-190501Z';
+/** A kill-switch record (e2e/testnet/kill-switch.ts). */
+const KILL = '2026-12-06-kill-switch-165316Z';
 
 describe('run record ids', () => {
   it('accepts the golden-path, hosted, repair and contract-ops runners’ ids only', () => {
-    for (const id of [DEFAULT_OLD, DEFAULT_NEW, EXTENDED_SAME_DAY, EXTENDED_NEWER, HOSTED, OPS, EVM, '2026-11-26-notary-repair-071734Z']) expect(isEvidenceId(id), id).toBe(true);
+    for (const id of [DEFAULT_OLD, DEFAULT_NEW, EXTENDED_SAME_DAY, EXTENDED_NEWER, HOSTED, OPS, EVM, KILL, '2026-11-26-notary-repair-071734Z']) expect(isEvidenceId(id), id).toBe(true);
     for (const id of [
       // A partial record and another runner's file are never served.
       `${OPS}-partial`,
       '2026-11-25-contract-ops-extended-223956Z',
       `${EVM}-partial`,
       '2026-12-07-evm-line-extended-190501Z',
+      `${KILL}-partial`,
+      '2026-12-06-kill-switch-extended-165316Z',
       '2026-11-28-euro-reconcile-190458Z',
       '2026-11-20-hosted-extended-203920Z',
       '2026-11-20-golden-path-hosted-203920Z',
@@ -74,6 +78,7 @@ describe('run record ids', () => {
     expect(evidenceKind(HOSTED)).toBe('hosted');
     expect(evidenceKind(OPS)).toBe('ops');
     expect(evidenceKind(EVM)).toBe('evm');
+    expect(evidenceKind(KILL)).toBe('kill');
     expect(evidenceKind('2026-11-26-notary-repair-071734Z')).toBe('repair');
   });
 
@@ -84,6 +89,8 @@ describe('run record ids', () => {
     expect(latestOf([OPS])).toBeNull();
     expect([OPS, EVM, HOSTED].sort(newestFirst)).toEqual([EVM, OPS, HOSTED]);
     expect(latestOf([EVM])).toBeNull();
+    expect([KILL, EVM, OPS].sort(newestFirst)).toEqual([EVM, KILL, OPS]);
+    expect(latestOf([KILL])).toBeNull();
   });
 
   it('orders by date and time whatever the kind, and picks the newest hosted record as latest, else the newest default-path one', () => {

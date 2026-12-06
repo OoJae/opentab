@@ -47,7 +47,7 @@ paths = [
   '''(^|/)dist/''',
 ]
 
-# Run records (e2e/runs: golden-path, `-extended-`, hosted and canary ones) and the receipt logs
+# Run records (e2e/runs: golden-path, `-extended-`, hosted, canary, EVM-line and kill-switch ones) and the receipt logs
 # a hosted record is built from (scripts/evidence/*-scout-burst-tab*.receipts.json) are scanned
 # like everything else; only these generic-api-key matches are let through: a receipt log's
 # buyerKey/sellerKey and a handshake hello's sessionKey, all *public* keys: ed25519 (32 bytes), or
@@ -69,7 +69,7 @@ paths = [
 description = "Public keys in run records and their receipt logs"
 condition = "AND"
 paths = [
-  '''^e2e/runs/\d{4}-\d{2}-\d{2}-(golden-path-(extended-)?|hosted-|canary-|evm-line-)\d{6}Z\.(json|md)$''',
+  '''^e2e/runs/\d{4}-\d{2}-\d{2}-(golden-path-(extended-)?|hosted-|canary-|evm-line-|kill-switch-)\d{6}Z\.(json|md)$''',
   '''^scripts/evidence/\d{4}-\d{2}-\d{2}-scout-burst-tab\d+\.receipts\.json$''',
 ]
 regexTarget = "match"

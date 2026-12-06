@@ -101,7 +101,7 @@ describe('.gitleaks.toml', () => {
     expect(re.test(`buyerKey": "04${hex(32)}"`)).toBe(false);
     expect(re.test(`buyerKey": "${hex(33)}"`)).toBe(false);
     expect(re.test(`privateKey": "${hex(32)}"`)).toBe(false);
-    expect(await config()).toContain('|evm-line-)');
+    expect(await config()).toContain('|evm-line-|kill-switch-)');
   });
 });
 
