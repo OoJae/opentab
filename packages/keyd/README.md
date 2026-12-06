@@ -2,7 +2,7 @@
 
 keyd is the only process that holds OpenTab's session and attestor keys:
 
-- the buyer session key Ks;
+- the buyer session key Ks: ed25519, or an EVM secp256k1 key (spec §1.2, §2.0);
 - the seller session key Ks_seller;
 - the Bureau attestor key;
 - a separate CI attestor key, which is flagged and used only for CI lines.
@@ -25,15 +25,35 @@ import {
 ```
 
 - **`src/signer.ts`** holds the interfaces shared by every package: `KeyIdentity`, `VoucherPolicy`, `BuyerSigner`, `SellerSigner`, `AttestorSigner`, and `AccountTxSigner`. `AccountTxSigner` signs web-sdk 12 `Transaction.Signable` objects and returns `AccountTransactionSignature`. Each signature is detached and is attached with `Transaction.addSignature` or `addSponsorSignature`.
-- **`createLocalSigners({ bureau, now?, stateDir?, ciOwners?, ... })`** returns `{ buyer, seller, attestor, ciAttestor, tabs, keyring }` with the full keyd core in-process. Register each tab before signing vouchers on it: `tabs.set({ tabId, maxLanes, openedAt, cycleMs, sellerKeys })`. `buyer.resyncLane(receipt, sig, answered?)` resyncs a lane from a corrective 402 or the seller's lane snapshot; `answered` is the buyer-signed voucher the receipt answers (`{ voucher, signature }`, as the seller sends it with each snapshot lane), which a lane needs after a restore.
-- **`new KeydClient({ socketPath, maxInflight?, timeoutMs?, recycleAfterMs? })`** gives `.buyer(name)`, `.seller(name)` (with `signDrpRequest` and `signLimit`) and `.attestor(name)` signers over the socket (each with `signCard`), plus `.status()`. The client checks every returned signature against the key's public key and fails closed if it does not verify (for `signCard`, also unless the protected header is keyd's fixed one naming this key). It keeps at most `maxInflight` (default 8, the daemon's per-connection limit) requests on its connection and queues the rest, so 16 lanes signing at once never trip `too_many_requests`. A request that times out client-side (`timeoutMs`, default 60 s, `DEFAULT_KEYD_TIMEOUT_MS`) keeps its slot until the daemon answers it, because the daemon still counts it; if every slot stays held that way for `recycleAfterMs` (default 4 × `timeoutMs`), the client gives the connection up and opens a new one. The daemon goes on with a request the client gave up on, so a voucher may still be signed after a client timeout: the first voucher on a tab keyd has not read waits for the tab's terms (below), up to about 45 s on a slow node, and at most about 55 s when a refusal over the on-chain bound is read again. The default stays above that; do not pass a shorter `timeoutMs` to a buyer's client (the testnet runner gives it 90 s).
+- **`createLocalSigners({ bureau, now?, stateDir?, ciOwners?, buyerKeyType?, buyerNamespace?, ... })`** returns `{ buyer, seller, attestor, ciAttestor, tabs, keyring }` with the full keyd core in-process. Register each tab before signing vouchers on it: `tabs.set({ tabId, maxLanes, openedAt, cycleMs, sellerKeys })`. `buyer.resyncLane(receipt, sig, answered?)` resyncs a lane from a corrective 402 or the seller's lane snapshot; `answered` is the buyer-signed voucher the receipt answers (`{ voucher, signature }`, as the seller sends it with each snapshot lane), which a lane needs after a restore. With `buyerKeyType: 'secp256k1'` the buyer key is an EVM key (`buyerSeed` is then its secret, `buyerNamespace` its `eip155:<chain id>`, default `eip155:84532`).
+- **`new KeydClient({ socketPath, maxInflight?, timeoutMs?, recycleAfterMs? })`** gives `.buyer(name)`, `.seller(name)` (with `signDrpRequest` and `signLimit`) and `.attestor(name)` signers over the socket (each with `signCard`), plus `.status()`. The client checks every returned signature against the key's public key, in the key's scheme, and fails closed if it does not verify (for `signCard`, also unless the protected header is keyd's fixed one naming this key). It keeps at most `maxInflight` (default 8, the daemon's per-connection limit) requests on its connection and queues the rest, so 16 lanes signing at once never trip `too_many_requests`. A request that times out client-side (`timeoutMs`, default 60 s, `DEFAULT_KEYD_TIMEOUT_MS`) keeps its slot until the daemon answers it, because the daemon still counts it; if every slot stays held that way for `recycleAfterMs` (default 4 × `timeoutMs`), the client gives the connection up and opens a new one. The daemon goes on with a request the client gave up on, so a voucher may still be signed after a client timeout: the first voucher on a tab keyd has not read waits for the tab's terms (below), up to about 45 s on a slow node, and at most about 55 s when a refusal over the on-chain bound is read again. The default stays above that; do not pass a shorter `timeoutMs` to a buyer's client (the testnet runner gives it 90 s).
 - **`KeyFileAccountSigner.fromFile(path)`** loads an exported Browser Wallet key file (owner-only; the path is given at runtime and must be outside the repo). It signs as sender, or as sponsor for a Protocol 10 sponsored `AccountTransactionV1`.
 - **`new CcdSignerAccountSigner({ address })`** runs `ccd-signer-mcp` as a long-lived stdio child process and calls its `sign_transaction` tool with `role: sender | sponsor`.
 - **`agentWalletProof(wallet, { tokenId, owner, walletSetNonce, deadline })`** makes the offline raw ed25519 proof over the 162-byte CIS-8004 `setAgentWallet` message. It also returns the full parameter.
 
+## Key files and key types
+
+One owner-only JSON file per key in `KEYD_KEY_DIR`, named `<name>.key.json`. Two formats are read; a v1 file loads exactly as before.
+
+| Format | Key | Fields |
+|---|---|---|
+| `opentab-keyd-key/v1` | ed25519, any role | `{ format, name, role, seed, publicKey, createdAt }` (hex, 32 bytes each) |
+| `opentab-keyd-key/v2` | secp256k1, an EVM buyer session key | `{ format, name, role: "buyer", keyType: "secp256k1", namespace: "eip155:<chain id>", secret (hex, 32 bytes), publicKey (hex, 33 bytes compressed), address (EIP-55), createdAt }` |
+
+Both are parsed strictly; unknown fields are refused. The file and its directory must have no group or world access, symlinks are refused, and the file name must match `name`. The public key must match the seed or secret, and a v2 `address` must be exactly the EIP-55 address of the public key (`key_file_invalid` otherwise). A v2 secret must be in 1..n-1, and its namespace is `eip155:` and a chain id of 1 to 32 digits with no leading zero. A v2 file whose role is not `buyer` is refused with `role_forbidden`.
+
+The key id follows the key type:
+
+- ed25519: `ccdtab:session-v1` (buyer and seller keys) or `ccdtab:attestor-v1` (attestor keys), key type `ed25519`, 32 bytes;
+- secp256k1: the file's `eip155:<chain id>` namespace (default `eip155:84532`, Base Sepolia), key type `secp256k1-compressed`, 33 bytes.
+
+A secp256k1 key signs the exact ccd-tab/v1 bytes with EIP-191 `personal_sign`: ECDSA over `keccak256("\x19Ethereum Signed Message:\n" ‖ len ‖ m)`, deterministic, low S, as the 64-byte `r‖s` in the same slot an ed25519 signature fills (`Secp256k1Secret.sign`). Its CIS-8 binding proof (`ethereum-personal-sign`) is the same signature over the CIS-8 canonical bytes followed by `v` = 27 or 28, 65 bytes (`Secp256k1Secret.signCis8Proof`). Both secret classes keep the secret in a private field; `JSON.stringify` and `util.inspect` show only the public key. `test/evmKeys.test.ts` checks the signatures against the `evm` entries of `spec/vectors/{VoucherV1,TabAgreementV1,CloseVoucherV1}.json` and the proof against `packages/codec/test/fixtures/cis8-evm-canonical.json`.
+
+`keyInfo` (and `identity` over the socket) adds `keyType: "secp256k1"` and `address` for an EVM key; an ed25519 key's description is unchanged.
+
 ## Voucher policy (buyer key)
 
-The policy state is kept per (buyer key, bureau, tab, lane). Signing voucher n tells keyd receipt n-1 exactly: the voucher carries `acked_cumulative` and `prev_receipt_hash`. It also bounds receipt n, which can charge at most `max_price`.
+The policy state is kept per (buyer key, bureau, tab, lane). For an EVM key the state key holds the hex of its 33-byte public key; the rules are the same. Signing voucher n tells keyd receipt n-1 exactly: the voucher carries `acked_cumulative` and `prev_receipt_hash`. It also bounds receipt n, which can charge at most `max_price`.
 
 | Rule | Refusal |
 |---|---|
@@ -126,17 +146,20 @@ A lookup on a node that never answers can take about 45 s (the 30 s retry budget
   - At most 32 connections.
   - A connection idle for 5 minutes is closed.
 - **Roles.**
-  - `buyer` may call `signHello`, `signAgreement`, `signVoucher`, `signClose`, `signStatusRequest`, `signCard` and `resyncLane`.
+  - `buyer` may call `signHello`, `signAgreement`, `signVoucher`, `signClose`, `signStatusRequest`, `signCard` and `resyncLane`. A secp256k1 buyer key may call all of them except `signCard`, which is refused with `key_type_unsupported` (a card signature is EdDSA).
+  - Only a buyer key may be a secp256k1 key: a seller, attestor or CI attestor secp256k1 key is refused with `role_forbidden` when it is created or loaded.
+  - The hello names the buyer key in `iss.sessionKey` (64 hex digits) for an ed25519 key and in `iss.sessionKeyId` (the lowercase hex of the serialized ExternalKeyId) for an EVM key (spec §5). keyd signs a hello only in the form that names its own key; an ed25519 hello is parsed exactly as before.
   - `seller` may call `signAccept`, `signAgreement`, `signReceipt`, `signCloseAck`, `signReport`, `signDrpRequest`, `signLimit` and `signCard`.
   - `attestor` and `ci-attestor` may call `signAttestation`; `attestor` may also call `signCard` (the operator agent's card).
   - The CI attestor signs only for `KEYD_CI_OWNERS`, and the production attestor never signs for them.
-- **Audit.** The log is append-only JSONL with a hash chain: `{ v, seq, time, method, keyName, keyId, messageHash, outcome, error?, prev, hash }`. An fsync covering each entry completes before its release (concurrent appends share one fsync); it never holds key material, and is verified on startup. A large log is sealed into a segment at startup (see Durability). `opentab-keyd audit-verify` checks the log and its segments.
+- **Audit.** The log is append-only JSONL with a hash chain: `{ v, seq, time, method, keyName, keyId, keyType?, messageHash, outcome, error?, prev, hash }`. `keyType` is `"secp256k1"` on every entry for an EVM key, signed or refused, and absent for an ed25519 key, whose entries are unchanged. An fsync covering each entry completes before its release (concurrent appends share one fsync); it never holds key material, and is verified on startup. A large log is sealed into a segment at startup (see Durability). `opentab-keyd audit-verify` checks the log and its segments.
 
 ## CLI and configuration
 
 ```sh
 pnpm --dir packages/keyd keyd keygen --role buyer --name scout          # prints public key + CIS-8 ExternalKeyId only
-pnpm --dir packages/keyd keyd cis8-proof --key scout --account <owner>   # solana-ed25519 proof + registerExternalKey parameter
+pnpm --dir packages/keyd keyd create --key-type secp256k1 --namespace eip155:84532 --role buyer scout-evm   # an EVM buyer key (v2 file); also prints its address
+pnpm --dir packages/keyd keyd cis8-proof --key scout --account <owner>   # solana-ed25519 proof (ethereum-personal-sign for an EVM key) + registerExternalKey parameter
 pnpm --dir packages/keyd keyd agent-wallet-proof --wallet ~/opentab-keys/W.export \
     --token-id <id> --owner <owner> --nonce <getAgentWalletNonce> --deadline <ms>
 KEYD_BUREAU=<index>,0 pnpm --dir packages/keyd keyd serve --init   # first start; later starts without --init
@@ -144,7 +167,7 @@ pnpm --dir packages/keyd keyd status
 pnpm --dir packages/keyd keyd audit-verify
 ```
 
-The `opentab-keyd` bin runs the same CLI through the workspace's `tsx`.
+The `opentab-keyd` bin runs the same CLI through the workspace's `tsx`. `create` is `keygen` with the key name as its one argument; both take `--key-type ed25519|secp256k1` (default ed25519) and, for a secp256k1 key, `--namespace eip155:<chain id>` (default `eip155:84532`).
 
 | Variable | Default |
 |---|---|
@@ -191,6 +214,7 @@ The tests cover:
 - role checks for every method and role;
 - socket permissions, and malformed and oversized RPC;
 - audit-chain tamper detection, and sealed audit segments with the links between them (`test/audit.test.ts`);
+- EVM buyer keys: the `evm` signatures of the spec vectors and the CIS-8 proof fixture, the recovery byte checked by an independent key recovery, v2 key files and their corruption cases, the role restrictions, the CLI (`test/evmKeys.test.ts`); the `sessionKeyId` hello, vouchers and closes on lanes, the 33-byte state key, a resync after a lost state, status requests, `key_type_unsupported` for cards, the audit `keyType`, and the daemon socket (`test/evmBuyer.test.ts`);
 - signatures, all checked with the codec's verify functions.
 
 What is mocked:

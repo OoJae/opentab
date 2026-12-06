@@ -22,8 +22,8 @@ import {
   ed25519Verify,
   externalKeyIdEqual,
   fromHex,
+  type AnyHandshakeHello,
   type HandshakeAccept,
-  type HandshakeHello,
   helloSigningBytes,
   type LimitV1,
   LimitV1Codec,
@@ -41,7 +41,7 @@ import {
 import type { z } from 'zod';
 import type { KeydStatus } from '../core.js';
 import { isKeydErrorCode, KeydError } from '../errors.js';
-import type { KeyInfo } from '../keys/key.js';
+import { type KeyInfo, verifiesUnderKey } from '../keys/key.js';
 import type { LaneSyncResult } from '../policy/engine.js';
 import { type DrpRequestV1, encodeDrpRequestV1 } from '../drpRequest.js';
 import type { SignedVoucher, VoucherPolicy } from '../signer.js';
@@ -171,7 +171,7 @@ export class KeydClient implements KeydBackend {
     return parse(statusSchema, await this.#call('status', {}), 'status');
   }
 
-  signHello(name: string, hello: HandshakeHello): Promise<Uint8Array> {
+  signHello(name: string, hello: AnyHandshakeHello): Promise<Uint8Array> {
     return this.#signed('signHello', name, { hello: hello as unknown as JsonObject }, helloSigningBytes(hello));
   }
 
@@ -256,6 +256,7 @@ export class KeydClient implements KeydBackend {
       named = false;
     }
     if (!named) bad('names another key');
+    if (info.keyType !== undefined) bad('is not from an ed25519 key');
     if (!ed25519Verify(base64urlDecode(sig.signature), cardSigningInput(sig.protected, card), fromHex(info.publicKey, 32))) bad('does not verify');
     return sig;
   }
@@ -285,7 +286,7 @@ export class KeydClient implements KeydBackend {
   async #signed(method: RpcMethod, name: string, params: JsonObject, preimage: Uint8Array): Promise<Uint8Array> {
     const [result, info] = await Promise.all([this.#call(method, { key: name, ...params }), this.identity(name)]);
     const { signature } = parse(signatureResultSchema, result, method);
-    if (!ed25519Verify(signature, preimage, fromHex(info.publicKey, 32))) {
+    if (!verifiesForKey(info, signature, preimage)) {
       throw new KeydError('internal', `keyd returned a ${method} signature that does not verify against key "${name}"`);
     }
     return signature;
@@ -447,4 +448,10 @@ function parse<S extends z.ZodType>(schema: S, value: unknown, what: string): z.
   const r = schema.safeParse(value);
   if (!r.success) throw new KeydError('internal', `keyd sent a malformed ${what} result`);
   return r.data;
+}
+
+/** Whether `signature` over `preimage` is key `info`'s: ed25519, or EIP-191 for a secp256k1 key (`keyType` set). */
+function verifiesForKey(info: KeyInfo, signature: Uint8Array, preimage: Uint8Array): boolean {
+  if (info.keyType === 'secp256k1') return verifiesUnderKey(keyIdFromInfo(info), signature, preimage);
+  return ed25519Verify(signature, preimage, fromHex(info.publicKey, 32));
 }

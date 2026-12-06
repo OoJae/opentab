@@ -10,13 +10,19 @@ import {
   type CloseVoucherV1,
   CloseVoucherV1Codec,
   ed25519KeyId,
+  ed25519Sign,
   ed25519PublicKey,
+  type ExternalKeyId,
   encodeCloseTabParams,
   encodeOpenTabParams,
   encodeReportDefaultParams,
   encodeSettleTabParams,
   type LineView,
+  PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN,
   PROOF_SCHEME_SOLANA_ED25519,
+  secp256k1KeyId,
+  secp256k1PublicKey,
+  secp256k1SignEip191,
   type SellerView,
   sha256,
   type TabAgreementV1,
@@ -120,7 +126,11 @@ function world(o: { maxNewTabsPerDay?: number; line?: Partial<LineView> } = {}):
 
 let nonce = 0n;
 
-function openParams(seller: P, o: { limit?: bigint; cycleMs?: bigint; graceMs?: bigint; now?: bigint } = {}): Uint8Array {
+/** How the buyer signs: its ed25519 session seed by default; an EVM line signs EIP-191 (spec §2.0). */
+type BuyerSign = (message: Uint8Array) => Uint8Array;
+const edSign: BuyerSign = (m) => ed25519Sign(m, BUYER.seed);
+
+function openParams(seller: P, o: { limit?: bigint; cycleMs?: bigint; graceMs?: bigint; now?: bigint; sign?: BuyerSign } = {}): Uint8Array {
   const agreement: TabAgreementV1 = {
     genesis: GENESIS,
     bureau: BUREAU,
@@ -137,7 +147,8 @@ function openParams(seller: P, o: { limit?: bigint; cycleMs?: bigint; graceMs?: 
     nonce: ++nonce,
     expiry: (o.now ?? T) + 600_000n,
   };
-  return encodeOpenTabParams({ agreement, buyerSig: TabAgreementV1Codec.sign(agreement, BUYER.seed), sellerSig: TabAgreementV1Codec.sign(agreement, seller.seed) });
+  const buyerSig = (o.sign ?? edSign)(TabAgreementV1Codec.encode(agreement));
+  return encodeOpenTabParams({ agreement, buyerSig, sellerSig: TabAgreementV1Codec.sign(agreement, seller.seed) });
 }
 
 function open(b: FakeBureau, seller: P, o: Parameters<typeof openParams>[1] = {}): bigint {
@@ -147,7 +158,7 @@ function open(b: FakeBureau, seller: P, o: Parameters<typeof openParams>[1] = {}
   return e.tabId;
 }
 
-function settle(b: FakeBureau, tabId: bigint, o: { cycle: number; lane0: { seq: bigint; charged: bigint }; ack: boolean; now: bigint }) {
+function settle(b: FakeBureau, tabId: bigint, o: { cycle: number; lane0: { seq: bigint; charged: bigint }; ack: boolean; now: bigint; sign?: BuyerSign }) {
   const tab = b.tabOf(tabId)!;
   const close: CloseVoucherV1 = {
     genesis: GENESIS,
@@ -161,14 +172,14 @@ function settle(b: FakeBureau, tabId: bigint, o: { cycle: number; lane0: { seq: 
   const seller = [SELLER1, SELLER1B, SELLER2].find((p) => p.token === tab.sellerToken)!;
   const parameter = encodeSettleTabParams({
     close,
-    buyerSig: CloseVoucherV1Codec.sign(close, BUYER.seed),
+    buyerSig: (o.sign ?? edSign)(CloseVoucherV1Codec.encode(close)),
     ackSig: o.ack ? CloseAckV1Codec.sign(closeAckFor(close), seller.seed) : null,
   });
   return b.execute('settleTab', parameter, { sender: BUYER.wallet.raw, amount: close.total - tab.settledTotal, now: o.now }, true);
 }
 
 /** reportDefault of cycle 0 from `sender`, proven by one buyer voucher on lane 0. */
-function reportParams(b: FakeBureau, tabId: bigint, acked: bigint, withReportSig = false): Uint8Array {
+function reportParams(b: FakeBureau, tabId: bigint, acked: bigint, withReportSig = false, sign: BuyerSign = edSign): Uint8Array {
   const tab = b.tabOf(tabId)!;
   const voucher = {
     genesis: GENESIS,
@@ -182,7 +193,7 @@ function reportParams(b: FakeBureau, tabId: bigint, acked: bigint, withReportSig
     prevReceiptHash: sha256(utf8('fb prev')),
     issuedAt: tab.openedAt + 1_000n,
   };
-  return encodeReportDefaultParams({ tabId, cycle: 0, vouchers: [{ voucher, sig: VoucherV1Codec.sign(voucher, BUYER.seed) }], reportSig: withReportSig ? new Uint8Array(64) : null });
+  return encodeReportDefaultParams({ tabId, cycle: 0, vouchers: [{ voucher, sig: sign(VoucherV1Codec.encode(voucher)) }], reportSig: withReportSig ? new Uint8Array(64) : null });
 }
 
 const rejectOf = (f: () => unknown): string => {
@@ -354,5 +365,67 @@ describe('FakeBureau closeTab', () => {
     expect(rejectOf(() => b.execute('closeTab', Uint8Array.from([...encodeCloseTabParams(t), 0]), { sender: SELLER1.wallet.raw, amount: 0n, now: T + 1_000n }, true))).toBe('ParseParams');
     expect(rejectOf(() => close(b, 999n, SELLER1.wallet.raw, T + 1_000n))).toBe('NotFound');
     expect(b.tabOf(t)?.status).toBe('Active');
+  });
+});
+
+describe('FakeBureau with an EVM buyer key (spec §1.2, §2.0)', () => {
+  const evmSecret = testSeed('fb evm buyer');
+  const EVM_KEY: ExternalKeyId = secp256k1KeyId(secp256k1PublicKey(evmSecret), 'eip155:84532');
+  const evmSign: BuyerSign = (m) => secp256k1SignEip191(m, evmSecret);
+
+  function evmWorld(bind: { owner?: Uint8Array; status?: 'Active' | 'Revoked' } = {}): FakeBureau {
+    const b = world({ line: { sessionKey: EVM_KEY } });
+    b.bindKey({
+      owner: bind.owner ?? BUYER.owner.raw,
+      externalKey: EVM_KEY,
+      proofScheme: PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN,
+      metadata: [],
+      status: bind.status ?? 'Active',
+      lastUpdated: T - DAY,
+    });
+    return b;
+  }
+
+  it('opens, settles and proves a default with EIP-191 signatures under the pinned eip155 key', () => {
+    const b = evmWorld();
+    const t = open(b, SELLER1, { sign: evmSign, limit: 10n * CCD });
+    expect(b.checkSpend(t, CCD, T + 1_000n)).toMatchObject({ go: true });
+    const fx = settle(b, t, { cycle: 0, lane0: { seq: 3n, charged: 3n * CCD }, ack: true, now: T + 2_000n, sign: evmSign });
+    expect(fx.events.map((e) => e.type)).toEqual(['TabSettled']);
+    expect(fx.transfers).toEqual([{ to: SELLER1.wallet.raw, amount: 3n * CCD }]);
+
+    const d = open(b, SELLER2, { sign: evmSign, limit: 10n * CCD, cycleMs: 60_000n, graceMs: 6_000n });
+    const tab = b.tabOf(d)!;
+    const opensAt = tab.openedAt + tab.cycleMs + tab.graceMs + tab.settleWindowMs;
+    const reported = b.execute('reportDefault', reportParams(b, d, 2n * CCD, false, evmSign), { sender: SELLER2.wallet.raw, amount: 0n, now: opensAt }, true);
+    expect(reported.events.map((e) => e.type)).toContain('DefaultReported');
+    expect(b.state.balance).toBe(0n);
+  });
+
+  it('takes no signature of the other scheme: ed25519 under an EVM line, EIP-191 under an ed25519 line', () => {
+    expect(rejectOf(() => open(evmWorld(), SELLER1, { sign: edSign }))).toBe('BadSignature');
+    expect(rejectOf(() => open(world(), SELLER1, { sign: evmSign }))).toBe('BadSignature');
+
+    const b = evmWorld();
+    const t = open(b, SELLER1, { sign: evmSign, limit: 10n * CCD });
+    expect(rejectOf(() => settle(b, t, { cycle: 0, lane0: { seq: 1n, charged: CCD }, ack: false, now: T + 2_000n, sign: edSign }))).toBe('BadSignature');
+  });
+
+  it('refuses a pinned key that is not a buyer session key, and stops spending once the EVM key is displaced or revoked', () => {
+    const uncompressed: ExternalKeyId = { namespace: 'eip155:84532', keyType: 'secp256k1-uncompressed', publicKey: new Uint8Array(65).fill(4) };
+    const badForm = world({ line: { sessionKey: uncompressed } });
+    expect(rejectOf(() => open(badForm, SELLER1, { sign: evmSign }))).toBe('KeyNotBound');
+    const zeroChain = world({ line: { sessionKey: { ...EVM_KEY, namespace: 'eip155:0' } } });
+    expect(rejectOf(() => open(zeroChain, SELLER1, { sign: evmSign }))).toBe('KeyNotBound');
+
+    expect(rejectOf(() => open(evmWorld({ owner: STRANGER.raw }), SELLER1, { sign: evmSign }))).toBe('KeyNotBound');
+    const b = evmWorld();
+    const t = open(b, SELLER1, { sign: evmSign, limit: 10n * CCD });
+    b.bindKey({ owner: STRANGER.raw, externalKey: EVM_KEY, proofScheme: PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN, metadata: [], status: 'Active', lastUpdated: T });
+    expect(b.checkSpend(t, CCD, T + 1_000n)).toMatchObject({ go: false, reason: 'KeyRevokedOrDisplaced' });
+    const r = evmWorld();
+    const u = open(r, SELLER1, { sign: evmSign, limit: 10n * CCD });
+    r.bindKey({ owner: BUYER.owner.raw, externalKey: EVM_KEY, proofScheme: PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN, metadata: [], status: 'Revoked', lastUpdated: T });
+    expect(r.checkSpend(u, CCD, T + 1_000n)).toMatchObject({ go: false, reason: 'KeyRevokedOrDisplaced' });
   });
 });

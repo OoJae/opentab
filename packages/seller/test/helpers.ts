@@ -2,6 +2,8 @@
  * Test fixtures. Every key here is TEST-ONLY: derived from a fixed public label, so anyone can
  * recompute it. Never use these keys for anything real.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   type CloseAckV1,
   CloseAckV1Codec,
@@ -11,7 +13,10 @@ import {
   contractAddress,
   ed25519KeyId,
   ed25519PublicKey,
+  ed25519Sign,
   encodeVoucherV1,
+  type ExternalKeyId,
+  fromHex,
   type HandshakeAccept,
   type LaneState,
   type LineView,
@@ -22,6 +27,9 @@ import {
   type ReportV1,
   ReportV1Codec,
   requestHash,
+  secp256k1KeyId,
+  secp256k1PublicKey,
+  secp256k1SignEip191,
   type SellerView,
   sha256,
   signAccept,
@@ -34,7 +42,6 @@ import {
   toHex,
   utf8,
   type VoucherV1,
-  VoucherV1Codec,
   zeroHash,
 } from '@opentab/codec';
 import {
@@ -64,6 +71,30 @@ export const OTHER_SEED = testSeed('someone else');
 export const SELLER_PUB = ed25519PublicKey(SELLER_SEED);
 export const BUYER_PUB = ed25519PublicKey(BUYER_SEED);
 export const BUYER_KEY = ed25519KeyId(BUYER_PUB);
+
+/** A buyer session key: the key id a line pins and how it signs the exact bytes of a message (spec §2.0). */
+export interface TestSessionKey {
+  readonly keyId: ExternalKeyId;
+  sign(message: Uint8Array): Uint8Array;
+}
+
+/** An ed25519 `ccdtab:session-v1` session key over a TEST-ONLY seed. */
+export function ed25519SessionKey(seed: Uint8Array): TestSessionKey {
+  return { keyId: ed25519KeyId(ed25519PublicKey(seed)), sign: (m) => ed25519Sign(m, seed) };
+}
+
+/** An EVM session key (`eip155:84532`, `secp256k1-compressed`): EIP-191 personal_sign, 64-byte r‖s, low S. */
+export function evmSessionKey(secret: Uint8Array, namespace = 'eip155:84532'): TestSessionKey {
+  return { keyId: secp256k1KeyId(secp256k1PublicKey(secret), namespace), sign: (m) => secp256k1SignEip191(m, secret) };
+}
+
+/** The TEST-ONLY EVM session secret of spec/vectors (every buyer-signed case's `evm.secret`). */
+export const EVM_SECRET = fromHex(
+  (JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', 'spec', 'vectors', 'VoucherV1.json'), 'utf8')) as { evm: { secret: string } }[])[0]!.evm.secret,
+  32,
+);
+export const BUYER_ED25519 = ed25519SessionKey(BUYER_SEED);
+export const BUYER_EVM = evmSessionKey(EVM_SECRET);
 export const BUYER_OWNER = sha256(utf8('test bytes: buyer owner'));
 export const SELLER_OWNER = sha256(utf8('test bytes: seller owner'));
 export const SELLER_WALLET = sha256(utf8('test bytes: seller wallet'));
@@ -229,7 +260,10 @@ export interface VoucherOptions {
   issuedAt?: bigint;
   /** Override voucher fields after the lane state is applied. */
   over?: Partial<VoucherV1>;
+  /** Sign with this ed25519 seed instead of the buyer's key. */
   seed?: Uint8Array;
+  /** Sign with this key instead of the buyer's. */
+  key?: TestSessionKey;
 }
 
 /**
@@ -242,11 +276,15 @@ export class TestBuyer {
   readonly #lastIssued = new Map<number, bigint>();
   readonly tabId: bigint;
   readonly clock: MutableClock;
-  readonly seed: Uint8Array;
-  constructor(tabId: bigint, clock: MutableClock, seed: Uint8Array = BUYER_SEED) {
+  readonly key: TestSessionKey;
+  constructor(tabId: bigint, clock: MutableClock, key: Uint8Array | TestSessionKey = BUYER_SEED) {
     this.tabId = tabId;
     this.clock = clock;
-    this.seed = seed;
+    this.key = key instanceof Uint8Array ? ed25519SessionKey(key) : key;
+  }
+
+  #signer(seed: Uint8Array | undefined, key: TestSessionKey | undefined): TestSessionKey {
+    return key ?? (seed === undefined ? this.key : ed25519SessionKey(seed));
   }
 
   voucher(opts: VoucherOptions = {}): { voucher: VoucherV1; payment: TabPayment } {
@@ -268,7 +306,7 @@ export class TestBuyer {
     const last = this.#lastIssued.get(lane);
     if (last === undefined || voucher.issuedAt > last) this.#lastIssued.set(lane, voucher.issuedAt);
     const voucherBytes = encodeVoucherV1(voucher);
-    const sig = VoucherV1Codec.sign(voucher, opts.seed ?? this.seed);
+    const sig = this.#signer(opts.seed, opts.key).sign(voucherBytes);
     return { voucher, payment: { voucher, voucherBytes, sig } };
   }
 
@@ -301,10 +339,12 @@ export class TestBuyer {
     return r;
   }
 
-  /** A signed close stating the given lanes. */
-  close(cycle: number, lanes: LaneState[], total: bigint, issuedAt: bigint, seed = this.seed): { close: CloseVoucherV1; bytes: Uint8Array; sig: Uint8Array } {
+  /** A signed close stating the given lanes (by the buyer's key, or an ed25519 `seed` or another `key`). */
+  close(cycle: number, lanes: LaneState[], total: bigint, issuedAt: bigint, seed?: Uint8Array | TestSessionKey): { close: CloseVoucherV1; bytes: Uint8Array; sig: Uint8Array } {
     const close: CloseVoucherV1 = { genesis: GENESIS, bureau: BUREAU, tabId: this.tabId, cycle, lanes, total, issuedAt };
-    return { close, bytes: CloseVoucherV1Codec.encode(close), sig: CloseVoucherV1Codec.sign(close, seed) };
+    const bytes = CloseVoucherV1Codec.encode(close);
+    const signer = seed instanceof Uint8Array ? ed25519SessionKey(seed) : (seed ?? this.key);
+    return { close, bytes, sig: signer.sign(bytes) };
   }
 
   /** The close a buyer derives from its own lane memory. */
@@ -331,18 +371,26 @@ export interface Fixture {
 export const TAB_ID = 7n;
 
 export function setup(
-  opts: { tab?: Partial<TabView>; line?: Partial<LineView>; now?: bigint; config?: Omit<SellerConfigInput, 'genesis' | 'bureau' | 'sellerToken'> } = {},
+  opts: {
+    tab?: Partial<TabView>;
+    line?: Partial<LineView>;
+    now?: bigint;
+    config?: Omit<SellerConfigInput, 'genesis' | 'bureau' | 'sellerToken'>;
+    /** The buyer's session key: the line pins its key id and the buyer signs with it. Default: the ed25519 BUYER_SEED. */
+    buyerKey?: TestSessionKey;
+  } = {},
 ): Fixture {
   const config = sellerConfig({ genesis: GENESIS, bureau: BUREAU, sellerToken: SELLER_TOKEN, ...opts.config });
   const bureau = new FakeBureau();
+  const buyerKey = opts.buyerKey ?? BUYER_ED25519;
   bureau.tabs.set(TAB_ID, makeTab(opts.tab));
-  bureau.lines.set(1n, makeLine(opts.line));
+  bureau.lines.set(1n, makeLine({ sessionKey: buyerKey.keyId, ...opts.line }));
   const clock = new MutableClock(opts.now ?? T0 + 1000n);
   const gate = new SpendGate(bureau, { now: () => Number(clock.now) });
   const store = new SqliteSellerStore(':memory:');
   const signer = new SeedSellerSigner();
   const engine = new SellerEngine({ config, gate, store, signer, clock: clock.fn });
-  return { config, bureau, gate, store, signer, engine, clock, buyer: new TestBuyer(TAB_ID, clock), tabId: TAB_ID };
+  return { config, bureau, gate, store, signer, engine, clock, buyer: new TestBuyer(TAB_ID, clock, buyerKey), tabId: TAB_ID };
 }
 
 /** Serves one call through the engine (no HTTP): begin, complete with `charge`, and let the buyer accept the receipt. */

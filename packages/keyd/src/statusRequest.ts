@@ -14,7 +14,8 @@
  *
  * No other ccd-tab/v1 domain tag is a prefix of this one or has it as a prefix. It is sent as
  * `CCD-TAB-AUTH: <hex(TabStatusRequestV1)>.<hex(signature)>`; a seller checks the signature
- * against the line's pinned `ccdtab:session-v1` key, exactly as it checks vouchers.
+ * against the line's pinned session key in that key's scheme (ed25519, or EIP-191 for an EVM key:
+ * the codec's `verifySessionSignature`), exactly as it checks vouchers. Both signatures are 64 bytes.
  */
 import { bytesEqual, CodecError, type ContractAddress, contractAddress, fromHex, toHex, utf8 } from '@opentab/codec';
 

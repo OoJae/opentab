@@ -2272,7 +2272,9 @@ dependencies = [
  "concordium-std",
  "ed25519-dalek",
  "hex",
+ "secp256k1",
  "sha2",
+ "sha3",
 ]
 
 [[package]]

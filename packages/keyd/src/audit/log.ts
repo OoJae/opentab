@@ -1,6 +1,6 @@
 /**
  * Append-only JSONL audit log with a hash chain. One line per signing decision:
- * `{ v, seq, time, method, keyName, keyId, messageHash, outcome, error?, prev, hash }` where
+ * `{ v, seq, time, method, keyName, keyId, keyType?, messageHash, outcome, error?, prev, hash }` where
  * `hash = hex(SHA-256(JCS(entry without hash)))` and `prev` is the previous entry's hash (64 zeros
  * for the first). It records key ids and message hashes only, never key material or messages.
  * Each append is fsynced before keyd releases the signature it records.
@@ -26,6 +26,8 @@ export interface AuditRecord {
   keyName: string | null;
   /** hex H(serialize(ExternalKeyId)) of the key used. */
   keyId: string | null;
+  /** `secp256k1` when the key used is an EVM key; absent for an ed25519 key (entries as before). */
+  keyType?: 'secp256k1';
   /** hex SHA-256 of the exact signing preimage (or of the receipt for a resync). */
   messageHash: string | null;
   outcome: AuditOutcome;
@@ -73,6 +75,7 @@ const entrySchema = z.strictObject({
   method: z.string().max(64),
   keyName: z.string().max(64).nullable(),
   keyId: hex64.nullable(),
+  keyType: z.literal('secp256k1').optional(),
   messageHash: hex64.nullable(),
   outcome: z.enum(AUDIT_OUTCOMES),
   error: z.string().max(200).optional(),
@@ -93,6 +96,7 @@ function buildEntry(record: AuditRecord, head: AuditHead, time: Date): AuditEntr
     method: record.method,
     keyName: record.keyName,
     keyId: record.keyId,
+    ...(record.keyType === undefined ? {} : { keyType: record.keyType }),
     messageHash: record.messageHash,
     outcome: record.outcome,
     ...(record.error === undefined ? {} : { error: record.error.slice(0, 200) }),

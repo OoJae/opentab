@@ -1,19 +1,20 @@
 /**
  * The signing interfaces shared by every OpenTab package.
  *
- * Every signature is a 64-byte raw ed25519 signature over the codec's domain-tagged signing
- * preimage for that message (or `helloSigningBytes` / `acceptSigningBytes` for the handshake).
- * No signer ever signs caller-supplied raw bytes.
+ * Every signature is 64 bytes over the codec's domain-tagged signing preimage for that message (or
+ * `helloSigningBytes` / `acceptSigningBytes` for the handshake): raw ed25519, or, for an EVM buyer
+ * session key (secp256k1, spec §2.0), ECDSA over the EIP-191 `personal_sign` digest as `r‖s` with a
+ * low S. The key id says which. No signer ever signs caller-supplied raw bytes.
  */
 import type { AccountTransactionSignature, Transaction } from '@concordium/web-sdk';
 import type {
   AgentCardSignatureJson,
+  AnyHandshakeHello,
   CloseAckV1,
   CloseVoucherV1,
   ConsentAttestationV1,
   ExternalKeyId,
   HandshakeAccept,
-  HandshakeHello,
   LimitV1,
   ReceiptV1,
   ReportV1,
@@ -24,9 +25,9 @@ import type { DrpRequestV1 } from './drpRequest.js';
 import type { TabStatusRequestV1 } from './statusRequest.js';
 
 export interface KeyIdentity {
-  /** The CIS-8 ExternalKeyId this key is bound under. */
+  /** The CIS-8 ExternalKeyId this key is bound under; its type says how the key signs. */
   keyId(): Promise<ExternalKeyId>;
-  /** 32 bytes. */
+  /** 32 bytes (ed25519), or 33 (a compressed secp256k1 key: an EVM buyer session key). */
   publicKey(): Promise<Uint8Array>;
 }
 
@@ -43,12 +44,13 @@ export interface VoucherPolicy {
  */
 export interface SignedVoucher {
   voucher: VoucherV1;
-  /** The buyer's 64-byte ed25519 signature over the voucher's signing preimage. */
+  /** The buyer's 64-byte signature over the voucher's signing preimage, in the session key's scheme. */
   signature: Uint8Array;
 }
 
 export interface BuyerSigner extends KeyIdentity {
-  signHello(hello: HandshakeHello): Promise<Uint8Array>;
+  /** The hello names this key as `iss.sessionKey` (an ed25519 key) or `iss.sessionKeyId` (an EVM key). */
+  signHello(hello: AnyHandshakeHello): Promise<Uint8Array>;
   signAgreement(agreement: TabAgreementV1): Promise<Uint8Array>;
   /**
    * Enforces per-lane strictly increasing seq, non-decreasing cumulative, tabLimit and

@@ -1,13 +1,17 @@
 /**
  * `opentab-keyd` command line:
- *   keygen --role <buyer|seller|attestor|ci-attestor> [--name N] [--key-dir D]
+ *   keygen --role <buyer|seller|attestor|ci-attestor> [--name N] [--key-type ed25519|secp256k1] [--namespace eip155:<id>] [--key-dir D]
+ *   create --role <role> [--key-type ed25519|secp256k1] [--namespace eip155:<id>] [--key-dir D] <name>
  *   cis8-proof --key N --account <owner address> [--contract i,s] [--genesis hex] [--key-dir D]
  *   agent-wallet-proof --wallet <export.json> --token-id T --owner <address> --nonce N --deadline <ms> [--contract i,s] [--genesis hex]
  *   serve [--socket P] [--key-dir D] [--state-dir D] [--bureau i,s] [--init] [--restored <when>]
  *   status [--socket P]
  *   audit-verify [--log P | --state-dir D]   (the log and its sealed segments)
  * Output is JSON on stdout. Nothing secret is ever printed: keygen prints only the public key and
- * the CIS-8 ExternalKeyId. `--restored` takes the restore's date and time (as KEYD_RESTORED).
+ * the CIS-8 ExternalKeyId (and, for a secp256k1 key, its EVM address). `create` is keygen with the
+ * name as its argument. `--key-type secp256k1` makes an EVM buyer session key (buyer role only;
+ * `--namespace` defaults to eip155:84532), and its `cis8-proof` is an `ethereum-personal-sign` proof.
+ * `--restored` takes the restore's date and time (as KEYD_RESTORED).
  * `serve` exits 1 when keyd stops signing (a failed persist or audit append), so its supervisor
  * restarts it; `status` exits 1 while keyd reports a failure.
  */
@@ -17,12 +21,16 @@ import {
   accountAddressFromBase58,
   accountAddressToBase58,
   cis8CanonicalMessage,
+  cis8EvmCanonicalMessage,
   type ContractAddress,
+  encodeCis8EvmRegisterParams,
   encodeExternalKeyId,
+  evmAddress,
   encodeRegisterExternalKeyParams,
   formatContractAddress,
   fromHex,
   parseContractAddress,
+  PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN,
   PROOF_SCHEME_SOLANA_ED25519,
   sessionKeyHash,
   TESTNET_CIS8,
@@ -35,7 +43,9 @@ import { destroyWallet, loadWalletExport } from './account/walletExport.js';
 import { verifyAuditChain } from './audit/log.js';
 import { daemonConfigFromEnv, defaultSocketPath, startDaemon } from './daemon.js';
 import { KeydError } from './errors.js';
+import type { LoadedKey } from './keys/key.js';
 import { defaultKeyDir, generateKeyFile, keyFilePath, readKeyFile } from './keys/keyfile.js';
+import { KEY_TYPES, type KeyType } from './keys/secret.js';
 import type { TabDirectory } from './policy/tabs.js';
 import { isKeyRole } from './roles.js';
 import { KeydClient } from './rpc/client.js';
@@ -50,7 +60,7 @@ export interface CliIo {
   tabs?: TabDirectory;
 }
 
-const USAGE = `usage: opentab-keyd <keygen|cis8-proof|agent-wallet-proof|serve|status|audit-verify> [options]`;
+const USAGE = `usage: opentab-keyd <keygen|create|cis8-proof|agent-wallet-proof|serve|status|audit-verify> [options]`;
 
 function out(io: CliIo, value: unknown): void {
   io.stdout(`${JSON.stringify(value, null, 2)}\n`);
@@ -94,23 +104,50 @@ function genesisArg(text: string | undefined): Uint8Array {
   }
 }
 
-async function keygen(args: string[], io: CliIo): Promise<void> {
-  const { values } = parseArgs({ args, strict: true, options: { role: { type: 'string' }, name: { type: 'string' }, 'key-dir': { type: 'string' } } });
+function keyTypeArg(text: string | undefined): KeyType {
+  if (text === undefined) return 'ed25519';
+  if (!(KEY_TYPES as readonly string[]).includes(text)) throw new KeydError('invalid_params', `--key-type must be ${KEY_TYPES.join(' or ')}`);
+  return text as KeyType;
+}
+
+/** The public description of a new key (an EVM key adds its type and address). */
+function keyReport(key: LoadedKey, file: string): Record<string, unknown> {
+  return {
+    name: key.name,
+    role: key.role,
+    file,
+    publicKey: toHex(key.secret.publicKey),
+    ...(key.secret.keyType === 'secp256k1' ? { keyType: key.secret.keyType, address: evmAddress(key.secret.publicKey) } : {}),
+    externalKeyId: { namespace: key.keyId.namespace, keyType: key.keyId.keyType, publicKey: toHex(key.keyId.publicKey) },
+    externalKeyIdHex: toHex(encodeExternalKeyId(key.keyId)),
+    sessionKeyHash: toHex(sessionKeyHash(key.keyId)),
+  };
+}
+
+/** `keygen` (the name by `--name`, default the role) and `create` (the name as the one argument). */
+async function keygen(args: string[], io: CliIo, nameArgument = false): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args,
+    strict: true,
+    allowPositionals: nameArgument,
+    options: {
+      role: { type: 'string' },
+      ...(nameArgument ? {} : { name: { type: 'string' } }),
+      'key-type': { type: 'string' },
+      namespace: { type: 'string' },
+      'key-dir': { type: 'string' },
+    },
+  });
   const role = required(values, 'role');
   if (!isKeyRole(role)) throw new KeydError('invalid_params', '--role must be buyer, seller, attestor or ci-attestor');
+  if (nameArgument && positionals.length !== 1) throw new KeydError('invalid_params', 'create takes exactly one key name');
   const dir = values['key-dir'] ?? defaultKeyDir(io.env);
-  const name = values.name ?? role;
-  const key = await generateKeyFile(dir, name, role);
+  const named = (values as { name?: string }).name;
+  const name = nameArgument ? (positionals[0] as string) : (named ?? role);
+  const keyType = keyTypeArg(values['key-type']);
+  const key = await generateKeyFile(dir, name, role, { keyType, ...(values.namespace === undefined ? {} : { namespace: values.namespace }) });
   try {
-    out(io, {
-      name: key.name,
-      role: key.role,
-      file: keyFilePath(dir, name),
-      publicKey: toHex(key.secret.publicKey),
-      externalKeyId: { namespace: key.keyId.namespace, keyType: key.keyId.keyType, publicKey: toHex(key.keyId.publicKey) },
-      externalKeyIdHex: toHex(encodeExternalKeyId(key.keyId)),
-      sessionKeyHash: toHex(sessionKeyHash(key.keyId)),
-    });
+    out(io, keyReport(key, keyFilePath(dir, name)));
   } finally {
     key.secret.destroy();
   }
@@ -133,6 +170,22 @@ async function cis8Proof(args: string[], io: CliIo): Promise<void> {
   try {
     const account = address(required(values, 'account'), '--account');
     const contract = contractArg(values.contract, TESTNET_CIS8);
+    if (key.secret.keyType === 'secp256k1') {
+      // An EVM key: the `ethereum-personal-sign` proof, 65 bytes r‖s‖v (spec §1.2).
+      const canonical = cis8EvmCanonicalMessage({ account, externalKey: key.keyId, contract, genesis: genesisArg(values.genesis) });
+      const signature = key.secret.signCis8Proof(canonical);
+      out(io, {
+        account: accountAddressToBase58(account),
+        contract: formatContractAddress(contract),
+        externalKey: { namespace: key.keyId.namespace, keyType: key.keyId.keyType, publicKey: toHex(key.keyId.publicKey) },
+        address: evmAddress(key.secret.publicKey),
+        proofScheme: PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN,
+        canonicalBytes: toHex(canonical),
+        signature: toHex(signature),
+        registerExternalKeyParameter: toHex(encodeCis8EvmRegisterParams(key.keyId, signature)),
+      });
+      return;
+    }
     const input = { account, externalKey: key.keyId, proofScheme: PROOF_SCHEME_SOLANA_ED25519, contract, genesis: genesisArg(values.genesis) };
     const canonical = cis8CanonicalMessage(input);
     const signature = key.secret.sign(canonical);
@@ -305,6 +358,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     switch (command) {
       case 'keygen':
         await keygen(args, io);
+        return 0;
+      case 'create':
+        await keygen(args, io, true);
         return 0;
       case 'cis8-proof':
         await cis8Proof(args, io);

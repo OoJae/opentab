@@ -4,17 +4,16 @@
  * node, is compared with the verifiable build.
  */
 import { InitName, ModuleReference } from '@concordium/web-sdk';
-import { contractAddress } from '@opentab/codec';
+import { contractAddress, fromHex } from '@opentab/codec';
 import { CIS8, CIS8004 } from '@opentab/registry/browser';
-import type { VerifyGrpc } from '@useopentab/cli/browser';
+import { TESTNET_BUREAU_HISTORY, type VerifyGrpc } from '@useopentab/cli/browser';
 import { describe, expect, it } from 'vitest';
-import { TESTNET_BUREAU_MODULES } from '@useopentab/cli/browser';
 import { createNode, REGISTRY_MODULE_CHECK_TTL_MS } from '../src/api/node.js';
 import type { BundleTransaction } from '../src/lib/bundle.js';
 import { bureauModuleVerdict, DEPLOYED_BUREAU, RegistryChangedError } from '../src/lib/moduleRefs.js';
 import { checkOnNode, memoChain } from '../src/lib/nodeChecks.js';
 import { VERIFIABLE_BUILD } from '../src/lib/verifiableBuild.js';
-import { BUREAU as BUREAU_13064, extendedNode, FLAGGED, REJECTED_OPEN_LINE, rejectedOpenLine } from './extended.js';
+import { BUREAU as BUREAU_13064, bureauUpgrades, CURRENT_BUREAU_MODULE, extendedNode, FLAGGED, REJECTED_OPEN_LINE, rejectedOpenLine, UPGRADE_BLOCK } from './extended.js';
 import { FakeNode, OWNER } from './fakes.js';
 
 const BUREAU = contractAddress(13064n, 0n);
@@ -124,7 +123,8 @@ describe('the bureau module, read from the node', () => {
 /**
  * The module the bureau ran in each bureau transaction's block (`verify demo`'s verifyBureauModule):
  * the page's node reads it (chain.instanceModule) and checks it against the CLI's
- * TESTNET_BUREAU_MODULES for the deployed testnet bureau.
+ * TESTNET_BUREAU_HISTORY for the deployed testnet bureau: the module the record lists for that
+ * block, each upgrade placed at its transaction's block.
  */
 describe('the bureau module in each transaction’s block', () => {
   const ITEM: BundleTransaction = { hash: REJECTED_OPEN_LINE, kind: 'openLine', label: 'openLine refused while flagged', expectEvents: [], expect: { sender: OWNER, rejectCode: FLAGGED } };
@@ -145,8 +145,8 @@ describe('the bureau module in each transaction’s block', () => {
     expect(await node.chain.instanceModule?.(DEPLOYED_BUREAU, BLOCK)).toBe(VERIFIABLE_BUILD.moduleRef);
   });
 
-  it('passes a transaction the bureau ran with a pinned module', async () => {
-    const { chain, reads } = chainRunning(TESTNET_BUREAU_MODULES[1]?.ref ?? '');
+  it('passes a transaction the bureau ran with the module the record lists for its block', async () => {
+    const { chain, reads } = chainRunning(CURRENT_BUREAU_MODULE);
     const r = await checkOnNode({ chain: memoChain(chain), bureau: BUREAU_13064 }, ITEM);
     if (r.status !== 'checked') throw new Error(r.reason);
     expect(r.verdict.kind).toBe('ok');
@@ -160,7 +160,32 @@ describe('the bureau module in each transaction’s block', () => {
     const { chain } = chainRunning(OTHER_MODULE);
     const r = await checkOnNode({ chain: memoChain(chain), bureau: BUREAU_13064 }, ITEM);
     if (r.status !== 'checked') throw new Error(r.reason);
-    expect(r.verdict.text).toContain(`✗ ${PINNED_CHECK}: ${OTHER_MODULE}, not a module pinned for <13064,0>`);
+    expect(r.verdict.kind).toBe('bad');
+    expect(r.report.checks.find((c) => c.name === PINNED_CHECK)).toMatchObject({ ok: false });
+    expect(r.verdict.text).toContain(OTHER_MODULE);
+  });
+
+  it('fails a module the bureau ran at another time than this block', async () => {
+    // Every block here is after the last recorded upgrade (from block UPGRADE_BLOCK): the module the
+    // bureau ran before it is not the one for this block.
+    expect(UPGRADE_BLOCK).toBeLessThan(200);
+    const earlier = TESTNET_BUREAU_HISTORY.runs.at(-2)?.ref ?? '';
+    const { chain } = chainRunning(earlier);
+    const r = await checkOnNode({ chain: memoChain(chain), bureau: BUREAU_13064 }, ITEM);
+    if (r.status !== 'checked') throw new Error(r.reason);
+    expect(r.report.checks.find((c) => c.name === PINNED_CHECK)).toMatchObject({ ok: false });
+  });
+
+  it('fails the check when a recorded upgrade transaction upgraded to another module', async () => {
+    const { chain } = chainRunning(CURRENT_BUREAU_MODULE);
+    const [first] = bureauUpgrades();
+    if (first === undefined) throw new Error('the record lists no upgrade');
+    const call = first.calls[0]!;
+    chain.setTx({ ...first, calls: [{ ...call, parameter: Uint8Array.from([...fromHex(OTHER_MODULE, 32), 0]) }] });
+    const r = await checkOnNode({ chain: memoChain(chain), bureau: BUREAU_13064 }, ITEM);
+    if (r.status !== 'checked') throw new Error(r.reason);
+    expect(r.report.checks.find((c) => c.name === PINNED_CHECK)).toMatchObject({ ok: false });
+    expect(r.report.checks.find((c) => c.name === PINNED_CHECK)?.detail).toContain(`to ${OTHER_MODULE} instead`);
   });
 
   it('pins no module for another bureau than the deployed one, unless the context names them', async () => {

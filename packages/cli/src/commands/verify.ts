@@ -12,7 +12,7 @@ import type { Report } from '../report.js';
 import { HASH_RE, type VerifyContext } from '../verify/common.js';
 import { DEADLINE_GRACE_MS, ranOutOfTime, settleBy } from '../verify/deadline.js';
 import { verifyDemo } from '../verify/demo.js';
-import { TESTNET_BUREAU_MODULES } from '../verify/expectRules.js';
+import { TESTNET_BUREAU_HISTORY } from '../verify/expectRules.js';
 import { fetchErrorText } from '../verify/httpRetry.js';
 import { verifyLine } from '../verify/line.js';
 import { nodePinnedBadge } from '../verify/pinnedBadge.js';
@@ -47,9 +47,10 @@ async function context(env: CommandEnv, opts: VerifyChainOptions = {}): Promise<
     anchorAccount: env.config.anchorAccount,
     drpAnchorAccounts: env.config.drpAnchorAccounts,
     genesis: fromHex(TESTNET_GENESIS_HEX, 32),
-    // Each bureau transaction's block must run a module pinned for the testnet bureau. Another
-    // bureau (OPENTAB_BUREAU) has none pinned here, and the check is left out.
-    ...(contractAddressEqual(bureau, TESTNET_BUREAU) ? { bureauModules: TESTNET_BUREAU_MODULES } : {}),
+    // Each bureau transaction's block must run the module docs/deployments/testnet.json lists for
+    // the testnet bureau at that block. Another bureau (OPENTAB_BUREAU) has no record here, and the
+    // check is left out.
+    ...(contractAddressEqual(bureau, TESTNET_BUREAU) ? { bureauHistory: TESTNET_BUREAU_HISTORY } : {}),
   };
   // A pinned badge's card is fetched with the command's deadline too (without one, verifyTx's own
   // check fetches it with the card fetch's 60 s budget).

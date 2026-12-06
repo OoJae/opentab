@@ -6,9 +6,11 @@
  * - the transaction is a finalized, successful `tab_bureau.openTab` that logged `TabOpened` for
  *   this tab, its line and its seller;
  * - the TabAgreementV1 names this network and bureau, its hash is the tab's `agreement_hash`, and
- *   it is signed by the line's pinned session key and by the seller's key the tab snapshotted;
+ *   it is signed by the line's pinned session key (in that key's scheme, spec §2.0: ed25519, or
+ *   EIP-191 secp256k1 for an EVM key) and by the seller's ed25519 key the tab snapshotted;
  * - the stored tab (tabOf) has the agreed seller wallet, limit, cycle, grace and lanes;
- * - with pinned bureau modules in the context, the bureau ran one of them in the openTab's block.
+ * - with the bureau's module history in the context, the bureau ran the module it lists for the
+ *   openTab's block.
  */
 import {
   accountAddressToBase58,
@@ -18,6 +20,7 @@ import {
   decodeOpenTabParams,
   ed25519Verify,
   encodeTabAgreementV1,
+  TabAgreementV1Codec,
   toHex,
 } from '@opentab/codec';
 import { type Report, ReportBuilder } from '../report.js';
@@ -59,7 +62,7 @@ export async function verifyTab(ctx: VerifyContext, tabId: bigint, openTx: strin
       const signed = encodeTabAgreementV1(a);
       if (rb.check('the tab and its line exist', tab !== null && line !== null) && tab !== null && line !== null) {
         rb.check('agreement hash = the tab’s agreement_hash', bytesEqual(agreementHash(a), tab.agreementHash));
-        rb.check('buyer signed with the line’s pinned session key', ed25519Verify(params.buyerSig, signed, line.sessionKey.publicKey));
+        rb.check('buyer signed with the line’s pinned session key', TabAgreementV1Codec.verifySession(a, params.buyerSig, line.sessionKey));
         rb.check('seller signed with the key the tab snapshotted', ed25519Verify(params.sellerSig, signed, tab.sellerKey));
         rb.check(
           'stored tab matches the agreement',

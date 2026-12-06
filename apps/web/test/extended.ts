@@ -36,7 +36,7 @@ import {
   utf8,
 } from '@opentab/codec';
 import type { EvidenceBundle } from '@useopentab/cli/bundle';
-import { TESTNET_DRP_ANCHOR_ACCOUNTS, type TxRecord } from '@useopentab/cli/browser';
+import { TESTNET_BUREAU_HISTORY, TESTNET_DRP_ANCHOR_ACCOUNTS, type TxRecord } from '@useopentab/cli/browser';
 import type { TxDetail } from '../src/api/indexer.js';
 import { addressFrom, BUREAU_INDEX, CI_ATTESTOR_PUB, CI_ATTESTOR_SEED, type FakeIndexer, type FakeNode, OWNER, SESSION_PUB, SESSION_SEED, SPONSOR, TESTNET_GENESIS } from './fakes.js';
 
@@ -87,6 +87,24 @@ function baseTx(hash: string, height: number, sender: string, patch: Partial<TxR
     ...patch,
   };
 }
+
+/** The first block of the bureau's recorded upgrades here: before every transaction of the run. */
+export const UPGRADE_BLOCK = 10;
+
+/**
+ * The bureau's upgrades as docs/deployments/testnet.json lists them (TESTNET_BUREAU_HISTORY), one
+ * per block from {@link UPGRADE_BLOCK}: the per-block module check places each module by them.
+ */
+export function bureauUpgrades(): TxRecord[] {
+  return TESTNET_BUREAU_HISTORY.runs.slice(1).map((run, i) =>
+    baseTx(run.upgradeTx ?? '', UPGRADE_BLOCK + i, OWNER, {
+      calls: [{ contract: BUREAU, receiveName: 'tab_bureau.upgrade', amount: 0n, parameter: Uint8Array.from([...fromHex(run.ref, 32), 0]), events: [] }],
+    }),
+  );
+}
+
+/** The module the record says the bureau runs after its last upgrade (every block of the run here). */
+export const CURRENT_BUREAU_MODULE = TESTNET_BUREAU_HISTORY.runs.at(-1)?.ref ?? '';
 
 /** The openLine parameter CI_OWNER sent for its second agent (token 1318) with a CI attestation. */
 export function openLineParameter(owner = OWNER): Uint8Array {
@@ -241,6 +259,7 @@ export function setCapLineViews(node: FakeNode, kAfter = 1): void {
 
 /** The node as the extended run left it: all four transactions and the views their checks read. */
 export function extendedNode(node: FakeNode): FakeNode {
+  for (const tx of bureauUpgrades()) node.setTx(tx);
   node.setTx(rejectedOpenLine());
   node.setTx(settlement(false));
   node.setTx(settlement(true));

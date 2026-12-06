@@ -98,7 +98,7 @@ export interface VoucherPayload {
   readonly lane: number;
   /** hex(VoucherV1) */
   readonly voucher: string;
-  /** hex(ed25519 signature by the line's pinned session key) */
+  /** hex(64-byte signature by the line's pinned session key, in its scheme: ed25519, or EIP-191 `r‖s` for an EVM key; spec §2.0) */
   readonly sig: string;
 }
 

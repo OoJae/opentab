@@ -9,6 +9,10 @@
  * grace period is at least the buyer's floor. Only then does it sign the agreement itself, so the
  * result is ready for `openTab`.
  *
+ * The buyer's session key: the hello names an ed25519 key in `iss.sessionKey` and an EVM key
+ * (`eip155` / `secp256k1-compressed`) in `iss.sessionKeyId` (spec §5), and the buyer's own
+ * signatures are checked in the key's scheme. The seller's keys are always ed25519.
+ *
  * Prices: the buyer names its own per-call ceiling and per-cycle budget for the tab (never the
  * seller's), and refuses a seller whose quoted price is above them. The agreement's
  * `price_schedule_hash` is compared with the seller's on-chain policy only; no price is checked
@@ -18,22 +22,24 @@
 import {
   type AgentView,
   agentTokenAddress,
+  type AnyHandshakeHello,
   bytesEqual,
   type ContractAddress,
   CodecError,
   contractAddressEqual,
+  type ExternalKeyId,
   decodeTabAgreementV1,
   encodeTabAgreementV1,
   externalKeyIdEqual,
   fromHex,
   type HandshakeAccept,
-  type HandshakeHello,
   handshakeHash,
   helloHash,
   jcsString,
   type LineView,
   type OpenTabParams,
   type SellerView,
+  sessionKeyIdHex,
   type TabAgreementV1,
   TabAgreementV1Codec,
   TESTNET_CIS8004,
@@ -42,7 +48,7 @@ import {
   verifyHello,
 } from '@opentab/codec';
 import { isUrlDeclared } from './card.js';
-import { checkTerms, isSameOwner, keyBoundTo, sessionPublicKey } from './checks.js';
+import { buyerSessionKey, checkTerms, isSameOwner, keyBoundTo, sessionPublicKey } from './checks.js';
 import { HandshakeError, type HandshakeErrorCode } from './errors.js';
 import type { BadgeVerifier, CardSource, HandshakeChain, HandshakeTransport, TransportResponse } from './ports.js';
 import type { HandshakeBuyerSigner } from './signer.js';
@@ -145,7 +151,8 @@ export interface BuyerPriceCaps {
 /** A verified handshake: everything `openTab` needs, and the transcript for audit. */
 export interface HandshakeOutcome {
   readonly url: string;
-  readonly hello: HandshakeHello;
+  /** The hello sent: `iss.sessionKey` for an ed25519 buyer key, `iss.sessionKeyId` for an EVM key. */
+  readonly hello: AnyHandshakeHello;
   readonly helloSig: Uint8Array;
   readonly accept: HandshakeAccept;
   readonly acceptSig: Uint8Array;
@@ -165,6 +172,8 @@ export interface HandshakeOutcome {
 interface Preflight {
   /** The URL to dial, resolved and checked. */
   readonly url: string;
+  /** The buyer's session key id (the line pins it) and its public key: 32 bytes ed25519, or 33 for an EVM key. */
+  readonly keyId: ExternalKeyId;
   readonly publicKey: Uint8Array;
   readonly seller: SellerView;
   readonly sellerKey: Uint8Array;
@@ -205,6 +214,14 @@ function isPositiveU64(v: unknown): v is bigint {
 /** A grace floor clamped to `0..cycleMs`. */
 function clampGrace(grace: bigint, cycleMs: bigint): bigint {
   return grace < 0n ? 0n : grace > cycleMs ? cycleMs : grace;
+}
+
+/**
+ * A buyer signature check in the session key's scheme: `ed25519` with the raw 32-byte key (as
+ * before EVM keys), otherwise under the key id (the codec's `verifySessionSignature`).
+ */
+function buyerSigned(pre: Preflight, ed25519: () => boolean, byKeyId: () => boolean): boolean {
+  return sessionPublicKey(pre.keyId) !== null ? ed25519() : byKeyId();
 }
 
 function canonicalUrl(url: string): string {
@@ -250,16 +267,24 @@ export class HandshakeInitiator {
 
     const pre = await this.#preflight(request, sellerToken);
     const nowSec = Math.floor(this.#now() / 1000);
-    const hello: HandshakeHello = {
-      iss: { badge: agentTokenAddress(this.#registry, this.#c.buyerToken), lineId: this.#c.lineId.toString(), sessionKey: toHex(pre.publicKey) },
+    const badge = agentTokenAddress(this.#registry, this.#c.buyerToken);
+    const lineId = this.#c.lineId.toString();
+    const body = {
       aud: { badge: request.sellerBadge, url: pre.url },
       terms: { limit: request.limit.toString(), cycleMs: Number(request.cycleMs), maxLanes: request.maxLanes },
       nonce: base64url(this.#randomBytes(16)),
       iat: nowSec,
       exp: nowSec + this.#helloTtlSec,
     };
+    // An ed25519 key in iss.sessionKey (as before EVM keys); any other key by its whole key id.
+    const hello: AnyHandshakeHello =
+      sessionPublicKey(pre.keyId) !== null
+        ? { iss: { badge, lineId, sessionKey: toHex(pre.publicKey) }, ...body }
+        : { iss: { badge, lineId, sessionKeyId: sessionKeyIdHex(pre.keyId) }, ...body };
     const helloSig = await guard(this.#c.signer.signHello(hello), 'signer_failed', 'signHello');
-    if (!verifyHello(hello, helloSig, pre.publicKey, STRICT)) fail('signer_key_invalid', 'the signer did not sign with its session key');
+    if (!buyerSigned(pre, () => verifyHello(hello, helloSig, pre.publicKey, STRICT), () => verifyHello(hello, helloSig, pre.keyId, STRICT))) {
+      fail('signer_key_invalid', 'the signer did not sign with its session key');
+    }
 
     const timeoutMs = this.#c.timeoutMs ?? 10_000;
     const maxBytes = this.#c.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
@@ -299,8 +324,8 @@ export class HandshakeInitiator {
     ]);
     if (card !== undefined && card !== null && 'failed' in card) throw card.failed;
 
-    if (sessionPublicKey(keyId) === null || !bytesEqual(keyId.publicKey, publicKey)) {
-      fail('signer_key_invalid', 'the signer key is not a ccdtab:session-v1 ed25519 key');
+    if (buyerSessionKey(keyId) === null || !bytesEqual(keyId.publicKey, publicKey)) {
+      fail('signer_key_invalid', 'the signer key is not a buyer session key (ccdtab:session-v1 ed25519, or eip155 secp256k1-compressed)');
     }
     if (line === null || standing === null) fail('line_not_found', `line ${this.#c.lineId} does not exist`);
     if (line.status !== 'Active') fail('line_not_active', 'the line is closed');
@@ -337,7 +362,7 @@ export class HandshakeInitiator {
       ...(this.#c.maxLanes === undefined ? {} : { maxLanes: this.#c.maxLanes }),
     });
     if (problem !== null) fail(problem.code, problem.message);
-    return { url, publicKey, seller, sellerKey, line };
+    return { url, keyId, publicKey, seller, sellerKey, line };
   }
 
   /** The seller agent must be Active, owned and paid as its bureau record says. */
@@ -356,7 +381,7 @@ export class HandshakeInitiator {
     request: HandshakeRequest,
     sellerToken: bigint,
     pre: Preflight,
-    hello: HandshakeHello,
+    hello: AnyHandshakeHello,
     helloSig: Uint8Array,
     response: TransportResponse,
     caps: BuyerPriceCaps,
@@ -393,9 +418,12 @@ export class HandshakeInitiator {
     this.#checkAgreement(request, sellerToken, pre.seller, agreement, transcript);
 
     const buyerSig = await guard(this.#c.signer.signAgreement(agreement), 'signer_failed', 'signAgreement');
-    if (!TabAgreementV1Codec.verify(agreement, buyerSig, pre.publicKey, STRICT)) {
-      fail('signer_key_invalid', 'the signer did not sign the agreement with its session key');
-    }
+    const agreementSigned = buyerSigned(
+      pre,
+      () => TabAgreementV1Codec.verify(agreement, buyerSig, pre.publicKey, STRICT),
+      () => TabAgreementV1Codec.verifySession(agreement, buyerSig, pre.keyId, STRICT),
+    );
+    if (!agreementSigned) fail('signer_key_invalid', 'the signer did not sign the agreement with its session key');
     return {
       url: pre.url,
       hello,

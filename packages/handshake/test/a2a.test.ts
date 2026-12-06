@@ -126,7 +126,7 @@ describe('A2A binding: round trip', () => {
     const httpBody = jcsString({ hello: out.hello, sig: toHex(out.helloSig) });
     expect(new TextDecoder().decode(s.forwarded[0])).toBe(httpBody);
     // The signature is over JCS(hello), whatever JSON-RPC text carried it.
-    expect(verifyHello(out.hello, out.helloSig, fromHex(out.hello.iss.sessionKey, 32), { strict: true })).toBe(true);
+    expect('sessionKey' in out.hello.iss && verifyHello(out.hello, out.helloSig, fromHex(out.hello.iss.sessionKey, 32), { strict: true })).toBe(true);
   });
 
   it('answers on one responder for both bindings, sharing its nonce store', async () => {

@@ -10,10 +10,13 @@ import {
   contractAddress,
   ed25519KeyId,
   ed25519PublicKey,
+  keccak256,
   type LimitV1,
   type LineTermsV1,
   type ReceiptV1,
   type ReportV1,
+  secp256k1KeyId,
+  secp256k1PublicKey,
   sessionKeyHash,
   sha256,
   type TabAgreementV1,
@@ -42,6 +45,12 @@ export const ATTESTOR_PUB = ed25519PublicKey(ATTESTOR_SEED);
 
 export const BUYER_SESSION_KEY = ed25519KeyId(BUYER_SESSION_PUB);
 export const SELLER_SESSION_KEY = ed25519KeyId(SELLER_SESSION_PUB);
+
+/** The TEST-ONLY EVM session key of spec/vectors (spec §6): keccak256 of a public label. */
+export const BUYER_EVM_SECRET = keccak256(utf8('opentab TEST-ONLY seed: evm session key'));
+export const BUYER_EVM_PUB = secp256k1PublicKey(BUYER_EVM_SECRET);
+/** `eip155:84532` / `secp256k1-compressed` / the 33-byte key. */
+export const BUYER_EVM_KEY = secp256k1KeyId(BUYER_EVM_PUB);
 
 /** Not real accounts: 32 test bytes each. */
 export const BUYER_OWNER = testBytes32('buyer owner account');

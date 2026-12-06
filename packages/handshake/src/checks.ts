@@ -15,6 +15,8 @@ import {
   type Registration,
   type SellerView,
   SESSION_KEY_NAMESPACE,
+  type SessionKeyScheme,
+  sessionKeyScheme,
   type SpendNoGoReason,
   type Standing,
   type StandingKey,
@@ -30,7 +32,9 @@ export const MAX_OPEN_TABS_PER_LINE = 32;
 
 /**
  * The 32-byte ed25519 key of a session key id, or `null` unless it is exactly namespace
- * `ccdtab:session-v1`, key type `ed25519` and 32 bytes (the contract's `session_ed25519`).
+ * `ccdtab:session-v1`, key type `ed25519` and 32 bytes (the contract's `session_ed25519`). Seller
+ * session keys are always of this form; a buyer session key may also be an EVM key
+ * ({@link buyerSessionKey}).
  */
 export function sessionPublicKey(key: ExternalKeyId): Uint8Array | null {
   if (key.namespace !== SESSION_KEY_NAMESPACE || key.keyType !== KEY_TYPE_ED25519 || key.publicKey.length !== 32) {
@@ -40,11 +44,28 @@ export function sessionPublicKey(key: ExternalKeyId): Uint8Array | null {
 }
 
 /**
+ * The scheme of a buyer session key id, or `null` unless it is one of the forms the contract's
+ * `buyer_session_key` accepts (spec §1.2): `ccdtab:session-v1` / `ed25519` / 32 bytes, or
+ * `eip155:<chain id>` / `secp256k1-compressed` / 33 bytes (an EVM key, which signs with EIP-191).
+ */
+export function buyerSessionKey(key: ExternalKeyId): SessionKeyScheme | null {
+  return sessionKeyScheme(key);
+}
+
+/**
  * The displacement check (spec §3.5): `ownerOfKey(key)` is Active, owned by `owner`, holds a
- * byte-identical ExternalKeyId, and the key is a session ed25519 key.
+ * byte-identical ExternalKeyId, and the key is a session ed25519 key. For a seller key.
  */
 export function keyBoundTo(registration: Registration | null, owner: Uint8Array, key: ExternalKeyId): boolean {
   return sessionPublicKey(key) !== null && isKeyBoundTo(registration, owner, key);
+}
+
+/**
+ * The displacement check for a buyer session key: as {@link keyBoundTo}, for a key of either
+ * scheme ({@link buyerSessionKey}), as the contract's `check_spend` reads it.
+ */
+export function buyerKeyBoundTo(registration: Registration | null, owner: Uint8Array, key: ExternalKeyId): boolean {
+  return buyerSessionKey(key) !== null && isKeyBoundTo(registration, owner, key);
 }
 
 /** A T1/T2 line also answers for its owner's account key (spec §3.4); a T0 line has no linked key. */
@@ -97,7 +118,7 @@ export function lineSpendDecision(input: LineSpendInput): LineSpendDecision {
   if (!input.registryOk) return { go: false, reason: 'RegistryChanged' };
   if (input.buyerAgent === null || input.buyerAgent.status !== 'Active') return { go: false, reason: 'AgentRevoked' };
   if (!bytesEqual(input.buyerAgent.ownerAccount, line.owner)) return { go: false, reason: 'OwnerChanged' };
-  if (!keyBoundTo(input.buyerKey, line.owner, line.sessionKey)) return { go: false, reason: 'KeyRevokedOrDisplaced' };
+  if (!buyerKeyBoundTo(input.buyerKey, line.owner, line.sessionKey)) return { go: false, reason: 'KeyRevokedOrDisplaced' };
   if (input.sellerAgent === null || input.sellerAgent.status !== 'Active') return { go: false, reason: 'SellerNotActive' };
   return { go: true };
 }

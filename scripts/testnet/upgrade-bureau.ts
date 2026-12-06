@@ -7,6 +7,8 @@
  *   pnpm exec tsx scripts/testnet/upgrade-bureau.ts [<module.wasm.v1>] --execute   sends
  *     [--source <archive.tar>]              the module's source archive (default: the recorded path)
  *     [--save-onchain-module <file>]        also write the running module's bytes (getModuleSource)
+ *     [--build-record <file.json>]          the build record of the new module (default:
+ *                                           docs/deployments/verifiable-build.json)
  *
  * The default module is the `module.path` of docs/deployments/verifiable-build.json (today
  * contracts/tab_bureau/target/verifiable/tab_bureau-sourcelink.wasm.v1). The module must be the
@@ -57,7 +59,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   AccountAddress,
@@ -113,7 +115,8 @@ import {
 
 const REPO = resolve(import.meta.dirname, '..', '..');
 const RECORD_PATH = join(REPO, 'docs', 'deployments', 'testnet.json');
-const BUILD_RECORD_PATH = join(REPO, 'docs', 'deployments', 'verifiable-build.json');
+/** The build record of the new module unless --build-record names another, repository-relative. */
+export const DEFAULT_BUILD_RECORD = 'docs/deployments/verifiable-build.json';
 const CI_RECORD_PATH = join(REPO, 'docs', 'deployments', 'testnet-ci.json');
 const KEYS = process.env.OPENTAB_KEYS_DIR ?? join(homedir(), 'opentab-keys');
 export const EXPLORER = 'https://ccdexplorer.io/testnet';
@@ -155,12 +158,13 @@ export interface CliOptions {
   module: string | undefined;
   source: string | undefined;
   saveOnchainModule: string | undefined;
+  buildRecord: string | undefined;
 }
 
 export class UsageError extends Error {}
 
 export const USAGE =
-  'usage: upgrade-bureau.ts [<module.wasm.v1>] [--source <archive.tar>] [--save-onchain-module <file>] [--execute]';
+  'usage: upgrade-bureau.ts [<module.wasm.v1>] [--source <archive.tar>] [--save-onchain-module <file>] [--build-record <file.json>] [--execute]';
 
 export function parseCli(argv: string[]): CliOptions {
   let parsed;
@@ -172,6 +176,7 @@ export function parseCli(argv: string[]): CliOptions {
         execute: { type: 'boolean', default: false },
         source: { type: 'string' },
         'save-onchain-module': { type: 'string' },
+        'build-record': { type: 'string' },
       },
       strict: true,
     });
@@ -184,6 +189,7 @@ export function parseCli(argv: string[]): CliOptions {
     module: parsed.positionals[0],
     source: parsed.values.source,
     saveOnchainModule: parsed.values['save-onchain-module'],
+    buildRecord: parsed.values['build-record'],
   };
 }
 
@@ -259,14 +265,14 @@ const sha256Hex = (b: Uint8Array): string => createHash('sha256').update(b).dige
  * module ref the record names, and the recorded image and archive hash in that build info.
  * Returns the module ref and its Wasm, or throws.
  */
-export function checkModuleFile(fileBytes: Uint8Array, buildRecord: BuildRecord, label = 'the module'): { ref: string; wasm: Uint8Array } {
+export function checkModuleFile(fileBytes: Uint8Array, buildRecord: BuildRecord, label = 'the module', buildRecordFile = DEFAULT_BUILD_RECORD): { ref: string; wasm: Uint8Array } {
   const ref = sha256Hex(fileBytes);
   const { version, wasm } = wasmOfVersioned(fileBytes);
   if (version !== 1) throw new Error(`${label}: module version ${version}, expected 1`);
   const buildInfo = customSections(wasm).get('concordium-build-info');
   if (buildInfo === undefined) throw new Error(`${label} carries no concordium-build-info section: not a verifiable build`);
   if (buildRecord.module.moduleRef !== ref) {
-    throw new Error(`docs/deployments/verifiable-build.json records module ${buildRecord.module.moduleRef}, ${label} is ${ref}`);
+    throw new Error(`${buildRecordFile} records module ${buildRecord.module.moduleRef}, ${label} is ${ref}`);
   }
   if (indexOf(buildInfo, new TextEncoder().encode(buildRecord.image.reference)) < 0) {
     throw new Error(`${label}'s build info does not name the image ${buildRecord.image.reference}`);
@@ -438,7 +444,7 @@ export function probeParam(newRef: string, call: ViewCall): Uint8Array {
  * `upgrades` once (a rerun with the same upgradeTx adds nothing). A record from before `upgrades`
  * existed keeps its one earlier upgrade as the first entry. Every other field is kept.
  */
-export function recordAfterUpgrade(record: DeploymentRecord, entry: UpgradeEntry, buildRecord: BuildRecord, explorer = EXPLORER): DeploymentRecord {
+export function recordAfterUpgrade(record: DeploymentRecord, entry: UpgradeEntry, buildRecord: BuildRecord, explorer = EXPLORER, buildRecordFile = DEFAULT_BUILD_RECORD): DeploymentRecord {
   const previous = Array.isArray(record.previousModuleRefs) ? record.previousModuleRefs : [];
   const earlier: UpgradeEntry[] = Array.isArray(record.upgrades)
     ? record.upgrades
@@ -471,7 +477,7 @@ export function recordAfterUpgrade(record: DeploymentRecord, entry: UpgradeEntry
     verifiableBuildImage: buildRecord.image.reference,
     verifiableBuildImageDigest: buildRecord.image.digest,
     verifiableBuildSourceArchiveSha256: buildRecord.sourceArchive.sha256,
-    verifiableBuildRecord: 'docs/deployments/verifiable-build.json',
+    verifiableBuildRecord: buildRecordFile,
   };
 }
 
@@ -589,9 +595,9 @@ export function maxEnergyFor(used: bigint): bigint {
 }
 
 /** What is left to do by hand after the upgrade (docs/runbooks/bureau-upgrade.md, after the upgrade). */
-export function followUps(newRef: string): string[] {
+export function followUps(newRef: string, buildRecordFile = DEFAULT_BUILD_RECORD): string[] {
   return [
-    `commit docs/deployments/testnet.json and docs/deployments/verifiable-build.json (module ${newRef.slice(0, 8)}…)`,
+    `commit docs/deployments/testnet.json and ${buildRecordFile} (module ${newRef.slice(0, 8)}…)`,
     `pin the module in infra/railway/topology.ts (BUREAU_MODULE / EXPECTED_BUREAU_MODULE) and redeploy the indexer, which reports degraded until then`,
     `publish the source archive at the module's source link (release asset), then check CCDExplorer shows the module as verified`,
     `run the nightly testnet suite once by hand`,
@@ -697,13 +703,14 @@ async function main(argv: string[]): Promise<number> {
   const { execute } = cli;
 
   const record = JSON.parse(readFileSync(RECORD_PATH, 'utf8')) as DeploymentRecord;
-  const buildRecord = JSON.parse(readFileSync(BUILD_RECORD_PATH, 'utf8')) as BuildRecord;
+  const buildRecordFile = cli.buildRecord === undefined ? DEFAULT_BUILD_RECORD : relative(REPO, resolve(cli.buildRecord));
+  const buildRecord = JSON.parse(readFileSync(join(REPO, buildRecordFile), 'utf8')) as BuildRecord;
   const ciRecord = JSON.parse(readFileSync(CI_RECORD_PATH, 'utf8')) as { sellers?: { tokenId: string }[] };
 
-  if (cli.module === undefined && buildRecord.module.path === undefined) throw new Error('verifiable-build.json names no module.path: pass the module file');
+  if (cli.module === undefined && buildRecord.module.path === undefined) throw new Error(`${buildRecordFile} names no module.path: pass the module file`);
   const modulePath = resolve(cli.module ?? join(REPO, buildRecord.module.path as string));
   const fileBytes = new Uint8Array(readFileSync(modulePath));
-  const local = checkModuleFile(fileBytes, buildRecord, modulePath);
+  const local = checkModuleFile(fileBytes, buildRecord, modulePath, buildRecordFile);
   const newRef = local.ref;
   /** The module the instance runs before the upgrade (after it, the record names the new one). */
   const oldRef = record.moduleRef === newRef ? (record.previousModuleRefs?.at(-1) ?? record.moduleRef) : record.moduleRef;
@@ -727,7 +734,7 @@ async function main(argv: string[]): Promise<number> {
     verified !== null,
     verified !== null
       ? `verify-build recorded with exit code 0 for this module and archive (${verified.ranAt ?? 'no date'})`
-      : `verify-build recorded with exit code 0 for ${recordedModulePath(buildRecord, newRef) ?? 'this module'} and ${buildRecord.sourceArchive.path ?? 'the archive'} in docs/deployments/verifiable-build.json`,
+      : `verify-build recorded with exit code 0 for ${recordedModulePath(buildRecord, newRef) ?? 'this module'} and ${buildRecord.sourceArchive.path ?? 'the archive'} in ${buildRecordFile}`,
   );
 
   const client = new ConcordiumGRPCNodeClient('grpc.testnet.concordium.com', 20000, credentials.createSsl(), { timeout: 60_000 });
@@ -811,7 +818,7 @@ async function main(argv: string[]): Promise<number> {
     events.filter((e): e is ContractTraceEvent => e !== null && e !== undefined);
 
   const writeRecord = (entry: UpgradeEntry): void => {
-    const updated = recordAfterUpgrade(record, entry, buildRecord);
+    const updated = recordAfterUpgrade(record, entry, buildRecord, EXPLORER, buildRecordFile);
     writeFileSync(RECORD_PATH, JSON.stringify(updated, null, 2) + '\n');
     console.log(`wrote ${RECORD_PATH} (moduleRef ${entry.to.slice(0, 8)}…, upgradeTx ${entry.upgradeTx.slice(0, 8)}…)`);
   };
@@ -1053,7 +1060,7 @@ async function main(argv: string[]): Promise<number> {
     }),
   );
   console.log('follow-ups (docs/runbooks/bureau-upgrade.md):');
-  for (const f of followUps(newRef)) console.log(`  - ${f}`);
+  for (const f of followUps(newRef, buildRecordFile)) console.log(`  - ${f}`);
   return failures.length === 0 ? 0 : 1;
 }
 

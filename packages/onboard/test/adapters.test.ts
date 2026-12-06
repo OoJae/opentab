@@ -17,6 +17,7 @@ import {
   type BlockItemSummary,
 } from '@concordium/web-sdk';
 import { contractAddress, ed25519KeyId, fromHex, toHex } from '@opentab/codec';
+import { generateKeyFile } from '@opentab/keyd';
 import { describe, expect, it } from 'vitest';
 import { DirCardStore, SafeCardFetcher } from '../src/adapters/cards.js';
 import { GrpcOnboardChain, type OnboardGrpc, outcomeOf } from '../src/adapters/grpc.js';
@@ -276,6 +277,16 @@ describe('KeydSessionKeys', () => {
     await expect(keys.signCis8('k', new TextEncoder().encode('CCD-TAB/v1/voucher....'))).rejects.toThrow(expect.objectContaining({ code: 'invalid_input' }));
     const sig = await keys.signCis8('k', new TextEncoder().encode('CIS-8/v1/canonical' + 'x'.repeat(10)));
     expect(sig).toHaveLength(64);
+  });
+
+  it('refuses an EVM buyer key by name: it is bound with an ethereum-personal-sign proof, not here', async () => {
+    const dir = path.join(await tempDir(), 'keyd');
+    await generateKeyFile(dir, 'scout-evm', 'buyer', { keyType: 'secp256k1', namespace: 'eip155:84532' });
+    const keys = new KeydSessionKeys(dir);
+    await expect(keys.ensure('scout-evm', 'buyer', { mustExist: true })).rejects.toThrow(
+      expect.objectContaining({ code: 'key_mismatch', message: expect.stringContaining('opentab-keyd cis8-proof --key scout-evm') }),
+    );
+    await expect(keys.signCis8('scout-evm', new TextEncoder().encode('CIS-8/v1/canonical' + 'x'.repeat(10)))).rejects.toThrow(expect.objectContaining({ code: 'key_mismatch' }));
   });
 
   it('refuses a key directory with group or world access', async () => {

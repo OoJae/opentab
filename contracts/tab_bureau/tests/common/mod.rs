@@ -6,6 +6,8 @@
 //! wallets with real 162-byte proofs, binds CIS-8 session keys with
 //! `solana-ed25519` proofs, and deploys `tab_bureau` from the raw wasm that
 //! `cargo build --target wasm32v1-none --release -p tab_bureau` produces.
+//! [`evm`] adds EVM (secp256k1) session keys bound with
+//! `ethereum-personal-sign` proofs.
 //!
 //! ALL KEYS HERE ARE TEST-ONLY. They are derived from fixed, public labels.
 #![allow(dead_code)]
@@ -30,6 +32,8 @@ use std::{
     sync::OnceLock,
 };
 use tab_bureau::{messages::*, *};
+
+pub mod evm;
 
 /// Testnet genesis block hash (spec §1.1).
 pub const GENESIS: [u8; 32] = [

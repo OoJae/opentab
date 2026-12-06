@@ -48,6 +48,7 @@ import {
   ReportV1Codec,
   type SellerView,
   SESSION_KEY_NAMESPACE,
+  sessionKeyScheme,
   type SettleTabParams,
   type SpendDecision,
   type Standing,
@@ -142,6 +143,7 @@ function keyOf(key: StandingKey): string {
   return toHex(encodeStandingKey(key));
 }
 
+/** A seller session key: ed25519 only (buyer keys may also be EVM keys, `sessionKeyScheme`). */
 function sessionKey(key: ExternalKeyId): Uint8Array | null {
   return key.namespace === SESSION_KEY_NAMESPACE && key.keyType === KEY_TYPE_ED25519 && key.publicKey.length === 32 ? key.publicKey : null;
 }
@@ -253,8 +255,8 @@ export class FakeBureau {
     if (line.status !== 'Active') reject('LineNotActive');
     if (ctx.now >= line.validUntil) reject('Expired');
     if (ownerFlagged(s, line, ctx.now)) reject('Flagged');
-    const buyerKey = sessionKey(line.sessionKey) ?? reject('KeyNotBound');
-    if (!TabAgreementV1Codec.verify(a, p.buyerSig, buyerKey)) reject('BadSignature');
+    if (sessionKeyScheme(line.sessionKey) === null) reject('KeyNotBound');
+    if (!TabAgreementV1Codec.verifySession(a, p.buyerSig, line.sessionKey)) reject('BadSignature');
     const seller = s.sellers.get(a.sellerToken) ?? reject('UnknownSeller');
     const sellerAgent = s.agents.get(a.sellerToken);
     if (sellerAgent === undefined || sellerAgent.status !== 'Active') reject('AgentNotActive');
@@ -344,8 +346,8 @@ export class FakeBureau {
     const tab = s.tabs.get(c.tabId) ?? reject('NotFound');
     if (tab.status === 'Closed') reject('TabNotActive');
     const line = s.lines.get(tab.lineId) ?? reject('NotFound');
-    const buyerKey = sessionKey(line.sessionKey) ?? reject('KeyNotBound');
-    if (!CloseVoucherV1Codec.verify(c, p.buyerSig, buyerKey)) reject('BadSignature');
+    if (sessionKeyScheme(line.sessionKey) === null) reject('KeyNotBound');
+    if (!CloseVoucherV1Codec.verifySession(c, p.buyerSig, line.sessionKey)) reject('BadSignature');
     const lanes = tab.lanes.map((l) => ({ ...l }));
     let previous = -1;
     for (const st of c.lanes) {
@@ -446,7 +448,7 @@ export class FakeBureau {
       if (!ReportV1Codec.verify(report, p.reportSig, sellerKeyFor(s, tab))) reject('BadSignature');
     }
     const line = s.lines.get(tab.lineId) ?? reject('NotFound');
-    const buyerKey = sessionKey(line.sessionKey) ?? reject('KeyNotBound');
+    if (sessionKeyScheme(line.sessionKey) === null) reject('KeyNotBound');
     const perLane = tab.lanes.map((l) => l.chargedCumulative);
     let previous = -1;
     for (const { voucher: v, sig } of p.vouchers) {
@@ -456,7 +458,7 @@ export class FakeBureau {
       if (v.issuedAt < tab.openedAt || v.issuedAt > cycleEnd) reject('CycleOutOfRange');
       if (v.lane <= previous || v.lane >= tab.maxLanes) reject('LaneOutOfRange');
       previous = v.lane;
-      if (!VoucherV1Codec.verify(v, sig, buyerKey)) reject('BadSignature');
+      if (!VoucherV1Codec.verifySession(v, sig, line.sessionKey)) reject('BadSignature');
       const recorded = perLane[v.lane] ?? 0n;
       if (v.ackedCumulative > recorded) perLane[v.lane] = v.ackedCumulative;
     }
@@ -598,7 +600,7 @@ function ownerFlagged(s: BureauState, line: LineView, now: bigint): boolean {
 /** The displacement check (spec §3.5). */
 function keyBound(s: BureauState, key: ExternalKeyId, owner: Uint8Array): boolean {
   const reg = s.keys.get(toHex(encodeExternalKeyId(key)));
-  return reg !== undefined && reg.status === 'Active' && bytesEqual(reg.owner, owner) && externalKeyIdEqual(reg.externalKey, key) && sessionKey(key) !== null;
+  return reg !== undefined && reg.status === 'Active' && bytesEqual(reg.owner, owner) && externalKeyIdEqual(reg.externalKey, key) && sessionKeyScheme(key) !== null;
 }
 
 /** The seller key acks and reports are checked against: the current key while the owner is unchanged, else the snapshot. */

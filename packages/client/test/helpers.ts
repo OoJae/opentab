@@ -15,18 +15,22 @@ import {
   decodeVoucherV1,
   ed25519KeyId,
   ed25519PublicKey,
-  ed25519Verify,
   encodeCloseAckV1,
   encodeReceiptV1,
+  type ExternalKeyId,
+  keccak256,
   type LineView,
   type ReceiptV1,
   ReceiptV1Codec,
   responseHash,
+  secp256k1KeyId,
+  secp256k1PublicKey,
   sha256,
   type TabView,
   testnetGenesis,
   toHex,
   utf8,
+  verifySessionSignature,
 } from '@opentab/codec';
 import { createLocalSigners, KeyFileAccountSigner, type LocalSigners, type LocalSignersOptions, parseTabAuthHeader, parseWalletExport, TAB_AUTH_HEADER } from '@opentab/keyd';
 import type { ClientChain, FacilitatorInfo, FacilitatorPort, RedeemResult, SubmitResult } from '../src/index.js';
@@ -50,6 +54,18 @@ export const SELLER_SEED = testSeed('seller session key');
 export const OTHER_SEED = testSeed('someone else');
 export const BUYER_PUB = ed25519PublicKey(BUYER_SEED);
 export const SELLER_PUB = ed25519PublicKey(SELLER_SEED);
+/** The line's ed25519 session key id (the default buyer key). */
+export const BUYER_KEY = ed25519KeyId(BUYER_PUB);
+/**
+ * The TEST-ONLY EVM buyer session key of spec §2a and spec/vectors (`evm`):
+ * keccak256("opentab TEST-ONLY seed: evm session key"). Never funded or bound.
+ */
+export const EVM_SECRET = keccak256(utf8('opentab TEST-ONLY seed: evm session key'));
+export const EVM_PUB = secp256k1PublicKey(EVM_SECRET);
+/** Its key id: `eip155:84532` / `secp256k1-compressed` / 33 bytes. */
+export const EVM_KEY = secp256k1KeyId(EVM_PUB);
+/** keyd options for a secp256k1 (EVM) buyer key, for {@link signers}. */
+export const EVM_BUYER = Object.freeze({ buyerSeed: EVM_SECRET, buyerKeyType: 'secp256k1' as const });
 
 export class Clock {
   ms = T0;
@@ -112,7 +128,7 @@ export function lineView(over: Partial<LineView> = {}): LineView {
     buyerToken: 5n,
     owner: new Uint8Array(32).fill(3),
     buyerWallet: null,
-    sessionKey: ed25519KeyId(BUYER_PUB),
+    sessionKey: BUYER_KEY,
     tier: 0,
     standingKey: { kind: 'account', account: new Uint8Array(32).fill(3) },
     lineLimit: 100_000_000n,
@@ -310,12 +326,15 @@ export class FakeSeller {
   readonly #notRetained = new Map<string, string>();
   next: Misbehaviour = 'none';
   calls = 0;
+  /** The line's pinned buyer session key: vouchers and status requests verify under it, in its scheme. */
+  readonly buyerKey: ExternalKeyId;
   readonly #clock: Clock;
   readonly #seed: Uint8Array;
 
-  constructor(clock: Clock, seed: Uint8Array = SELLER_SEED) {
+  constructor(clock: Clock, seed: Uint8Array = SELLER_SEED, buyerKey: ExternalKeyId = BUYER_KEY) {
     this.#clock = clock;
     this.#seed = seed;
+    this.buyerKey = buyerKey;
   }
 
   readonly fetch: typeof fetch = async (input, init) => {
@@ -328,7 +347,7 @@ export class FakeSeller {
       // Only the tab's buyer may read it: a fresh TabStatusRequestV1 signed by the line key.
       const auth = parseTabAuthHeader(req.headers.get(TAB_AUTH_HEADER));
       const fresh = auth !== null && auth.request.tabId === TAB_ID && Math.abs(Number(auth.request.issuedAt) - this.#clock.now()) <= 60_000;
-      if (auth === null || !fresh || !ed25519Verify(auth.sig, auth.bytes, BUYER_PUB)) return json(401, { error: 'unauthorized' });
+      if (auth === null || !fresh || !verifySessionSignature(this.buyerKey, auth.sig, auth.bytes)) return json(401, { error: 'unauthorized' });
       this.statusReads++;
       if (mode === 'status_trickle') return new Response(trickle(10), { status: 200, headers: { 'content-type': 'application/json' } });
       // `?cycle=n`: the lanes as of the end of cycle n (packages/seller's tabStatusHandler), unless this seller predates it.
@@ -380,7 +399,7 @@ export class FakeSeller {
     const { payload } = JSON.parse(Buffer.from(header, 'base64').toString('utf8')) as { payload: { voucher: string; sig: string } };
     const voucherBytes = Buffer.from(payload.voucher, 'hex');
     const v = decodeVoucherV1(voucherBytes);
-    if (!ed25519Verify(Buffer.from(payload.sig, 'hex'), voucherBytes, BUYER_PUB)) return json(402, { error: 'bad_signature' });
+    if (!verifySessionSignature(this.buyerKey, Buffer.from(payload.sig, 'hex'), voucherBytes)) return json(402, { error: 'bad_signature' });
     const replay = this.#replays.get(toHex(sha256(voucherBytes)));
     if (replay !== undefined) {
       return new Response(replay.body, {
@@ -510,7 +529,11 @@ export class FakeSeller {
     if (mode === 'close_oversize') return json(200, { ack: '00', sig: '00', pad: 'x'.repeat(70_000) });
     if (mode === 'close_trickle') return new Response(trickle(1_000), { status: 200, headers: { 'content-type': 'application/json' } });
     const body = (await req.json()) as { close: string; sig: string };
-    const close = decodeCloseVoucherV1(Buffer.from(body.close, 'hex'));
+    const closeBytes = Buffer.from(body.close, 'hex');
+    const close = decodeCloseVoucherV1(closeBytes);
+    if (!verifySessionSignature(this.buyerKey, Buffer.from(body.sig, 'hex'), closeBytes)) {
+      return json(400, { error: 'bad_signature', message: "the close is not signed by the line's session key" });
+    }
     // Ack only a close stating exactly the last receipt of each lane of the named cycle (by voucher time).
     const tails = this.tails(close.cycle);
     const stated = new Map(close.lanes.map((l) => [l.lane, l]));

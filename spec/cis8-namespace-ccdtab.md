@@ -1,7 +1,7 @@
-# CIS-8 namespaces `ccdtab:session-v1` and `ccdtab:attestor-v1`
+# CIS-8 namespaces `ccdtab:session-v1` and `ccdtab:attestor-v1`, and EVM session keys
 
-Status: draft 0.3 (29 Nov 2026; 0.2 added agent card signatures, §9; 0.3 states what a revoked
-seller key can still sign, §8). Companion to
+Status: draft 0.4 (6 Dec 2026; 0.2 added agent card signatures, §9; 0.3 states what a revoked
+seller key can still sign, §8; 0.4 adds EVM buyer session keys under `eip155:*`, §2a). Companion to
 `spec/ccd-tab-v1.md` (§1.2, §2.12, §3.5). Where the two disagree, `ccd-tab-v1.md` and the
 `tab_bureau` code win.
 
@@ -17,6 +17,12 @@ It covers two namespaces:
 |---|---|---|---|
 | `ccdtab:session-v1` | buyer and seller session keys | `hello` / `accept`, `TabAgreementV1`, `VoucherV1`, `ReceiptV1`, `CloseVoucherV1`, `CloseAckV1`, `ReportV1`, `LimitV1`; its agent's A2A card (§9) | `tab_bureau`, buyers, sellers; card readers |
 | `ccdtab:attestor-v1` | the consent attestor | `ConsentAttestationV1`; the operator agent's A2A card (§9) | `tab_bureau` (by its allow-list), auditors; card readers |
+
+It also defines (§2a) how a **buyer** binds an EVM (secp256k1) session key under the CAIP-2
+namespace of an EVM chain, `eip155:<chain id>`, and how verifiers resolve it. Such a key signs the
+buyer's messages (`hello`, `TabAgreementV1`, `VoucherV1`, `CloseVoucherV1`, `TabStatusRequestV1`)
+with EIP-191 `personal_sign` (`ccd-tab-v1.md` §2.0). `eip155:*` is a different namespace from
+`ccdtab:session-v1`, so the rule below on key types holds.
 
 The suffix `-v1` names this profile. A change to the key type, the proof scheme or the key id
 rules MUST use a new namespace; bindings under an old namespace keep their meaning.
@@ -45,6 +51,84 @@ JSON messages carry a session key as 64 lowercase hex digits of `public_key` (th
 `ExternalKeyId` before verifying a signature or looking the key up.
 
 `LineTermsV1.session_key_hash` is `SHA-256(serialize(ExternalKeyId))` of the buyer session key.
+
+## 2a. EVM session keys (`eip155:*`)
+
+A buyer MAY use a secp256k1 session key instead of an ed25519 one. Its key id is:
+
+- `namespace`: `eip155:` followed by the chain id in decimal, 1 to 32 digits with no leading zero
+  (the CAIP-2 reference of an EVM chain; ASCII, case-sensitive). OpenTab uses `eip155:84532`
+  (Base Sepolia). The chain id has no role in verification, but it is part of the key id: a key
+  bound under `eip155:84532` is not bound under `eip155:8453`;
+- `key_type`: exactly `secp256k1-compressed`;
+- `public_key`: exactly 33 bytes, the SEC1 compressed point, starting `02` or `03`.
+
+It serializes to 77 bytes for `eip155:84532`.
+
+**Always the compressed form.** CIS-8 also accepts `secp256k1-uncompressed` (65 bytes) at
+registration, but the live module (`3236c1…9afd`) stores and answers every secp256k1 key in its
+compressed form: `ownerOfKey` returns a registration whose `external_key` is
+`secp256k1-compressed` / 33 bytes whichever form was registered or asked for. The displacement
+check compares that answer with the pinned id byte for byte (§6, condition 4), so a line that
+pinned the uncompressed id would always fail with `KeyNotBound`. Registrants SHOULD submit, and
+lines MUST pin, the compressed form; the contract refuses any other form (`KeyNotBound`).
+`contracts/tab_bureau/tests/cis8_evm.rs` codifies this against the live module bytes.
+
+**Proof scheme.** Registrations of EVM keys use the CIS-8 proof scheme `ethereum-personal-sign`:
+ECDSA secp256k1 over `keccak256("\x19Ethereum Signed Message:\n" ‖ ascii(len(m)) ‖ m)`, where `m`
+is the canonical message of §3 with `proof_scheme` = `"ethereum-personal-sign"` (217 bytes for an
+`eip155:84532` compressed key, 251 for an uncompressed one). The proof is 65 bytes `r‖s‖v`, low S,
+with `v` 27/28 (0/1 is accepted too). The live module refuses a 64-byte proof, a high S, a proof
+made for another account (all `InvalidProof`, -7100) and a 20-byte address as key type (-7107).
+viem's `account.signMessage({ message: { raw: m } })` produces the proof.
+
+**Use.** An EVM session key:
+
+- MUST be a buyer session key. Sellers and attestors keep ed25519 keys; the contract refuses an EVM
+  key in `registerSeller` (`KeyNotBound`) and authorizes attestors by their ed25519 keys only;
+- MUST be dedicated to ccd-tab, generated for this role, and held by a signer (keyd) that signs only
+  the messages listed in §1 and its own canonical message of §3. It MUST NOT be a wallet key that
+  applications can ask to `personal_sign` arbitrary bytes, and MUST NOT be the agent's ERC-8004
+  identity key or any key that posts transactions;
+- signs no agent card (§9) in this draft.
+
+Its signatures in ccd-tab messages are 64 bytes `r‖s` (no `v`), low S (`ccd-tab-v1.md` §2.0).
+JSON messages that carry an EVM session key carry its whole key id: the handshake's
+`iss.sessionKeyId` is the lowercase hex of `serialize(ExternalKeyId)`. A receiver verifies by that
+key's scheme and then requires the line's pinned key to be byte-identical.
+
+Rotation and revocation are those of a buyer key (§7, §8): a line pins its key for its whole
+life, and a revocation stops new tabs and new credit while the vouchers signed before it remain
+evidence (`reportDefault` verifies them against the pinned key).
+
+**Example (informative, TEST-ONLY key).** The secret is
+`keccak256("opentab TEST-ONLY seed: evm session key")` and is public. The owner and the CIS-8
+instance are those of §10.
+
+```
+secret            08635c8dd5946bb589ae91cc5c869660f1812a6ff0ad825e98a2c93dcdb52d8d
+public_key        02d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde
+address (EIP-55)  0xd672c4C476B0FA5d73611f714B4767871c95C647
+ExternalKeyId     0c000000 6569703135353a3834353332
+                  14000000 736563703235366b312d636f6d70726573736564
+                  21000000 02d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde
+session_key_hash  04a270a6403d92a2af706de3ea7ae64f67aad4f04c5db688dbaaca45c1ca3639
+canonical (217 B) 4349532d382f76312f63616e6f6e6963616c
+                  ccefb98b2c625dae28328786f1e13d72db045b3a84e5a58989a2d47bb2fe56c8
+                  0132000000000000 0000000000000000
+                  4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796
+                  0c000000 6569703135353a3834353332
+                  <ExternalKeyId above>
+                  16000000 657468657265756d2d706572736f6e616c2d7369676e
+digest            9563c1383a38be8429695326a20c87c4fed7798cb6a996bc56ff4a9df235ae80
+proof (65 B)      f80332bd1e16c77d639fa8dbf7c2e90765504b0b2589f6988c9a4e512623e4e3
+                  596f34b08a9d4875a3c1b92eb642f5c70dd2102ab681f1999072247817d44e2f 1c
+```
+
+The canonical bytes equal the hosted Agent Registry MCP's `build_cis8_canonical_bytes`, the proof
+is viem's (`packages/codec/test/fixtures/cis8-evm-canonical.json`), and the live CIS-8 module
+accepts it from the owner account at `<12801,0>` (`contracts/tab_bureau/tests/cis8_evm.rs`). The
+same key signs the `"evm"` objects of `spec/vectors` (`ccd-tab-v1.md` §6).
 
 ## 3. Proof scheme
 
@@ -112,7 +196,8 @@ A key `K` is valid for an owner account `O` if and only if all of these hold:
 3. `R.owner` equals `O`, byte for byte;
 4. `R.external_key` equals `K`, byte for byte;
 5. `K` is a session key id as defined in §2 (namespace `ccdtab:session-v1`, key type `ed25519`,
-   32 bytes).
+   32 bytes) or, for a buyer, an EVM session key id as defined in §2a (`eip155:<chain id>`,
+   `secp256k1-compressed`, 33 bytes starting `02` or `03`).
 
 Otherwise `K` is revoked, unbound or displaced, and the operation fails (`KeyNotBound` in the
 contract, `KeyRevokedOrDisplaced` from `check_spend`, `key_revoked_or_displaced` or
@@ -254,7 +339,13 @@ proof signature   f6df837983907f4cd4e40b7c62da8229e997fdd3cf93ef37817268da392121
 - `@opentab/codec`: `SESSION_KEY_NAMESPACE`, `ATTESTOR_KEY_NAMESPACE`, `KEY_TYPE_ED25519`,
   `PROOF_SCHEME_SOLANA_ED25519`, `ed25519KeyId`, `sessionKeyHash`, `cis8CanonicalMessage`,
   `isKeyBoundTo`.
-- `tab_bureau`: `ExternalKeyId::session_ed25519` and `key_valid_for`.
+- `tab_bureau`: `ExternalKeyId::session_ed25519`, `ExternalKeyId::session_secp256k1`,
+  `ExternalKeyId::buyer_session_key` (§2a, draft 0.4), `sig::verify_session_sig` and
+  `key_valid_for`.
+- EVM keys (§2a): `@opentab/codec` has the key id, address and CIS-8 proof
+  (`secp256k1KeyId`, `cis8EvmCanonicalMessage`, `encodeCis8EvmRegisterParams`); the session
+  signature verifier, keyd's EVM keys and the `sessionKeyId` hello are not implemented in the
+  TypeScript packages yet.
 - `@opentab/handshake`: `sessionPublicKey` and `keyBoundTo`; the card source checks a card's
   signature (§9).
 - Card signatures (§9): `@opentab/codec` (`cardKid`, `parseCardKid`, `a2aCardPayload`,

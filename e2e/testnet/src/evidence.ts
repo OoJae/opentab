@@ -12,7 +12,7 @@
  *
  * Pure functions: tests feed them recorded values.
  */
-import { formatContractAddress, type ContractAddress, sha256, toHex } from '@opentab/codec';
+import { encodeExternalKeyId, type ExternalKeyId, formatContractAddress, type ContractAddress, sha256, toHex } from '@opentab/codec';
 import { EVIDENCE_FORMAT, type EvidenceBundle, RECEIPT_LOG_FORMAT, type ReceiptLog, type TxKind, UNPRINTABLE } from '@useopentab/cli/bundle';
 
 export const EXPLORER = 'https://ccdexplorer.io/testnet';
@@ -69,6 +69,11 @@ export function receiptLog(o: {
   readonly bureau: ContractAddress;
   readonly tabId: bigint;
   readonly buyerKey: Uint8Array;
+  /**
+   * The line's whole session key id. Required by the log format for an EVM key (33-byte compressed
+   * secp256k1 `buyerKey`), whose vouchers verify by the scheme it names; optional for ed25519.
+   */
+  readonly buyerKeyId?: ExternalKeyId;
   readonly sellerKey: Uint8Array;
 }): ReceiptLog {
   const calls: ReceiptLog['calls'] = [];
@@ -99,6 +104,7 @@ export function receiptLog(o: {
     bureau: formatContractAddress(o.bureau),
     tabId: o.tabId.toString(),
     buyerKey: toHex(o.buyerKey),
+    ...(o.buyerKeyId === undefined ? {} : { buyerKeyId: toHex(encodeExternalKeyId(o.buyerKeyId)) }),
     sellerKey: toHex(o.sellerKey),
     calls,
   };

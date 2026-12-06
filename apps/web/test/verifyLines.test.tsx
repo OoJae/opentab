@@ -155,7 +155,7 @@ describe('/verify: a record without receipt logs', () => {
 describe('signatureVerdict', () => {
   const valid = { status: 'valid' } as const;
   /** The two fields the verdict reads: how many receipt logs, and how many signed messages were left past the limit. */
-  const view = (logs: number, omitted = 0) => ({ receiptLogs: Array.from({ length: logs }, () => ({ tabId: '3', buyerKey: '', sellerKey: '', calls: 1, problems: [] })), omittedSignatures: omitted });
+  const view = (logs: number, omitted = 0) => ({ receiptLogs: Array.from({ length: logs }, () => ({ tabId: '3', buyerKey: '', buyerKeyId: null, sellerKey: '', calls: 1, problems: [] })), omittedSignatures: omitted });
 
   it('follows the receipt logs, not the signature count', () => {
     expect(signatureVerdict(view(0), [])).toEqual({ kind: 'unchecked', text: NO_RECEIPTS });

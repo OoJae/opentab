@@ -134,7 +134,9 @@ import {
   type StandingKey,
   sellerPolicy,
   sellerView,
+  secp256k1KeyId,
   sessionKeyHash,
+  sessionKeyScheme,
   setAllowListsParams,
   setParamsParams,
   settleTabParams,
@@ -149,6 +151,7 @@ import {
   toHex,
   upgradeParams,
   VoucherV1Codec,
+  verifySessionSignature,
   vouchersHash,
   wire,
 } from '../src/index.js';
@@ -576,6 +579,90 @@ if (entries.length === 0) {
       expect(LimitV1Codec.encode(rl.limit)).toEqual(message('LimitV1', 0).bytes);
       expect(rl.tabId).toBe(rl.limit.tabId);
       expect(LimitV1Codec.verify(rl.limit, rl.sellerSig, sellerKey().publicKey)).toBe(true);
+    });
+
+    it('buyer signatures verify under the pinned key id (verifySession) as under the raw ed25519 key', () => {
+      const ot = named<OpenTabParams>('OpenTabParams/1 (TabAgreementV1/1)');
+      expect(sessionKeyScheme(buyerKey())).toBe('ed25519');
+      expect(TabAgreementV1Codec.verifySession(ot.agreement, ot.buyerSig, buyerKey())).toBe(true);
+      const st = named<SettleTabParams>('SettleTabParams/with CloseAck (CloseVoucherV1/1)');
+      expect(CloseVoucherV1Codec.verifySession(st.close, st.buyerSig, buyerKey())).toBe(true);
+      for (const e of entries.filter((x) => x.type === 'ReportDefaultParams')) {
+        for (const sv of valueOf<ReportDefaultParams>(e).vouchers) expect(VoucherV1Codec.verifySession(sv.voucher, sv.sig, buyerKey())).toBe(true);
+      }
+      // A seller key id is an ed25519 session key too; the seller signature is not the buyer's.
+      expect(TabAgreementV1Codec.verifySession(ot.agreement, ot.sellerSig, sellerKey())).toBe(true);
+      expect(TabAgreementV1Codec.verifySession(ot.agreement, ot.sellerSig, buyerKey())).toBe(false);
+    });
+  });
+
+  describe('EVM buyer session keys (spec §1.2, §2.0; draft 0.8)', () => {
+    const EVM_KEY = 'ExternalKeyId/evm session key (eip155:84532, secp256k1-compressed)';
+    const EVM_OPEN_LINE = 'OpenLineParams/evm (LineTermsV1/1 pinning the EVM session key)';
+    const EVM_LINE = 'Option<Line>/Some, EVM session key (lineOf)';
+    const EVM_OPEN_TAB = 'OpenTabParams/evm (TabAgreementV1/1, buyer_sig by the EVM session key)';
+    const evmKey = () => named<ExternalKeyId>(EVM_KEY);
+    const edBuyerKey = () => named<ExternalKeyId>('ExternalKeyId/buyer session key');
+    const sellerKey = () => named<RegisterSellerParams>('RegisterSellerParams/1').sessionKey;
+    const tabAgreementCase = () => (parseJsonExact(readFileSync(`${VECTORS_DIR}TabAgreementV1.json`, 'utf8')) as VectorCase[])[0]!;
+
+    it('the four entries are present', () => {
+      for (const name of [EVM_KEY, EVM_OPEN_LINE, EVM_LINE, EVM_OPEN_TAB]) expect(entries.some((e) => e.name === name), name).toBe(true);
+    });
+
+    it('the key id is eip155:84532 / secp256k1-compressed / the TEST-ONLY key, 77 bytes, and its hash is session_key_hash', () => {
+      const e = entry(EVM_KEY);
+      const key = evmKey();
+      const pk33 = fromHex(tabAgreementCase().evm!.public_key_compressed, 33);
+      expect(key).toEqual(secp256k1KeyId(pk33));
+      expect(sessionKeyScheme(key)).toBe('secp256k1');
+      expect(encodeExternalKeyId(key).length).toBe(77);
+      expect(toHex(encodeExternalKeyId(key))).toBe(e.bytes);
+      expect(decodeExternalKeyId(fromHex(e.bytes))).toEqual(key);
+      expect(toHex(sessionKeyHash(key))).toBe(e.hash);
+    });
+
+    it('openLine pins the EVM key: LineTermsV1/1 with its session_key_hash, the attestor still ed25519', () => {
+      const ol = named<OpenLineParams>(EVM_OPEN_LINE);
+      const edOl = named<OpenLineParams>('OpenLineParams/1 (LineTermsV1/1 + ConsentAttestationV1/1)');
+      expect(ol.sessionKey).toEqual(evmKey());
+      expect(ol.terms.sessionKeyHash).toEqual(sessionKeyHash(evmKey()));
+      expect({ ...ol.terms, sessionKeyHash: edOl.terms.sessionKeyHash }).toEqual(edOl.terms);
+      expect(ol.attestation.termsHash).toEqual(termsHash(ol.terms));
+      expect(ConsentAttestationV1Codec.verify(ol.attestation, ol.attestationSig, ol.attestorKey)).toBe(true);
+      expect(named<BureauConfig>('Config/testnet').attestors).toContainEqual(ol.attestorKey);
+      expect(toHex(encodeOpenLineParams(ol))).toBe(entry(EVM_OPEN_LINE).bytes);
+      expect(decodeOpenLineParams(fromHex(entry(EVM_OPEN_LINE).bytes))).toEqual(ol);
+    });
+
+    it('lineOf answers the EVM key byte for byte', () => {
+      const line = named<LineView | null>(EVM_LINE);
+      const ol = named<OpenLineParams>(EVM_OPEN_LINE);
+      expect(line?.sessionKey).toEqual(evmKey());
+      expect(line?.termsHash).toEqual(termsHash(ol.terms));
+      expect(toHex(encodeLineOfResult(line))).toBe(entry(EVM_LINE).bytes);
+      expect(decodeLineOfResult(fromHex(entry(EVM_LINE).bytes))).toEqual(line);
+    });
+
+    it('openTab: buyer_sig is the EIP-191 signature of TabAgreementV1/1, the seller signature unchanged', () => {
+      const ot = named<OpenTabParams>(EVM_OPEN_TAB);
+      const edOt = named<OpenTabParams>('OpenTabParams/1 (TabAgreementV1/1)');
+      const bytes = message('TabAgreementV1', 0).bytes;
+      expect(TabAgreementV1Codec.encode(ot.agreement)).toEqual(bytes);
+      expect(ot.agreement).toEqual(edOt.agreement);
+      expect(toHex(ot.buyerSig)).toBe(tabAgreementCase().evm!.signature);
+      expect(TabAgreementV1Codec.verifySession(ot.agreement, ot.buyerSig, evmKey())).toBe(true);
+      expect(verifySessionSignature(evmKey(), ot.buyerSig, bytes)).toBe(true);
+      // The scheme follows the pinned key: neither buyer signature verifies under the other key.
+      expect(TabAgreementV1Codec.verifySession(ot.agreement, ot.buyerSig, edBuyerKey())).toBe(false);
+      expect(TabAgreementV1Codec.verifySession(ot.agreement, edOt.buyerSig, evmKey())).toBe(false);
+      expect(TabAgreementV1Codec.verify(ot.agreement, ot.buyerSig, evmKey().publicKey)).toBe(false);
+      // The seller signs with ed25519 as before; the agreement hash stays SHA-256 of the same bytes.
+      expect(ot.sellerSig).toEqual(edOt.sellerSig);
+      expect(TabAgreementV1Codec.verify(ot.agreement, ot.sellerSig, sellerKey().publicKey)).toBe(true);
+      expect(agreementHash(ot.agreement)).toEqual(agreementHash(edOt.agreement));
+      expect(toHex(encodeOpenTabParams(ot))).toBe(entry(EVM_OPEN_TAB).bytes);
+      expect(decodeOpenTabParams(fromHex(entry(EVM_OPEN_TAB).bytes))).toEqual(ot);
     });
   });
 }

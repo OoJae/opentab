@@ -3,7 +3,10 @@
  *
  * - the transaction is a finalized, successful `tab_bureau.openLine` sent by the terms' owner;
  * - `LineOpened(line_id, commitment)` with `commitment = H(terms_hash ‖ H(attestation))`;
- * - the terms name this network and bureau and pin exactly the session key the line holds;
+ * - the terms name this network and bureau and pin exactly the session key the line holds, a buyer
+ *   session key of either form of spec §1.2: `ccdtab:session-v1` ed25519, or `eip155:<chain id>`
+ *   compressed secp256k1 (reported with its EIP-55 address). Its scheme is how the tab, settlement
+ *   and report checks verify the buyer's signatures;
  * - the ConsentAttestationV1 is for the same owner and terms, signed by an allow-listed attestor
  *   (a flagged CI attestor is reported as such) in the bureau's config before the block;
  * - its CCDVRA and CCDVAA anchors are finalized RegisterData transactions from the verifier's
@@ -12,7 +15,8 @@
  *   identity proof instead. The report names both anchors (`verify demo` refuses two lines that share
  *   one) and says that their binding to the line is attested ({@link IDENTITY_BINDING});
  * - the stored line (lineOf) matches the terms and the attestation;
- * - with pinned bureau modules in the context, the bureau ran one of them in the line's block.
+ * - with the bureau's module history in the context, the bureau ran the module it lists for the
+ *   line's block.
  */
 import {
   accountAddressToBase58,
@@ -25,13 +29,14 @@ import {
   externalKeyIdEqual,
   lineCommitment,
   sessionKeyHash,
+  sessionKeyScheme,
   termsHash,
   toHex,
 } from '@opentab/codec';
 import { VerificationAuditRecordV1, VerificationRequestV1 } from '@concordium/web-sdk';
 import { type Report, ReportBuilder } from '../report.js';
 import type { TxRecord } from './chain.js';
-import { attempt, bureauCall, bureauConfig, bureauEvents, ccd, finalizedTx, lineOf, verifyBureauModule, type VerifyContext } from './common.js';
+import { attempt, bureauCall, bureauConfig, bureauEvents, ccd, finalizedTx, lineOf, sessionKeyFacts, verifyBureauModule, type VerifyContext } from './common.js';
 
 /** The facts naming a line's CCDVRA and CCDVAA transactions (`verify demo` flags two lines that share one). */
 export const ANCHOR_FACTS = ['CCDVRA anchor', 'CCDVAA anchor'] as const;
@@ -84,6 +89,12 @@ export async function verifyLine(ctx: VerifyContext, lineId: bigint, openTx: str
   rb.check('terms name this network and bureau', bytesEqual(terms.genesis, ctx.genesis) && contractAddressEqual(terms.bureau, ctx.bureau));
   rb.check('sent by the owner the terms name', tx.sender === owner, tx.sender);
   rb.check('terms pin this session key', bytesEqual(sessionKeyHash(params.sessionKey), terms.sessionKeyHash));
+  const scheme = sessionKeyScheme(params.sessionKey);
+  rb.check(
+    'the session key is a buyer session key (ed25519, or EVM secp256k1)',
+    scheme !== null,
+    scheme === 'ed25519' ? 'ed25519 (ccdtab:session-v1)' : scheme === 'secp256k1' ? `EVM secp256k1 (${params.sessionKey.namespace}), signing with EIP-191 personal_sign` : `${params.sessionKey.namespace} / ${params.sessionKey.keyType}, ${params.sessionKey.publicKey.length} bytes`,
+  );
   rb.check(
     'attestation is for this owner, network, bureau and terms',
     bytesEqual(attestation.owner, terms.owner) &&
@@ -133,5 +144,6 @@ export async function verifyLine(ctx: VerifyContext, lineId: bigint, openTx: str
   rb.fact('per-seller max', ccd(terms.perSellerMax));
   rb.fact('valid until', new Date(Number(terms.validUntil)).toISOString());
   rb.fact('terms hash', toHex(tHash));
+  for (const [name, value] of sessionKeyFacts(params.sessionKey)) rb.fact(name, value);
   return rb.build();
 }

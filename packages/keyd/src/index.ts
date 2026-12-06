@@ -1,6 +1,7 @@
 /**
  * @opentab/keyd: the only process holding OpenTab's session and attestor keys (buyer session key,
- * seller session key, Bureau attestor, CI attestor); account keys never enter it. Typed,
+ * ed25519 or an EVM secp256k1 key; seller session key, Bureau attestor, CI attestor: ed25519);
+ * account keys never enter it. Typed,
  * policy-checked signing with durable lane high-water marks, restore detection, a hash-chained
  * audit log, a Unix-socket daemon and its client, in-process signers for tests, and Concordium
  * account-transaction signers (used in the services' own processes, not in the daemon).
@@ -11,9 +12,27 @@ export * from './drpRequest.js';
 export * from './errors.js';
 export * from './roles.js';
 export { MAX_ATTESTATION_TTL_MS, MAX_LIMIT_TTL_MS } from './validate.js';
-export { type KeyInfo, KEY_NAME_RE, keyFromSeed, keyInfo, type LoadedKey } from './keys/key.js';
-export { Ed25519Secret } from './keys/secret.js';
-export { defaultKeyDir, generateKeyFile, KEY_FILE_FORMAT, keyFilePath, loadKeyDir, readKeyFile } from './keys/keyfile.js';
+export {
+  type KeyInfo,
+  KEY_NAME_RE,
+  keyFromSecp256k1Secret,
+  keyFromSeed,
+  keyInfo,
+  keyTypeOfId,
+  type LoadedKey,
+  verifiesUnderKey,
+} from './keys/key.js';
+export { Ed25519Secret, KEY_TYPES, type KeyType, Secp256k1Secret, type SessionSecret } from './keys/secret.js';
+export {
+  defaultKeyDir,
+  generateKeyFile,
+  type GenerateKeyOptions,
+  KEY_FILE_FORMAT,
+  KEY_FILE_FORMAT_V2,
+  keyFilePath,
+  loadKeyDir,
+  readKeyFile,
+} from './keys/keyfile.js';
 export { DEFAULT_MAX_SKEW_MS, KeydCore, type KeydCoreOptions, type KeydStatus, type KeydStorage, KEYD_VERSION } from './core.js';
 export { FRESH_REREAD_WITHIN_MS, type LaneSyncResult, PolicyEngine, type PolicyEngineOptions, type PruneResult } from './policy/engine.js';
 export { cycleOf, MAX_VOUCHER_AHEAD_MS, planClose, planResync, planVoucher } from './policy/rules.js';

@@ -9,6 +9,9 @@ import {
   encodeSettleTabParams,
   encodeVoucherV1,
   requestHash,
+  secp256k1KeyId,
+  secp256k1PublicKey,
+  secp256k1SignEip191,
   toHex,
   type VoucherV1,
   VoucherV1Codec,
@@ -51,7 +54,10 @@ const requirement = (over: Partial<PaymentRequirements> = {}): PaymentRequiremen
 });
 
 /** A TEST-ONLY voucher signed with the buyer seed. */
-function voucherPayload(over: Partial<VoucherV1> = {}, req: PaymentRequirements = requirement()): PaymentPayload {
+/** How the buyer signs the voucher bytes: its ed25519 session seed by default. */
+type Sign = (message: Uint8Array) => Uint8Array;
+
+function voucherPayload(over: Partial<VoucherV1> = {}, req: PaymentRequirements = requirement(), sign?: Sign): PaymentPayload {
   const v: VoucherV1 = {
     genesis: GENESIS,
     bureau: BUREAU,
@@ -65,7 +71,8 @@ function voucherPayload(over: Partial<VoucherV1> = {}, req: PaymentRequirements 
     issuedAt: BigInt(w.clock.now()),
     ...over,
   };
-  return { x402Version: 2, accepted: req, payload: { tabId: v.tabId.toString(), lane: v.lane, voucher: toHex(encodeVoucherV1(v)), sig: toHex(VoucherV1Codec.sign(v, BUYER_SEED)) } };
+  const sig = sign === undefined ? VoucherV1Codec.sign(v, BUYER_SEED) : sign(encodeVoucherV1(v));
+  return { x402Version: 2, accepted: req, payload: { tabId: v.tabId.toString(), lane: v.lane, voucher: toHex(encodeVoucherV1(v)), sig: toHex(sig) } };
 }
 
 describe('supported', () => {
@@ -100,6 +107,23 @@ describe('verify (vouchers, no seller receipts)', () => {
     for (const [payload, req, reason] of cases) {
       expect(await w.facilitator.verify(payload, req), reason).toMatchObject({ isValid: false, invalidReason: reason });
     }
+  });
+
+  it('verifies in the scheme of the line’s pinned key: EIP-191 on an EVM line, and no signature of the other scheme', async () => {
+    const secret = new Uint8Array(32).fill(7);
+    const evmSign: Sign = (m) => secp256k1SignEip191(m, secret);
+    const line = w.bureau.lines.get(LINE_ID)!;
+    w.bureau.lines.set(LINE_ID, { ...line, sessionKey: secp256k1KeyId(secp256k1PublicKey(secret), 'eip155:84532') });
+    expect(await w.facilitator.verify(voucherPayload({}, requirement(), evmSign), requirement())).toMatchObject({ isValid: true, payer: BUYER_WALLET.address });
+    expect(await w.facilitator.verify(voucherPayload(), requirement())).toMatchObject({ isValid: false, invalidReason: 'bad_signature' });
+    // An EVM signature on the ed25519 line (past the spend gate's 30 s line cache).
+    w.bureau.lines.set(LINE_ID, line);
+    w.clock.ms += 31_000;
+    expect(await w.facilitator.verify(voucherPayload({}, requirement(), evmSign), requirement())).toMatchObject({ isValid: false, invalidReason: 'bad_signature' });
+    // A pinned key that is no buyer session key (an uncompressed EVM key).
+    w.bureau.lines.set(LINE_ID, { ...line, sessionKey: { namespace: 'eip155:84532', keyType: 'secp256k1-uncompressed', publicKey: new Uint8Array(65).fill(4) } });
+    w.clock.ms += 31_000;
+    expect(await w.facilitator.verify(voucherPayload({}, requirement(), evmSign), requirement())).toMatchObject({ isValid: false, invalidReason: 'key_not_bound' });
   });
 
   it('accepts issued_at up to 120 s old and 15 s ahead of its clock, as the seller does', async () => {

@@ -4,6 +4,7 @@
  * of message the key's role may sign.
  */
 import {
+  type AnyHandshakeHello,
   bytesEqual,
   CodecError,
   type ConsentAttestationV1,
@@ -11,11 +12,15 @@ import {
   contractAddressEqual,
   decodeTabAgreementV1,
   ed25519Verify,
+  type ExternalKeyId,
   fromHex,
   type HandshakeAccept,
   type HandshakeHello,
+  type HandshakeHelloWithKeyId,
+  helloSessionKeyId,
   MAX_LANES,
   type ReceiptV1,
+  sessionKeyIdHex,
   type TabAgreementV1,
   toHex,
   zeroHash,
@@ -42,9 +47,7 @@ const u64Decimal = z
 const hexOf = (bytes: number) => z.string().regex(new RegExp(`^[0-9a-f]{${bytes * 2}}$`));
 const unixSeconds = z.number().int().min(0).max(2 ** 40);
 
-/** Strict shape of a handshake hello (spec §5); extra fields are refused because they would be signed. */
-export const helloSchema = z.strictObject({
-  iss: z.strictObject({ badge: z.string().min(1).max(256), lineId: u64Decimal, sessionKey: hexOf(32) }),
+const helloBody = {
   aud: z.strictObject({ badge: z.string().min(1).max(256), url: z.string().min(1).max(2048) }),
   terms: z.strictObject({
     limit: u64Decimal,
@@ -54,7 +57,44 @@ export const helloSchema = z.strictObject({
   nonce: z.string().min(8).max(128),
   iat: unixSeconds,
   exp: unixSeconds,
+};
+
+/**
+ * Strict shape of a handshake hello (spec §5) whose `iss` names an ed25519 key (`sessionKey`);
+ * extra fields are refused because they would be signed.
+ */
+export const helloSchema = z.strictObject({
+  iss: z.strictObject({ badge: z.string().min(1).max(256), lineId: u64Decimal, sessionKey: hexOf(32) }),
+  ...helloBody,
 }) satisfies z.ZodType<HandshakeHello>;
+
+/**
+ * Strict shape of a hello whose `iss` names its key by `sessionKeyId` (an EVM key, spec §5): the
+ * lowercase hex of the serialized ExternalKeyId, at most 256 bytes.
+ */
+export const keyIdHelloSchema = z.strictObject({
+  iss: z.strictObject({ badge: z.string().min(1).max(256), lineId: u64Decimal, sessionKeyId: z.string().regex(/^(?:[0-9a-f]{2}){1,256}$/) }),
+  ...helloBody,
+}) satisfies z.ZodType<HandshakeHelloWithKeyId>;
+
+/** Whether a hello names its key by `iss.sessionKeyId` alone (else it is read as the `sessionKey` form). */
+function namesKeyId(value: unknown): boolean {
+  const iss = (value as { iss?: unknown } | null)?.iss;
+  return typeof iss === 'object' && iss !== null && Object.hasOwn(iss, 'sessionKeyId') && !Object.hasOwn(iss, 'sessionKey');
+}
+
+/** The schema of `value`'s form: {@link keyIdHelloSchema} when `iss` names `sessionKeyId` alone, else {@link helloSchema}. */
+export function helloSchemaOf(value: unknown): typeof helloSchema | typeof keyIdHelloSchema {
+  return namesKeyId(value) ? keyIdHelloSchema : helloSchema;
+}
+
+/** A hello of either form, parsed strictly by {@link helloSchemaOf} (the `sessionKey` form's issues are unchanged). */
+export const anyHelloSchema = z.unknown().transform((value, ctx): AnyHandshakeHello => {
+  const parsed = helloSchemaOf(value).safeParse(value);
+  if (parsed.success) return parsed.data;
+  for (const issue of parsed.error.issues) ctx.addIssue({ code: 'custom', message: issue.message, path: issue.path });
+  return z.NEVER;
+});
 
 /** Strict shape of a handshake accept (spec §5). */
 export const acceptSchema = z.strictObject({
@@ -131,12 +171,27 @@ function checkSkewSeconds(seconds: number, ctx: MessageContext, what: string): v
   checkSkewMs(BigInt(seconds) * 1000n, ctx, what);
 }
 
-/** A hello names this key as its issuer, lives at most 60 s, and is current. Returns the parsed copy to sign. */
-export function checkHello(hello: HandshakeHello, publicKey: Uint8Array, ctx: MessageContext): HandshakeHello {
-  const parsed = helloSchema.safeParse(hello);
+/**
+ * A hello names this key as its issuer, lives at most 60 s, and is current. Returns the parsed copy
+ * to sign. An ed25519 session key is named by `iss.sessionKey`, any other key (an EVM key) by
+ * `iss.sessionKeyId`, the hex of its whole key id (spec §5).
+ */
+export function checkHello(hello: AnyHandshakeHello, keyId: ExternalKeyId, ctx: MessageContext): AnyHandshakeHello {
+  const parsed = helloSchemaOf(hello).safeParse(hello);
   if (!parsed.success) throw new KeydError('invalid_message', `hello: ${parsed.error.issues[0]?.message ?? 'malformed'}`);
   const h = parsed.data;
-  ensure(h.iss.sessionKey === toHex(publicKey), 'invalid_message', 'hello.iss.sessionKey is not this key');
+  if ('sessionKey' in h.iss) {
+    ensure(h.iss.sessionKey === toHex(keyId.publicKey), 'invalid_message', 'hello.iss.sessionKey is not this key');
+  } else {
+    let named: ExternalKeyId;
+    try {
+      named = helloSessionKeyId(h);
+    } catch (err) {
+      if (err instanceof CodecError) throw new KeydError('invalid_message', err.message);
+      throw err;
+    }
+    ensure(sessionKeyIdHex(named) === sessionKeyIdHex(keyId), 'invalid_message', 'hello.iss.sessionKeyId is not this key');
+  }
   let url: URL;
   try {
     url = new URL(h.aud.url);

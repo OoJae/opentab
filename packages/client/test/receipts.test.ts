@@ -3,12 +3,18 @@ import {
   CloseAckV1Codec,
   type CloseVoucherV1,
   commitmentId,
+  ed25519KeyId,
   encodeCloseAckV1,
   encodeReceiptV1,
   encodeVoucherV1,
+  type ExternalKeyId,
   type ReceiptV1,
   ReceiptV1Codec,
   responseHash,
+  SECP256K1_N,
+  secp256k1KeyId,
+  secp256k1PublicKey,
+  secp256k1SignEip191,
   utf8,
   type VoucherV1,
   VoucherV1Codec,
@@ -16,7 +22,7 @@ import {
 } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { ClientError, verifyCloseAck, verifyReceipt, verifySnapshotReceipt, verifySnapshotVoucher } from '../src/index.js';
-import { BUREAU, BUYER_PUB, BUYER_SEED, GENESIS, OTHER_SEED, SELLER_PUB, SELLER_SEED, TAB_ID } from './helpers.js';
+import { BUREAU, BUYER_KEY, BUYER_SEED, EVM_KEY, EVM_SECRET, GENESIS, OTHER_SEED, SELLER_PUB, SELLER_SEED, TAB_ID, testSeed } from './helpers.js';
 
 const BODY = utf8('{"ok":true}');
 const voucher: VoucherV1 = {
@@ -115,35 +121,71 @@ describe('verifySnapshotVoucher', () => {
   const sig = VoucherV1Codec.sign(voucher, BUYER_SEED);
 
   it('returns the buyer-signed voucher the receipt answers when the receipt fits it', () => {
-    expect(verifySnapshotVoucher(receipt, bytes, sig, BUYER_PUB)).toEqual(voucher);
+    expect(verifySnapshotVoucher(receipt, bytes, sig, BUYER_KEY)).toEqual(voucher);
   });
 
   it('refuses a receipt that claims more than its voucher allows: the 50 CCD receipt of a 10 CCD tab', () => {
     // The seller re-signs receipt 4 with a cumulative of 50 CCD; its voucher acknowledged 3 000 µCCD and allows 1 000 more.
     const inflated = { ...receipt, charged: 50_000_000n - 3_000n, chargedCumulative: 50_000_000n };
-    expect(() => verifySnapshotVoucher(inflated, bytes, sig, BUYER_PUB)).toThrow(ClientError);
-    expect(field('charged')(catchError(() => verifySnapshotVoucher(inflated, bytes, sig, BUYER_PUB)))).toBe(true);
-    expect(field('charged_cumulative')(catchError(() => verifySnapshotVoucher({ ...receipt, chargedCumulative: 3_801n }, bytes, sig, BUYER_PUB)))).toBe(true);
+    expect(() => verifySnapshotVoucher(inflated, bytes, sig, BUYER_KEY)).toThrow(ClientError);
+    expect(field('charged')(catchError(() => verifySnapshotVoucher(inflated, bytes, sig, BUYER_KEY)))).toBe(true);
+    expect(field('charged_cumulative')(catchError(() => verifySnapshotVoucher({ ...receipt, chargedCumulative: 3_801n }, bytes, sig, BUYER_KEY)))).toBe(true);
   });
 
   it.each([
-    ['voucher', () => verifySnapshotVoucher(receipt, undefined, sig, BUYER_PUB)],
-    ['voucher', () => verifySnapshotVoucher(receipt, bytes, undefined, BUYER_PUB)],
-    ['voucher', () => verifySnapshotVoucher(receipt, new Uint8Array(10), sig, BUYER_PUB)],
-    ['voucher_hash', () => verifySnapshotVoucher({ ...receipt, voucherHash: new Uint8Array(32) }, bytes, sig, BUYER_PUB)],
+    ['voucher', () => verifySnapshotVoucher(receipt, undefined, sig, BUYER_KEY)],
+    ['voucher', () => verifySnapshotVoucher(receipt, bytes, undefined, BUYER_KEY)],
+    ['voucher', () => verifySnapshotVoucher(receipt, new Uint8Array(10), sig, BUYER_KEY)],
+    ['voucher_hash', () => verifySnapshotVoucher({ ...receipt, voucherHash: new Uint8Array(32) }, bytes, sig, BUYER_KEY)],
     ['position', () => verifySnapshotVoucher(...withVoucher({ ...voucher, seq: 5n }))],
     ['domain', () => verifySnapshotVoucher(...withVoucher({ ...voucher, genesis: new Uint8Array(32) }))],
-    ['voucher_sig', () => verifySnapshotVoucher(receipt, bytes, VoucherV1Codec.sign(voucher, OTHER_SEED), BUYER_PUB)],
-    ['voucher_sig', () => verifySnapshotVoucher(receipt, bytes, sig, SELLER_PUB)],
+    ['voucher_sig', () => verifySnapshotVoucher(receipt, bytes, VoucherV1Codec.sign(voucher, OTHER_SEED), BUYER_KEY)],
+    ['voucher_sig', () => verifySnapshotVoucher(receipt, bytes, sig, ed25519KeyId(SELLER_PUB))],
+    ['voucher_sig', () => verifySnapshotVoucher(receipt, bytes, sig, EVM_KEY)],
   ] as const)('refuses a wrong or missing %s', (f, run) => {
     expect(field(f)(catchError(run))).toBe(true);
   });
 });
 
+describe('verifySnapshotVoucher on an EVM line (secp256k1 session key)', () => {
+  const bytes = encodeVoucherV1(voucher);
+  const sig = secp256k1SignEip191(bytes, EVM_SECRET);
+
+  it('accepts the voucher signed with EIP-191 personal_sign by the line key', () => {
+    expect(sig.length).toBe(64);
+    expect(verifySnapshotVoucher(receipt, bytes, sig, EVM_KEY)).toEqual(voucher);
+  });
+
+  it('applies the same receipt-against-voucher checks', () => {
+    const inflated = { ...receipt, charged: 50_000_000n - 3_000n, chargedCumulative: 50_000_000n };
+    expect(field('charged')(catchError(() => verifySnapshotVoucher(inflated, bytes, sig, EVM_KEY)))).toBe(true);
+    expect(field('voucher_hash')(catchError(() => verifySnapshotVoucher({ ...receipt, voucherHash: new Uint8Array(32) }, bytes, sig, EVM_KEY)))).toBe(true);
+  });
+
+  const other = secp256k1KeyId(secp256k1PublicKey(testSeed('another evm key')));
+  it.each([
+    ['another EVM key', () => verifySnapshotVoucher(receipt, bytes, sig, other)],
+    ['an ed25519 signature', () => verifySnapshotVoucher(receipt, bytes, VoucherV1Codec.sign(voucher, BUYER_SEED), EVM_KEY)],
+    ['the EVM signature under the ed25519 line key', () => verifySnapshotVoucher(receipt, bytes, sig, BUYER_KEY)],
+    ['a 65-byte signature with v', () => verifySnapshotVoucher(receipt, bytes, Uint8Array.of(...sig, 27), EVM_KEY)],
+    ['a high-S signature', () => verifySnapshotVoucher(receipt, bytes, highS(sig), EVM_KEY)],
+  ] as const)('refuses %s (voucher_sig)', (_name, run) => {
+    expect(field('voucher_sig')(catchError(run))).toBe(true);
+  });
+});
+
+/** The same signature with S replaced by n - S (valid in plain ECDSA, refused under the low-S rule). */
+function highS(sig: Uint8Array): Uint8Array {
+  const s = BigInt(`0x${Buffer.from(sig.subarray(32)).toString('hex')}`);
+  const out = Uint8Array.from(sig);
+  out.set(Buffer.from((SECP256K1_N - s).toString(16).padStart(64, '0'), 'hex'), 32);
+  return out;
+}
+
 /** A receipt answering `v` exactly (so only the voucher's own fields can be wrong), with `v` signed by the buyer. */
-function withVoucher(v: VoucherV1): [ReceiptV1, Uint8Array, Uint8Array, Uint8Array] {
+function withVoucher(v: VoucherV1): [ReceiptV1, Uint8Array, Uint8Array, ExternalKeyId] {
   const r = { ...receipt, voucherHash: commitmentId(v) };
-  return [r, encodeVoucherV1(v), VoucherV1Codec.sign(v, BUYER_SEED), BUYER_PUB];
+  return [r, encodeVoucherV1(v), VoucherV1Codec.sign(v, BUYER_SEED), BUYER_KEY];
 }
 
 function catchError(run: () => unknown): unknown {

@@ -15,10 +15,12 @@ import {
   ed25519Verify,
   encodeReceiptV1,
   encodeVoucherV1,
+  type ExternalKeyId,
   type ReceiptV1,
   type VoucherV1,
 } from '@opentab/codec';
 import { ensure, KeydError } from '../errors.js';
+import { verifiesUnderKey } from '../keys/key.js';
 import type { SignedVoucher, VoucherPolicy } from '../signer.js';
 import { planClose, planResync, planVoucher } from './rules.js';
 import { type PolicyState, type ReceiptedHead, type TabState, tabKey } from './state.js';
@@ -139,7 +141,8 @@ export class PolicyEngine {
    * is decided again on a fresh read (settlements raise `settled_total`), unless the first read was
    * slow ({@link FRESH_REREAD_WITHIN_MS}).
    */
-  async voucher<T>(buyerKey: Uint8Array, v: VoucherV1, policy: VoucherPolicy, release: () => Promise<T>): Promise<T> {
+  async voucher<T>(buyer: ExternalKeyId, v: VoucherV1, policy: VoucherPolicy, release: () => Promise<T>): Promise<T> {
+    const buyerKey = buyer.publicKey;
     const started = this.#opts.now();
     let terms = await this.#terms(v.tabId);
     const quick = this.#opts.now() - started <= FRESH_REREAD_WITHIN_MS;
@@ -172,11 +175,11 @@ export class PolicyEngine {
    * on-chain bound read from a cache is decided again on a fresh read (a settlement or a limit
    * raise moves the bound up), unless the first read was slow ({@link FRESH_REREAD_WITHIN_MS}).
    */
-  async close<T>(buyerKey: Uint8Array, c: CloseVoucherV1, release: () => Promise<T>): Promise<T> {
+  async close<T>(buyer: ExternalKeyId, c: CloseVoucherV1, release: () => Promise<T>): Promise<T> {
     const started = this.#opts.now();
     let terms = await this.#terms(c.tabId);
     const quick = this.#opts.now() - started <= FRESH_REREAD_WITHIN_MS;
-    const key = tabKey(buyerKey, this.#opts.bureau, c.tabId);
+    const key = tabKey(buyer.publicKey, this.#opts.bureau, c.tabId);
     const plan = (t: TabTerms): TabState =>
       planClose(this.#pending.tabs.get(key), c, { terms: t, now: this.#opts.now(), maxSkewMs: this.#opts.maxSkewMs });
     this.#healthy();
@@ -196,11 +199,11 @@ export class PolicyEngine {
   /**
    * Verifies `signature` over the receipt against the tab's seller keys (re-reading them once on
    * failure) and, when `answered` is given, the buyer's signature over the voucher it answers (it
-   * must verify under `buyerKey`, the key keyd signs with); applies the resync rules, commits, then
+   * must verify under `buyer`, the key keyd signs with, in that key's scheme); applies the resync rules, commits, then
    * returns `release(result)`. A lane keyd lost track of in a restore resyncs only with `answered`.
    */
   async resync<T>(
-    buyerKey: Uint8Array,
+    buyer: ExternalKeyId,
     r: ReceiptV1,
     signature: Uint8Array,
     release: (result: LaneSyncResult) => Promise<T>,
@@ -214,13 +217,13 @@ export class PolicyEngine {
     }
     if (answered !== undefined) {
       ensure(
-        ed25519Verify(answered.signature, encodeVoucherV1(answered.voucher), buyerKey),
+        verifiesUnderKey(buyer, answered.signature, encodeVoucherV1(answered.voucher)),
         'receipt_mismatch',
         `lane ${r.lane}: the voucher sent with receipt ${r.seq} is not signed by this buyer key`,
       );
     }
     this.#healthy();
-    const key = tabKey(buyerKey, this.#opts.bureau, r.tabId);
+    const key = tabKey(buyer.publicKey, this.#opts.bureau, r.tabId);
     const planned = planResync(this.#pending.tabs.get(key), r, { terms, restoredAt: this.#pending.restoredAt }, answered?.voucher);
     await this.#commit(key, planned.tab);
     return release(syncResult(r, planned.head));

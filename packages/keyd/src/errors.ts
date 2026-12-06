@@ -9,6 +9,8 @@ export const KEYD_ERROR_CODES = [
   'unknown_key',
   'role_forbidden',
   'ci_key_misuse',
+  // a method the key's type does not sign (a secp256k1 buyer key and signCard)
+  'key_type_unsupported',
   // message context
   'wrong_network',
   'wrong_bureau',

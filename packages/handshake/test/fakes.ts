@@ -13,10 +13,17 @@ import {
   type ExternalKeyId,
   type HandshakeAccept,
   type HandshakeHello,
+  type HandshakeHelloWithKeyId,
+  helloSigningBytes,
   jcsString,
+  keccak256,
   type LineView,
   type Registration,
   type SellerView,
+  secp256k1KeyId,
+  secp256k1PublicKey,
+  secp256k1SignEip191,
+  sessionKeyIdHex,
   sha256,
   signAccept,
   signHello,
@@ -112,6 +119,39 @@ export class SeedBuyerSigner implements HandshakeBuyerSigner {
   }
   async signAgreement(agreement: TabAgreementV1): Promise<Uint8Array> {
     return TabAgreementV1Codec.sign(agreement, this.#seed);
+  }
+}
+
+/**
+ * The TEST-ONLY EVM buyer session key of spec §2a and spec/vectors (`evm`):
+ * keccak256("opentab TEST-ONLY seed: evm session key"). Never funded or bound.
+ */
+export const EVM_SECRET = keccak256(utf8('opentab TEST-ONLY seed: evm session key'));
+export const EVM_PUB = secp256k1PublicKey(EVM_SECRET);
+export const EVM_KEY = secp256k1KeyId(EVM_PUB);
+export const OTHER_EVM_SECRET = keccak256(utf8('opentab TEST-ONLY seed: another evm session key'));
+
+/** A secret-backed EVM buyer signer: EIP-191 `personal_sign` over the exact bytes, 64-byte `r‖s`. */
+export class EvmBuyerSigner implements HandshakeBuyerSigner {
+  readonly #secret: Uint8Array;
+  readonly #key: ExternalKeyId;
+
+  constructor(secret: Uint8Array = EVM_SECRET, namespace?: string) {
+    this.#secret = secret;
+    this.#key = secp256k1KeyId(secp256k1PublicKey(secret), namespace);
+  }
+
+  async keyId(): Promise<ExternalKeyId> {
+    return this.#key;
+  }
+  async publicKey(): Promise<Uint8Array> {
+    return this.#key.publicKey;
+  }
+  async signHello(hello: HandshakeHello | HandshakeHelloWithKeyId): Promise<Uint8Array> {
+    return secp256k1SignEip191(helloSigningBytes(hello), this.#secret);
+  }
+  async signAgreement(agreement: TabAgreementV1): Promise<Uint8Array> {
+    return secp256k1SignEip191(TabAgreementV1Codec.encode(agreement), this.#secret);
   }
 }
 
@@ -373,4 +413,23 @@ export function helloBody(hello: HandshakeHello, seed: Uint8Array = BUYER_SEED):
 
 export function text(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes);
+}
+
+/** {@link makeWorld} with line 7 pinning the EVM key {@link EVM_KEY}, bound in CIS-8 to the line owner. */
+export function makeEvmWorld(): World & { readonly evmBuyer: EvmBuyerSigner } {
+  const world = makeWorld();
+  world.chain.setKey({ ...registration(BUYER_OWNER, EVM_KEY), proofScheme: 'ethereum-personal-sign' });
+  world.chain.updateLine({ sessionKey: EVM_KEY });
+  return { ...world, evmBuyer: new EvmBuyerSigner() };
+}
+
+/** A valid hello for line 7 naming `key` (default {@link EVM_KEY}) by `iss.sessionKeyId`. */
+export function evmHello(world: World, patch: Partial<HandshakeHelloWithKeyId> = {}, key: ExternalKeyId = EVM_KEY): HandshakeHelloWithKeyId {
+  const { iss, ...rest } = baseHello(world);
+  return { ...rest, iss: { badge: iss.badge, lineId: iss.lineId, sessionKeyId: sessionKeyIdHex(key) }, ...patch };
+}
+
+/** The canonical request body for `hello` with an EIP-191 signature by `secret`, or with `sig` as given. */
+export function evmHelloBody(hello: HandshakeHello | HandshakeHelloWithKeyId, secret: Uint8Array = EVM_SECRET, sig?: Uint8Array): Uint8Array {
+  return utf8(jcsString({ hello, sig: toHex(sig ?? secp256k1SignEip191(helloSigningBytes(hello), secret)) }));
 }

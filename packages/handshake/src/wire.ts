@@ -2,7 +2,9 @@
  * Wire format of the handshake (spec §5) and strict parsing of untrusted bodies.
  *
  * `POST /.well-known/ccd-tab/handshake`
- *   request  `{ "hello": HandshakeHello, "sig": hex(64-byte buyer session key signature) }`
+ *   request  `{ "hello": HandshakeHello, "sig": hex(64-byte buyer session key signature) }`; the hello
+ *            names an ed25519 key in `iss.sessionKey`, any other buyer session key (an EVM key) in
+ *            `iss.sessionKeyId`, and the signature is in that key's scheme
  *   200      `{ "accept": HandshakeAccept, "sig": hex(64-byte seller session key signature) }`
  *   4xx/5xx  `{ "error": "<snake_case_code>", "message": "...", "explain"?: "<url>" }`
  *
@@ -15,8 +17,9 @@ import {
   type ContractAddress,
   contractAddressEqual,
   fromUtf8,
+  type AnyHandshakeHello,
   type HandshakeAccept,
-  type HandshakeHello,
+  type HandshakeHelloWithKeyId,
   jcsString,
   parseTokenAddress,
   TabAgreementV1Codec,
@@ -55,8 +58,7 @@ const u64Decimal = z
 const badge = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{6,64}$/, 'must be a CIS-2 token address');
 const unixSeconds = z.int().min(0);
 
-export const helloSchema = z.strictObject({
-  iss: z.strictObject({ badge, lineId: u64Decimal, sessionKey: hex(32) }),
+const helloBody = {
   aud: z.strictObject({ badge, url: z.string().min(1).max(2048) }),
   terms: z.strictObject({
     limit: u64Decimal,
@@ -67,9 +69,45 @@ export const helloSchema = z.strictObject({
   nonce: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/, 'must be 16 to 128 base64url characters'),
   iat: unixSeconds,
   exp: unixSeconds,
+};
+
+/** A hello naming an ed25519 session key in `iss.sessionKey`. */
+export const helloSchema = z.strictObject({
+  iss: z.strictObject({ badge, lineId: u64Decimal, sessionKey: hex(32) }),
+  ...helloBody,
 });
 
+/**
+ * A hello naming its session key in `iss.sessionKeyId`: the lowercase hex of the serialized
+ * ExternalKeyId (spec §5). `helloSessionKeyId` then checks that it is a buyer session key that is
+ * not an ed25519 key.
+ */
+export const keyIdHelloSchema = z.strictObject({
+  iss: z.strictObject({
+    badge,
+    lineId: u64Decimal,
+    sessionKeyId: z.string().regex(/^(?:[0-9a-f]{2}){1,256}$/, 'must be the lowercase hex of a serialized ExternalKeyId'),
+  }),
+  ...helloBody,
+}) satisfies z.ZodType<HandshakeHelloWithKeyId>;
+
 export const helloEnvelopeSchema = z.strictObject({ hello: helloSchema, sig: hex(64) });
+export const keyIdHelloEnvelopeSchema = z.strictObject({ hello: keyIdHelloSchema, sig: hex(64) });
+
+/** Whether a hello envelope's `hello.iss` names its key by `sessionKeyId` alone. */
+function namesKeyId(value: unknown): boolean {
+  const iss = ((value as { hello?: unknown } | null)?.hello as { iss?: unknown } | null | undefined)?.iss;
+  return typeof iss === 'object' && iss !== null && Object.hasOwn(iss, 'sessionKeyId') && !Object.hasOwn(iss, 'sessionKey');
+}
+
+/**
+ * Parses a request body (already canonical JSON) into a hello envelope of either form: by
+ * {@link keyIdHelloEnvelopeSchema} when `hello.iss` carries `sessionKeyId` and no `sessionKey`,
+ * otherwise by {@link helloEnvelopeSchema}, whose issues are those of an ed25519 hello.
+ */
+export function parseHelloEnvelope(value: unknown): z.ZodSafeParseResult<HelloEnvelope> {
+  return namesKeyId(value) ? keyIdHelloEnvelopeSchema.safeParse(value) : helloEnvelopeSchema.safeParse(value);
+}
 
 export const acceptSchema = z.strictObject({
   helloHash: hex(32),
@@ -88,7 +126,7 @@ export const errorBodySchema = z.strictObject({
 
 /** The request body: a hello and the buyer session key's signature over it. */
 export interface HelloEnvelope {
-  hello: HandshakeHello;
+  hello: AnyHandshakeHello;
   /** hex of the 64-byte signature over `"CCD-TAB/v1/hello" ‖ JCS(hello)`. */
   sig: string;
 }

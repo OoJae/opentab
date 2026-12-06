@@ -21,11 +21,10 @@ import {
   caip2FromGenesis,
   type ContractAddress,
   contractAddressEqual,
-  ed25519Verify,
-  KEY_TYPE_ED25519,
-  SESSION_KEY_NAMESPACE,
+  sessionKeyScheme,
   sha256,
   toHex,
+  verifySessionSignature,
 } from '@opentab/codec';
 import { type BureauPort, DEFAULT_MAX_FUTURE_SKEW_MS, parseTabPayment, SellerError, snakeCase, SpendGate } from '@opentab/seller';
 import type { FacilitatorContext, Network, PaymentPayload, PaymentRequirements, SchemeNetworkFacilitator, SettleResponse, VerifyResponse } from '@x402/core/types';
@@ -180,11 +179,12 @@ export class BatchSettlementConcordiumFacilitatorScheme implements SchemeNetwork
       if (v.issuedAt < tab.openedAt) return invalid({ reason: 'voucher_stale', message: 'issued_at is before the tab opened' });
       const line = await gate.line(tab.lineId);
       if (line === null) return invalid({ reason: 'line_not_active', message: `line ${tab.lineId} does not exist` });
+      // The scheme follows the line's pinned key (spec §2.0): ed25519, or EIP-191 for an EVM key.
       const k = line.sessionKey;
-      if (k.namespace !== SESSION_KEY_NAMESPACE || k.keyType !== KEY_TYPE_ED25519 || k.publicKey.length !== 32) {
-        return invalid({ reason: 'key_not_bound', message: 'the line does not pin an ed25519 session key' });
+      if (sessionKeyScheme(k) === null) {
+        return invalid({ reason: 'key_not_bound', message: 'the line does not pin a supported session key' });
       }
-      if (!ed25519Verify(payment.sig, payment.voucherBytes, k.publicKey)) {
+      if (!verifySessionSignature(k, payment.sig, payment.voucherBytes)) {
         return invalid({ reason: 'bad_signature', message: "the voucher is not signed by the line's session key" });
       }
       // Credit stops at the earlier of close_requested_at and valid_until (contract `buyer_close_at`).

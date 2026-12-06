@@ -10,6 +10,7 @@ use crate::{
     messages::*,
     registry::*,
     rules::*,
+    sig::verify_session_sig,
     types::*,
 };
 use concordium_std::*;
@@ -361,8 +362,10 @@ fn open_line(
         if state.used_terms.contains(&terms_hash) {
             return Err(Error::Replay);
         }
+        // The pinned key is a buyer session key of either scheme (ed25519,
+        // or an EVM key in its compressed form).
         if crypto.hash_sha2_256(&to_bytes(&p.session_key)) != t.session_key_hash
-            || p.session_key.session_ed25519().is_none()
+            || p.session_key.buyer_session_key().is_none()
         {
             return Err(Error::KeyNotBound);
         }
@@ -521,8 +524,8 @@ fn open_tab(
         if owner_flagged(state, &line.standing_key, &line.owner, now) {
             return Err(Error::Flagged);
         }
-        let buyer_key = line.session_key.session_ed25519().ok_or(Error::KeyNotBound)?;
-        if !crypto.verify_ed25519_signature(buyer_key, p.buyer_sig, &agreement_bytes) {
+        let buyer_key = line.session_key.buyer_session_key().ok_or(Error::KeyNotBound)?;
+        if !verify_session_sig(crypto, &buyer_key, &p.buyer_sig, &agreement_bytes) {
             return Err(Error::BadSignature);
         }
         let seller = state
@@ -711,9 +714,9 @@ fn settle_tab(
             return Err(Error::TabNotActive);
         }
         let line = state.lines.get(&tab.line_id).map(|l| l.clone()).ok_or(Error::NotFound)?;
-        let buyer_key = line.session_key.session_ed25519().ok_or(Error::KeyNotBound)?;
+        let buyer_key = line.session_key.buyer_session_key().ok_or(Error::KeyNotBound)?;
         let close_bytes = c.signing_bytes();
-        if !crypto.verify_ed25519_signature(buyer_key, p.buyer_sig, &close_bytes) {
+        if !verify_session_sig(crypto, &buyer_key, &p.buyer_sig, &close_bytes) {
             return Err(Error::BadSignature);
         }
         let (new_lanes, new_total) = apply_close_lanes(&tab.lanes, tab.max_lanes, &c.lanes)?;
@@ -904,7 +907,7 @@ fn report_default(
             }
         }
         let line = state.lines.get(&tab.line_id).map(|l| l.clone()).ok_or(Error::NotFound)?;
-        let buyer_key = line.session_key.session_ed25519().ok_or(Error::KeyNotBound)?;
+        let buyer_key = line.session_key.buyer_session_key().ok_or(Error::KeyNotBound)?;
         let mut prev_lane: Option<u16> = None;
         for sv in p.vouchers.iter() {
             let v = &sv.voucher;
@@ -920,7 +923,7 @@ fn report_default(
                 return Err(Error::LaneOutOfRange);
             }
             prev_lane = Some(v.lane);
-            if !crypto.verify_ed25519_signature(buyer_key, sv.sig, &v.signing_bytes()) {
+            if !verify_session_sig(crypto, &buyer_key, &sv.sig, &v.signing_bytes()) {
                 return Err(Error::BadSignature);
             }
         }
@@ -1421,6 +1424,11 @@ fn repin_registry(
 
 /// `upgrade(UpgradeParams)` by the admin: switch this instance to another
 /// module and optionally call a migration entrypoint on itself.
+///
+/// It reads only the [`Config`] prefix of the root state entry (`Config` is
+/// the first field of [`State`]), not the whole `State`: a module whose
+/// `State` no longer matches the stored bytes can still be upgraded away
+/// from, as long as `Config` keeps its layout.
 #[receive(
     contract = "tab_bureau",
     name = "upgrade",
@@ -1432,8 +1440,11 @@ fn repin_registry(
 fn upgrade(ctx: &ReceiveContext, host: &mut LowLevelHost, amount: Amount, logger: &mut Logger) -> BureauResult<()> {
     ensure_no_amount(amount)?;
     let p: UpgradeParams = parse_exact(ctx)?;
-    let state: State = host.state().read_root().map_err(|_| Error::ParseParams)?;
-    require_admin(ctx, &state.config)?;
+    let config = {
+        let mut root = host.state().lookup_entry(&[]).ok_or(Error::ParseParams)?;
+        Config::deserial(&mut root).map_err(|_| Error::ParseParams)?
+    };
+    require_admin(ctx, &config)?;
     logger.log(&Event::ParamsChanged {
         what: params_changed::UPGRADE,
     })?;

@@ -1,7 +1,8 @@
 /**
- * EVM keys for the ERC-8004 export: keccak-256, secp256k1 public keys in the compressed form CIS-8
- * stores, EVM addresses (EIP-55), EIP-191 `personal_sign` digests, and the CIS-8 key-binding
- * proof for `eip155` keys (proof scheme `ethereum-personal-sign`).
+ * EVM keys, for the ERC-8004 export and as buyer session keys: keccak-256, secp256k1 public keys in
+ * the compressed form CIS-8 stores, EVM addresses (EIP-55), EIP-191 `personal_sign` digests and
+ * signatures, and the CIS-8 key-binding proof for `eip155` keys (proof scheme
+ * `ethereum-personal-sign`).
  *
  * The CIS-8 proof for an EVM key is ECDSA secp256k1 over
  * `keccak256("\x19Ethereum Signed Message:\n" ‖ ascii(len(m)) ‖ m)`, where `m` is the CIS-8
@@ -11,9 +12,14 @@
  * `m` is then 217 bytes for an `eip155:84532` key. The hosted Agent Registry MCP's
  * `build_cis8_canonical_bytes` returns the same bytes (test/fixtures/cis8-evm-canonical.json).
  *
- * No secret key is handled here: signing is the caller's (viem's `signMessage({ message: { raw } })`
- * gives exactly this signature). Point decompression is plain modular arithmetic over public data.
+ * A secp256k1 key may also be a buyer session key (spec §1.2, §2.0): one dedicated to ccd-tab, never
+ * the ERC-8004 identity key. It signs the exact ccd-tab/v1 message bytes with EIP-191
+ * `personal_sign`, and the signature fills the 64-byte slot as `r‖s` (low S, no recovery byte).
+ * {@link secp256k1SignEip191} and {@link secp256k1VerifyEip191} do that with @noble/curves; viem's
+ * `signMessage({ message: { raw } })` gives the same `r‖s` followed by `v`. Point decompression is
+ * plain modular arithmetic over public data.
  */
+import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { ascii, bytesEqual, CodecError, concatBytes, fromHex, toHex, utf8 } from './bytes.js';
 import type { ExternalKeyId } from './codec.js';
@@ -30,6 +36,9 @@ export const PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN = 'ethereum-personal-sign';
 
 export const SECP256K1_COMPRESSED_LENGTH = 33;
 export const SECP256K1_UNCOMPRESSED_LENGTH = 65;
+export const SECP256K1_SECRET_LENGTH = 32;
+/** A secp256k1 session signature: `r‖s`, 32 bytes each, big-endian (spec §2.0). */
+export const SECP256K1_SIGNATURE_LENGTH = 64;
 export const EVM_ADDRESS_LENGTH = 20;
 export const ETHEREUM_SIGNATURE_LENGTH = 65;
 
@@ -174,6 +183,60 @@ export function eip191Digest(message: Uint8Array): Uint8Array {
   return keccak256(eip191Message(message));
 }
 
+function checkSecp256k1Secret(secret: Uint8Array): void {
+  if (!(secret instanceof Uint8Array) || secret.length !== SECP256K1_SECRET_LENGTH) {
+    throw new CodecError(`a secp256k1 secret is ${SECP256K1_SECRET_LENGTH} bytes`);
+  }
+  const d = bigFrom(secret);
+  if (d === 0n || d >= SECP256K1_N) throw new CodecError('a secp256k1 secret must be in 1..n-1');
+}
+
+/** The 33-byte compressed public key of a 32-byte secp256k1 secret. */
+export function secp256k1PublicKey(secret: Uint8Array): Uint8Array {
+  checkSecp256k1Secret(secret);
+  return secp256k1.getPublicKey(secret, true);
+}
+
+/**
+ * EIP-191 `personal_sign` over `message` as a session signature (spec §2.0): ECDSA secp256k1 over
+ * {@link eip191Digest}`(message)`, deterministic (RFC 6979, no added entropy), low S, encoded as the
+ * 64-byte `r‖s` without a recovery byte.
+ */
+export function secp256k1SignEip191(message: Uint8Array, secret: Uint8Array): Uint8Array {
+  if (!(message instanceof Uint8Array)) throw new CodecError('the message must be a Uint8Array');
+  checkSecp256k1Secret(secret);
+  const sig = secp256k1.sign(eip191Digest(message), secret, { prehash: false, lowS: true, extraEntropy: false });
+  return sig.toBytes('compact');
+}
+
+/**
+ * Verifies a 64-byte `r‖s` EIP-191 signature over `message` under a 33-byte compressed key, with the
+ * rules of the contract's `verify_ecdsa_secp256k1_signature` (libsecp256k1): 0 < r, s < n, and a
+ * high S (s > n/2) is refused. The key must start 02 or 03 and be a point of the curve. Returns
+ * `false` (never throws) for malformed inputs.
+ */
+export function secp256k1VerifyEip191(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
+  if (!(signature instanceof Uint8Array) || !(message instanceof Uint8Array) || !(publicKey instanceof Uint8Array)) return false;
+  if (signature.length !== SECP256K1_SIGNATURE_LENGTH || publicKey.length !== SECP256K1_COMPRESSED_LENGTH) return false;
+  if (publicKey[0] !== 0x02 && publicKey[0] !== 0x03) return false;
+  const r = bigFrom(signature.subarray(0, 32));
+  const s = bigFrom(signature.subarray(32));
+  if (r === 0n || r >= SECP256K1_N || s === 0n || s > SECP256K1_N / 2n) return false;
+  try {
+    return secp256k1.verify(signature, eip191Digest(message), publicKey, { prehash: false, lowS: true, format: 'compact' });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether `namespace` is `eip155:` followed by an EIP-155 chain id: 1 to 32 decimal digits (the
+ * CAIP-2 reference length) without a leading zero. The rule of the contract's `is_eip155_namespace`.
+ */
+export function isEip155Namespace(namespace: string): boolean {
+  return typeof namespace === 'string' && /^eip155:[1-9][0-9]{0,31}$/.test(namespace);
+}
+
 /**
  * The CIS-8 `ExternalKeyId` of an EVM key: `(namespace, "secp256k1-compressed", pk33)`. An
  * uncompressed key is compressed first, so the id always equals the one the live module stores.
@@ -181,13 +244,13 @@ export function eip191Digest(message: Uint8Array): Uint8Array {
 export function secp256k1KeyId(publicKey: Uint8Array, namespace: string = BASE_SEPOLIA_CAIP2): ExternalKeyId {
   const pk33 = publicKey.length === SECP256K1_UNCOMPRESSED_LENGTH ? compressSecp256k1(publicKey) : publicKey;
   decompressSecp256k1(pk33);
-  if (!/^eip155:[1-9][0-9]{0,15}$/.test(namespace)) throw new CodecError(`an EVM key namespace is eip155:<chain id>, got ${JSON.stringify(namespace)}`);
+  if (!isEip155Namespace(namespace)) throw new CodecError(`an EVM key namespace is eip155:<chain id>, got ${JSON.stringify(namespace)}`);
   return { namespace, keyType: KEY_TYPE_SECP256K1_COMPRESSED, publicKey: Uint8Array.from(pk33) };
 }
 
 /** The EVM address an `eip155` / `secp256k1-compressed` key id names. Throws for any other key type. */
 export function evmAddressOfKeyId(key: ExternalKeyId): string {
-  if (!key.namespace.startsWith('eip155:') || key.keyType !== KEY_TYPE_SECP256K1_COMPRESSED) {
+  if (!isEip155Namespace(key.namespace) || key.keyType !== KEY_TYPE_SECP256K1_COMPRESSED) {
     throw new CodecError(`not an EVM key id: ${key.namespace} / ${key.keyType}`);
   }
   return evmAddress(key.publicKey);
@@ -198,7 +261,7 @@ export type Cis8EvmProofInput = Omit<Cis8CanonicalInput, 'proofScheme'>;
 
 function evmCanonicalInput(input: Cis8EvmProofInput): Cis8CanonicalInput {
   const { keyType, namespace } = input.externalKey;
-  if (keyType !== KEY_TYPE_SECP256K1_COMPRESSED || !namespace.startsWith('eip155:')) {
+  if (keyType !== KEY_TYPE_SECP256K1_COMPRESSED || !isEip155Namespace(namespace)) {
     throw new CodecError(`the ethereum-personal-sign proof here is for eip155 secp256k1-compressed keys, got ${namespace} / ${keyType}`);
   }
   decompressSecp256k1(input.externalKey.publicKey);

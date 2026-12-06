@@ -50,6 +50,27 @@ Each file is a JSON array with two cases. Each case has exactly these keys, in t
 
 The domain tag is not a field; rebuild `bytes` as `tag ‖ encode(fields)`.
 
+### EVM signatures (draft 0.8)
+
+Every case signed by a **buyer** session key (`TabAgreementV1/1`, `VoucherV1/1` and `/2`,
+`CloseVoucherV1/1` and `/2`) has one more key, `evm`: the same `bytes` signed by the TEST-ONLY EVM
+session key as spec §2.0 defines it (EIP-191 `personal_sign`).
+
+```json
+"evm": {
+  "secret": "hex of the 32-byte secp256k1 secret: keccak256(\"opentab TEST-ONLY seed: evm session key\")",
+  "public_key_compressed": "hex of the 33-byte SEC1 compressed key (the CIS-8 key id's public_key)",
+  "address": "EIP-55 address: keccak256(x ‖ y)[12..32]",
+  "eip191_digest": "hex of keccak256(\"\\x19Ethereum Signed Message:\\n\" ‖ decimal(len(bytes)) ‖ bytes)",
+  "signature": "hex of the 64-byte compact r ‖ s over eip191_digest (RFC 6979, low S)"
+}
+```
+
+`hash` is unchanged: SHA-256 of `bytes`, whatever the key. viem's
+`signMessage({ message: { raw: bytes } })` returns `signature ‖ v` (65 bytes); drop `v` for the
+64-byte slot. The key is the one of `offchain/` and `packages/codec/test/fixtures/cis8-evm-canonical.json`
+(address `0xd672c4C476B0FA5d73611f714B4767871c95C647`).
+
 ## Field encodings in `fields`
 
 | Wire type | JSON form | Wire form |
@@ -110,6 +131,11 @@ plus:
 | `LineStatus`, `TabStatus` | `"Active"`, `"Closed"`, `"Defaulted"` | `u8`: Line `0` Active, `1` Closed; Tab `0` Active, `1` Defaulted, `2` Closed |
 | `Event` | `{ "variant", "tag", ...fields }` | tag `u8` ‖ fields in order |
 | Token ids in views and events | decimal string | plain `u64`, without the `0x08` prefix |
+
+Entries whose name contains `evm` pin the same types for an EVM session key: the
+`ExternalKeyId` (`eip155:84532` / `secp256k1-compressed` / 33 bytes, with its `hash`), an
+`OpenLineParams` pinning it, a `lineOf` answer (`Option<Line>`) and an `OpenTabParams` whose
+`buyer_sig` is the 64-byte EIP-191 signature. The layouts are the ed25519 ones.
 
 Some entries carry extra keys: `ExternalKeyId` and `SellerPolicy` have a `hash` (SHA-256 of
 `bytes`: the `session_key_hash` of the terms and the `policy_hash` of `SellerRegistered`), and the

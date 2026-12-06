@@ -78,11 +78,11 @@ published package exports no library entry points.
 
 | Command | What it does |
 |---|---|
-| `verify tx <hash>` | Decodes any transaction (calls, events, transfers, anchors) and runs the checks of its kind (inferred from the entrypoint; a DRP-1 anchor, `"OTDRP1" ‖ root` from the anchor account, is `anchorDRP`). A reportDefault is re-derived with the contract's rules: each voucher names this network, bureau and tab, is signed by the line key and was issued between the tab's opening and the end of the reported cycle (both included, so a later cycle's report may carry an earlier cycle's voucher); proven = Σ over the tab's lanes of max(recorded, acked), capped at settled total + limit, more than the settled total and earlier reports before the block; the tab Defaulted with that reported total after it; the block no earlier than the cycle's report window (its end, plus grace and settle window); sent by the seller's owner or wallet, or carrying the seller's signed report. A setAgentWallet fails when the wallet is the owner or an alias of it. Each bureau transaction's block must run a module pinned for `<13064,0>`, at its start and at its end (below) |
-| `verify settlement <txHash>` | settleTab on this bureau; close signed by the line key; `TabSettled`; attached = total − settled before; exactly one transfer of that amount to the tab's snapshot seller wallet; bureau balance 0 after the block; `acked` matches the CloseAck signature. Who sent it is reported (`sent by`), not checked: the contract accepts a settleTab from any account |
-| `verify line <id> [--tx <openLine>]` | `LineOpened` commitment = H(terms_hash ‖ H(attestation)); terms name this network and bureau and pin the session key; attestation for the same owner, network, bureau and terms, signed by an allow-listed attestor (CI attestor flagged); CCDVRA/CCDVAA anchors are RegisterData from the anchor account, decode, and precede the line (a line attested by the flagged CI attestor that names no anchors, both hashes zero, is reported as "no anchored identity proof" instead); lineOf matches. The report names both anchors and says that their binding to the line is attested, not re-derived: the anchors hold hashes only, so the kit cannot recompute that the proof is about these terms |
-| `verify tab <id> [--tx <openTab>] [--settlement <hash>]…` | `TabOpened`; agreement hash = tab's; buyer and seller signatures; tabOf matches the agreement; then each settlement |
-| `verify receipts <file> [--offline]` | Every voucher (buyer key) and receipt (seller key) signature; receipt answers its voucher; charged ≤ max_price; cumulative arithmetic; per-lane seq 1, 2, 3…, ack and `prev_receipt_hash` chain; request/response hashes; on chain: the keys are the line's and the tab's, settled lanes are covered |
+| `verify tx <hash>` | Decodes any transaction (calls, events, transfers, anchors) and runs the checks of its kind (inferred from the entrypoint; a DRP-1 anchor, `"OTDRP1" ‖ root` from the anchor account, is `anchorDRP`). A reportDefault is re-derived with the contract's rules: each voucher names this network, bureau and tab, is signed by the line key (in its scheme: ed25519, or EIP-191 secp256k1 for an EVM key) and was issued between the tab's opening and the end of the reported cycle (both included, so a later cycle's report may carry an earlier cycle's voucher); proven = Σ over the tab's lanes of max(recorded, acked), capped at settled total + limit, more than the settled total and earlier reports before the block; the tab Defaulted with that reported total after it; the block no earlier than the cycle's report window (its end, plus grace and settle window); sent by the seller's owner or wallet, or carrying the seller's signed report. A setAgentWallet fails when the wallet is the owner or an alias of it. Each bureau transaction's block must run, at its start and at its end, the module docs/deployments/testnet.json lists for that block (below) |
+| `verify settlement <txHash>` | settleTab on this bureau; close signed by the line key, in its scheme; `TabSettled`; attached = total − settled before; exactly one transfer of that amount to the tab's snapshot seller wallet; bureau balance 0 after the block; `acked` matches the CloseAck signature. Who sent it is reported (`sent by`), not checked: the contract accepts a settleTab from any account |
+| `verify line <id> [--tx <openLine>]` | `LineOpened` commitment = H(terms_hash ‖ H(attestation)); terms name this network and bureau and pin the session key, a buyer session key of either form (`ccdtab:session-v1` ed25519, or `eip155:<chain id>` compressed secp256k1, reported with its EIP-55 address); attestation for the same owner, network, bureau and terms, signed by an allow-listed attestor (CI attestor flagged); CCDVRA/CCDVAA anchors are RegisterData from the anchor account, decode, and precede the line (a line attested by the flagged CI attestor that names no anchors, both hashes zero, is reported as "no anchored identity proof" instead); lineOf matches. The report names both anchors and says that their binding to the line is attested, not re-derived: the anchors hold hashes only, so the kit cannot recompute that the proof is about these terms |
+| `verify tab <id> [--tx <openTab>] [--settlement <hash>]…` | `TabOpened`; agreement hash = tab's; buyer signature (the line key's scheme) and seller signature (ed25519); tabOf matches the agreement; then each settlement |
+| `verify receipts <file> [--offline]` | Every voucher (buyer key, in its scheme: an EVM key's log carries `buyerKeyId`) and receipt (seller key) signature; receipt answers its voucher; charged ≤ max_price; cumulative arithmetic; per-lane seq 1, 2, 3…, ack and `prev_receipt_hash` chain; request/response hashes; on chain: the keys are the line's and the tab's, settled lanes are covered |
 | `verify demo [--bundle <path-or-url>] [--timeout <s>]` | All of the above for every item of an evidence bundle (default `OPENTAB_EVIDENCE_URL`, else `<OPENTAB_PUBLIC_BASE_URL>/evidence/latest.json`, else `https://app.useopentab.com/evidence/latest.json`), 8 at a time, within `--timeout` (default 60 s) from the command's start, node retries included (below). Two lines of one bundle (its `lines` entries and the lines its openLine transactions open) may not name the same identity-proof anchor; a check across bundles would need an index of every line, which the kit does not keep. A bundle can also expect an on-chain rejection (`expect.rejectCode`: failed, rejected by that entrypoint with that code; for a `Flagged` openLine, the owner flagged at the block before), a ladder step or none (`expect.capStepped`), a DRP-1 anchor's root (`expect.drpRoot`), an exact payment to an agent's registry agentWallet (`expect.payeeAgent`), and a setAgentURI's agent, URI, card hash and pinned badge (`agentToken`, `agentUri`, `metadataHash`, `badgeValid`); see [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md) |
 | `verify agents [--token <id>] [--timeout <s>]` | For each agent listed in `docs/deployments/testnet.json` (built in), or for the one agent `--token` names (any team's; not in 0.1.0): `agentOf` on the CIS-8004 registry `<12802,0>` (both registries' module refs checked against the pinned ones) finds it, Active; agentWallet set, not the owner and not an alias of it; the card at the on-chain `agent_uri` (SSRF-safe fetch, https only) hashes to the on-chain `metadata_hash`; the hosted check-badge answers `badge_valid: true`; a card signature, when present, verifies with a CIS-8 key the owner bound (`unsigned`, and `unverifiable` for signatures by keys outside CIS-8, pass unless the agent is listed with `cardSigned: true`). 3 agents at a time within `--timeout` (default 60 s) from the command's start; node reads, card fetches and check-badge requests are retried as below |
 | `init --role buyer\|seller …` | Register, setAgentWallet (raw proof), CIS-8 session key, badge, then registerSeller or the consent URL. `--base-url` is where the cards will be served (a seller's: an origin with no path, the one tab-gate answers on). Checks the owner's balance (in CCD) and prompts for the faucet before any transaction; with `--owner-key` it then asks for confirmation (`--yes` skips the prompts and fails when unfunded). Key-file mode with `--owner-key`/`--wallet-key`. Without `--owner-key` it sends nothing: each owner call is printed as a link to the web app's onboarding companion (`<web>/init#p=…`), with the payload and the `--step <s> --tx <hash>` to resume with; without `--wallet-key`, the 162 bytes the agent wallet signs (then `--wallet-signature <hex>`). The plan file wins over the options: options naming another agent are refused (`plan_mismatch`). A finished seller is shown its `gate up` command, with `OPENTAB_FACILITATOR_URL` and its price table |
@@ -138,16 +138,32 @@ address comes from the environment.
 The verify kit trusts tab_bureau's own views (tabOf, lineOf, standingOf, config), which answer with
 whatever code the instance runs. So for each bureau transaction it reads, from the node, the module
 `<13064,0>` held at the end of the block before and at the end of the transaction's block (the kit
-reads views at both), and fails the transaction unless both are among the three the instance has
-run (docs/deployments/testnet.json `moduleRef` and `previousModuleRefs`):
+reads views at both), and fails the transaction unless each is the module
+docs/deployments/testnet.json lists for that block. The record names the module the instance was
+created with (`upgrades[0].from`) and each upgrade's module and transaction (`upgrades[].to`,
+`upgradeTx`); `moduleRef` is the last of them and `previousModuleRefs` the ones before it. The kit
+finds each `upgradeTx` on the chain, which must be a finalized, successful `tab_bureau.upgrade` of
+`<13064,0>` to that module, and the upgrades must come in block order; otherwise every bureau
+transaction fails with the reason. A module counts from the end of its upgrade's block until the end
+of the block before the next upgrade's:
 
-- `1d75944d…0ab0`, the verifiable build with its source link, since 26 Nov 2026;
-- `0e9c4127…1229`, the same verifiable build before the link was added, 20 to 26 Nov 2026;
 - `cca64e76…a93d`, a host build with no build info, so not checkable as a verifiable build, 18 to 20
-  Nov 2026.
+  Nov 2026 (until block 51037876);
+- `0e9c4127…1229`, the same verifiable build before the link was added, 20 to 26 Nov 2026 (blocks
+  51037877 to 51333230, from upgrade `e2ddc385…`);
+- `1d75944d…0ab0`, the verifiable build with its source link, since 26 Nov 2026 (from block 51333231,
+  upgrade `0bb87cb3…`).
 
-The report names the module each item ran. With `OPENTAB_BUREAU` set to another instance, no module
-is pinned and the check is left out.
+So a record of any day checks against the module of its day. A block that ran another module fails
+with, for example, `at the end of block 51400000 <13064,0> ran cca64e76…a93d, but
+docs/deployments/testnet.json lists 1d75944d…0ab0 (the verifiable build with its source link, run
+since 26 Nov 2026) from block 51333231 on`; a module the record does not list is named in full. A
+later upgrade needs only the record: its entry appended to `upgrades` and `moduleRef` set to the new
+module, with the old one added to `previousModuleRefs` (scripts/testnet/upgrade-bureau.ts writes all three). The report names the module each item ran.
+With `OPENTAB_BUREAU` set to another instance, no module is pinned and the check is left out. The
+browser kit (`src/verify/browser.ts`, `@useopentab/cli/browser` in the workspace) offers both forms: `bureauHistory` (`TESTNET_BUREAU_HISTORY`,
+or `bureauModuleHistory(record, name)`) for this check, and `bureauModules` (`TESTNET_BUREAU_MODULES`)
+for a verifier that accepts any of the modules at any block.
 
 ## When the node is busy (`verify …`)
 
@@ -288,11 +304,11 @@ not committed. They are harmless. In development, run the source with
 
 Unit tests build a fully signed history (seller, line with attestation and anchors, tab, settlement,
 receipts on two lanes, a default report the contract would accept) with the codec and real ed25519
-signatures, served by a fake chain that also says which module the bureau ran, and tamper with it
+signatures (EIP-191 secp256k1 ones for a buyer with an EVM key), served by a fake chain that also says which module the bureau ran, and tamper with it
 to hit every failing check: signatures by other keys and terms, attestations and agreements for
 another network or bureau included. `test/reportDefault.test.ts` replays the contract's own report
 cases (a later cycle's report after a cure, evidence added to a Defaulted tab), the voucher window,
-lane and cap rules, the report window and the seller's signed report; `test/moduleRef.test.ts` the module pins; `test/bundle.test.ts` and
+lane and cap rules, the report window and the seller's signed report; `test/moduleRef.test.ts` the module of each block against the deployment record; `test/evm.test.ts` lines that pin an EVM session key; `test/bundle.test.ts` and
 `test/report.test.ts` the refusal and escaping of control and bidirectional characters. `test/expectations.test.ts` adds an openLine
 refused with `Flagged`, settlements with and without `CapStepped`, and a DRP-1 anchor, each with the
 ways it can fail. An injected flaky node client (HTTP 429,

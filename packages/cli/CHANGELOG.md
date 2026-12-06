@@ -43,16 +43,45 @@ reads Concordium testnet only.
   `--host-at` asked for, when given) and the hash of the card it checked. Only then does it print
   the parameter for the owner to sign, and write the card with `--out`. 0.1.3 printed whatever
   parameter the Notary sent.
+- The package depends on `@noble/curves` 1.9.7 (secp256k1, for EVM session keys), which
+  `@opentab/codec` uses and the bundle imports.
 
 ### Added
 
-- The verify kit checks which module the bureau ran. For each bureau transaction it reads, from the
-  node, the module `<13064,0>` held at the end of the block before and at the end of the
-  transaction's block, and fails the transaction unless both are among the three the instance has
-  run (`docs/deployments/testnet.json`): `1d75944d…0ab0` since 26 Nov 2026, `0e9c4127…1229` from 20
-  to 26 Nov 2026, and `cca64e76…a93d` (a host build with no build info) from 18 to 20 Nov 2026. So
-  records of every day still check. The report names the module. With `OPENTAB_BUREAU` set to
-  another instance the check is left out. Two more node reads per block.
+- The verify kit checks which module the bureau ran, block by block. For each bureau transaction it
+  reads, from the node, the module `<13064,0>` held at the end of the block before and at the end of
+  the transaction's block, and fails the transaction unless each is the module
+  `docs/deployments/testnet.json` lists for that block: `cca64e76…a93d` (a host build with no build
+  info) from 18 Nov 2026 until block 51037876, `0e9c4127…1229` for blocks 51037877 to 51333230, and
+  `1d75944d…0ab0` from block 51333231 on. The kit places each upgrade by finding the record's
+  `upgradeTx` on the chain, which must be a finalized, successful `tab_bureau.upgrade` of
+  `<13064,0>` to that module, the upgrades in block order; otherwise every bureau transaction fails
+  with the reason. A record of any day checks against the module of its day. A block that ran
+  another module fails with, for example, `at the end of block 51400000 <13064,0> ran
+  cca64e76…a93d, but docs/deployments/testnet.json lists 1d75944d…0ab0 (the verifiable build with
+  its source link, run since 26 Nov 2026) from block 51333231 on`. A later upgrade needs only the
+  record (`upgrades`, `moduleRef` and `previousModuleRefs`, as scripts/testnet/upgrade-bureau.ts
+  writes them); a record whose fields disagree stops the command with `bad_config`. The report
+  names the module. With `OPENTAB_BUREAU` set to another instance the check is left out. Two more
+  node reads per block, and one per upgrade per command. The browser kit keeps the check that
+  accepts any of the modules at any block (`bureauModules`, `TESTNET_BUREAU_MODULES`) and adds this
+  one (`bureauHistory`, `TESTNET_BUREAU_HISTORY`, `bureauModuleHistory`).
+- The verify kit checks lines that pin an EVM session key (spec §1.2: `eip155:<chain id>`, a
+  compressed secp256k1 key). The buyer's signatures on the openTab agreement (`verify tab`), the
+  close (`verify settlement`), a default report's vouchers (`verify tx`) and a receipt log's
+  vouchers (`verify receipts`) are checked in the scheme the line's key id names: EIP-191
+  personal_sign over the exact message bytes, 64 bytes `r ‖ s` with low S, for an EVM key, and
+  ed25519 as before for a `ccdtab:session-v1` key. A signature in the other scheme, or by another
+  key, fails. The seller's signatures (CloseAck, ReportV1, receipts) stay ed25519. `verify line`
+  checks that the pinned key is a buyer session key of either form and reports `session key`,
+  `session key hash` and, for an EVM key, `session key address (EIP-55)`; `line status` reports the
+  address too.
+- A receipt log may carry `buyerKeyId`: the lowercase hex of the line's whole serialized
+  `ExternalKeyId`, the form of the handshake's `iss.sessionKeyId`. An EVM key's log needs it, with
+  `buyerKey` the 33-byte compressed public key; an ed25519 log may leave it out, as before. The log
+  is refused when `buyerKeyId` does not decode, is not a buyer session key, or names another public
+  key than `buyerKey`. Against the chain, a log with `buyerKeyId` must name exactly the line's key
+  id, its namespace included.
 - `verify demo` fails a bundle in which two lines name the same CCDVRA or CCDVAA anchor, counting the
   bundle's `lines` entries and the lines its openLine transactions open. `verify line` names both
   anchors and says that their binding to the line is attested, not re-derived: the anchors hold

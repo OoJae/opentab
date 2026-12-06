@@ -7,7 +7,7 @@
  * run's label and `generatedAt`, and each transaction's label, are the record's own words, which the
  * report shows as claims (`(claimed: …)`).
  */
-import { TESTNET_GENESIS_HEX } from '@opentab/codec';
+import { decodeExternalKeyId, type ExternalKeyId, fromHex, sessionKeyScheme, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
 import { z } from 'zod';
 import { CliError } from './errors.js';
 import { UNPRINTABLE } from './report.js';
@@ -86,6 +86,19 @@ export type ReceiptCall = z.infer<typeof receiptCallSchema>;
 
 export const RECEIPT_LOG_FORMAT = 'opentab-receipts/v1';
 
+/**
+ * The buyer key id a receipt log names (`buyerKeyId`), or null when it names none or it does not
+ * decode. Its scheme is how the log's voucher signatures verify (spec §2.0).
+ */
+function logKeyId(hex: string | undefined): ExternalKeyId | null {
+  if (hex === undefined) return null;
+  try {
+    return decodeExternalKeyId(fromHex(hex));
+  } catch {
+    return null;
+  }
+}
+
 /** Every voucher and receipt of one tab, as one side kept them. */
 export const receiptLogSchema = z
   .object({
@@ -93,13 +106,32 @@ export const receiptLogSchema = z
     genesis: hex32,
     bureau: contract,
     tabId: u64,
-    /** The line's session public key (vouchers). */
-    buyerKey: hex32,
+    /**
+     * The line's session public key (vouchers): 32 bytes for an ed25519 key, 33 (compressed
+     * secp256k1) for an EVM key (spec §1.2), which then also needs `buyerKeyId`.
+     */
+    buyerKey: z.string().regex(/^(?:[0-9a-f]{64}|0[23][0-9a-f]{64})$/, '32 bytes (ed25519) or 33 bytes starting 02 or 03 (compressed secp256k1) of lowercase hex'),
+    /**
+     * The line's whole session key id, as lowercase hex of `serialize(ExternalKeyId)` (the form of
+     * the handshake's `iss.sessionKeyId`): required for an EVM key, optional for an ed25519 one. It
+     * must be a buyer session key of spec §1.2 whose public key is `buyerKey`.
+     */
+    buyerKeyId: hexBytes(256).optional(),
     /** The seller's session public key (receipts). */
     sellerKey: hex32,
     calls: z.array(receiptCallSchema).max(100_000),
   })
-  .strict();
+  .strict()
+  .superRefine((log, ctx) => {
+    if (log.buyerKeyId === undefined) {
+      if (log.buyerKey.length !== 64) ctx.addIssue({ code: 'custom', path: ['buyerKeyId'], message: 'an EVM buyer key needs its whole key id' });
+      return;
+    }
+    const id = logKeyId(log.buyerKeyId);
+    if (id === null) ctx.addIssue({ code: 'custom', path: ['buyerKeyId'], message: 'not a serialized ExternalKeyId' });
+    else if (sessionKeyScheme(id) === null) ctx.addIssue({ code: 'custom', path: ['buyerKeyId'], message: `not a buyer session key (${id.namespace} / ${id.keyType})` });
+    else if (toHex(id.publicKey) !== log.buyerKey) ctx.addIssue({ code: 'custom', path: ['buyerKeyId'], message: 'names another public key than buyerKey' });
+  });
 export type ReceiptLog = z.infer<typeof receiptLogSchema>;
 
 export const bundleTxSchema = z

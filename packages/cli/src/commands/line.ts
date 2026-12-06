@@ -19,7 +19,7 @@ import {
 } from '@opentab/codec';
 import { consentUrl, explorerTx, KeyFileOwnerSigner, submitUpdate } from '@opentab/onboard';
 import { type Report, ReportBuilder } from '../report.js';
-import { ccd, lineOf, type VerifyContext } from '../verify/common.js';
+import { ccd, lineOf, sessionKeyFacts, type VerifyContext } from '../verify/common.js';
 import type { CommandEnv } from './env.js';
 
 export function lineOpen(env: CommandEnv, a: { tokenId: bigint; owner: string; sessionKeyHex: string }): Report {
@@ -43,6 +43,8 @@ export async function lineStatus(env: CommandEnv, lineId: bigint): Promise<Repor
   rb.fact('buyer token', line.buyerToken);
   rb.fact('buyer wallet', line.buyerWallet === null ? null : accountAddressToBase58(line.buyerWallet));
   rb.fact('session key', toHex(line.sessionKey.publicKey));
+  // An EVM session key (spec §1.2) is shown with its EIP-55 address too.
+  for (const [name, value] of sessionKeyFacts(line.sessionKey)) if (name === 'session key address (EIP-55)') rb.fact(name, value);
   rb.fact('tier', `T${line.tier}${line.ci ? ' (CI line)' : ''}`);
   rb.fact('line limit', ccd(line.lineLimit));
   rb.fact('per-seller max', ccd(line.perSellerMax));

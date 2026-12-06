@@ -14,6 +14,12 @@ The buyer SDK of ccd-tab/v1. A buyer agent uses it to:
 Every signature comes from keyd (`@opentab/keyd`): the buyer session key for vouchers, closes, the
 hello and the agreement, and the wallet's `AccountTxSigner` for transactions.
 
+The buyer session key is the line's pinned key: an ed25519 key, or an EVM key (`eip155:<chain id>`
+/ `secp256k1-compressed`, 33 bytes) that signs with EIP-191 `personal_sign` (spec §1.2). The client
+takes the key id from keyd (`signer.keyId()`); the hello names an EVM key by `iss.sessionKeyId`, and
+the buyer's own signatures it checks (the vouchers in a seller snapshot) verify under that key id in
+its scheme. Seller keys and seller-signed messages (receipts, close acks) are ed25519.
+
 ## API
 
 ```ts
@@ -221,9 +227,10 @@ const resumed = await client.attach(tabId, { url, maxPricePerCall });      // af
   signed by keyd's `signStatusRequest` with the line key (tab-gate answers anyone else `401`). Lane
   snapshot entries carry the voucher each receipt answers. A lane moves only on a receipt that fits
   that voucher (`verifySnapshotVoucher`): the voucher hashes to the receipt's `voucher_hash`, sits at
-  its tab, lane and seq, carries the buyer's own signature, and the receipt charges at most its
-  `max_price` on top of its `acked_cumulative`. A seller-signed receipt alone could claim any debt,
-  so an entry without its voucher, or one that does not fit, blocks its lane. The voucher goes to
+  its tab, lane and seq, carries the buyer's own signature (under the line's key id, in its scheme),
+  and the receipt charges at most its `max_price` on top of its `acked_cumulative`. A seller-signed
+  receipt alone could claim any debt, so an entry without its voucher, or one that does not fit,
+  blocks its lane. The voucher goes to
   keyd's `resyncLane` with the receipt (keyd requires it after a restore), and its `issued_at`
   dates the call.
 - **After a keyd restore.** keyd refuses vouchers on lanes it lost track of (`lane_unsynced`) until

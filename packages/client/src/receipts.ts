@@ -13,17 +13,19 @@ import {
   ed25519Verify,
   encodeCloseAckV1,
   decodeVoucherV1,
+  type ExternalKeyId,
   type ReceiptV1,
   responseHash,
   sha256,
+  verifySessionSignature,
   type VoucherV1,
 } from '@opentab/codec';
 import { ClientError } from './errors.js';
 
-/** Off-chain checks use strict RFC 8032 verification (no small-order keys). */
+/** Off-chain checks use strict RFC 8032 verification for ed25519 keys (no small-order keys). */
 const STRICT = { strict: true } as const;
 
-/** Whether `sig` over `message` verifies under one of `keys`. */
+/** Whether `sig` over `message` verifies under one of `keys` (seller keys: ed25519). */
 export function signedByAny(sig: Uint8Array, message: Uint8Array, keys: readonly Uint8Array[]): boolean {
   return keys.some((k) => ed25519Verify(sig, message, k, STRICT));
 }
@@ -100,12 +102,13 @@ export function verifySnapshotReceipt(scope: SnapshotScope, lane: number, receip
 /**
  * Checks the voucher a snapshot receipt answers, as the seller sends it with the receipt: it must
  * be the buyer's own VoucherV1 (it hashes to the receipt's voucher_hash, sits at the receipt's
- * domain, tab, lane and seq, and carries the buyer's signature under `buyerKey`), and the receipt
+ * domain, tab, lane and seq, and carries the buyer's signature under `buyerKey`, the line's session
+ * key id, in that key's scheme: ed25519, or EIP-191 for an EVM key), and the receipt
  * must charge at most its max_price on top of its acked_cumulative. A seller-signed receipt alone
  * could claim any debt; with the voucher it claims no more than the buyer signed for. Returns the
  * voucher (its issued_at dates the call); throws `bad_receipt` otherwise, also when there is none.
  */
-export function verifySnapshotVoucher(r: ReceiptV1, voucher: Uint8Array | undefined, sig: Uint8Array | undefined, buyerKey: Uint8Array): VoucherV1 {
+export function verifySnapshotVoucher(r: ReceiptV1, voucher: Uint8Array | undefined, sig: Uint8Array | undefined, buyerKey: ExternalKeyId): VoucherV1 {
   if (voucher === undefined || sig === undefined) {
     throw new ClientError('bad_receipt', 'the seller sent the receipt without the voucher it answers', { details: { field: 'voucher' } });
   }
@@ -118,7 +121,7 @@ export function verifySnapshotVoucher(r: ReceiptV1, voucher: Uint8Array | undefi
   if (!bytesEqual(sha256(voucher), r.voucherHash)) fail('voucher_hash');
   if (!bytesEqual(v.genesis, r.genesis) || !contractAddressEqual(v.bureau, r.bureau)) fail('domain');
   if (v.tabId !== r.tabId || v.lane !== r.lane || v.seq !== r.seq) fail('position');
-  if (!ed25519Verify(sig, voucher, buyerKey, STRICT)) {
+  if (!verifySessionSignature(buyerKey, sig, voucher, STRICT)) {
     throw new ClientError('bad_receipt', 'the voucher sent with the receipt is not signed by this buyer key', { details: { field: 'voucher_sig' } });
   }
   if (r.charged > v.maxPrice) fail('charged');
@@ -129,9 +132,9 @@ export function verifySnapshotVoucher(r: ReceiptV1, voucher: Uint8Array | undefi
 /**
  * The issued_at of the voucher a snapshot receipt answers, or null when the seller sent no voucher
  * or one that is not the buyer's own: it must hash to the receipt's voucher_hash, sit at the same
- * tab, lane and seq, and carry the buyer's signature.
+ * tab, lane and seq, and carry the buyer's signature under the line's session key id `buyerKey`.
  */
-export function snapshotVoucherTime(r: ReceiptV1, voucher: Uint8Array | undefined, sig: Uint8Array | undefined, buyerKey: Uint8Array): bigint | null {
+export function snapshotVoucherTime(r: ReceiptV1, voucher: Uint8Array | undefined, sig: Uint8Array | undefined, buyerKey: ExternalKeyId): bigint | null {
   if (voucher === undefined || sig === undefined) return null;
   let v: VoucherV1;
   try {
@@ -144,7 +147,7 @@ export function snapshotVoucherTime(r: ReceiptV1, voucher: Uint8Array | undefine
     v.tabId === r.tabId &&
     v.lane === r.lane &&
     v.seq === r.seq &&
-    ed25519Verify(sig, voucher, buyerKey, STRICT);
+    verifySessionSignature(buyerKey, sig, voucher, STRICT);
   return ok ? v.issuedAt : null;
 }
 

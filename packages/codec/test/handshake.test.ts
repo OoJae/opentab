@@ -3,17 +3,26 @@ import {
   acceptSigningBytes,
   acceptTranscriptPart,
   agentTokenAddress,
+  ATTESTOR_KEY_NAMESPACE,
   CodecError,
   concatBytes,
   contractAddress,
+  ed25519KeyId,
   encodeTabAgreementV1,
+  fromHex,
   type HandshakeAccept,
   type HandshakeHello,
+  type HandshakeHelloWithKeyId,
   handshakeHash,
   helloHash,
+  helloSessionKeyId,
   helloSigningBytes,
   jcs,
   jcsString,
+  type JsonObject,
+  SECP256K1_N,
+  secp256k1SignEip191,
+  sessionKeyIdHex,
   sha256,
   signAccept,
   signHello,
@@ -27,8 +36,13 @@ import {
 } from '../src/index.js';
 import {
   asciiBytes,
+  BUYER_EVM_KEY,
+  BUYER_EVM_PUB,
+  BUYER_EVM_SECRET,
+  BUYER_SESSION_KEY,
   BUYER_SESSION_PUB,
   BUYER_SESSION_SEED,
+  SELLER_SESSION_KEY,
   SELLER_SESSION_PUB,
   SELLER_SESSION_SEED,
   sampleAgreement,
@@ -108,6 +122,101 @@ describe('hello (buyer)', () => {
 
   it('helloHash = H(JCS(hello))', () => {
     expect(helloHash(sampleHello())).toEqual(sha256(jcs(sampleHello())));
+  });
+
+  it('an ed25519 hello has the bytes and signature it had before sessionKeyId existed', () => {
+    const hello = sampleHello();
+    const bytes = helloSigningBytes(hello);
+    expect(bytes.length).toBe(369);
+    expect(toHex(sha256(bytes))).toBe('a37cae2aa9ea3edde1f32979d8fee358bf291f096066f9deea3f7398b31ed50b');
+    const sig = signHello(hello, BUYER_SESSION_SEED);
+    expect(toHex(sig)).toBe(
+      '98bd487d972748f46d78837851878ae82573abd3976b4ba8c3150e78329048c3f1c801066eb7c751ac2c287b1b4c72e4c532f28f0c7613f869023f703bd47b07',
+    );
+    // It presents the ed25519 key id, and verifies under it as under the raw key.
+    expect(helloSessionKeyId(hello)).toEqual(BUYER_SESSION_KEY);
+    expect(verifyHello(hello, sig, BUYER_SESSION_KEY)).toBe(true);
+    expect(verifyHello(hello, sig, SELLER_SESSION_KEY)).toBe(false);
+    expect(verifyHello(hello, sig, BUYER_EVM_KEY)).toBe(false);
+  });
+});
+
+describe('hello with an EVM session key (iss.sessionKeyId, spec §5)', () => {
+  function evmHello(): HandshakeHelloWithKeyId {
+    const { sessionKey: _sessionKey, ...iss } = sampleHello().iss;
+    return { ...sampleHello(), iss: { ...iss, sessionKeyId: sessionKeyIdHex(BUYER_EVM_KEY) } };
+  }
+  const evmSign = (hello: HandshakeHelloWithKeyId | JsonObject) => secp256k1SignEip191(helloSigningBytes(hello), BUYER_EVM_SECRET);
+  /** A hello with `iss` replaced, signed by the EVM key over its own bytes. */
+  const withIss = (iss: Record<string, string>) => {
+    const hello = { ...evmHello(), iss: { badge: buyerBadge, lineId: '7', ...iss } } as unknown as JsonObject;
+    return { hello, sig: evmSign(hello) };
+  };
+
+  it('names the whole key id, lowercase hex of the 77-byte serialization, inside the signed body', () => {
+    const hello = evmHello();
+    expect(hello.iss.sessionKeyId).toBe(
+      '0c0000006569703135353a383435333214000000736563703235366b312d636f6d707265737365642100000002d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde',
+    );
+    expect(new TextDecoder().decode(helloSigningBytes(hello))).toContain(`"sessionKeyId":"${hello.iss.sessionKeyId}"`);
+    expect(helloSessionKeyId(hello)).toEqual(BUYER_EVM_KEY);
+    expect(helloHash(hello)).toEqual(sha256(jcs(hello)));
+    expect(handshakeHash(hello, { helloHash: toHex(helloHash(hello)), iat: 1 })).toEqual(
+      sha256(jcs(hello), jcs({ helloHash: toHex(helloHash(hello)), iat: 1 })),
+    );
+  });
+
+  it('verifies under the presented EVM key id with EIP-191, and under nothing else', () => {
+    const hello = evmHello();
+    const sig = evmSign(hello);
+    expect(verifyHello(hello, sig, BUYER_EVM_KEY)).toBe(true);
+    // A raw key is the ed25519 path: the EVM key verifies nothing there.
+    expect(verifyHello(hello, sig, BUYER_EVM_PUB)).toBe(false);
+    // The same key under another chain is another key id: not the one the hello presents.
+    expect(verifyHello(hello, sig, { ...BUYER_EVM_KEY, namespace: 'eip155:8453' })).toBe(false);
+    expect(verifyHello(hello, sig, BUYER_SESSION_KEY)).toBe(false);
+    // Any change to the body breaks it, the key id included.
+    expect(verifyHello({ ...hello, aud: { ...hello.aud, url: 'https://evil.example/' } }, sig, BUYER_EVM_KEY)).toBe(false);
+    expect(verifyHello({ ...hello, nonce: 'other' }, sig, BUYER_EVM_KEY)).toBe(false);
+    // An ed25519 signature over the EVM hello does not verify under the key it presents.
+    expect(verifyHello(hello, signHello(hello as unknown as JsonObject, BUYER_SESSION_SEED), BUYER_EVM_KEY)).toBe(false);
+  });
+
+  it('refuses a high S and a 65-byte signature', () => {
+    const hello = evmHello();
+    const sig = evmSign(hello);
+    const high = Uint8Array.from(sig);
+    high.set(fromHex((SECP256K1_N - BigInt(`0x${toHex(sig.subarray(32))}`)).toString(16).padStart(64, '0'), 32), 32);
+    expect(verifyHello(hello, high, BUYER_EVM_KEY)).toBe(false);
+    expect(verifyHello(hello, Uint8Array.of(...sig, 0x1b), BUYER_EVM_KEY)).toBe(false);
+  });
+
+  it('requires exactly one of sessionKey and sessionKeyId', () => {
+    const both = withIss({ sessionKey: toHex(BUYER_SESSION_PUB), sessionKeyId: sessionKeyIdHex(BUYER_EVM_KEY) });
+    expect(() => helloSessionKeyId(both.hello)).toThrow(/exactly one/);
+    expect(verifyHello(both.hello, both.sig, BUYER_EVM_KEY)).toBe(false);
+    const neither = withIss({});
+    expect(() => helloSessionKeyId(neither.hello)).toThrow(/exactly one/);
+    expect(verifyHello(neither.hello, neither.sig, BUYER_EVM_KEY)).toBe(false);
+    expect(() => helloSessionKeyId({ nonce: 'x' })).toThrow(CodecError);
+  });
+
+  it('refuses a key id that is not lowercase hex of an EVM buyer session key', () => {
+    const cases: [string, string, RegExp][] = [
+      ['uppercase hex', sessionKeyIdHex(BUYER_EVM_KEY).toUpperCase(), /lowercase hex/],
+      ['a 0x prefix', `0x${sessionKeyIdHex(BUYER_EVM_KEY)}`, /lowercase hex/],
+      ['a trailing byte', `${sessionKeyIdHex(BUYER_EVM_KEY)}00`, /trailing/],
+      ['an ed25519 session key (it goes in sessionKey)', sessionKeyIdHex(BUYER_SESSION_KEY), /goes in hello\.iss\.sessionKey/],
+      ['an attestor key', sessionKeyIdHex(ed25519KeyId(BUYER_SESSION_PUB, ATTESTOR_KEY_NAMESPACE)), /not a buyer session key/],
+      ['an uncompressed EVM key', sessionKeyIdHex({ ...BUYER_EVM_KEY, keyType: 'secp256k1-uncompressed' }), /not a buyer session key/],
+    ];
+    for (const [what, sessionKeyId, error] of cases) {
+      const { hello, sig } = withIss({ sessionKeyId });
+      expect(() => helloSessionKeyId(hello), what).toThrow(error);
+      expect(verifyHello(hello, sig, BUYER_EVM_KEY), what).toBe(false);
+    }
+    const upper = withIss({ sessionKey: toHex(BUYER_SESSION_PUB).toUpperCase() });
+    expect(() => helloSessionKeyId(upper.hello)).toThrow(/64 lowercase hex/);
   });
 });
 
