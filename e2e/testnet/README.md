@@ -455,7 +455,7 @@ which loses https headers on Node 26.0.0 once undici holds its dispatcher; `@ope
 only importer of undici here, loads Node's fetch first (`packages/registry/src/nodeFetchFirst.ts`), so
 the script needs no guard of its own (the one it had, `src/nodeFetch.ts`, is removed).
 
-## EVM line (local runs only until the bureau runs the EVM module)
+## EVM line (local runs only)
 
 `evm-line.ts` runs a buyer line whose session key is an EVM key, end to end, CI accounts only and
 CI-labelled throughout. The line is a CI line attested by the CI attestor, so it is `ci = true` on
@@ -494,7 +494,8 @@ must pass on it.
 **When it can run.** The bureau `<13064,0>` must run the module of
 `docs/deployments/verifiable-build.json` (`module.moduleRef`), and `docs/deployments/testnet.json`
 must record that upgrade, because `verify demo` checks each bureau transaction's block against that
-record. Both hold since the upgrade of 6 Dec 2026 to `ab406c91…d96d`. Otherwise the dry run reports
+record. Both hold since the upgrade of 6 Dec 2026 to `ab406c91…d96d`; the first passing run is
+`e2e/runs/2026-12-06-evm-line-052118Z`. Otherwise the dry run reports
 `ready: false` with a `BLOCKER` that names both modules: a module without EVM keys (`1d75944d…0ab0`
 and earlier) refuses them, so a run would fail at `openLine`.
 

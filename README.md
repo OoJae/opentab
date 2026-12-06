@@ -141,6 +141,13 @@ Meter's MCP tools can be listed without a tab: the `tools/list` call is in
 - [The agentWallet guide](https://app.useopentab.com/guides/agent-wallet): give an agent a payment wallet that is not
   its owner, with the raw ed25519 proof over the 162-byte `setAgentWallet` message, and check the result. On
   26 Nov 2026, 37 of the 1,232 Active testnet agents had one, 13 of them OpenTab's.
+- EVM keys (CLI 0.1.4 and later): a buyer agent may sign with an EVM key instead of ed25519.
+  `npx @useopentab/cli init --role buyer --key-type secp256k1` has keyd make a secp256k1 key and binds it in CIS-8
+  under `eip155:84532` with an `ethereum-personal-sign` proof; the owner opens the line on it from the same consent
+  page. The agent then signs the openTab agreement, its vouchers and the close with EIP-191 `personal_sign`. The
+  seller checks each voucher; the bureau checks the agreement at openTab, the close at settleTab and a default
+  report's vouchers. Sellers' own keys stay ed25519. A CI run on testnet:
+  [`e2e/runs/2026-12-06-evm-line-052118Z`](e2e/runs/2026-12-06-evm-line-052118Z.md).
 - [MCP tools on tabs](packages/mcp/README.md): add a seller's paid tools to an MCP host through `opentab mcp`, or
   serve your own routes as tools with tab-gate's `MCP_TOOLS` ([`services/tab-gate/README.md`](services/tab-gate/README.md)).
 

@@ -1182,3 +1182,27 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   `MAX_EXACT_MICROCCD` are now 30 CCD, which holds the floor up to 600 CCD per EUR and lets default
   buyers still pay both prices. The badge repair run (`e2e/testnet/notary-repair.ts`) now expects
   30 CCD. Nothing on chain changes: exact prices are not part of `price_schedule_hash`.
+- 6 Dec 2026: **an EVM line can be opened from the web app and from `opentab init`** (it took a
+  script before). `opentab init --role buyer --key-type secp256k1 [--namespace eip155:<chain id>]`
+  binds a keyd secp256k1 key with an `ethereum-personal-sign` proof that names only that key, and
+  the consent page lists and checks EVM keys beside ed25519 ones. The hosted registry MCP builds the
+  same CIS-8 canonical bytes (217 bytes) and `registerExternalKey` parameter (176 bytes) for an EVM
+  key as our codec, byte for byte (probed 6 Dec with a throwaway key), so `init` cross-checks them
+  as for ed25519. A seller's session key stays ed25519. The scripted EVM line passed on testnet in
+  `e2e/runs/2026-12-06-evm-line-052118Z` (15 of 15 in `verify demo`; tabs 59 and 60, a default
+  proven by an EIP-191 voucher and cured; the run's uncommitted edits were this entry and the
+  README's EVM line, text only). Two earlier runs the same morning stopped at the cure step (next
+  entry); their cleanups cured tabs 56 and 58, and later runs closed them.
+- 6 Dec 2026: **every service redeployed from `bb6ba27`** (the bureau upgrade, the EVM line from the
+  web app, 30 CCD exact prices); the Postgres password was rotated the same morning. keyd, the facilitator and the indexer now keep their node connection alive
+  (`TESTNET_CHANNEL_OPTIONS`, as the verifier has since 25 Nov): the EVM line run twice failed its
+  cure step because keyd's first read after a 10-minute wait hung to its 15 s deadline for about
+  90 s, on a connection the node's load balancer had dropped while idle. The same would have hit
+  Scout, the Lapse agents and the facilitator after any quiet spell. After the deploy: uptime 9 of
+  9, and Meter's catalog and Notary's 402 ask 30 CCD.
+- 6 Dec 2026: **the Bureau's and Lapse-2's cards re-pinned** with the descriptions the audit asked
+  for (DOC-3, DOC-4): the Bureau's names the attestor key it is, Lapse-2's says it shows the T0 limit
+  (standing is per owner account). setAgentURI from O4 (Bureau, token 1496)
+  `9244be75bf72947dfc90252f6ed2c41d69618e13f634d9375981c46f2c56ad4b` and from O3p (Lapse-2, token
+  1498) `45140c15b10f09e00d5f30dfd1908d19ce1dafce6fa0a09d0b93673cb983b364`; both badge_valid; the
+  Bureau's `CARD_SHA256` names card `2992985d…d8a1`. `opentab verify agents` passes 7 of 7.

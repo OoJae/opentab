@@ -1,0 +1,223 @@
+{
+  "format": "opentab-evidence/v1",
+  "network": "testnet",
+  "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+  "bureau": "<13064,0>",
+  "generatedAt": "2026-12-06T05:33:51.850Z",
+  "run": {
+    "id": "2026-12-06-evm-line-052118Z",
+    "label": "CI EVM line (local run at bb6ba27 with edits; CI-flagged): EVM-CI eip155:84532 0x604aF74fE9EA8d9FA2B4A8ed5f8Df2F15C6393E7; line 6; tab 59: 3 calls with EVM vouchers, settled and acked; tab 60: unpaid, reported with 1 EVM voucher, cured",
+    "ci": true
+  },
+  "transactions": [
+    {
+      "hash": "2a4802e906ba5abb050746d8c4e59182fe561dd02fabba005916d315230dd826",
+      "kind": "registerExternalKey",
+      "label": "setup (reused): registerExternalKey of EVM-CI (eip155:84532, 03610515…) by CI_OWNER | 2180 NRG, fee 22.922098 CCD paid by CI_OWNER | https://ccdexplorer.io/testnet/transaction/2a4802e906ba5abb050746d8c4e59182fe561dd02fabba005916d315230dd826",
+      "expect": {
+        "sender": "3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP"
+      }
+    },
+    {
+      "hash": "1cbc8bba7d49f257d3a3e1c755581482a188ecfd55c613fdce6e4eb76955d594",
+      "kind": "openLine",
+      "label": "setup (reused): openLine 6, EVM line of agent 1307 pinning EVM-CI, attested by the CI attestor | 4609 NRG, fee 48.462361 CCD paid by CI_OWNER | https://ccdexplorer.io/testnet/transaction/1cbc8bba7d49f257d3a3e1c755581482a188ecfd55c613fdce6e4eb76955d594",
+      "expect": {
+        "sender": "3bo3GZpLcA5mNakdq8uBndAR2JMk2rxYVAryTa3eh1pUYryBNP",
+        "lineId": "6"
+      }
+    },
+    {
+      "hash": "e7929767e4f5337c91921d3152d47ff30317bd50e877735a755182f44abc5225",
+      "kind": "closeTab",
+      "label": "closeTab 58 by seller 1's wallet: left open by an earlier EVM line run | 2519 NRG, fee 26.612576 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/e7929767e4f5337c91921d3152d47ff30317bd50e877735a755182f44abc5225",
+      "expect": {
+        "sender": "4REvxqE1oc48FXfHj6ZTiqHdFxHfmSHP6ry4KC9NjdAvk16gaq",
+        "tabId": "58"
+      }
+    },
+    {
+      "hash": "45b03c01e1323231beaf28ec1ff2dfe663e1fb87a5ba1e6c968206e028a96172",
+      "kind": "openTab",
+      "label": "openTab 59 (tab E, seller 1): agreement signed EIP-191 by EVM-CI and ed25519 by seller 1, sponsored… | 6580 NRG, fee 69.515977 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/45b03c01e1323231beaf28ec1ff2dfe663e1fb87a5ba1e6c968206e028a96172",
+      "expect": {
+        "sender": "4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1",
+        "tabId": "59"
+      }
+    },
+    {
+      "hash": "04f3a97126acf4fb7ca4b4a872b2f026c3a8ef75406b298ef3f27f97dae46bca",
+      "kind": "settleTab",
+      "label": "settleTab 59 cycle 0: 0.003000 CCD to seller 1 wallet, OnTime, close signed EIP-191 by EVM-CI, acke… | 3093 NRG, fee 32.676736 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/04f3a97126acf4fb7ca4b4a872b2f026c3a8ef75406b298ef3f27f97dae46bca",
+      "expect": {
+        "sender": "4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1",
+        "tabId": "59",
+        "amountMicroCcd": "3000"
+      }
+    },
+    {
+      "hash": "18efb8e662247cc48c5ef816e7e4a5fb7efd4857c2d8008049c9d758855c6ac2",
+      "kind": "closeTab",
+      "label": "closeTab 59 by seller 1's wallet: tab E settled | 2537 NRG, fee 26.802741 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/18efb8e662247cc48c5ef816e7e4a5fb7efd4857c2d8008049c9d758855c6ac2",
+      "expect": {
+        "sender": "4REvxqE1oc48FXfHj6ZTiqHdFxHfmSHP6ry4KC9NjdAvk16gaq",
+        "tabId": "59"
+      }
+    },
+    {
+      "hash": "c27aee71b2ac7803ca4da99c5ef324f0c134dcfd23380131560493b6c3c641a3",
+      "kind": "openTab",
+      "label": "openTab 60 (tab F, seller 1, 1-minute cycle): the default leg, agreement signed EIP-191 by EVM-CI | 6562 NRG, fee 69.325812 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/c27aee71b2ac7803ca4da99c5ef324f0c134dcfd23380131560493b6c3c641a3",
+      "expect": {
+        "sender": "4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1",
+        "tabId": "60"
+      }
+    },
+    {
+      "hash": "4485a6ddc09cd824f0b09841899918bba67b6100a99f5d2ee6bda9678435c663",
+      "kind": "reportDefault",
+      "label": "reportDefault tab 60 cycle 0: 0.002000 CCD proven by 1 vouchers signed EIP-191 by EVM-CI, relayed … | 2740 NRG, fee 28.925915 CCD paid by SPONSOR2 | https://ccdexplorer.io/testnet/transaction/4485a6ddc09cd824f0b09841899918bba67b6100a99f5d2ee6bda9678435c663",
+      "expect": {
+        "sender": "3eATHFosYU76oJmETE3PKBmmzVSYJYfFG7QEEu9Rq5dfqwvRXn",
+        "tabId": "60"
+      }
+    },
+    {
+      "hash": "998641171b3c8be451dfb10aaba0124156352964e6b9914ab73e24f63f93c0d8",
+      "kind": "settleTab",
+      "label": "settleTab 60 cycle 11: 0.003000 CCD to seller 1 wallet, DefaultCured, close signed EIP-191 by EVM-C… | 3109 NRG, fee 32.821412 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/998641171b3c8be451dfb10aaba0124156352964e6b9914ab73e24f63f93c0d8",
+      "expect": {
+        "sender": "4jynW1xpkbChDBbbsSsJTkqzwAZtLvAQemVdLsU5wAiQaPEDF1",
+        "tabId": "60",
+        "amountMicroCcd": "3000"
+      }
+    },
+    {
+      "hash": "a9d89637c0b5765ab50eaeded1cc90fa4a83a3bd08b194e134b937dbf07977eb",
+      "kind": "closeTab",
+      "label": "closeTab 60 by seller 1's wallet: tab F cured | 2537 NRG, fee 26.782864 CCD paid by SPONSOR | https://ccdexplorer.io/testnet/transaction/a9d89637c0b5765ab50eaeded1cc90fa4a83a3bd08b194e134b937dbf07977eb",
+      "expect": {
+        "sender": "4REvxqE1oc48FXfHj6ZTiqHdFxHfmSHP6ry4KC9NjdAvk16gaq",
+        "tabId": "60"
+      }
+    }
+  ],
+  "lines": [
+    {
+      "lineId": "6",
+      "openTx": "1cbc8bba7d49f257d3a3e1c755581482a188ecfd55c613fdce6e4eb76955d594"
+    }
+  ],
+  "tabs": [
+    {
+      "tabId": "59",
+      "openTx": "45b03c01e1323231beaf28ec1ff2dfe663e1fb87a5ba1e6c968206e028a96172",
+      "settlements": [
+        "04f3a97126acf4fb7ca4b4a872b2f026c3a8ef75406b298ef3f27f97dae46bca"
+      ]
+    },
+    {
+      "tabId": "60",
+      "openTx": "c27aee71b2ac7803ca4da99c5ef324f0c134dcfd23380131560493b6c3c641a3",
+      "settlements": [
+        "998641171b3c8be451dfb10aaba0124156352964e6b9914ab73e24f63f93c0d8"
+      ]
+    }
+  ],
+  "receipts": [
+    {
+      "format": "opentab-receipts/v1",
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "bureau": "<13064,0>",
+      "tabId": "59",
+      "buyerKey": "03610515c2f216e58f294384aa220038df3ea884934d4fb3d22853077143f1ad17",
+      "buyerKeyId": "0c0000006569703135353a383435333214000000736563703235366b312d636f6d707265737365642100000003610515c2f216e58f294384aa220038df3ea884934d4fb3d22853077143f1ad17",
+      "sellerKey": "940d30e9670aa487601c10271a0bba59cfad8c620be16db2e988f0f4a0850d95",
+      "calls": [
+        {
+          "voucher": "4343442d5441422f76312f766f75636865724221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003b00000000000000000001000000000000000000000000000000e803000000000000c0c54a1806f3c2c4fd5c9b14fc797693dd1be5d74122c06f0d2b278a7fafc8160000000000000000000000000000000000000000000000000000000000000000b31fcd49a2010000",
+          "voucherSig": "53e14197a37c304d33b75e1abadb06ab001e28d89a2ccdc7f5652a002f9492583237cf89d6939befe32584796cb3c08e5fa00fd7aca4f1a9c878c473a3660e2c",
+          "receipt": "4343442d5441422f76312f726563656970744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003b00000000000000000001000000000000007dd02a5f425354a44c37a455a231738b6032d1b45103eac5ead731cc726a06033b9ad0a44b3b7c6c832f2c46fc819d4ec0c5f1155f8356594562c339ea650d04e803000000000000e8030000000000002f25cd49a2010000",
+          "receiptSig": "374106e58341bd74c2c120d61456f5e663d04969b8c92e3fcea2e9701e2a0b5cb9749841af2fdc8418d6550f339e68eda07d5266df24fcc112a6dbcadb326e00",
+          "request": {
+            "method": "GET",
+            "pathAndQuery": "/v1/quote?i=evm-e-0",
+            "bodyHex": ""
+          },
+          "responseSha256": "3b9ad0a44b3b7c6c832f2c46fc819d4ec0c5f1155f8356594562c339ea650d04"
+        },
+        {
+          "voucher": "4343442d5441422f76312f766f75636865724221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003b0000000000000000000200000000000000e803000000000000e803000000000000c2a65933fc0b02f789b35e8bafd8a3a6c6b746ec6f5a70caae9062d92b524c8479ffa22d9c8cfaa23829bf9c729fd07b918235ad1b6ad5d2c1ba48ebdf39c5f43f25cd49a2010000",
+          "voucherSig": "95586153ef17095b54cb2e67e11d00803d53b1bfa2260b0772ece812f3196c377260f63078e84dd21fcbdb2e38c3ba402480d64bdeeaeb76f1ff8b9b2c69c73f",
+          "receipt": "4343442d5441422f76312f726563656970744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003b000000000000000000020000000000000083243559ef007ade09c81aba77063d396c22550fe59055d494947a0bd286afd5d05ae473130ce669dbe17d9d3f7a697123a28d60db52544655e70cb0031f96f3e803000000000000d0070000000000006025cd49a2010000",
+          "receiptSig": "ca170bd8795f15b5a02fb88562f64cdff2481a60e58f7ba8416d16dd4dec3b4d3147f8bb5c3131da322011c6e40222a7290e615bf3904e575fa508872f703703",
+          "request": {
+            "method": "GET",
+            "pathAndQuery": "/v1/quote?i=evm-e-1",
+            "bodyHex": ""
+          },
+          "responseSha256": "d05ae473130ce669dbe17d9d3f7a697123a28d60db52544655e70cb0031f96f3"
+        },
+        {
+          "voucher": "4343442d5441422f76312f766f75636865724221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003b0000000000000000000300000000000000d007000000000000e803000000000000a064f19d6a0e1990ffe0f2234902f5161a547a8e2e5463a6bbf5b323433666786fe86e16cd5c92846adb00f6292a5bc5bcb8d45faf2b8417d8b25f73cea270b56e25cd49a2010000",
+          "voucherSig": "5f7200fe263e006a82691398b586a0ac7e594c0b6accb2af42d9b55ac392b5fa2f7d9746ebcec8f4e8e9d40a6a9fd176fad15bb4e672759103e3b16b20fa01da",
+          "receipt": "4343442d5441422f76312f726563656970744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003b0000000000000000000300000000000000c0c74d8241a2afc327ceb2ef17de1e28c7a6458ff9272a2753d3b76eda8ccd8966f8d68fcb402d9232c79e112c23fa0a227bcade016645bea5d0ff7039e25318e803000000000000b80b0000000000008d25cd49a2010000",
+          "receiptSig": "be0174e38d2e2124363cf3eb470fd52eaccde4a366860e0144be801b50664bb52d94f55b0dae76a7e2c685e91e79b9b49a44d7897d1ccc1b0ccec98c39bdaf04",
+          "request": {
+            "method": "GET",
+            "pathAndQuery": "/v1/quote?i=evm-e-2",
+            "bodyHex": ""
+          },
+          "responseSha256": "66f8d68fcb402d9232c79e112c23fa0a227bcade016645bea5d0ff7039e25318"
+        }
+      ]
+    },
+    {
+      "format": "opentab-receipts/v1",
+      "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
+      "bureau": "<13064,0>",
+      "tabId": "60",
+      "buyerKey": "03610515c2f216e58f294384aa220038df3ea884934d4fb3d22853077143f1ad17",
+      "buyerKeyId": "0c0000006569703135353a383435333214000000736563703235366b312d636f6d707265737365642100000003610515c2f216e58f294384aa220038df3ea884934d4fb3d22853077143f1ad17",
+      "sellerKey": "940d30e9670aa487601c10271a0bba59cfad8c620be16db2e988f0f4a0850d95",
+      "calls": [
+        {
+          "voucher": "4343442d5441422f76312f766f75636865724221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003c00000000000000000001000000000000000000000000000000e803000000000000650e8fe20dfb86d7d93424a3e679d3c7350a602aaa78715711bbb1a67f0cb95b0000000000000000000000000000000000000000000000000000000000000000dfa1cd49a2010000",
+          "voucherSig": "6adb79b101ad2227d81f3172abc16681af0619eb7523751ab0d68a3c0e8b33db27d741ec757efc526a4448d107ec5636e65936ee26200d606f866b6a6712fc01",
+          "receipt": "4343442d5441422f76312f726563656970744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003c0000000000000000000100000000000000c3a91f97396f48e4ed653310405acb06e568bc824b1f681f97120ca2f692edd1776265b430364554c85cfcb624d593ed00f931ff06728505027a204ecee8f48de803000000000000e803000000000000eea4cd49a2010000",
+          "receiptSig": "e9b761a2eb4a0908062d30d1f6e6d21bfc313f86ca9fb6f52eda2235f41429a5949da9aa7d0e9cf5ce3f1c88109bee357f51092919440df7256c9d86343ace0c",
+          "request": {
+            "method": "GET",
+            "pathAndQuery": "/v1/quote?i=evm-f-0",
+            "bodyHex": ""
+          },
+          "responseSha256": "776265b430364554c85cfcb624d593ed00f931ff06728505027a204ecee8f48d"
+        },
+        {
+          "voucher": "4343442d5441422f76312f766f75636865724221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003c0000000000000000000200000000000000e803000000000000e80300000000000040f4116445b49d3d0785ebd172583259f6f457ab4e64f8032811f9d850d18c005183c3961f7196318e8b0c1899a0b75bebeeb76218d2278806bca37af5223a18fba4cd49a2010000",
+          "voucherSig": "6ef6a487d3f626b664b612b1c859509e2bbd104e1220e824a6f27e2b137703862a1c65390d5a27f8e24224fe257aa0791ac36e79ee3d934f474323d2967ba042",
+          "receipt": "4343442d5441422f76312f726563656970744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003c00000000000000000002000000000000008a1c284b8949571d2043a37eb04c738968bf225b427ce8cdc098d6c6fa6cd83914d5b893ed5cb5a6c385b96b43e901fa9e1431c7831df266c207ab689d4f2e12e803000000000000d00700000000000019a5cd49a2010000",
+          "receiptSig": "4eb7f2a595d269991a416d4dab735227148915b2834057e0bc67d6cf679a2546e7eff53f10f71e6cebed5d7900bf41f488dff881b6a68a4632edeb9876f3b102",
+          "request": {
+            "method": "GET",
+            "pathAndQuery": "/v1/quote?i=evm-f-1",
+            "bodyHex": ""
+          },
+          "responseSha256": "14d5b893ed5cb5a6c385b96b43e901fa9e1431c7831df266c207ab689d4f2e12"
+        },
+        {
+          "voucher": "4343442d5441422f76312f766f75636865724221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003c0000000000000000000300000000000000d007000000000000e80300000000000009a7213713c61d3b33126b245423d3acc1c7abd5b82cb86c9455ff92788f73ba09c6a49e5ced25dadc36ecde34a770d4015f26ecc545487615205dbe85bcd9e025a5cd49a2010000",
+          "voucherSig": "5b52bfd3882b79ef1f6ec81e1b29a236acde5f52ffc1f53c64fdbe7c1a744c3306b0451db71f9b02238628dcf8411aa3f1897216534882fcde9c35253f96ae87",
+          "receipt": "4343442d5441422f76312f726563656970744221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796083300000000000000000000000000003c000000000000000000030000000000000040357f9ffd2bed3d10e980aae9ce38a75a51aaee927eeb0de639d66658e21c51042118a30427769e1f1d3a49304dff184c7481d0e6aa46a8b6b36564ed87eca7e803000000000000b80b00000000000047a5cd49a2010000",
+          "receiptSig": "95cf8936a4c1e3f512a764400bf9b269187e43ffdc2b3c9736888f098b70dabcec7e4935804e69f38f93ea8abbc798d8de10aa0c796d333da9d7610264665204",
+          "request": {
+            "method": "GET",
+            "pathAndQuery": "/v1/quote?i=evm-f-2",
+            "bodyHex": ""
+          },
+          "responseSha256": "042118a30427769e1f1d3a49304dff184c7481d0e6aa46a8b6b36564ed87eca7"
+        }
+      ]
+    }
+  ]
+}
