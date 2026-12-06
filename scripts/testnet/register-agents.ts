@@ -206,7 +206,7 @@ export const AGENTS: readonly AgentDef[] = [
     wallet: 'W_bureau',
     spec: (url, web) => ({
       name: 'Bureau',
-      description: 'OpenTab operator agent: verifies eligibility proofs, signs consent attestations for credit lines and explains payment standing from public facts.',
+      description: "OpenTab operator agent: explains payment standing from public facts, takes requests for human review and builds DRP-1 complaint packs. Its key is the attestor key with which OpenTab's verifier signs eligibility attestations for credit lines.",
       // The skills the Bureau serves: agent-kit refuses to serve a skill its pinned card does not declare.
       skills: bureauCardSkills(BUREAU_SKILLS),
       role: 'operator',
@@ -237,7 +237,7 @@ export const AGENTS: readonly AgentDef[] = [
     wallet: 'W_lapse2',
     spec: (url, web) => ({
       name: 'Lapse-2 (STAGED)',
-      description: "STAGED demo agent: the same person's second account, to show that a default follows the owner. Not a customer.",
+      description: "STAGED demo agent on a second account of Lapse-1's owner. Under T0, standing is kept per owner account, so Lapse-1's default does not follow to this account: it shows that limit. Not a customer.",
       skills: lapseCardSkills(LAPSE_SKILLS),
       role: 'buyer',
       publicBaseUrl: url,
