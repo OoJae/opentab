@@ -40,6 +40,7 @@ import {
   type VoucherV1,
   VoucherV1Codec,
 } from '@opentab/codec';
+import type { SpendObserver } from './alerts.js';
 import { AUDIT_ROTATE_BYTES, type AuditHead, type AuditRecord, type AuditSink, MAX_AUDIT_BYTES } from './audit/log.js';
 import { cardSigningParts, checkCard } from './card.js';
 import { KeydError } from './errors.js';
@@ -111,6 +112,11 @@ export interface KeydCoreOptions {
   onFailure?: (reason: string) => void;
   /** Operator notes reported in `status().warnings` (the daemon's notes on its configuration). */
   notices?: readonly string[];
+  /**
+   * Told about every voucher signed, after its signature is released (spend alerts, alerts.ts).
+   * It runs synchronously and must only queue work; what it throws is ignored.
+   */
+  alerts?: SpendObserver;
 }
 
 /** The state and audit log sizes against what keyd reads at startup. */
@@ -164,6 +170,7 @@ export class KeydCore {
   readonly #store: StateStore;
   readonly #onFailure: ((reason: string) => void) | undefined;
   readonly #notices: readonly string[];
+  readonly #alerts: SpendObserver | undefined;
   #failure: string | null = null;
   #failureReported = false;
   #closed = false;
@@ -185,6 +192,7 @@ export class KeydCore {
     this.#store = opts.store;
     this.#onFailure = opts.onFailure;
     this.#notices = [...(opts.notices ?? [])];
+    this.#alerts = opts.alerts;
   }
 
   /** Loads the policy state (detecting a restore) and records a `started` audit entry. */
@@ -315,7 +323,16 @@ export class KeydCore {
         checkDomain(voucher, ctx, 'voucher');
         return VoucherV1Codec.encode(voucher);
       },
-      (key, release) => this.#engine.voucher(key.keyId, voucher, policy, release),
+      (key, release) => {
+        const alerts = this.#alerts;
+        return this.#engine.voucher(
+          key.keyId,
+          voucher,
+          policy,
+          release,
+          alerts === undefined ? undefined : (spend) => alerts.voucherSigned({ ...spend, keyName: key.name }),
+        );
+      },
     );
   }
 

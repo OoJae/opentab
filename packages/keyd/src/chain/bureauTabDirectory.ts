@@ -172,6 +172,8 @@ export class BureauTabDirectory implements TabDirectory {
       sellerKeys,
       onChainLimit: tab.settledTotal + tab.limit,
       closed: tab.status === 'Closed',
+      lineId: tab.lineId,
+      settledTotal: tab.settledTotal,
     };
   }
 

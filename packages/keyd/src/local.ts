@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import type { ContractAddress } from '@opentab/codec';
+import type { SpendObserver } from './alerts.js';
 import { type AuditSink, FileAuditLog, MemoryAuditLog } from './audit/log.js';
 import { KeydCore, type KeydCoreOptions } from './core.js';
 import { KeydError } from './errors.js';
@@ -76,6 +77,8 @@ export interface LocalKeyringOptions {
   cardSigning?: boolean;
   /** Longest attestation validity, ms (`KeydCoreOptions.maxAttestationTtlMs`; default and most 7 days). */
   maxAttestationTtlMs?: number;
+  /** Told about every voucher signed (`KeydCoreOptions.alerts`): spend alerts. */
+  alerts?: SpendObserver;
 }
 
 /** A {@link KeydCore} exposed as signer objects. */
@@ -120,6 +123,7 @@ export class LocalKeyring {
       ...(opts.requireOnChainLimit === undefined ? {} : { requireOnChainLimit: opts.requireOnChainLimit }),
       ...(opts.cardSigning === undefined ? {} : { cardSigning: opts.cardSigning }),
       ...(opts.maxAttestationTtlMs === undefined ? {} : { maxAttestationTtlMs: opts.maxAttestationTtlMs }),
+      ...(opts.alerts === undefined ? {} : { alerts: opts.alerts }),
     };
     return new LocalKeyring(await KeydCore.open(coreOpts), tabs, audit);
   }

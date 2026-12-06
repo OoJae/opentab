@@ -22,8 +22,8 @@ import {
 import { ensure, KeydError } from '../errors.js';
 import { verifiesUnderKey } from '../keys/key.js';
 import type { SignedVoucher, VoucherPolicy } from '../signer.js';
-import { planClose, planResync, planVoucher } from './rules.js';
-import { type PolicyState, type ReceiptedHead, type TabState, tabKey } from './state.js';
+import { clampPolicy, planClose, planResync, planVoucher } from './rules.js';
+import { laneWorstCase, type PolicyState, type ReceiptedHead, type TabState, tabKey } from './state.js';
 import type { StateStore } from './store.js';
 import { assertTabTerms, type TabDirectory, type TabTerms } from './tabs.js';
 
@@ -72,6 +72,55 @@ export interface LaneSyncResult {
   lane: number;
   seq: bigint;
   chargedCumulative: bigint;
+}
+
+/**
+ * What a signed voucher did to its tab, for spend alerts (alerts.ts): the tab's worst-case exposure
+ * against its limit and the cycle's Σ max_price against the cycle budget, before and after it.
+ */
+export interface VoucherSpend {
+  tabId: bigint;
+  /** The tab's line, when the tab directory reads the chain; else null. */
+  lineId: bigint | null;
+  /** The cycle the tab's spend counts in (the voucher's, or a later one already signed in). */
+  cycle: number;
+  /** Σ over lanes of the worst-case exposure (as `over_tab_limit` counts it), microCCD. */
+  exposureBefore: bigint;
+  exposureAfter: bigint;
+  /** The tabLimit applied: the caller's, clamped to the on-chain bound. */
+  tabLimit: bigint;
+  /** `settled_total` from the tab directory (a cached read), when it reads the chain; else null. */
+  settledTotal: bigint | null;
+  /** Σ max_price signed in `cycle`, microCCD. */
+  cycleSpendBefore: bigint;
+  cycleSpendAfter: bigint;
+  /** The cycleBudget applied (clamped like the tabLimit), or null when the caller set none. */
+  cycleBudget: bigint | null;
+}
+
+/** Σ over the tab's lanes of their worst-case exposure. */
+export function tabExposure(tab: TabState | undefined): bigint {
+  let sum = 0n;
+  for (const lane of tab?.lanes.values() ?? []) sum += laneWorstCase(lane);
+  return sum;
+}
+
+function voucherSpend(v: VoucherV1, prev: TabState | undefined, next: TabState, caller: VoucherPolicy, terms: TabTerms): VoucherSpend {
+  const policy = clampPolicy(caller, terms.onChainLimit);
+  const cycle = next.spend?.cycle ?? 0;
+  const before = prev?.spend !== null && prev?.spend !== undefined && prev.spend.cycle === cycle ? prev.spend.amount : 0n;
+  return {
+    tabId: v.tabId,
+    lineId: terms.lineId ?? null,
+    cycle,
+    exposureBefore: tabExposure(prev),
+    exposureAfter: tabExposure(next),
+    tabLimit: policy.tabLimit,
+    settledTotal: terms.settledTotal ?? null,
+    cycleSpendBefore: before,
+    cycleSpendAfter: next.spend?.amount ?? 0n,
+    cycleBudget: policy.cycleBudget ?? null,
+  };
 }
 
 export class PolicyEngine {
@@ -140,20 +189,33 @@ export class PolicyEngine {
    * the tab's on-chain bound when the directory knows it; a refusal over a bound read from a cache
    * is decided again on a fresh read (settlements raise `settled_total`), unless the first read was
    * slow ({@link FRESH_REREAD_WITHIN_MS}).
+   *
+   * `observe` is told what the voucher did to its tab ({@link VoucherSpend}) once `release()` has
+   * returned; it runs synchronously, and whatever it throws is ignored: it can never fail or hold up
+   * a signature.
    */
-  async voucher<T>(buyer: ExternalKeyId, v: VoucherV1, policy: VoucherPolicy, release: () => Promise<T>): Promise<T> {
+  async voucher<T>(
+    buyer: ExternalKeyId,
+    v: VoucherV1,
+    policy: VoucherPolicy,
+    release: () => Promise<T>,
+    observe?: (spend: VoucherSpend) => void,
+  ): Promise<T> {
     const buyerKey = buyer.publicKey;
     const started = this.#opts.now();
     let terms = await this.#terms(v.tabId);
     const quick = this.#opts.now() - started <= FRESH_REREAD_WITHIN_MS;
-    const plan = (t: TabTerms): TabState =>
-      planVoucher(this.#pending.tabs.get(tabKey(buyerKey, this.#opts.bureau, v.tabId)), v, policy, {
+    let prev: TabState | undefined;
+    const plan = (t: TabTerms): TabState => {
+      prev = this.#pending.tabs.get(tabKey(buyerKey, this.#opts.bureau, v.tabId));
+      return planVoucher(prev, v, policy, {
         terms: t,
         now: this.#opts.now(),
         maxSkewMs: this.#opts.maxSkewMs,
         restoredAt: this.#pending.restoredAt,
         maxPricePerCall: this.#opts.maxPricePerCall,
       });
+    };
     this.#healthy();
     let next: TabState;
     try {
@@ -167,7 +229,15 @@ export class PolicyEngine {
       next = plan(terms);
     }
     await this.#commit(tabKey(buyerKey, this.#opts.bureau, v.tabId), next);
-    return release();
+    const signed = await release();
+    if (observe !== undefined) {
+      try {
+        observe(voucherSpend(v, prev, next, policy, terms));
+      } catch {
+        // an observer's error changes nothing: the voucher is signed
+      }
+    }
+    return signed;
   }
 
   /**

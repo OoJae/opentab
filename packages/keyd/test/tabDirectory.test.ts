@@ -161,6 +161,8 @@ describe('BureauTabDirectory', () => {
       sellerKeys: [SELLER_PUB, ROTATED],
       onChainLimit: 10_000_000n,
       closed: false,
+      lineId: 3n,
+      settledTotal: 0n,
     });
     expect(node.calls).toEqual(['getConsensusStatus', 'tab_bureau.tabOf|0700000000000000', 'tab_bureau.sellerOf|3700000000000000']);
   });
@@ -176,7 +178,11 @@ describe('BureauTabDirectory', () => {
   it('reads the on-chain bound keyd clamps every voucher policy to: settled_total + limit', async () => {
     const node = new FakeNode();
     node.tab = tabView({ settledTotal: 4_000_000n, limit: 10_000_000n });
-    expect((await new BureauTabDirectory(node, { bureau: BUREAU }).tabTerms(7n))?.onChainLimit).toBe(14_000_000n);
+    const terms = await new BureauTabDirectory(node, { bureau: BUREAU }).tabTerms(7n);
+    expect(terms?.onChainLimit).toBe(14_000_000n);
+    // Spend alerts measure what is not settled yet, and link the line.
+    expect(terms?.settledTotal).toBe(4_000_000n);
+    expect(terms?.lineId).toBe(3n);
   });
 
   it('drops the current key once the seller agent changed hands, and de-duplicates an unrotated key', async () => {

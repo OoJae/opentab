@@ -67,8 +67,11 @@ const KEY_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const PROTECTED = /^(PATH|HOME|SHELL|USER|PWD|TMPDIR|NODE_.*|LD_.*|DYLD_.*|KEYD_SOCKET|KEYD_KEY_DIR|OPENTAB_.*)$/;
 const ENTRYPOINT = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(ENTRYPOINT), '..');
-/** keyd's own settings, which the service does not get (it gets KEYD_SOCKET and its key name). */
-const KEYD_ONLY = /^KEYD_(BUREAU|GENESIS|STATE_DIR|MARKER_PATH|AUDIT_LOG|KEY_DIR|RESTORED|GRPC_HOST|GRPC_PORT|CI_OWNERS|MAX_TAB_LIMIT|MAX_PRICE|MAX_SKEW_MS|READY_TIMEOUT_MS)$/;
+/**
+ * keyd's own settings, which the service does not get (it gets KEYD_SOCKET and its key name). The
+ * spend-alert URL is a capability (an ntfy topic, a webhook token): only keyd sees it.
+ */
+const KEYD_ONLY = /^KEYD_(BUREAU|GENESIS|STATE_DIR|MARKER_PATH|AUDIT_LOG|KEY_DIR|RESTORED|GRPC_HOST|GRPC_PORT|CI_OWNERS|MAX_TAB_LIMIT|MAX_PRICE|MAX_SKEW_MS|READY_TIMEOUT_MS|ALERT_URL|ALERT_AT|ALERT_WEB_URL)$/;
 /** The entrypoint's own settings, which neither child gets. */
 const ENTRYPOINT_ONLY = /^OPENTAB_(SECRETS_DIR|SECRETS_PARENT|SECRETS_ALLOW_DISK|KEYD_SHARED_UID|RUN_UID|RUN_GID|KEYD_UID|KEYD_GID|STOP_GRACE_MS|COMMIT_FILE)$/;
 /**

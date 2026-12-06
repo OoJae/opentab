@@ -14,6 +14,7 @@ import {
   parseContractAddress,
   TESTNET_GENESIS_HEX,
 } from '@opentab/codec';
+import { AlertLedger, alertUrlHost, DEFAULT_ALERT_THRESHOLDS, DEFAULT_ALERT_WEB_URL, parseAlertThresholds, SpendAlerts } from './alerts.js';
 import { FileAuditLog } from './audit/log.js';
 import { BureauTabDirectory } from './chain/bureauTabDirectory.js';
 import { KeydCore } from './core.js';
@@ -66,6 +67,18 @@ export interface DaemonConfig {
   pruneIntervalMs: number;
   /** Serve `signCard` over the socket (`KEYD_SIGN_CARDS=1`). Off by default: only the offline card scripts sign cards. */
   signCards: boolean;
+  /**
+   * Where spend alerts go (`KEYD_ALERT_URL`, https: an ntfy topic URL or any webhook); undefined
+   * turns them off. A capability: never logged, only its host.
+   */
+  alertUrl: string | undefined;
+  /** Alert thresholds, percent (`KEYD_ALERT_AT`, default 50,80,100). */
+  alertAt: readonly number[];
+  /**
+   * The web app an alert's close link points at: `KEYD_ALERT_WEB_URL`, else
+   * `OPENTAB_PUBLIC_BASE_URL` (the CLI's name for it), else https://app.useopentab.com.
+   */
+  alertWebUrl: string;
 }
 
 function decimal(name: string, value: string | undefined): bigint | undefined {
@@ -105,6 +118,40 @@ function attestationTtl(value: string | undefined): number | undefined {
   return ttl;
 }
 
+function alertUrl(value: string | undefined): string | undefined {
+  if (value === undefined || value === '') return undefined;
+  if (alertUrlHost(value) === null) throw new KeydError('invalid_params', 'KEYD_ALERT_URL must be an https URL without credentials in it');
+  return value;
+}
+
+function alertThresholds(value: string | undefined): readonly number[] {
+  if (value === undefined || value === '') return DEFAULT_ALERT_THRESHOLDS;
+  try {
+    return parseAlertThresholds(value);
+  } catch (err) {
+    throw new KeydError('invalid_params', (err as Error).message);
+  }
+}
+
+function alertWebUrl(env: NodeJS.ProcessEnv): string {
+  for (const name of ['KEYD_ALERT_WEB_URL', 'OPENTAB_PUBLIC_BASE_URL'] as const) {
+    const value = env[name];
+    if (value === undefined || value === '') continue;
+    let u: URL;
+    try {
+      u = new URL(value);
+    } catch {
+      throw new KeydError('invalid_params', `${name} is not a URL`);
+    }
+    const local = u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+    if ((u.protocol !== 'https:' && !local) || u.username !== '' || u.password !== '' || u.search !== '' || u.hash !== '') {
+      throw new KeydError('invalid_params', `${name} must be the web app's https origin (http only for localhost), for example ${DEFAULT_ALERT_WEB_URL}`);
+    }
+    return value.replace(/\/+$/, '');
+  }
+  return DEFAULT_ALERT_WEB_URL;
+}
+
 /** Default socket: KEYD_SOCKET, else ~/.opentab/run/keyd.sock (its directory is kept at 0700). */
 export function defaultSocketPath(env: NodeJS.ProcessEnv = process.env): string {
   return env.KEYD_SOCKET ?? path.join(os.homedir(), '.opentab', 'run', 'keyd.sock');
@@ -115,7 +162,8 @@ export function defaultSocketPath(env: NodeJS.ProcessEnv = process.env): string 
  * KEYD_KEY_DIR, KEYD_STATE_DIR, KEYD_MARKER_PATH, KEYD_AUDIT_LOG, KEYD_SOCKET, KEYD_BUREAU (required,
  * `index,subindex`), KEYD_GENESIS, KEYD_GRPC_HOST, KEYD_GRPC_PORT, KEYD_CI_OWNERS (comma-separated
  * account addresses), KEYD_MAX_TAB_LIMIT, KEYD_MAX_PRICE, KEYD_MAX_SKEW_MS, KEYD_MAX_ATTESTATION_TTL_MS,
- * KEYD_RESTORED=<restore date and time>, KEYD_INIT=1, KEYD_PRUNE_INTERVAL_MS, KEYD_SIGN_CARDS=1.
+ * KEYD_RESTORED=<restore date and time>, KEYD_INIT=1, KEYD_PRUNE_INTERVAL_MS, KEYD_SIGN_CARDS=1,
+ * KEYD_ALERT_URL, KEYD_ALERT_AT, KEYD_ALERT_WEB_URL (else OPENTAB_PUBLIC_BASE_URL).
  */
 export function daemonConfigFromEnv(env: NodeJS.ProcessEnv, overrides: Partial<DaemonConfig> = {}): DaemonConfig {
   const stateDir = overrides.stateDir ?? env.KEYD_STATE_DIR ?? path.join(os.homedir(), '.opentab', 'keyd-state');
@@ -168,6 +216,9 @@ export function daemonConfigFromEnv(env: NodeJS.ProcessEnv, overrides: Partial<D
     pruneIntervalMs:
       overrides.pruneIntervalMs ?? pruneInterval(int('KEYD_PRUNE_INTERVAL_MS', env.KEYD_PRUNE_INTERVAL_MS)) ?? DEFAULT_PRUNE_INTERVAL_MS,
     signCards: overrides.signCards ?? env.KEYD_SIGN_CARDS === '1',
+    alertUrl: 'alertUrl' in overrides ? overrides.alertUrl : alertUrl(env.KEYD_ALERT_URL),
+    alertAt: overrides.alertAt ?? alertThresholds(env.KEYD_ALERT_AT),
+    alertWebUrl: overrides.alertWebUrl ?? alertWebUrl(env),
   };
 }
 
@@ -184,8 +235,10 @@ export interface RunningDaemon {
 }
 
 export interface StartDaemonOptions {
-  /** Operator log lines (prune results, storage warnings); default: none. */
+  /** Operator log lines (prune results, storage warnings, spend alerts); default: none. */
   log?: (line: string) => void;
+  /** The fetch spend alerts POST with (default: global fetch; tests). */
+  alertFetch?: typeof fetch;
 }
 
 /**
@@ -231,11 +284,27 @@ export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory, opts: 
     ...(cfg.markerPath === undefined ? {} : { markerPath: cfg.markerPath }),
   };
   const notices: string[] = [];
+  const directory = tabs ?? grpcTabDirectory(cfg);
+  let alerts: SpendAlerts | undefined;
   try {
     if (cfg.init && (await stateExists(storeOpts))) {
       notices.push('KEYD_INIT is set but a policy state (or its marker) exists, so it was ignored; remove it, so that a lost volume is detected');
     }
     audit = await FileAuditLog.open(cfg.auditLog);
+    if (cfg.alertUrl !== undefined) {
+      // What was sent sits beside the policy state, so a restart does not send it again.
+      const ledger = await AlertLedger.open(path.join(cfg.stateDir, 'alerts.json'), opts.log);
+      alerts = SpendAlerts.create({
+        url: cfg.alertUrl,
+        thresholds: cfg.alertAt,
+        webUrl: cfg.alertWebUrl,
+        ledger,
+        tabs: directory,
+        ...(opts.log === undefined ? {} : { log: opts.log }),
+        ...(opts.alertFetch === undefined ? {} : { fetch: opts.alertFetch }),
+      });
+      opts.log?.(`keyd spend alerts: on, to ${alerts.host}, at ${cfg.alertAt.join(', ')}%`);
+    }
   } catch (err) {
     for (const k of keys) k.secret.destroy();
     throw err;
@@ -245,7 +314,7 @@ export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory, opts: 
       keys,
       bureau: cfg.bureau,
       genesis: cfg.genesis,
-      tabs: tabs ?? grpcTabDirectory(cfg),
+      tabs: directory,
       // The gRPC directory reads tabOf: every voucher policy is clamped to settled_total + limit.
       requireOnChainLimit: tabs === undefined,
       store: new FileStateStore(storeOpts),
@@ -254,6 +323,7 @@ export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory, opts: 
       ciOwners: cfg.ciOwners,
       onFailure: failed,
       notices,
+      ...(alerts === undefined ? {} : { alerts }),
       ...(cfg.maxAttestationTtlMs === undefined ? {} : { maxAttestationTtlMs: cfg.maxAttestationTtlMs }),
       ...(cfg.maxTabLimit === undefined ? {} : { maxTabLimit: cfg.maxTabLimit }),
       ...(cfg.maxPricePerCall === undefined ? {} : { maxPricePerCall: cfg.maxPricePerCall }),

@@ -34,7 +34,32 @@ export {
   readKeyFile,
 } from './keys/keyfile.js';
 export { DEFAULT_MAX_SKEW_MS, KeydCore, type KeydCoreOptions, type KeydStatus, type KeydStorage, KEYD_VERSION } from './core.js';
-export { FRESH_REREAD_WITHIN_MS, type LaneSyncResult, PolicyEngine, type PolicyEngineOptions, type PruneResult } from './policy/engine.js';
+export {
+  FRESH_REREAD_WITHIN_MS,
+  type LaneSyncResult,
+  PolicyEngine,
+  type PolicyEngineOptions,
+  type PruneResult,
+  tabExposure,
+  type VoucherSpend,
+} from './policy/engine.js';
+export {
+  ALERT_TIMEOUT_MS,
+  AlertLedger,
+  type AlertKind,
+  alertRequest,
+  alertText,
+  closeLineUrl,
+  DEFAULT_ALERT_THRESHOLDS,
+  DEFAULT_ALERT_WEB_URL,
+  isNtfyHost,
+  MAX_ALERTS_IN_FLIGHT,
+  parseAlertThresholds,
+  type SpendAlert,
+  SpendAlerts,
+  type SpendAlertsOptions,
+  type SpendObserver,
+} from './alerts.js';
 export { cycleOf, MAX_VOUCHER_AHEAD_MS, planClose, planResync, planVoucher } from './policy/rules.js';
 export { isRestoreFlag, MAX_SUPERSEDED, RESTORE_FLAG_RE } from './policy/state.js';
 export {
