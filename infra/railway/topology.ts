@@ -476,6 +476,12 @@ export const SERVICES: readonly RailwayService[] = [
         optIn: true,
         purpose: `turns on the daily OTSTD1 standing-root anchor, a RegisterData transaction a day from ANCHOR_INDEX (${ACCOUNTS.ANCHOR_INDEX}, ANCHOR_ACCOUNT); opt-in (railway-secrets.ts --opt-in indexer.SECRET_FILE__ANCHOR_KEY_FILE, then redeploy); unset, the roots are computed and served but not anchored`,
       },
+      {
+        name: 'REVIEW_WEBHOOK_URL',
+        source: { kind: 'manual', how: 'a private ntfy topic URL or webhook the operator reads (a sealed variable; keep it out of logs and the repository)' },
+        required: false,
+        purpose: 'one notice (id and time only) for each stored standing-review request (docs/runbooks/review.md)',
+      },
     ],
   },
   // Meter's gate also offers x402 exact for buyers without a tab, at Meter's exact price (30 CCD:

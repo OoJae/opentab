@@ -67,7 +67,7 @@ describe('prepare', () => {
       expect.stringMatching(/facilitator\.SECRET_FILE__RELAY_KEY_FILE: .*: missing/),
     ]);
     const optional = await prepare(indexer, none);
-    expect(optional).toEqual({ secrets: [], manual: [], problems: [], optedOut: ['indexer.SECRET_FILE__ANCHOR_KEY_FILE'] });
+    expect(optional).toEqual({ secrets: [], manual: ['indexer.REVIEW_WEBHOOK_URL (optional)'], problems: [], optedOut: ['indexer.SECRET_FILE__ANCHOR_KEY_FILE'] });
   });
 
   it("never sets an opt-in secret unless it is named: the indexer's daily anchor from ANCHOR_INDEX", async () => {

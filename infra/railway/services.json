@@ -236,6 +236,15 @@
             "kind": "keys-file",
             "path": "ANCHOR_INDEX.export"
           }
+        },
+        {
+          "name": "REVIEW_WEBHOOK_URL",
+          "required": false,
+          "purpose": "one notice (id and time only) for each stored standing-review request (docs/runbooks/review.md)",
+          "source": {
+            "kind": "manual",
+            "how": "a private ntfy topic URL or webhook the operator reads (a sealed variable; keep it out of logs and the repository)"
+          }
         }
       ]
     },
