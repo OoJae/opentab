@@ -309,7 +309,7 @@ client.exactSpent();     // microCCD of the exact payments signed so far
 - The payment is built by `@x402/core`'s `x402Client` with `@x402/concordium` 2.31.0's
   `ExactConcordiumScheme` (`ExactPayer` in `src/exact.ts`):
   - **CCD only.** `spendControls.allowedAssets` is `[CCD]` capped at `maxExactAmount` per payment
-    (default 25 CCD), and a policy drops every other asset, because x402's default Concordium
+    (default 30 CCD), and a policy drops every other asset, because x402's default Concordium
     asset (USDR, a PLT) would otherwise pass. Anything else fails `exact_not_allowed` before
     anything is signed or sent.
   - **A total budget.** With `exactBudget`, a payment that would take the client's exact payments

@@ -351,7 +351,7 @@ describe('redactLinksAndAddresses', () => {
     for (const t of [
       'A tab is offered and costs less per call.',
       'Exact costs 0.05 CCD per call, v1.0 of ccd-tab/v1; e.g. agent_detail for token 1000.',
-      'Refused: meter has no tab accept, and exact is over the cap of 25 CCD.',
+      'Refused: meter has no tab accept, and exact is over the cap of 30 CCD.',
       'Ｆｕｌｌ-width text\u200b stays as written when nothing is removed.',
     ]) {
       expect(r(t)).toBe(t);

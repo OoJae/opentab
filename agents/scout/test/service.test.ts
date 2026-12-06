@@ -210,7 +210,7 @@ describe('configuration', () => {
     expect(env.SELLERS).toEqual([{ id: 'meter', origin: 'https://meter.opentab.example', token: 201n, probePath: '/v1/agents?limit=1' }]);
     expect(env.BUREAU).toEqual({ index: 13064n, subindex: 0n });
     const cfg = runConfigFrom(env, NETWORK);
-    expect(cfg.policy).toMatchObject({ maxPricePerCall: 1_000_000n, maxExactPerCall: 25_000_000n, maxCalls: 400, tab: { lanes: 16, cycleMs: 86_400_000n } });
+    expect(cfg.policy).toMatchObject({ maxPricePerCall: 1_000_000n, maxExactPerCall: 30_000_000n, maxCalls: 400, tab: { lanes: 16, cycleMs: 86_400_000n } });
     expect(cfg.scope.owners).toEqual([OWNER, WALLET]);
     expect(cfg.plannerMaxTurns).toBe(40);
   });

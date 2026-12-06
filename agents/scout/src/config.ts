@@ -217,7 +217,7 @@ export const runEnvShape = {
   MAX_AGENTS: envFields.int(1, 5000, 200),
   RECENT_DAYS: envFields.int(1, 365, 30),
   MAX_PRICE_PER_CALL_MICROCCD: microCcd(1n * CCD),
-  MAX_EXACT_MICROCCD: microCcd(25n * CCD),
+  MAX_EXACT_MICROCCD: microCcd(30n * CCD),
   SELLER_BUDGET_MICROCCD: microCcd(500n * CCD),
   RUN_BUDGET_MICROCCD: microCcd(600n * CCD),
   MAX_PAID_CALLS: envFields.int(0, 10_000, 600),

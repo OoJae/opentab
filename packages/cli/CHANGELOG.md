@@ -45,6 +45,9 @@ reads Concordium testnet only.
   parameter the Notary sent.
 - The package depends on `@noble/curves` 1.9.7 (secp256k1, for EVM session keys), which
   `@opentab/codec` uses and the bundle imports.
+- The bundled `@opentab/client` caps one x402 `exact` payment at 30 CCD by default
+  (`DEFAULT_MAX_EXACT_AMOUNT`; 0.1.3 bundled 25 CCD), so a default buyer can pay Meter's and
+  Notary's exact prices, now 30 CCD. No `opentab` command makes an exact payment itself.
 
 ### Added
 

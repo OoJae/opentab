@@ -74,8 +74,8 @@ describe('RunSession.choosePayment', () => {
     await w.session.choosePayment({ seller: 'meter', method: 'tab', reason: 'tab' });
     expect(JSON.parse(await w.session.choosePayment({ seller: 'meter', method: 'exact', reason: 'one-off' }))).toMatchObject({ outcome: 'refused', policy: expect.stringMatching(/^tab_held/) });
     const x = sessionWorld();
-    expect(JSON.parse(await x.session.choosePayment({ seller: 'meter', method: 'exact', reason: 'one-off' }))).toMatchObject({ outcome: 'accepted', action: 'pay_exact', perCallMicroCcd: '25000000' });
-    expect(x.payments.pins).toEqual([{ sellerId: 'meter', payTo: SELLER_WALLET, maxAmount: 25n * CCD }]);
+    expect(JSON.parse(await x.session.choosePayment({ seller: 'meter', method: 'exact', reason: 'one-off' }))).toMatchObject({ outcome: 'accepted', action: 'pay_exact', perCallMicroCcd: '30000000' });
+    expect(x.payments.pins).toEqual([{ sellerId: 'meter', payTo: SELLER_WALLET, maxAmount: 30n * CCD }]);
   });
 
   it('refuses unknown sellers and records a sanitized id and reason', async () => {
@@ -176,7 +176,7 @@ describe('RunSession.meterQuery', () => {
   });
 
   it('stops at the budget', async () => {
-    const { session, payments } = sessionWorld({ config: { policy: { maxPricePerCall: CCD, maxExactPerCall: 25n * CCD, sellerBudget: 3n * CCD, runBudget: 3n * CCD, maxCalls: 600, tab: { limit: 3n * CCD, cycleMs: 3_600_000n, lanes: 16 } } } });
+    const { session, payments } = sessionWorld({ config: { policy: { maxPricePerCall: CCD, maxExactPerCall: 30n * CCD, sellerBudget: 3n * CCD, runBudget: 3n * CCD, maxCalls: 600, tab: { limit: 3n * CCD, cycleMs: 3_600_000n, lanes: 16 } } } });
     await session.choosePayment({ seller: 'meter', method: 'tab', reason: 'tab' });
     const tokens = ['1000', '1001', '1002', '1003', '1004'];
     const out = unquote(await session.meterQuery({ seller: 'meter', queries: tokens.map((token) => ({ kind: 'agent_detail' as const, token })) })) as { results: { error?: string }[] };

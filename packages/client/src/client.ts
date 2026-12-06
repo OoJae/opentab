@@ -100,7 +100,7 @@ export interface OpenTabClientOptions {
   readonly reconcile?: ReconcileOptions;
   /** Largest paid response accepted. Default 8 MiB. */
   readonly maxResponseBytes?: number;
-  /** Most one x402 exact payment may cost, microCCD. Default 25 CCD. */
+  /** Most one x402 exact payment may cost, microCCD. Default 30 CCD. */
   readonly maxExactAmount?: bigint;
   /**
    * Most all x402 exact payments of this client may cost together (through `fetch` and

@@ -193,7 +193,7 @@ run.
 | `NOTARY_URL` | unset | Notary's public origin; the free lint is `POST /v1/lint {token}` → `{ pass, mode, failed, warnings }` |
 | `SCOPE_OWNERS` | every Active agent | comma-separated owner accounts checked in detail |
 | `MAX_AGENTS`, `RECENT_DAYS` | 200, 30 | `MAX_AGENTS` up to 5000: set it above the Active population to cover every agent; the report states its scope |
-| `MAX_PRICE_PER_CALL_MICROCCD`, `MAX_EXACT_MICROCCD` | 1 CCD, 25 CCD | |
+| `MAX_PRICE_PER_CALL_MICROCCD`, `MAX_EXACT_MICROCCD` | 1 CCD, 30 CCD | |
 | `SELLER_BUDGET_MICROCCD`, `RUN_BUDGET_MICROCCD`, `MAX_PAID_CALLS` | 500 CCD, 600 CCD, 600 | |
 | `TAB_LIMIT_MICROCCD`, `TAB_CYCLE_MS`, `TAB_LANES` | 500 CCD, 1 day, 16 | terms Scout proposes; the limit is a maximum (a tab opens at less when its line has less room for the seller) |
 | `PLANNER_MAX_TURNS` | 40 | |
