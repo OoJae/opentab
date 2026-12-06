@@ -20,6 +20,8 @@ The freeze holds through 11 Dec, while testnet v1 must stay up (target: at least
    values, so check the values that matter (the two above, Scout's limits) by hand. Also check, in
    each service's settings (Settings, then Deploy), that the restart policy is **Always**: the
    Railway CLI does not show it, and `services.json` (`restartPolicyType`) only records the intent.
+   The Railway MCP server's `get-service-config` does (`deploy.restartPolicyType`), with `staged`
+   for changes not yet deployed.
 4. The float check below passes, with at least three days of spend above the threshold.
 5. The uptime monitor (`services/uptime`, https://uptime-production-ed3c518e.up.railway.app) runs the freeze commit,
    its `/healthz` says `ok`, and `/v1/uptime.md` shows no outage in the last 24 hours. The uptime
@@ -94,8 +96,20 @@ Fill this in when the freeze deploys finish, and keep it current. Postgres is Ra
 has no commit.
 
 Freeze commit `3a2ab4eeda8e2d61e1ab3fbb3a8a50e13b58d897` (6 Dec 2026, CI green), every service
-deployed from it with the message `freeze <service> <commit>`. Later commits on `main` that change
-only documentation are not deployed.
+deployed from it with the message `freeze <service> <commit>`. Five services moved on the same
+evening, before the cutoff, and are pinned at `81202295767508c80923780b6ed12af112c6ed94` (CI green,
+deployment message `headers <service> <commit>`): `web`, `meter`, `notary`, `tab-gate-meter` and
+`tab-gate-notary`. Meter's upload went at 19:34, before CI on that commit finished (19:39);
+the other four after. That commit carries the browser security headers (f23824b; Meter's and Notary's
+answers, and the gates') and the gates' AAuth agent-token check (babd826); `docs/decisions.md`,
+6 Dec. On the way, `web` ran b1911cb (16:57) and ad0f4a8 (17:05, the kill-switch record), and the
+two gates ran babd826 (19:07 and 19:10). Notary's and both gates' first `headers` uploads failed at
+Railway's code snapshot, before any build, and were sent again.
+
+Not deployed, on purpose: commits on `main` that change only documentation, `7af7eda` (viem 2.58.10
+and `ws` 8.23.1 in the lockfile; no service uses viem's WebSocket transport or `ws`) and `a30585b`
+(a web test's wait). Scout, Bureau, Lapse and Lapse-3 stay at `3a2ab4e`, so their answers do not
+carry f23824b's four headers yet.
 
 | Service | Public | Pinned commit | Deployed (UTC) | Deployment id |
 |---|---|---|---|---|
@@ -103,11 +117,11 @@ only documentation are not deployed.
 | `cvs` | private | `3a2ab4e` | 2026-12-06 14:41 | `2322d05e-ecfc-403a-bb4d-e583ebe4794e` |
 | `verifier` | `verify` | `3a2ab4e` | 2026-12-06 14:43 | `356a8a04-d48e-412a-93a7-86547131c780` |
 | `indexer` | `index` | `3a2ab4e` | 2026-12-06 14:45 | `da2617de-515a-49ee-a7a7-57e99331a1c1` |
-| `web` | `app` | `3a2ab4e` | 2026-12-06 14:47 | `f7f9e6d8-f1b1-4db9-9409-2719f8216927` |
-| `tab-gate-meter` | private | `3a2ab4e` | 2026-12-06 15:28 | `6e782957-34ce-419a-9d86-39f3697aa265` |
-| `tab-gate-notary` | private | `3a2ab4e` | 2026-12-06 15:31 | `eaf0b34f-a637-4264-8fca-ea08f8c7967e` |
-| `meter` | `meter` | `3a2ab4e` | 2026-12-06 14:48 | `dd4c3dcc-e425-4390-b747-d5cb4ceec140` |
-| `notary` | `notary` | `3a2ab4e` | 2026-12-06 14:50 | `540963cb-7fca-4938-8872-0bc8e499ad62` |
+| `web` | `app` | `8120229` | 2026-12-06 19:45 | `24f4d374-adf1-4088-9579-31f44b304262` |
+| `tab-gate-meter` | private | `8120229` | 2026-12-06 19:41 | `82949ccb-c982-43e5-857e-241e2f178ec0` |
+| `tab-gate-notary` | private | `8120229` | 2026-12-06 19:47 | `98dc1d62-3421-4d25-ad52-05f9a4790829` |
+| `meter` | `meter` | `8120229` | 2026-12-06 19:34 | `cd2cc8c2-ef3c-4eee-8445-ba37b4816729` |
+| `notary` | `notary` | `8120229` | 2026-12-06 19:40 | `ded354fc-e060-4692-86cf-ea0c634bd368` |
 | `scout` | `scout` | `3a2ab4e` | 2026-12-06 14:52 | `68138f3c-5485-4624-8640-c81d7abe5b59` |
 | `bureau` | `bureau` | `3a2ab4e` | 2026-12-06 14:54 | `2e364f7e-ad40-4562-8a4c-e31893b82dff` |
 | `lapse` | `lapse` | `3a2ab4e` | 2026-12-06 14:56 | `b6839c42-868f-4de3-b53c-acff31e4a449` |

@@ -1517,3 +1517,40 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   release. `uuid` (GHSA-w5hq-g745-h8pq, every version below 11.1.1) stays open:
   `@concordium/web-sdk` 12.1.0, the latest, still declares `^8.3.2` and never imports it, and an
   override outside that range fails the shrinkwrap check.
+- 6 Dec 2026: **the pre-freeze checklist run again after the evening deploys**
+  (`docs/runbooks/freeze.md`, 22:30–23:45 UTC). "Pinned commits" now has the five services the
+  `headers` deploys moved to `8120229` (web, meter, notary and both gates, 19:34–19:47 UTC) and the
+  nine still at `3a2ab4e`; each service's newest deployment is the one listed, with status SUCCESS.
+  - 1: CI is green on `main` (`a30585b`), and the nightly of 12:11 UTC passed.
+  - 3: `railway-drift.ts` finds no drift in 14 services (names only; the two gates' `AAUTH_ISSUERS`
+    and Lapse-1's `DRILL_ID` were set by hand, as recorded). Every literal value `services.json`
+    declares equals Railway's, compared inside a script that prints names only, except ids the file
+    leaves as placeholders (`CARD_SHA256`, `LINE_ID`, the agent and seller token ids); each live
+    `CARD_SHA256` is the card the registry pins (`render-cards.ts`). Restart policy `ALWAYS` on all
+    14, with nothing staged (the Railway MCP server's `get-service-config`).
+  - 4: the facilitator's `/healthz` says `ok` with no alarm; SPONSOR 12,347 CCD (229 CCD spent since
+    the freeze deploy's check) and SPONSOR2 19,272 CCD, against `LOW_FLOAT_CCD` 1,600.
+  - 5: `node scripts/ops/uptime.ts`: 9 of 9 up; the monitor's `/healthz` `ok`, and the scheduled
+    uptime workflow passed at 22:28 UTC. `/v1/uptime.md` still shows three outages in its 24 hours,
+    all before the freeze deploys and none since: verify 1 min at 23:52 on 5 Dec, index 2 min at
+    04:18 and app 1 min at 08:09 on 6 Dec. The window is clear from 08:10 UTC on 7 Dec.
+  - 6: the alert path was tested at the freeze deploy (entry above); the uptime service has not
+    been redeployed since.
+  - 7: `verify-demo.yml` on 0.1.6 passed, scheduled (20:54 UTC) and started by hand (23:14 UTC).
+  - 8, 9: `repin-registry.ts` (dry run) and `render-cards.ts`: nothing to re-pin; `verify agents`:
+    7 of 7.
+  - 10: `verify demo` passes on the newest bundle (`2026-11-28-hosted-211449Z`, 36 of 36
+    items). The `tab_bureau-v2` release files pass `shasum -a 256 -c SHA256SUMS`, and
+    `cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1 --source
+    tab_bureau.wasm.v1.tar` (cargo-concordium 5.0.0, in the build image the module names) printed
+    "Source and module match." at 23:27 UTC. The module's SHA-256 is `ab406c91…d96d`, the module
+    `getInstanceInfo` returns for `<13064,0>`. This ran on the maintainer's laptop, not a clean
+    machine; the build itself runs in the pinned image.
+  - 11, 12: still the owner's: the Claude workspace spend limit, and a backup
+    (`backup.ts --execute` opens `railway ssh`) stored off the laptop, with the one of 6 Dec
+    05:42 UTC.
+
+  Also: no Dependabot alert is open. After the `ws` move above, the `uuid` alert was dismissed on
+  GitHub as code that is not used, for the reason given there. Scout, Bureau, Lapse and Lapse-3,
+  still at `3a2ab4e`, send none of f23824b's four browser headers (checked on `/healthz`); Meter
+  and Notary send all four, and the web app sends its own.
