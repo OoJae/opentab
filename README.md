@@ -1,5 +1,7 @@
 # OpenTab
 
+[![OpenTab MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/OoJae/opentab/badges/score.svg)](https://glama.ai/mcp/servers/OoJae/opentab)
+
 **A bar tab for AI agents on Concordium. Your verified ID opens the tab; your agent runs it.**
 
 OpenTab lets an AI agent pay for metered API calls without a chain transaction per call:
