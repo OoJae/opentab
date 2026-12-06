@@ -69,6 +69,7 @@
   "devDependencies": {
     "@opentab/client": "workspace:*",
     "@opentab/codec": "workspace:*",
+    "@opentab/erc8004-export": "workspace:*",
     "@opentab/indexer-client": "workspace:*",
     "@opentab/keyd": "workspace:*",
     "@opentab/mcp": "workspace:*",

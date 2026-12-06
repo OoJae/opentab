@@ -16,6 +16,12 @@ regex = '''"seed"\s*:\s*"[0-9a-f]{64}"'''
 keywords = ["seed"]
 
 [[rules]]
+id = "opentab-evm-key-private-key"
+description = "An EVM key file (opentab-evm-key/v1) with its secp256k1 private key"
+regex = '''"privateKey"\s*:\s*"0x[0-9a-fA-F]{64}"'''
+keywords = ["privatekey"]
+
+[[rules]]
 id = "concordium-wallet-export-sign-key"
 description = "A Concordium Browser Wallet export with an account signing key"
 regex = '''"signKey"\s*:\s*"[0-9a-f]{64}"'''

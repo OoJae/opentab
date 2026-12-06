@@ -21,6 +21,9 @@ import type { VerifyChain } from './verify/chain.js';
 
 type NodeClient = ReturnType<typeof createTestnetGrpcClient>;
 
+/** The indexer `verify erc8004` locates settlements with when OPENTAB_INDEXER_URL is not set. */
+export const PUBLIC_INDEXER_URL = 'https://index.useopentab.com';
+
 /** Builds the real adapters lazily; `close()` releases them. */
 export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
   let grpc: Promise<NodeClient> | undefined;
@@ -76,6 +79,10 @@ export function liveEnv(io: CliIo, config: CliConfig): CommandEnv {
     },
     settler: () => settler,
     cardFetcher,
+    erc8004: async ({ rpc }) => {
+      const [{ liveErc8004 }, node] = await Promise.all([import('./liveErc8004.js'), client()]);
+      return liveErc8004(node, rpc, config.indexerUrl ?? PUBLIC_INDEXER_URL, io.fetch);
+    },
     close: async () => {
       // The node's channel: a call still open (a read abandoned at the deadline) and the keepalive
       // end here, so nothing of the command outlives its report. bin.ts exits the process anyway.

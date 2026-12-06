@@ -244,6 +244,8 @@ export interface VerifyArgs {
   readonly timeoutS: number;
   /** `verify agents --token <id>`: that one agent instead of OpenTab's list. */
   readonly token?: string | undefined;
+  /** `verify erc8004 --rpc <url>`: the Base Sepolia JSON-RPC. */
+  readonly rpc?: string | undefined;
 }
 
 /**
@@ -255,6 +257,9 @@ function bounded(env: CommandEnv, timeoutS: number, what: string, run: (deadline
   const deadlineAt = env.io.now() + timeoutS * 1000;
   return noticingStalls(env, () => beforeItems(run(deadlineAt), deadlineAt, env, timeoutS, what));
 }
+
+/** The Base Sepolia JSON-RPC `verify erc8004` reads without --rpc. */
+export const DEFAULT_BASE_RPC = 'https://sepolia.base.org';
 
 export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report> {
   switch (a.sub) {
@@ -337,7 +342,25 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
         );
       });
     }
+    case 'erc8004': {
+      const txHash = a.target?.toLowerCase();
+      if (txHash === undefined || !/^0x[0-9a-f]{64}$/.test(txHash)) throw new CliError('usage', 'verify erc8004 <0x-prefixed Base Sepolia transaction hash> [--rpc <url>]');
+      const rpc = a.rpc ?? DEFAULT_BASE_RPC;
+      let u: URL;
+      try {
+        u = new URL(rpc);
+      } catch {
+        throw new CliError('usage', '--rpc must be a URL');
+      }
+      if (!allowedUrl(u)) throw new CliError('usage', '--rpc must be https (http only for localhost)');
+      if (env.erc8004 === undefined) throw new CliError('usage', 'verify erc8004 is not available in this environment');
+      const deps = await env.erc8004({ rpc });
+      const genesis = await deps.ccd.genesis();
+      if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
+      const { verifyErc8004 } = await import('../verify/erc8004.js');
+      return verifyErc8004(deps, txHash);
+    }
     default:
-      throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>] | agents [--token <id>]');
+      throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>] | agents [--token <id>] | erc8004 <0x tx hash> [--rpc <url>]');
   }
 }

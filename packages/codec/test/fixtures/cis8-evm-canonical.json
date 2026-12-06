@@ -1,0 +1,37 @@
+{
+  "description": "CIS-8 canonical bytes for eip155:84532 secp256k1-compressed keys with proof scheme ethereum-personal-sign, as returned by the hosted Agent Registry MCP tool build_cis8_canonical_bytes (network testnet), recorded 2026-12-05. The TEST-ONLY vector also pins the EIP-191 digest and the 65-byte signature viem 2.58.0 produces for its secret.",
+  "source": "https://agent-registry-mcp.concordium.com/mcp tools/call build_cis8_canonical_bytes",
+  "vectors": [
+    {
+      "name": "TEST-ONLY",
+      "account": "4W118r6mXwtBjvtPiL7u5Umvfh4CDan1K9oZCiACLQxishfWm2",
+      "accountHex": "ccefb98b2c625dae28328786f1e13d72db045b3a84e5a58989a2d47bb2fe56c8",
+      "publicKeyCompressed": "02d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde",
+      "address": "0xd672c4C476B0FA5d73611f714B4767871c95C647",
+      "canonicalHex": "4349532d382f76312f63616e6f6e6963616cccefb98b2c625dae28328786f1e13d72db045b3a84e5a58989a2d47bb2fe56c8013200000000000000000000000000004221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f7960c0000006569703135353a38343533320c0000006569703135353a383435333214000000736563703235366b312d636f6d707265737365642100000002d12fa56d4216f8f58cdd296fd5115f3898eaacd96b74ce03d2afa142e22f4dde16000000657468657265756d2d706572736f6e616c2d7369676e",
+      "digest": "9563c1383a38be8429695326a20c87c4fed7798cb6a996bc56ff4a9df235ae80",
+      "signature": "f80332bd1e16c77d639fa8dbf7c2e90765504b0b2589f6988c9a4e512623e4e3596f34b08a9d4875a3c1b92eb642f5c70dd2102ab681f1999072247817d44e2f1c",
+      "seed": "opentab TEST-ONLY seed: evm session key",
+      "seedNote": "the secret is keccak256(utf8(seed)); a test key, never funded or bound"
+    },
+    {
+      "name": "meter-erc8004 bound by O1",
+      "account": "3dEYKfpWvasEeGJyfeRPvu28exxzWgn6jiXh98QaEYPZ6CDNBG",
+      "publicKeyCompressed": "032f91bb17adf1115c431694335100e71068dbc2f9856b4ada034c7c75b10d71fb",
+      "address": "0xf626614b101CA28a5F1B6f909939edc8BAdC6598",
+      "canonicalHex": "4349532d382f76312f63616e6f6e6963616c59aa27bb667258674002f35e46033f251ddc7ebaa4ae8828bde00c6e88bf11ef013200000000000000000000000000004221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f7960c0000006569703135353a38343533320c0000006569703135353a383435333214000000736563703235366b312d636f6d7072657373656421000000032f91bb17adf1115c431694335100e71068dbc2f9856b4ada034c7c75b10d71fb16000000657468657265756d2d706572736f6e616c2d7369676e"
+    }
+  ],
+  "keys": [
+    {
+      "name": "notary-erc8004",
+      "publicKeyCompressed": "02064a2580e2d6ff5434affbdfa3255b5eb25b2b9894afed6070992e9387aad6de",
+      "address": "0x73fCabfC9824979F4b71EABC372361b3940C3D78"
+    },
+    {
+      "name": "scout-erc8004",
+      "publicKeyCompressed": "0325e53fa67294af6b01e75f1c0fd978c121e109e5870e1b3ef04daddff2b1e2a8",
+      "address": "0x9689250C32Ed7e66c5B3BabF922b27a020099899"
+    }
+  ]
+}
