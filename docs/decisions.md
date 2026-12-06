@@ -1287,8 +1287,11 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   - at least `LIVE_RUN_MIN_INTERVAL_MS` (3 minutes) between runs and `LIVE_RUN_DAILY_CAP` (30) per
     UTC day (429 with `Retry-After`); both counters are in memory and start again on a restart;
   - the tab's credit (limit minus what is owed) must cover the run plus a reserve for the scheduled
-    report: `MAX_PAID_CALLS` times the tab's per-call maximum unless `LIVE_RUN_RESERVE_MICROCCD`
-    sets it (409 `low_headroom` otherwise). A live run never opens, reprices or settles a tab;
+    report (409 `low_headroom` otherwise): `MAX_PAID_CALLS` times the tab's per-call maximum, at
+    most three quarters of the tab's limit, unless `LIVE_RUN_RESERVE_MICROCCD` sets it. Scout's
+    deployment (4000 calls at 0.005 CCD, a 20 CCD tab) reserves 15 CCD, so live runs use at most
+    the first 5 CCD of a cycle and a full report (about 2,650 calls, 13.25 CCD) keeps its room. A
+    live run never opens, reprices or settles a tab;
   - a run stops after 3 failed calls; CORS answers only `LIVE_RUN_CORS_ORIGINS`
     (`https://app.useopentab.com`); responses carry no key, file path or internal URL.
   Off by default. The web app shows the card only when `SCOUT_URL` is set.

@@ -13,7 +13,7 @@ import { SseParser } from '@opentab/indexer-client';
 import { describe, expect, it } from 'vitest';
 import { scoutCard } from '../src/card.js';
 import type { SellerConfig } from '../src/config.js';
-import { type LiveRunConfig, type LiveRunPaidSide, LiveRuns, RunLock } from '../src/liveRun.js';
+import { defaultReserve, type LiveRunConfig, type LiveRunPaidSide, LiveRuns, RunLock } from '../src/liveRun.js';
 import type { PaidResult } from '../src/money/payments.js';
 import type { HeldTab } from '../src/money/policy.js';
 import { FileReportStore } from '../src/report/store.js';
@@ -43,7 +43,7 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
  */
 class FakePaidSide implements LiveRunPaidSide {
   readonly sellers: readonly SellerConfig[] = [METER, NOTARY];
-  readonly reportMaxCalls = 600;
+  reportMaxCalls = 600;
   readonly subject = 1492n;
   readonly paths: string[] = [];
   held: HeldTab | null = TAB;
@@ -261,19 +261,29 @@ describe('live runs', () => {
   });
 
   it('refuses when the tab would keep less than the reserve for the scheduled report, or is not held', async () => {
-    // 20 calls at 0.005 CCD cost 0.1 CCD; the report may put 600 calls (3 CCD) on the tab.
+    // 20 calls at 0.005 CCD cost 0.1 CCD; the report may put 600 calls (3 CCD) on the 20 CCD tab.
     const w = await world();
-    w.paid.held = { ...TAB, limit: 3_000_000n, outstanding: 0n };
+    w.paid.held = { ...TAB, outstanding: 16_950_000n };
     const res = await w.post();
     expect(res.status).toBe(409);
     expect(res.headers.get('retry-after')).toBeNull();
     const body = (await res.json()) as { error: string; message: string };
     expect(body.error).toBe('low_headroom');
-    expect(body.message).toContain('3000000 microCCD of credit');
+    expect(body.message).toContain('3050000 microCCD of credit');
     expect(body.message).toContain('needs 100000 and leaves 3000000');
 
-    w.paid.held = { ...TAB, limit: 3_100_000n, outstanding: 0n };
+    w.paid.held = { ...TAB, outstanding: 16_900_000n };
     expect((await w.post()).status).toBe(202);
+
+    // A report sized to fill the tab (4000 calls, 20 CCD) reserves three quarters of it (15 CCD).
+    expect(defaultReserve(TAB, 600)).toBe(3_000_000n);
+    expect(defaultReserve(TAB, 4000)).toBe(15_000_000n);
+    const big = await world();
+    big.paid.reportMaxCalls = 4000;
+    big.paid.held = { ...TAB, outstanding: 4_900_001n };
+    expect(await (await big.post()).json()).toMatchObject({ error: 'low_headroom', message: expect.stringContaining('leaves 15000000') });
+    big.paid.held = { ...TAB, outstanding: 4_900_000n };
+    expect((await big.post()).status).toBe(202);
 
     const reserved = await world({ config: { reserve: 50_000n } });
     reserved.paid.held = { ...TAB, limit: 200_000n, outstanding: 60_000n };

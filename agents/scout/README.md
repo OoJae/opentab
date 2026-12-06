@@ -216,7 +216,7 @@ run.
 | `RAILWAY_DEPLOYMENT_ID` | set by Railway | compared only, for `RUN_ON_START` |
 | `LIVE_RUN` | `off` | `on` serves the live-run routes above; a run starts only once the paid side is ready (503 `not_ready` before) |
 | `LIVE_RUN_CALLS`, `LIVE_RUN_MIN_INTERVAL_MS`, `LIVE_RUN_DAILY_CAP` | 20, 180 000, 30 | calls per run (1 to 50), the least time between runs, runs per UTC day; the counters are kept in memory |
-| `LIVE_RUN_RESERVE_MICROCCD` | `MAX_PAID_CALLS` × the tab's per-call maximum | tab credit a live run must leave for the scheduled report; a run needs credit for its own calls plus this |
+| `LIVE_RUN_RESERVE_MICROCCD` | `MAX_PAID_CALLS` × the tab's per-call maximum, at most ¾ of the tab's limit | tab credit a live run must leave for the scheduled report; a run needs credit for its own calls plus this. The cap keeps a report sized to fill the tab (4000 calls at 0.005 CCD on a 20 CCD tab) from refusing every live run: they may use the first quarter of a cycle's credit |
 | `LIVE_RUN_SELLER`, `LIVE_RUN_CORS_ORIGINS` | `meter`, `https://app.useopentab.com` | the `SELLERS` id paid (a Meter API seller), and the comma-separated origins allowed to call the routes from a browser |
 
 Logs are JSON lines (agent-kit `createLogger`): payment decisions, planner turns, Claude usage,

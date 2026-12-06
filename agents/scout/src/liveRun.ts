@@ -16,7 +16,7 @@
  * - a least interval between run starts and a cap per UTC day: 429 with Retry-After;
  * - the tab must be held, Active, and keep `reserve` of credit (its limit less what is outstanding
  *   on it) after the run's worst case (every call at the tab's per-call maximum), so the scheduled
- *   report keeps its room: 409 otherwise;
+ *   report keeps its room ({@link defaultReserve}): 409 otherwise;
  * - answers carry no secret and no internal URL: run ids, the seller's id and token, the tab id,
  *   the paid path, receipts and error codes.
  */
@@ -27,7 +27,7 @@ import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { type SellerConfig, sellerApi } from './config.js';
 import type { PaidResult, PaymentsPort } from './money/payments.js';
-import { tabCredit } from './money/policy.js';
+import { type HeldTab, tabCredit } from './money/policy.js';
 import { makeRunId } from './run.js';
 import { meterPath } from './sellers/meter.js';
 
@@ -76,6 +76,20 @@ export class RunLock {
   }
 }
 
+/**
+ * The credit a live run leaves on the tab for Scout's scheduled report unless
+ * `LIVE_RUN_RESERVE_MICROCCD` sets it: the report's worst case on the tab (`MAX_PAID_CALLS` calls at
+ * the tab's per-call maximum), but at most three quarters of the tab's limit. A report sized to
+ * fill the whole tab (Scout's deployment: 4000 calls at 0.005 CCD on a 20 CCD tab) would otherwise
+ * leave live runs nothing; with the cap they may use the first quarter of a cycle's credit, and a
+ * report then still has the other three quarters (a full report is about 2,650 calls, 13.25 CCD).
+ */
+export function defaultReserve(held: Pick<HeldTab, 'limit' | 'maxPricePerCall'>, reportMaxCalls: number): bigint {
+  const worst = BigInt(reportMaxCalls) * held.maxPricePerCall;
+  const cap = held.limit - held.limit / 4n;
+  return worst < cap ? worst : cap;
+}
+
 /** The live-run limits (`LIVE_RUN_*`). */
 export interface LiveRunConfig {
   /** Paid calls per run. */
@@ -84,7 +98,9 @@ export interface LiveRunConfig {
   readonly minIntervalMs: number;
   /** Most runs per UTC day. */
   readonly dailyCap: number;
-  /** Credit to leave on the tab after the run's worst case (microCCD); null: the report's worst case on it. */
+  /**
+   * Credit to leave on the tab after the run's worst case (microCCD); null: {@link defaultReserve}.
+   */
   readonly reserve: bigint | null;
   /** The `SELLERS` id of the seller the runs pay. */
   readonly sellerId: string;
@@ -96,7 +112,7 @@ export interface LiveRunConfig {
 export interface LiveRunPaidSide {
   readonly sellers: readonly SellerConfig[];
   readonly payments: Pick<PaymentsPort, 'held' | 'pay'>;
-  /** Most paid calls one report run makes (`MAX_PAID_CALLS`): the default reserve is that many calls. */
+  /** Most paid calls one report run makes (`MAX_PAID_CALLS`): the default reserve is that many calls (see {@link defaultReserve}). */
   readonly reportMaxCalls: number;
   /** The agent whose decoded record each call buys (Scout's own token). */
   readonly subject: bigint;
@@ -289,7 +305,7 @@ export class LiveRuns {
     if (held === null) return refuse(409, 'no_tab', `Scout holds no tab with ${seller.id} right now`, null);
     if (held.defaulted === true) return refuse(409, 'tab_defaulted', `tab ${held.tabId} is Defaulted; it takes no calls until it is settled`, null);
     const cost = BigInt(c.calls) * held.maxPricePerCall;
-    const reserve = c.reserve ?? BigInt(paid.reportMaxCalls) * held.maxPricePerCall;
+    const reserve = c.reserve ?? defaultReserve(held, paid.reportMaxCalls);
     const credit = tabCredit(held);
     if (credit < cost + reserve) {
       return refuse(
