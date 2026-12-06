@@ -3,6 +3,7 @@
  * spec/ccd-tab-v1.md is the source of truth for every byte.
  */
 
+export * from './aauth.js';
 export * from './address.js';
 export * from './agentCard.js';
 export {
