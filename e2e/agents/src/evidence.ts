@@ -5,7 +5,7 @@
  * `opentab-evidence/v1` bundle naming the run's transactions. `opentab verify receipts` and
  * `opentab verify demo` check exactly these files.
  */
-import { formatContractAddress, type ContractAddress, sha256, toHex } from '@opentab/codec';
+import { encodeExternalKeyId, type ExternalKeyId, formatContractAddress, type ContractAddress, sha256, toHex } from '@opentab/codec';
 import type { SentTransaction, WireRecord } from '@opentab/e2e-local';
 import { EVIDENCE_FORMAT, type EvidenceBundle, RECEIPT_LOG_FORMAT, type ReceiptLog, type TxKind } from '@useopentab/cli/bundle';
 
@@ -24,15 +24,20 @@ function decode<T>(header: string): T {
 
 const HEX = /^(?:[0-9a-f]{2})+$/;
 
-/** One receipt log for tab `tabId`: every paid, receipted call on the wire, in wire order. */
+/**
+ * One receipt log for tab `tabId`: every paid, receipted call on the wire, in wire order.
+ * `buyerKey` is the line's session public key, or its whole key id: an EVM key (spec §1.2) must be
+ * given as its key id, which the log then names as `buyerKeyId` beside the 33-byte public key.
+ */
 export function receiptLog(o: {
   readonly wire: readonly WireRecord[];
   readonly genesis: Uint8Array;
   readonly bureau: ContractAddress;
   readonly tabId: bigint;
-  readonly buyerKey: Uint8Array;
+  readonly buyerKey: Uint8Array | ExternalKeyId;
   readonly sellerKey: Uint8Array;
 }): ReceiptLog {
+  const buyer = o.buyerKey instanceof Uint8Array ? { buyerKey: toHex(o.buyerKey) } : { buyerKey: toHex(o.buyerKey.publicKey), buyerKeyId: toHex(encodeExternalKeyId(o.buyerKey)) };
   const calls: ReceiptLog['calls'] = [];
   for (const r of o.wire) {
     if (r.paymentSignature === null || r.paymentResponse === null) continue;
@@ -58,7 +63,7 @@ export function receiptLog(o: {
     genesis: toHex(o.genesis),
     bureau: formatContractAddress(o.bureau),
     tabId: o.tabId.toString(),
-    buyerKey: toHex(o.buyerKey),
+    ...buyer,
     sellerKey: toHex(o.sellerKey),
     calls,
   };
