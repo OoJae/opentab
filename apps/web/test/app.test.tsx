@@ -38,6 +38,10 @@ describe('matchRoute', () => {
     ['/guides/other', { name: 'notFound' }],
     ['/guides/agent-wallet/x', { name: 'notFound' }],
     ['/standing/%E0%A4%A', { name: 'standing', key: '' }],
+    ['/statement/3', { name: 'statement', lineId: '3' }],
+    ['/statement/abc', { name: 'statement', lineId: 'abc' }],
+    ['/statement', { name: 'notFound' }],
+    ['/statement/3/x', { name: 'notFound' }],
   ])('%s', (path, route) => {
     expect(matchRoute(path)).toEqual(route);
   });

@@ -1,6 +1,6 @@
 /**
- * Every command the /build page and the agentWallet guide show, in one place so the tests can check
- * each of them: an `opentab` command must parse with the CLI's own options (and, unless it is marked
+ * Every command the /build page, the agentWallet guide and the line statement page show, in one
+ * place so the tests can check each of them: an `opentab` command must parse with the CLI's own options (and, unless it is marked
  * `unreleased`, use only what @useopentab/cli 0.1.4, the latest on npm, has); a command run from a checkout must
  * name files and scripts the repository has.
  */
@@ -11,6 +11,8 @@ export const WEB_APP = 'https://app.useopentab.com';
 export const FACILITATOR = 'https://pay.useopentab.com';
 /** Meter, OpenTab's data seller: decoded registry data at 0.005 CCD a call. */
 export const METER = 'https://meter.useopentab.com';
+/** OpenTab's indexer: the standing API the pages read. */
+export const INDEXER = 'https://index.useopentab.com';
 
 export interface Command {
   /** Shell text, shown as is. Lines may continue with a trailing backslash. */
@@ -22,6 +24,19 @@ export interface Command {
 }
 
 const OWNER_FLAGS = '--owner <owner account> --wallet <agent wallet account>';
+
+/**
+ * `verify tab` with the indexer only finding the tab's transactions (0.1.4 needs --tx or
+ * OPENTAB_INDEXER_URL); every one it finds is checked on chain.
+ */
+export function verifyTabCommand(indexerUrl: string, tabId: string): string {
+  return `OPENTAB_INDEXER_URL=${indexerUrl} npx @useopentab/cli verify tab ${tabId}`;
+}
+
+/** `verify tab` on exactly the transactions given, with no indexer: the openTab and each settlement. */
+export function verifyTabTxsCommand(tabId: string, openTx: string, settlements: readonly string[]): string {
+  return [`npx @useopentab/cli verify tab ${tabId} --tx ${openTx}`, ...settlements.map((h) => `  --settlement ${h}`)].join(' \\\n');
+}
 
 export const COMMANDS = {
   /** Buyer onboarding with key files. OPENTAB_PUBLIC_BASE_URL links the consent page on OpenTab's app (0.1.0 to 0.1.3 read PUBLIC_BASE_URL). */
@@ -101,6 +116,9 @@ WALLET_KEY_FILE=~/keys/agent-wallet.export pnpm --dir packages/client exec tsx e
   verifyAgent: { text: 'npx @useopentab/cli verify agents --token <agent token>' },
   verifyAgents: { text: 'npx @useopentab/cli verify agents' },
   verifyDemo: { text: 'npx @useopentab/cli verify demo' },
+  /** The line statement page's command for each tab, and the same check without the indexer. */
+  verifyTab: { text: verifyTabCommand(INDEXER, '<tab id>') },
+  verifyTabTxs: { text: verifyTabTxsCommand('<tab id>', '<openTab transaction hash>', ['<settleTab transaction hash>', '<settleTab transaction hash>']) },
 } as const satisfies Record<string, Command>;
 
 export type CommandName = keyof typeof COMMANDS;

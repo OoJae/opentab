@@ -169,7 +169,7 @@ describe('createWebServer', () => {
     expectSecurityHeaders(res);
   });
 
-  it.each(['/agents', '/verify/2026-11-28-hosted-211449Z', '/verify/not-an-id', '/standing', '/line/1494', '/close/5'])('still answers 200 for the client route %s', async (path) => {
+  it.each(['/agents', '/verify/2026-11-28-hosted-211449Z', '/verify/not-an-id', '/standing', '/line/1494', '/statement/3', '/close/5', 'still answers 200 for the client route %s'])('still answers 200 for the client route %s', async (path) => {
     const res = await app.request(path);
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('<div id="root">');
@@ -207,6 +207,7 @@ describe('createWebServer', () => {
     expect(routeClass('/build')).toBe('/build');
     expect(routeClass('/close/5')).toBe('/close');
     expect(routeClass('/guides/agent-wallet')).toBe('/guides');
+    expect(routeClass('/statement/3')).toBe('/statement');
     expect(routeClass('/')).toBe('/');
     expect(routeClass('/wp-admin')).toBe('other');
   });

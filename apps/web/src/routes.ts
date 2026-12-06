@@ -19,6 +19,8 @@ export type Route =
   | { readonly name: 'build' }
   /** `/guides/agent-wallet`: the raw agentWallet proof, byte by byte. */
   | { readonly name: 'agentWalletGuide' }
+  /** `/statement/<lineId>`: one credit line's tabs and settlements (the page checks the id). */
+  | { readonly name: 'statement'; readonly lineId: string }
   | { readonly name: 'notFound' };
 
 const NOT_FOUND: Route = { name: 'notFound' };
@@ -61,6 +63,10 @@ export function matchRoute(pathname: string): Route {
       return second === undefined ? { name: 'build' } : NOT_FOUND;
     case 'guides':
       return second === 'agent-wallet' ? { name: 'agentWalletGuide' } : NOT_FOUND;
+    case 'statement': {
+      const lineId = segment(second);
+      return lineId === null ? NOT_FOUND : { name: 'statement', lineId };
+    }
     default:
       return NOT_FOUND;
   }
