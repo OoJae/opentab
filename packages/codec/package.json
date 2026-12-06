@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@noble/curves": "1.9.7",
     "@noble/ed25519": "3.2.0",
     "@noble/hashes": "2.4.0",
     "canonicalize": "5.1.0"

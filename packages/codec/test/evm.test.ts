@@ -4,10 +4,13 @@
  * The vectors in test/fixtures/cis8-evm-canonical.json were recorded from the hosted Agent Registry
  * MCP (`build_cis8_canonical_bytes`, testnet) and from viem 2.58.0 (address, EIP-191 digest and
  * signature of the TEST-ONLY key). viem is not a dependency of this package: the live cross-checks
- * against viem, over random keys, run in packages/erc8004-export/test/codecEvm.test.ts.
+ * against viem, over random keys, run in packages/erc8004-export/test/codecEvm.test.ts. The session
+ * signatures (spec §2.0) are checked here against the recorded viem signature and against
+ * @noble/curves called directly, and in vectors.test.ts against the "evm" objects of spec/vectors.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { describe, expect, it } from 'vitest';
 import {
   accountAddressFromBase58,
@@ -26,6 +29,7 @@ import {
   evmAddressOfKeyId,
   evmSelector,
   fromHex,
+  isEip155Namespace,
   isSecp256k1PublicKey,
   KEY_TYPE_SECP256K1_COMPRESSED,
   keccak256,
@@ -34,6 +38,10 @@ import {
   PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN,
   SECP256K1_N,
   secp256k1KeyId,
+  secp256k1PublicKey,
+  secp256k1SignEip191,
+  secp256k1VerifyEip191,
+  sha256,
   toChecksumAddress,
   toHex,
   utf8,
@@ -191,5 +199,132 @@ describe('the CIS-8 ethereum-personal-sign proof', () => {
     expect(parseEthereumSignature(v0).recovery).toBe(0);
     const id = secp256k1KeyId(fromHex(TEST_ONLY.publicKeyCompressed, 33));
     expect(() => encodeCis8EvmRegisterParams(id, high)).toThrow(/low-S/);
+  });
+});
+
+describe('EIP-191 session signatures (spec §2.0)', () => {
+  const secret = keccak256(utf8(TEST_ONLY.seed!));
+  const pk33 = fromHex(TEST_ONLY.publicKeyCompressed, 33);
+  const otherSecret = keccak256(utf8('opentab TEST-ONLY seed: another evm key'));
+  const big = (b: Uint8Array) => BigInt(`0x${toHex(b)}`);
+  const be32 = (x: bigint) => fromHex(x.toString(16).padStart(64, '0'), 32);
+  // Messages of the lengths that change the decimal length prefix, and a ccd-tab-sized one.
+  const messages = [0, 1, 9, 10, 99, 100, 172, 1000].map((n) => Uint8Array.from({ length: n }, (_, i) => (i * 7 + n) & 0xff));
+
+  it('derives the compressed key and the address of the TEST-ONLY secret', () => {
+    expect(toHex(secp256k1PublicKey(secret))).toBe(TEST_ONLY.publicKeyCompressed);
+    expect(evmAddress(secp256k1PublicKey(secret))).toBe(TEST_ONLY.address);
+  });
+
+  it('signs as viem signs: the r‖s of the recorded viem proof over the CIS-8 canonical bytes', () => {
+    const viem = fromHex(TEST_ONLY.signature!, 65);
+    const sig = secp256k1SignEip191(fromHex(TEST_ONLY.canonicalHex), secret);
+    expect(sig.length).toBe(64);
+    expect(toHex(sig)).toBe(toHex(viem.subarray(0, 64)));
+    expect(secp256k1VerifyEip191(sig, fromHex(TEST_ONLY.canonicalHex), pk33)).toBe(true);
+  });
+
+  it.each(messages.map((m) => [m.length, m] as const))('round-trips a %i-byte message, deterministically and low-S', (_n, m) => {
+    const sig = secp256k1SignEip191(m, secret);
+    expect(sig.length).toBe(64);
+    expect(toHex(secp256k1SignEip191(m, secret))).toBe(toHex(sig));
+    expect(big(sig.subarray(32)) <= SECP256K1_N / 2n).toBe(true);
+    expect(secp256k1VerifyEip191(sig, m, pk33)).toBe(true);
+    // The same check with @noble/curves directly, over the EIP-191 digest.
+    expect(secp256k1.verify(sig, eip191Digest(m), pk33, { prehash: false, format: 'compact' })).toBe(true);
+    // Another key, another message, or a flipped bit does not verify.
+    expect(secp256k1VerifyEip191(sig, m, secp256k1PublicKey(otherSecret))).toBe(false);
+    expect(secp256k1VerifyEip191(sig, Uint8Array.of(...m, 0), pk33)).toBe(false);
+    const flipped = Uint8Array.from(sig);
+    flipped[10] = flipped[10]! ^ 1;
+    expect(secp256k1VerifyEip191(flipped, m, pk33)).toBe(false);
+  });
+
+  it('signs the EIP-191 digest, not the raw message or its SHA-256', () => {
+    const m = utf8('CCD-TAB/v1/voucher');
+    const sig = secp256k1SignEip191(m, secret);
+    expect(secp256k1.verify(sig, eip191Digest(m), pk33, { prehash: false, format: 'compact' })).toBe(true);
+    expect(secp256k1.verify(sig, keccak256(m), pk33, { prehash: false, format: 'compact' })).toBe(false);
+    expect(secp256k1.verify(sig, sha256(m), pk33, { prehash: false, format: 'compact' })).toBe(false);
+  });
+
+  it('refuses a high S, which is otherwise a valid signature', () => {
+    const m = utf8('high s');
+    const sig = secp256k1SignEip191(m, secret);
+    const high = Uint8Array.from(sig);
+    high.set(be32(SECP256K1_N - big(sig.subarray(32))), 32);
+    expect(secp256k1.verify(high, eip191Digest(m), pk33, { prehash: false, lowS: false, format: 'compact' })).toBe(true);
+    expect(secp256k1VerifyEip191(high, m, pk33)).toBe(false);
+  });
+
+  it('refuses malformed signatures and keys without throwing', () => {
+    const m = utf8('shapes');
+    const sig = secp256k1SignEip191(m, secret);
+    const withV = Uint8Array.of(...sig, 0x1b);
+    expect(secp256k1VerifyEip191(withV, m, pk33)).toBe(false);
+    expect(secp256k1VerifyEip191(sig.subarray(0, 63), m, pk33)).toBe(false);
+    const zeroR = Uint8Array.from(sig);
+    zeroR.fill(0, 0, 32);
+    expect(secp256k1VerifyEip191(zeroR, m, pk33)).toBe(false);
+    const zeroS = Uint8Array.from(sig);
+    zeroS.fill(0, 32);
+    expect(secp256k1VerifyEip191(zeroS, m, pk33)).toBe(false);
+    // r or s at n or above: out of range, as libsecp256k1's compact parser says.
+    for (const [at, value] of [[0, SECP256K1_N], [0, (1n << 256n) - 1n], [32, SECP256K1_N], [32, (1n << 256n) - 1n]] as const) {
+      const out = Uint8Array.from(sig);
+      out.set(be32(value), at);
+      expect(secp256k1VerifyEip191(out, m, pk33)).toBe(false);
+    }
+    // Keys: the uncompressed form, a 04 prefix on 33 bytes, an x with no point, an x outside the field.
+    expect(secp256k1VerifyEip191(sig, m, decompressSecp256k1(pk33))).toBe(false);
+    expect(secp256k1VerifyEip191(sig, m, Uint8Array.of(0x04, ...pk33.subarray(1)))).toBe(false);
+    const offCurve = new Uint8Array(33);
+    offCurve[0] = 2;
+    offCurve[32] = 5;
+    expect(secp256k1VerifyEip191(sig, m, offCurve)).toBe(false);
+    const fieldOverflow = new Uint8Array(33).fill(0xff);
+    fieldOverflow[0] = 2;
+    expect(secp256k1VerifyEip191(sig, m, fieldOverflow)).toBe(false);
+    expect(secp256k1VerifyEip191(sig, m, pk33.subarray(1))).toBe(false);
+    expect(secp256k1VerifyEip191(null as unknown as Uint8Array, m, pk33)).toBe(false);
+    expect(secp256k1VerifyEip191(sig, 'shapes' as unknown as Uint8Array, pk33)).toBe(false);
+  });
+
+  it('refuses secrets outside 1..n-1', () => {
+    const m = utf8('secrets');
+    expect(() => secp256k1SignEip191(m, secret.subarray(1))).toThrow(/32 bytes/);
+    expect(() => secp256k1SignEip191(m, new Uint8Array(32))).toThrow(/1\.\.n-1/);
+    expect(() => secp256k1SignEip191(m, be32(SECP256K1_N))).toThrow(/1\.\.n-1/);
+    expect(() => secp256k1PublicKey(be32(SECP256K1_N + 1n))).toThrow(/1\.\.n-1/);
+    expect(secp256k1VerifyEip191(secp256k1SignEip191(m, be32(SECP256K1_N - 1n)), m, secp256k1PublicKey(be32(SECP256K1_N - 1n)))).toBe(true);
+  });
+});
+
+describe('eip155 namespaces (the contract\'s is_eip155_namespace)', () => {
+  it.each([
+    ['eip155:1', true],
+    ['eip155:84532', true],
+    ['eip155:8453', true],
+    [`eip155:${'9'.repeat(32)}`, true],
+    [`eip155:1${'0'.repeat(31)}`, true],
+    [`eip155:1${'0'.repeat(32)}`, false],
+    ['eip155:', false],
+    ['eip155:0', false],
+    ['eip155:01', false],
+    ['eip155:-1', false],
+    ['eip155:+1', false],
+    ['eip155:1 ', false],
+    ['eip155:1\n', false],
+    [' eip155:1', false],
+    ['eip155:0x1', false],
+    ['eip155:\uff11', false],
+    ['EIP155:1', false],
+    ['eip155 :1', false],
+    ['ccdtab:session-v1', false],
+  ] as const)('%j -> %s', (ns, ok) => {
+    expect(isEip155Namespace(ns)).toBe(ok);
+    const pk33 = fromHex(TEST_ONLY.publicKeyCompressed, 33);
+    if (ok) expect(secp256k1KeyId(pk33, ns).namespace).toBe(ns);
+    else expect(() => secp256k1KeyId(pk33, ns)).toThrow(/eip155/);
   });
 });

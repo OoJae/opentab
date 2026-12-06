@@ -320,6 +320,16 @@ export interface VectorCase {
   signer_seed?: string;
   public_key?: string;
   signature?: string;
+  /** The same bytes signed by the TEST-ONLY EVM session key (spec §2.0, §6), on buyer-signed cases. */
+  evm?: EvmSignatureCase;
+}
+
+export interface EvmSignatureCase {
+  secret: string;
+  public_key_compressed: string;
+  address: string;
+  eip191_digest: string;
+  signature: string;
 }
 
 export interface LoadedCase {

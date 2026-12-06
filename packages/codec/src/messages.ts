@@ -1,6 +1,8 @@
 /**
  * Signed messages, spec §2. Each message is `domain tag ‖ fields`, signed with
- * ed25519 directly (no extra prefix) and hashed with SHA-256.
+ * ed25519 directly (no extra prefix) and hashed with SHA-256. The messages a buyer
+ * session key signs (TabAgreementV1, VoucherV1, CloseVoucherV1) also verify under the
+ * line's pinned key id with `verifySession`, which takes an EVM key too (spec §2.0).
  *
  * Fixed sizes (tag + body):
  *   LineTermsV1 184, ConsentAttestationV1 267, TabAgreementV1 249, VoucherV1 172,
@@ -29,6 +31,7 @@ import {
 } from './codec.js';
 import { DOMAIN_TAGS } from './constants.js';
 import { sha256 } from './crypto.js';
+import { defineSessionMessage, type SessionMessageCodec } from './session.js';
 
 /** 32 zero bytes: `prev_receipt_hash` when `seq = 1`, `subject_key` for T0. */
 export function zeroHash(): Uint8Array {
@@ -134,7 +137,7 @@ export interface TabAgreementV1 {
   expiry: bigint;
 }
 
-export const TabAgreementV1Codec: MessageCodec<TabAgreementV1> = defineMessage<TabAgreementV1>(
+export const TabAgreementV1Codec: SessionMessageCodec<TabAgreementV1> = defineSessionMessage<TabAgreementV1>(
   'TabAgreementV1',
   DOMAIN_TAGS.tabAgreement,
   [
@@ -177,7 +180,7 @@ export interface VoucherV1 {
   issuedAt: bigint;
 }
 
-export const VoucherV1Codec: MessageCodec<VoucherV1> = defineMessage<VoucherV1>('VoucherV1', DOMAIN_TAGS.voucher, [
+export const VoucherV1Codec: SessionMessageCodec<VoucherV1> = defineSessionMessage<VoucherV1>('VoucherV1', DOMAIN_TAGS.voucher, [
   ['genesis', hash],
   ['bureau', contractAddressCodec],
   ['tabId', u64],
@@ -254,7 +257,7 @@ export interface CloseVoucherV1 {
   issuedAt: bigint;
 }
 
-export const CloseVoucherV1Codec: MessageCodec<CloseVoucherV1> = defineMessage<CloseVoucherV1>(
+export const CloseVoucherV1Codec: SessionMessageCodec<CloseVoucherV1> = defineSessionMessage<CloseVoucherV1>(
   'CloseVoucherV1',
   DOMAIN_TAGS.close,
   [
@@ -422,7 +425,7 @@ export function lineCommitment(termsHashBytes: Uint8Array, attestationHashBytes:
 // ---------------------------------------------------------------------------
 // SignedVoucher and the report evidence (shared by ReportDefaultParams and ReportV1)
 
-/** `SignedVoucher ::= voucher: VoucherV1 body, sig: SignatureEd25519`. */
+/** `SignedVoucher ::= voucher: VoucherV1 body, sig: SessionSignature` (64 bytes, in the pinned key's scheme). */
 export interface SignedVoucher {
   voucher: VoucherV1;
   sig: Uint8Array;

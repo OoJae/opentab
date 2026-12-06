@@ -48,4 +48,5 @@ export * from './messages.js';
 export * from './params.js';
 export * from './registry.js';
 export * from './registry-events.js';
+export * from './session.js';
 export * from './views.js';
