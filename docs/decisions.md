@@ -1554,3 +1554,20 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   GitHub as code that is not used, for the reason given there. Scout, Bureau, Lapse and Lapse-3,
   still at `3a2ab4e`, send none of f23824b's four browser headers (checked on `/healthz`); Meter
   and Notary send all four, and the web app sends its own.
+- 6 Dec 2026 (owner approved): **Scout, Bureau, Lapse and Lapse-3 deployed from `8120229`**
+  (23:39–23:49 UTC, message `headers <service> <commit>`), so every agent sends f23824b's browser
+  headers, not only Meter and Notary. The upload is a `git archive` of the commit, byte-identical to
+  the evening's. Lapse-3's first upload failed at Railway's code snapshot, before any build, and the
+  second went through. What changes for them up to `8120229`: the headers, the entrypoint's list of
+  keyd-only variables (`KEYD_AAUTH_AUTHORITIES`), and Scout's AAuth support, off while
+  `AAUTH_PROVIDER` is unset (it is). No card file changed, so the uptime monitor stays at `3a2ab4e`
+  with the facilitator, cvs, verifier and indexer. Checked after the deploy:
+  - `node scripts/ops/uptime.ts`: 9 of 9 up;
+  - `/healthz` of Scout, Bureau, Lapse, Meter and Notary: `ok`, commit `8120229`, and all four
+    headers (Content-Security-Policy, X-Frame-Options, Referrer-Policy, Permissions-Policy);
+  - `npx -y @useopentab/cli@0.1.6 verify agents`: 7 of 7;
+  - the logs since the restart hold no warning or error: keyd ready with its one key on each, Scout
+    listening with `runOnStart=false` (so the restart sent no paid call), Lapse-1 and Lapse-3
+    STAGED and listening.
+
+  The deployment ids are in `docs/runbooks/freeze.md`, "Pinned commits".

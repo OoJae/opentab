@@ -96,20 +96,23 @@ Fill this in when the freeze deploys finish, and keep it current. Postgres is Ra
 has no commit.
 
 Freeze commit `3a2ab4eeda8e2d61e1ab3fbb3a8a50e13b58d897` (6 Dec 2026, CI green), every service
-deployed from it with the message `freeze <service> <commit>`. Five services moved on the same
+deployed from it with the message `freeze <service> <commit>`. Nine services moved on the same
 evening, before the cutoff, and are pinned at `81202295767508c80923780b6ed12af112c6ed94` (CI green,
 deployment message `headers <service> <commit>`): `web`, `meter`, `notary`, `tab-gate-meter` and
-`tab-gate-notary`. Meter's upload went at 19:34, before CI on that commit finished (19:39);
-the other four after. That commit carries the browser security headers (f23824b; Meter's and Notary's
-answers, and the gates') and the gates' AAuth agent-token check (babd826); `docs/decisions.md`,
-6 Dec. On the way, `web` ran b1911cb (16:57) and ad0f4a8 (17:05, the kill-switch record), and the
-two gates ran babd826 (19:07 and 19:10). Notary's and both gates' first `headers` uploads failed at
-Railway's code snapshot, before any build, and were sent again.
+`tab-gate-notary` at 19:34–19:47 UTC, then `scout`, `bureau`, `lapse` and `lapse-3` at 23:39–23:49
+UTC, so every agent sends the same headers. Meter's upload went at 19:34, before CI on that commit
+finished (19:39); the other eight after. That commit carries the browser security headers (f23824b;
+the agents' answers and the gates') and the gates' AAuth agent-token check (babd826), and Scout's
+AAuth support, off while `AAUTH_PROVIDER` is unset; `docs/decisions.md`, 6 Dec. On the way, `web`
+ran b1911cb (16:57) and ad0f4a8 (17:05, the kill-switch record), and the two gates ran babd826
+(19:07 and 19:10). The first `headers` uploads of Notary, both gates and Lapse-3 failed at Railway's
+code snapshot, before any build, and were sent again.
 
-Not deployed, on purpose: commits on `main` that change only documentation, `7af7eda` (viem 2.58.10
-and `ws` 8.23.1 in the lockfile; no service uses viem's WebSocket transport or `ws`) and `a30585b`
-(a web test's wait). Scout, Bureau, Lapse and Lapse-3 stay at `3a2ab4e`, so their answers do not
-carry f23824b's four headers yet.
+`facilitator`, `cvs`, `verifier`, `indexer` and `uptime` stay at `3a2ab4e`: nothing they run changed
+up to `8120229`. The uptime monitor reads the agents' cards from its own image, and no card file
+changed between the two commits. Not deployed, on purpose: commits on `main` that change only
+documentation, `7af7eda` (viem 2.58.10 and `ws` 8.23.1 in the lockfile; no service uses viem's
+WebSocket transport or `ws`) and `a30585b` (a web test's wait).
 
 | Service | Public | Pinned commit | Deployed (UTC) | Deployment id |
 |---|---|---|---|---|
@@ -122,10 +125,10 @@ carry f23824b's four headers yet.
 | `tab-gate-notary` | private | `8120229` | 2026-12-06 19:47 | `98dc1d62-3421-4d25-ad52-05f9a4790829` |
 | `meter` | `meter` | `8120229` | 2026-12-06 19:34 | `cd2cc8c2-ef3c-4eee-8445-ba37b4816729` |
 | `notary` | `notary` | `8120229` | 2026-12-06 19:40 | `ded354fc-e060-4692-86cf-ea0c634bd368` |
-| `scout` | `scout` | `3a2ab4e` | 2026-12-06 14:52 | `68138f3c-5485-4624-8640-c81d7abe5b59` |
-| `bureau` | `bureau` | `3a2ab4e` | 2026-12-06 14:54 | `2e364f7e-ad40-4562-8a4c-e31893b82dff` |
-| `lapse` | `lapse` | `3a2ab4e` | 2026-12-06 14:56 | `b6839c42-868f-4de3-b53c-acff31e4a449` |
-| `lapse-3` | private | `3a2ab4e` | 2026-12-06 15:26 | `0afae824-778a-4c3e-97c0-6187213324b8` |
+| `scout` | `scout` | `8120229` | 2026-12-06 23:39 | `31c68171-13f2-4a19-9a71-4b9f55dbb0e2` |
+| `bureau` | `bureau` | `8120229` | 2026-12-06 23:41 | `04ba5a4a-4906-4402-82bf-29d644d03512` |
+| `lapse` | `lapse` | `8120229` | 2026-12-06 23:42 | `37492552-1576-42de-af3e-792ca5539af1` |
+| `lapse-3` | private | `8120229` | 2026-12-06 23:47 | `43bb9429-4e54-4e5a-ba6a-37d5599c81b4` |
 | `uptime` | Railway domain | `3a2ab4e` | 2026-12-06 15:33 | `83d318fe-1b9a-48b7-8a05-50138da65552` |
 
 What each service runs now, from a checkout linked to the project (`railway link`). A deployment's
