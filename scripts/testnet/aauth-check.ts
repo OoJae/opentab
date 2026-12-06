@@ -4,6 +4,7 @@
  *
  *   pnpm exec tsx scripts/testnet/aauth-check.ts [--key ci-probe] [--key-dir ~/.opentab/keyd-ci]
  *     [--badge 1307] [--provider https://aauth-testnet.agentcards.site] [--whoami]
+ *     [--seller https://meter.useopentab.com ...] [--seller-path /v1/meter] [--seller-post]
  *
  * 1. reads the provider's metadata and JWKS;
  * 2. reads the chain (public): the key's CIS-8 binding under `ccdtab:session-v1`, and with
@@ -11,7 +12,12 @@
  * 3. enrols the key: keyd (in process, with this key only, AAuth on for the provider's host) signs
  *    the RFC 9421 enrolment request, with the hint `{namespace: ccdtab:session-v1, badge}`;
  * 4. with a token: checks it as a seller would (JWKS signature, issuer, expiry, cnf = this key),
- *    signs a request with it and verifies that too; with --whoami also calls https://whoami.aauth.dev.
+ *    signs a request with it and verifies that too; with --whoami also calls https://whoami.aauth.dev;
+ * 5. with --seller (repeatable): sends that seller's tab-gate one request presenting the token, an
+ *    unpaid call of a paid route (answered 402, nothing is paid): GET --seller-path, or with
+ *    --seller-post a POST of `{}` (its content-digest signed too), e.g. Notary's POST /v1/lint/bulk.
+ *    A gate with AAUTH_ISSUERS naming the provider verifies it and logs one line, "AAuth agent" with
+ *    this agent and result "verified".
  *
  * Prints no key and not the token (only its claims and length). A 403 from the provider means it
  * verified keyd's signature and refused on chain grounds (the reason says which): exit 2. Any
@@ -50,11 +56,21 @@ async function main(): Promise<number> {
       badge: { type: 'string' },
       provider: { type: 'string', default: DEFAULT_PROVIDER },
       whoami: { type: 'boolean', default: false },
+      seller: { type: 'string', multiple: true, default: [] },
+      'seller-path': { type: 'string', default: '/v1/meter' },
+      'seller-post': { type: 'boolean', default: false },
     },
     strict: true,
   });
   const provider = values.provider;
   const badge = values.badge === undefined ? undefined : BigInt(values.badge);
+  const sellers = values.seller.map((s) => {
+    const u = new URL(s);
+    if (u.protocol !== 'https:' || u.pathname !== '/' || u.search !== '' || u.hash !== '') throw new Error(`--seller ${s}: an https origin, e.g. https://meter.useopentab.com`);
+    return u.origin;
+  });
+  const sellerPath = values['seller-path'];
+  if (!sellerPath.startsWith('/')) throw new Error('--seller-path must start with /');
 
   // 1. The provider's published keys.
   const keys = await new ProviderKeys(provider).describe();
@@ -69,7 +85,7 @@ async function main(): Promise<number> {
     tabs: new StaticTabDirectory(),
     store: new MemoryStateStore(),
     audit: new MemoryAuditLog(),
-    aauthAuthorities: [new URL(provider).host, CHECK_HOST, ...(values.whoami ? [new URL(WHOAMI).host] : [])],
+    aauthAuthorities: [new URL(provider).host, CHECK_HOST, ...(values.whoami ? [new URL(WHOAMI).host] : []), ...sellers.map((o) => new URL(o).host)],
   });
   const signer = bindBuyer(core.backend(), key.name);
   const pub = await signer.publicKey();
@@ -136,6 +152,18 @@ async function main(): Promise<number> {
     const f = aauthFetch({ agent, fetch, origins: [WHOAMI] });
     const res = await f(`${WHOAMI}/`, { headers: { accept: 'application/json' } });
     console.log(`whoami.aauth.dev: ${res.status} ${(await res.text()).slice(0, 300)}`);
+  }
+
+  // 5. The sellers' gates: one unpaid request each, presenting the token (the gate logs what it verified).
+  for (const origin of sellers) {
+    const f = aauthFetch({ agent, fetch, origins: [origin] });
+    const init: RequestInit = values['seller-post']
+      ? { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: '{}' }
+      : { headers: { accept: 'application/json' } };
+    const res = await f(`${origin}${sellerPath}`, init);
+    const text = (await res.text()).slice(0, 200);
+    console.log(`${init.method ?? 'GET'} ${origin}${sellerPath}: ${res.status} ${text}`);
+    console.log(`  sent at ${new Date().toISOString()}: the gate's log line "AAuth agent" names ${c.agent} with result "verified" when it verifies the token`);
   }
   await core.close();
   return 0;

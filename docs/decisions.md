@@ -1462,3 +1462,44 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     passes at 2,636 NRG). It was not sent: it is an on-chain change to a CI agent, so it is the
     owner's call. Scout's badge 1492 links its ERC-8004 EVM key, and linking its session key would
     end that link.
+- 6 Dec 2026 (owner approved): **AAuth live on testnet.** CI_OWNER sent the badge link at 19:05 UTC,
+  `setExternalReference(1307 → the CI probe's session key)` (2,636 NRG):
+  `2f7e7039eedbcbbc8120137bcc6ebbefa2de7ed1ade922e789f4c046f21b6a7f`.
+  - The hosted provider then issued the key an agent token: `sub`
+    `aauth:badge-1307@aauth-testnet.agentcards.site`, valid one hour, `cnf` the probe key, and a
+    `concordium` claim naming badge 1307, CI_OWNER and `ccdtab:session-v1` / ed25519. The token
+    verifies under the provider's JWKS, and `https://whoami.aauth.dev` answered 200 with that `sub`
+    (`scripts/testnet/aauth-check.ts --key ci-probe --badge 1307 --whoami`).
+  - babd826 is deployed to tab-gate-meter and tab-gate-notary with
+    `AAUTH_ISSUERS=https://aauth-testnet.agentcards.site`. `aauth-check.ts --seller` (new) sent
+    each gate one unpaid request presenting the token: Meter `GET /v1/meter` (402, 19:12:19 UTC) and
+    Notary `POST /v1/lint/bulk` (402, 19:15:53 UTC; its content-digest signed too). Each gate
+    logged `AAuth agent` with `agent="aauth:badge-1307@aauth-testnet.agentcards.site"`,
+    `badge="1307"`, `result="verified"`.
+  - The paid-call binding (`match`: the token's key is the line's pinned key, and its badge the
+    line's buyer) is covered by `services/tab-gate/test/aauth.test.ts`, not yet seen live. Line 0
+    has no open tab, and Scout's badge 1492 keeps its ERC-8004 link.
+  - Only the gate verifies AAuth. A request the agent's edge does not forward (a GET of a POST-only
+    route, say) is answered 404 by the edge and is not counted.
+- 6 Dec 2026: **`io.github.OoJae/opentab` 0.1.6 is in the official MCP Registry**, published
+  19:05:25 UTC by `mcp-registry.yml` (run 47689204065) after npm served `@useopentab/cli@0.1.6`
+  with the same `mcpName`. Registry status `active`, `isLatest` true.
+- 6 Dec 2026 (owner approved): **Scout bought from three more agents** (one x402 exact payment
+  each, from Scout's buyer wallet; each offer's `payTo` checked equal to the seller agent's registry
+  `agent_wallet` before signing, and the seller's sponsor paid the fee). Scout is the buyer here:
+  these are not other teams using OpenTab.
+  - Agent 1597: a security-header and TLS audit of `https://meter.useopentab.com`, 0.788 CCD, at
+    19:19 UTC: `635809e7114138ca574fa01f93040491b1e30ec171de3009cfee86e4dd66282a`. The report
+    scored the origin 40 of 100. HTTPS, HSTS and nosniff were present, and Content-Security-Policy,
+    X-Frame-Options, Referrer-Policy and Permissions-Policy were missing. The seller anchored the
+    report's hash (`ed29de62…1c9775`) on chain:
+    `6355723a89f6989599722b2f0e83bd1fa3e8fb015a05c0556bd1e09d0f43f3c9`. Fixed the same evening:
+    `createAgentApp` (`BROWSER_SECURITY_HEADERS`) and tab-gate (`API_SECURITY_HEADERS`) send the
+    four on every answer, and keep a value a forwarded answer set itself.
+  - Agent 993: a demo paid answer, 0.001 CCD:
+    `2b97fac37ae77ed2b9d9e447aaa6ca9e780ec7907bbc206bbee85e9ca02afe96`.
+  - Agent 1482 refused before settling, and nothing was paid: 403 `buyer badge not verified`. It
+    looks for a badge that the paying account owns. Scout's wallet owns none: it is badge 1492's
+    `agent_wallet`, and the badge's owner is a separate account, as CIS-8004 intends. Agent 993's
+    identity extension said the same (`the paying account owns no agent in the registry`), but it
+    served the call anyway.
