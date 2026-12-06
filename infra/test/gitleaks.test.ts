@@ -88,6 +88,21 @@ describe('.gitleaks.toml', () => {
     const re = asJs(recoveryPhraseRegex());
     expect(re.test(await readFile(import.meta.filename, 'utf8'))).toBe(false);
   });
+
+  it("lets a run record's buyerKey/sellerKey through only as a public key: 32 bytes, or 33 compressed (02/03)", async () => {
+    const line = (await config()).split('\n').find((l) => l.startsWith('regexes = [') && l.includes('buyerKey'));
+    const source = /'''(\^\(buyerKey\|sellerKey\)[^']*)'''/.exec(line ?? '')?.[1];
+    expect(source).toBeDefined();
+    const re = new RegExp(source!);
+    const hex = (n: number): string => 'ab'.repeat(n);
+    expect(re.test(`buyerKey": "${hex(32)}"`)).toBe(true);
+    expect(re.test(`buyerKey": "03${hex(32)}"`)).toBe(true);
+    expect(re.test(`sellerKey": "02${hex(32)}"`)).toBe(true);
+    expect(re.test(`buyerKey": "04${hex(32)}"`)).toBe(false);
+    expect(re.test(`buyerKey": "${hex(33)}"`)).toBe(false);
+    expect(re.test(`privateKey": "${hex(32)}"`)).toBe(false);
+    expect(await config()).toContain('|evm-line-)');
+  });
 });
 
 describe('.gitignore', () => {

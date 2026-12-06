@@ -50,7 +50,9 @@ paths = [
 # Run records (e2e/runs: golden-path, `-extended-`, hosted and canary ones) and the receipt logs
 # a hosted record is built from (scripts/evidence/*-scout-burst-tab*.receipts.json) are scanned
 # like everything else; only these generic-api-key matches are let through: a receipt log's
-# buyerKey/sellerKey and a handshake hello's sessionKey, all ed25519 *public* keys. (A global
+# buyerKey/sellerKey and a handshake hello's sessionKey, all *public* keys: ed25519 (32 bytes), or
+# for an EVM line's buyer (e2e/runs/*-evm-line-*) a compressed secp256k1 key (33 bytes, 02 or 03
+# first). (A global
 # [[allowlists]] entry with `paths` would skip the whole file, whatever its `condition`, so the
 # exception sits on the one rule it concerns.)
 [[rules]]
@@ -67,11 +69,11 @@ paths = [
 description = "Public keys in run records and their receipt logs"
 condition = "AND"
 paths = [
-  '''^e2e/runs/\d{4}-\d{2}-\d{2}-(golden-path-(extended-)?|hosted-|canary-)\d{6}Z\.(json|md)$''',
+  '''^e2e/runs/\d{4}-\d{2}-\d{2}-(golden-path-(extended-)?|hosted-|canary-|evm-line-)\d{6}Z\.(json|md)$''',
   '''^scripts/evidence/\d{4}-\d{2}-\d{2}-scout-burst-tab\d+\.receipts\.json$''',
 ]
 regexTarget = "match"
-regexes = ['''^(buyerKey|sellerKey)": ?"[0-9a-f]{64}"$''', '''^sessionKey":"[0-9a-f]{64}"$''']
+regexes = ['''^(buyerKey|sellerKey)": ?"(0[23])?[0-9a-f]{64}"$''', '''^sessionKey":"[0-9a-f]{64}"$''']
 [[rules.allowlists]]
 description = "ci-seller-1's ed25519 public key in the contract-ops test (docs/deployments/testnet-ci.json sellers[0].sessionKey.publicKey)"
 condition = "AND"
