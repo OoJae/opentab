@@ -7,19 +7,19 @@ import { BlockHash, TransactionHash } from '@concordium/web-sdk';
 import { contractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import type { VerifyGrpc } from '@useopentab/cli/browser';
 import { describe, expect, it } from 'vitest';
-import { createNodeChain, isTransientNodeError, NODE_READ_RETRY, nodeAddress } from '../src/api/node.js';
+import { createNode, createNodeChain, isTransientNodeError, NODE_READ_RETRY, type NodeGrpc, nodeAddress } from '../src/api/node.js';
 
 const BUREAU = contractAddress(13064n, 0n);
 const rpcError = (code: string, message = code): Error => Object.assign(new Error(message), { name: 'RpcError', code });
 
-function client(over: Partial<VerifyGrpc>): VerifyGrpc {
+function client(over: Partial<NodeGrpc>): NodeGrpc {
   const unused = async (): Promise<never> => {
     throw new Error('not used');
   };
-  return { getBlockItemStatus: unused, getBlockInfo: unused, getInstanceInfo: unused, invokeContract: unused, getConsensusStatus: unused, ...over } as VerifyGrpc;
+  return { getBlockItemStatus: unused, getBlockInfo: unused, getInstanceInfo: unused, invokeContract: unused, getConsensusStatus: unused, getNextAccountNonce: unused, ...over } as NodeGrpc;
 }
 
-function chain(c: VerifyGrpc) {
+function chain(c: NodeGrpc) {
   const sleeps: number[] = [];
   const node = createNodeChain('https://node.opentab.example:20000', BUREAU, {
     client: async () => c,
@@ -113,6 +113,25 @@ describe('createNodeChain', () => {
     );
     await expect(node.genesis()).rejects.toThrow('bad request');
     expect(calls).toBe(1);
+  });
+});
+
+describe('nextAccountNonce', () => {
+  it('reads an account’s next nonce, asking again after a rate limit', async () => {
+    const asked: string[] = [];
+    let calls = 0;
+    const c = client({
+      getNextAccountNonce: (async (address: unknown) => {
+        asked.push(String(address));
+        if (++calls === 1) throw rpcError('RESOURCE_EXHAUSTED');
+        return { nonce: { value: 42n }, allFinal: true };
+      }) as unknown as NodeGrpc['getNextAccountNonce'],
+    });
+    const { registry } = createNode('https://node.opentab.example:20000', BUREAU, { client: async () => c, sleep: async () => undefined, random: () => 0.5 });
+    const account = '4Mv2yhiDpfZYvUvmUU8VPtXtXFuc1hPA8ErcLew8t34LFWTPgj';
+    expect(await registry.nextAccountNonce(account)).toBe(42n);
+    expect(calls).toBe(2);
+    expect(asked[1]).toBe(account);
   });
 });
 

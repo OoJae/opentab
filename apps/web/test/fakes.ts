@@ -63,6 +63,7 @@ export const runtimeConfig: RuntimeConfig = {
   bureauIndex: BUREAU_INDEX.toString(),
   evidenceUrl: '/evidence/demo.json',
   nodeUrl: 'https://node.opentab.example:20000',
+  scoutUrl: null,
 };
 
 const bytes = (fill: number, length = 32): Uint8Array => new Uint8Array(length).fill(fill);
@@ -537,6 +538,16 @@ export class FakeRegistryNode implements RegistryNode {
     const v = this.agents.get(tokenId);
     if (v === undefined) throw new Error('CIS-8004.agentOf view failed');
     return v;
+  }
+
+  /** Next nonces by account, in the order reads return them (the last one repeats); unset: the read fails. */
+  readonly nonces = new Map<string, bigint[]>();
+
+  async nextAccountNonce(address: string): Promise<bigint> {
+    this.reads.push(`nextAccountNonce ${address}`);
+    const queue = this.nonces.get(address);
+    if (queue === undefined || queue.length === 0) throw new Error('getNextAccountNonce failed');
+    return (queue.length > 1 ? queue.shift() : queue[0]) as bigint;
   }
 
   /** Instance modules by `index,subindex`: the pinned registries and the bureau's verifiable build unless a test changes them. */

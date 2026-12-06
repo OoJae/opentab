@@ -12,12 +12,15 @@
  * {@link REGISTRY_MODULE_CHECK_TTL_MS} (the CLI reader's default); a check that could not be read,
  * or found a changed registry, is made again on the next registry read. `instanceModule` reads any
  * instance's module (the verify page compares the bureau's with the verifiable build).
+ * `nextAccountNonce` reads an account's next nonce (the verify page's live run shows Scout's wallet
+ * before and after its paid calls).
  *
  * The public testnet node rate-limits (HTTP 429, which gRPC-web reports as RESOURCE_EXHAUSTED) and
  * has slow spells (UNAVAILABLE, DEADLINE_EXCEEDED). A read is asked again after such an error, at
  * most {@link NODE_READ_RETRY}.attempts times, with waits doubling from about 0.5 s to at most 4 s
  * (random within each range). An answer is never asked again: NOT_FOUND is an absent transaction.
  */
+import type { ConcordiumGRPCClient } from '@concordium/web-sdk';
 import type { AgentView, ContractAddress } from '@opentab/codec';
 import type { NodeVerifyChain, ReadFn, VerifyChain, VerifyGrpc } from '@useopentab/cli/browser';
 import { assertRegistryModules, type InstanceModule } from '../lib/moduleRefs.js';
@@ -70,16 +73,19 @@ export function nodeAddress(nodeUrl: string): { readonly address: string; readon
   return { address: `${url.protocol}//${url.hostname}`, port };
 }
 
+/** The gRPC calls the page makes: the verify kit's, and an account's next nonce. */
+export type NodeGrpc = VerifyGrpc & Pick<ConcordiumGRPCClient, 'getNextAccountNonce'>;
+
 export interface NodeChainOptions {
   /** The gRPC client; by default a gRPC-web client for the node URL, created on the first read. */
-  readonly client?: () => Promise<VerifyGrpc>;
+  readonly client?: () => Promise<NodeGrpc>;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly random?: () => number;
   /** The clock the registry module check's lifetime is measured with (default Date.now). */
   readonly now?: () => number;
 }
 
-async function grpcWebClient(nodeUrl: string): Promise<VerifyGrpc> {
+async function grpcWebClient(nodeUrl: string): Promise<NodeGrpc> {
   const { ConcordiumGRPCWebClient } = await import('@concordium/web-sdk');
   const { address, port } = nodeAddress(nodeUrl);
   return new ConcordiumGRPCWebClient(address, port, { timeout: NODE_CALL_TIMEOUT_MS });
@@ -101,12 +107,15 @@ export interface RegistryNode {
   registryAgent(tokenId: bigint, blockHash: string): Promise<AgentView | null>;
   /** The module and init name of a contract instance at the end of `blockHash` (default: the last finalized block). */
   instanceModule(contract: ContractAddress, blockHash?: string): Promise<InstanceModule>;
+  /** The next nonce of an account (base58): the sequence number its next transaction must carry. */
+  nextAccountNonce(address: string): Promise<bigint>;
 }
 
 interface LoadedNode {
   readonly chain: NodeVerifyChain;
   readonly lastFinalizedBlock: () => Promise<string>;
   readonly instanceModule: (contract: ContractAddress, blockHash?: string) => Promise<InstanceModule>;
+  readonly nextAccountNonce: (address: string) => Promise<bigint>;
 }
 
 /** The node's reads, loaded (SDK and client) on the first read. */
@@ -129,6 +138,11 @@ function nodeLoader(nodeUrl: string, bureau: ContractAddress, opts: NodeChainOpt
             client.getInstanceInfo(sdk.ContractAddress.create(contract.index, contract.subindex), blockHash === undefined ? undefined : sdk.BlockHash.fromHexString(blockHash)),
           );
           return { moduleRef: sdk.ModuleReference.toHexString(info.sourceModule).toLowerCase(), name: sdk.InitName.toString(info.name) };
+        },
+        nextAccountNonce: async (address: string) => {
+          const sdk = await import('@concordium/web-sdk');
+          const next = await read(`getNextAccountNonce ${address}`, () => client.getNextAccountNonce(sdk.AccountAddress.fromBase58(address)));
+          return next.nonce.value;
         },
       }));
       // A failed load (no network for the SDK chunk) is tried again on the next read.
@@ -203,6 +217,7 @@ export function createNode(nodeUrl: string, bureau: ContractAddress, opts: NodeC
         return (await get()).chain.registryAgent(tokenId, blockHash);
       },
       instanceModule: async (contract, blockHash) => (await get()).instanceModule(contract, blockHash),
+      nextAccountNonce: async (address) => (await get()).nextAccountNonce(address),
     },
   };
 }

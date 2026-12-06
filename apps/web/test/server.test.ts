@@ -27,6 +27,7 @@ describe('loadServerConfig', () => {
       bureauIndex: '13064',
       evidenceUrl: null,
       nodeUrl: DEFAULT_NODE_URL,
+      scoutUrl: null,
     });
     expect(c.distDir.endsWith(join('apps', 'web', 'dist'))).toBe(true);
   });
@@ -40,6 +41,11 @@ describe('loadServerConfig', () => {
 
   it('treats empty variables as unset', () => {
     expect(loadServerConfig({ ...env, EVIDENCE_URL: '', PORT: '' }).port).toBe(8080);
+    expect(loadServerConfig({ ...env, SCOUT_URL: '' }).runtime.scoutUrl).toBeNull();
+  });
+
+  it('reads SCOUT_URL, which turns on the verify page\'s live runs', () => {
+    expect(loadServerConfig({ ...env, SCOUT_URL: 'https://scout.opentab.example/' }).runtime.scoutUrl).toBe('https://scout.opentab.example');
   });
 
   it.each([
@@ -48,6 +54,7 @@ describe('loadServerConfig', () => {
     ['a bad bureau index', { BUREAU_INDEX: '-1' }, 'BUREAU_INDEX'],
     ['mainnet', { NETWORK: 'mainnet' }, 'NETWORK'],
     ['a bad port', { PORT: '70000' }, 'PORT'],
+    ['an insecure Scout', { SCOUT_URL: 'http://verifier.opentab.example' }, 'SCOUT_URL'],
   ])('refuses %s and names the variable without its value', (_n, patch, name) => {
     let error: unknown;
     try {
@@ -67,6 +74,7 @@ describe('loadServerConfig', () => {
       'https://verifier.opentab.example',
     ]);
     expect(connectOrigins({ ...runtimeConfig, evidenceUrl: 'https://cdn.opentab.example/demo.json' })).toContain('https://cdn.opentab.example');
+    expect(connectOrigins({ ...runtimeConfig, scoutUrl: 'https://scout.opentab.example' })).toContain('https://scout.opentab.example');
   });
 });
 

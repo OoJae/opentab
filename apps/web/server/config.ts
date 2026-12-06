@@ -50,6 +50,7 @@ const envSchema = z.object({
   BUREAU_INDEX: z.string({ error: 'BUREAU_INDEX is required' }),
   EVIDENCE_URL: z.string().optional(),
   NODE_URL: z.string().default(DEFAULT_NODE_URL),
+  SCOUT_URL: z.string().optional(),
 });
 
 /** Thrown for an unusable environment; the message names the variables but never their values. */
@@ -65,6 +66,7 @@ const RUNTIME_ENV_NAMES: Readonly<Record<keyof RuntimeConfig, string>> = {
   bureauIndex: 'BUREAU_INDEX',
   evidenceUrl: 'EVIDENCE_URL',
   nodeUrl: 'NODE_URL',
+  scoutUrl: 'SCOUT_URL',
 };
 
 /** Reads and validates the environment. Empty strings count as unset. */
@@ -83,6 +85,7 @@ export function loadServerConfig(env: Readonly<Record<string, string | undefined
     bureauIndex: e.BUREAU_INDEX.trim(),
     evidenceUrl: e.EVIDENCE_URL?.trim() ?? null,
     nodeUrl: e.NODE_URL.trim(),
+    scoutUrl: e.SCOUT_URL?.trim() ?? null,
   });
   if (!runtime.success) {
     const names = runtime.error.issues.map((i) => {
@@ -103,7 +106,7 @@ export function loadServerConfig(env: Readonly<Record<string, string | undefined
 
 /** The distinct origins the browser may call (CSP `connect-src`), from the runtime configuration. */
 export function connectOrigins(runtime: RuntimeConfig): string[] {
-  const urls = [runtime.indexerUrl, runtime.facilitatorUrl, runtime.verifierUrl, runtime.evidenceUrl, runtime.nodeUrl];
+  const urls = [runtime.indexerUrl, runtime.facilitatorUrl, runtime.verifierUrl, runtime.evidenceUrl, runtime.nodeUrl, runtime.scoutUrl];
   const origins = new Set<string>();
   for (const u of urls) {
     if (u === null || u.startsWith('/')) continue;

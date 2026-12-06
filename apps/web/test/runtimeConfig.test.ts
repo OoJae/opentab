@@ -61,6 +61,8 @@ describe('runtimeConfigSchema', () => {
     ['a bureau beyond u64', { bureauIndex: '18446744073709551616' }],
     ['a relative evidence path', { evidenceUrl: 'demo.json' }],
     ['an http node', { nodeUrl: 'http://node.opentab.example:20000' }],
+    ['an http Scout', { scoutUrl: 'http://scout.opentab.example' }],
+    ['a Scout URL with a query', { scoutUrl: 'https://scout.opentab.example/?x=1' }],
     ['a node URL with a query', { nodeUrl: 'https://node.opentab.example:20000/?x=1' }],
     ['no node', { nodeUrl: undefined }],
     ['an unknown field', { extra: 1 }],
@@ -70,5 +72,10 @@ describe('runtimeConfigSchema', () => {
 
   it('allows no evidence bundle', () => {
     expect(runtimeConfigSchema.parse({ ...valid, evidenceUrl: null }).evidenceUrl).toBeNull();
+  });
+
+  it('names no Scout unless configured, so the live run stays hidden', () => {
+    expect(runtimeConfigSchema.parse(valid).scoutUrl).toBeNull();
+    expect(runtimeConfigSchema.parse({ ...valid, scoutUrl: 'https://scout.opentab.example/' }).scoutUrl).toBe('https://scout.opentab.example');
   });
 });

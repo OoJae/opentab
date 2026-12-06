@@ -73,6 +73,11 @@ export const runtimeConfigSchema = z.strictObject({
    * what the indexer does not report: reject codes, views at a block, RegisterData payloads.
    */
   nodeUrl: serviceUrl,
+  /**
+   * Scout's public base URL, for the verify page's live run (`/v1/live-run…`), or null when this
+   * deployment offers none. Absent counts as null.
+   */
+  scoutUrl: serviceUrl.nullable().default(null),
 });
 
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;

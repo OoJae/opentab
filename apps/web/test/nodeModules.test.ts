@@ -8,7 +8,7 @@ import { contractAddress, fromHex } from '@opentab/codec';
 import { CIS8, CIS8004 } from '@opentab/registry/browser';
 import { TESTNET_BUREAU_HISTORY, type VerifyGrpc } from '@useopentab/cli/browser';
 import { describe, expect, it } from 'vitest';
-import { createNode, REGISTRY_MODULE_CHECK_TTL_MS } from '../src/api/node.js';
+import { createNode, type NodeGrpc, REGISTRY_MODULE_CHECK_TTL_MS } from '../src/api/node.js';
 import type { BundleTransaction } from '../src/lib/bundle.js';
 import { bureauModuleVerdict, DEPLOYED_BUREAU, RegistryChangedError } from '../src/lib/moduleRefs.js';
 import { checkOnNode, memoChain } from '../src/lib/nodeChecks.js';
@@ -30,6 +30,7 @@ function grpc(modules: Record<string, { ref: string; name: string } | Error>, no
     getBlockItemStatus: unused,
     getBlockInfo: unused,
     getConsensusStatus: unused,
+    getNextAccountNonce: unused,
     getInstanceInfo: (async (address: { index: bigint }) => {
       reads.push(`getInstanceInfo ${address.index}`);
       const m = modules[address.index.toString()];
@@ -41,7 +42,7 @@ function grpc(modules: Record<string, { ref: string; name: string } | Error>, no
       reads.push('agentOf');
       throw new Error('agentOf reached');
     }) as unknown as VerifyGrpc['invokeContract'],
-  } as VerifyGrpc;
+  } as NodeGrpc;
   const node = createNode('https://node.opentab.example:20000', BUREAU, { client: async () => client, sleep: async () => undefined, random: () => 0.5, now });
   return { node, reads };
 }
