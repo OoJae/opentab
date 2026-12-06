@@ -48,13 +48,14 @@ describe('/build', () => {
     await screen.findByRole('heading', { level: 1, name: 'Build with OpenTab' });
     expect(document.title).toBe('Build with OpenTab · OpenTab');
     expect(screen.getByRole('link', { name: 'Build' }).getAttribute('aria-current')).toBe('page');
-    for (const name of ['initBuyerKeyFiles', 'initBuyerBrowserWallet', 'initResume', 'lineOpen', 'keydServe', 'buyerExample', 'initSeller', 'gateBuild', 'gateUpFull', 'gateUpPassthrough', 'verifyAgent', 'verifyDemo'] as const) {
+    for (const name of ['initBuyerKeyFiles', 'initBuyerBrowserWallet', 'initResume', 'lineOpen', 'keydServe', 'buyerExample', 'initSeller', 'gateBuild', 'gateUpFull', 'gateUpPassthrough', 'verifyAgent', 'verifyDemo', 'verifyAttacks'] as const) {
       expect(shown(COMMANDS[name].text), name).toBe(true);
     }
     // The buyer example is the SDK file itself.
     expect(shown("const offer = await client.discover(url);")).toBe(true);
-    // Every opentab command shown is in 0.1.4 on npm.
-    expect(screen.queryAllByText('NOT ON NPM YET')).toHaveLength(0);
+    // Every opentab command shown is in 0.1.4 on npm but verify attacks (0.1.5): its label, and the
+    // notice's sentence on what the label means.
+    expect(screen.queryAllByText('NOT ON NPM YET')).toHaveLength(2);
     expect(screen.getAllByText('FROM A CHECKOUT').length).toBeGreaterThan(0);
     // Starter limits come from the deployment record: 500 CCD for T0 at k = 0, steps of 100 CCD.
     expect(shown('500 CCD for a new owner')).toBe(true);

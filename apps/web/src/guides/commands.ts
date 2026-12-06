@@ -1,5 +1,5 @@
 /**
- * Every command the /build page, the agentWallet guide and the line statement page show, in one
+ * Every command the /build page, the agentWallet guide, the line statement page and /verify show, in one
  * place so the tests can check each of them: an `opentab` command must parse with the CLI's own options (and, unless it is marked
  * `unreleased`, use only what @useopentab/cli 0.1.4, the latest on npm, has); a command run from a checkout must
  * name files and scripts the repository has.
@@ -119,6 +119,8 @@ WALLET_KEY_FILE=~/keys/agent-wallet.export pnpm --dir packages/client exec tsx e
   /** The line statement page's command for each tab, and the same check without the indexer. */
   verifyTab: { text: verifyTabCommand(INDEXER, '<tab id>') },
   verifyTabTxs: { text: verifyTabTxsCommand('<tab id>', '<openTab transaction hash>', ['<settleTab transaction hash>', '<settleTab transaction hash>']) },
+  /** /verify's "Try to break it": requests the bureau must refuse, dry-run on testnet (CLI 0.1.5). */
+  verifyAttacks: { text: 'npx @useopentab/cli verify attacks', unreleased: true },
 } as const satisfies Record<string, Command>;
 
 export type CommandName = keyof typeof COMMANDS;

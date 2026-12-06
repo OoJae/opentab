@@ -23,6 +23,7 @@ import { formatContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { type ChangeEvent, type ReactNode, useEffect, useMemo, useState } from 'react';
 import type { BureauModule, LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
 import { AgentCheckList, AgentSources, agentsSummary, STATUS_CLASS, STATUS_ICON, useOpenTabAgents, VERDICT_TEXT } from '../components/agents.js';
+import { TryToBreakItSection } from '../components/tryToBreakIt.js';
 import { ErrorNotice, Facts, Hex, Loading, Notice, TxLink } from '../components/ui.js';
 import { WatchLive } from '../components/WatchLive.js';
 import { useAsync, useTitle } from '../hooks.js';
@@ -1206,6 +1207,7 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
       {index.status === 'ready' && index.data !== null ? <RunRecords index={index.data} current={shownRun} /> : null}
       <BureauModuleSection />
       <OpenTabAgentsSection />
+      <TryToBreakItSection />
       {bundle === null ? null : <BundleReport bundle={bundle} />}
     </>
   );

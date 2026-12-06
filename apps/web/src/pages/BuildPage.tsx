@@ -281,6 +281,11 @@ export function BuildPage() {
           in your browser and says which part):
         </p>
         <CommandBlock name="verifyDemo" />
+        <p>
+          Requests the live bureau must refuse (a wrong owner, key or amount, replays, a flagged owner and more), each dry-run on a
+          testnet node and its answer compared with the contract’s error code; nothing is signed or sent:
+        </p>
+        <CommandBlock name="verifyAttacks" />
       </section>
 
       <section aria-labelledby="reference">

@@ -1,5 +1,5 @@
 /**
- * The `opentab` commands the web app's /build page and agentWallet guide show
+ * The `opentab` commands the web app's /build and /verify pages and agentWallet guide show
  * (apps/web/src/guides/commands.ts) must work: each parses with this CLI's own options, names a
  * command its usage lists, and, unless the page marks it as needing the next release, uses only
  * what @useopentab/cli 0.1.4, the latest on npm, has.
