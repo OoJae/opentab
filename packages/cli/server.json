@@ -9,13 +9,13 @@
     "subfolder": "packages/cli"
   },
   "websiteUrl": "https://app.useopentab.com/build",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@useopentab/cli",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

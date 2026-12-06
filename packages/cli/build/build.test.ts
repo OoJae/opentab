@@ -38,7 +38,7 @@ const manifest = readManifest();
 describe('the published manifest', () => {
   it('is a public, versioned, licensed package with a repository', () => {
     expect(manifest.name).toBe('@useopentab/cli');
-    expect(manifest.version).toBe('0.1.5');
+    expect(manifest.version).toBe('0.1.6');
     expect(manifest.private).toBeUndefined();
     expect(manifest.publishConfig?.access).toBe('public');
     const m = manifest as unknown as Record<string, unknown>;

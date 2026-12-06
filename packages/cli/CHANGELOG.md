@@ -3,10 +3,14 @@
 All notable changes to `@useopentab/cli` (command `opentab`). Versions follow semver; the CLI
 reads Concordium testnet only.
 
-## Unreleased
+## 0.1.6 (6 Dec 2026)
 
 ### Added
 
+- The MCP Registry: `package.json` names the server (`"mcpName": "io.github.OoJae/opentab"`), the
+  name `packages/cli/server.json` publishes `opentab mcp` under in the official MCP Registry
+  (registry.modelcontextprotocol.io), with its arguments and environment. Nothing in the CLI's
+  behaviour changes.
 - `opentab mcp --aauth-provider <url>` (or `OPENTAB_AAUTH_PROVIDER`), off by default: every request
   the proxy sends to the seller presents an AAuth agent token (AAuth Protocol draft -11) for the
   line's session key, from that provider (`https://aauth-testnet.agentcards.site`), each request

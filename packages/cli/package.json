@@ -1,6 +1,6 @@
 {
   "name": "@useopentab/cli",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "mcpName": "io.github.OoJae/opentab",
   "description": "OpenTab CLI for Concordium testnet: the verify kit, init, line, tab, notary and gate commands",
   "keywords": [
