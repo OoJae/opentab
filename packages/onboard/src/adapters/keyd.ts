@@ -4,10 +4,14 @@
  * canonical binding in-process, as `opentab-keyd cis8-proof` does. Only the owner's onboarding uses
  * this; the running daemon itself still signs typed messages only.
  *
+ * Onboarding binds ed25519 session keys only (proof scheme `solana-ed25519`). An EVM buyer key
+ * (keyd `create --key-type secp256k1`, spec §1.2) is refused here by name: it is bound with an
+ * `ethereum-personal-sign` proof, which `opentab-keyd cis8-proof` makes for it.
+ *
  * Card signatures go through keyd's typed `signCard` on an in-process keyd core holding just that
  * key, so keyd's role and card checks and its audit apply as they do in the daemon.
  */
-import { type AgentCardSignatureJson, CIS8_CANONICAL_TAG, type ContractAddress, ed25519KeyId, fromUtf8 } from '@opentab/codec';
+import { type AgentCardSignatureJson, CIS8_CANONICAL_TAG, type ContractAddress, ed25519KeyId, fromUtf8, KEY_TYPE_ED25519 } from '@opentab/codec';
 import {
   type AuditSink,
   defaultKeyDir,
@@ -28,6 +32,16 @@ export interface KeydSessionKeysOptions {
   readonly bureau?: ContractAddress;
   /** Append keyd's audit entries for card signatures here (default: in memory, discarded). */
   readonly auditLog?: string;
+}
+
+/** Onboarding's keys are ed25519; an EVM key is named as such, with the command that binds it. */
+function assertEd25519(name: string, keyType: string): void {
+  if (keyType !== KEY_TYPE_ED25519) {
+    throw new OnboardError(
+      'key_mismatch',
+      `key ${name} is a ${keyType} key: onboarding binds ed25519 session keys; bind an EVM buyer key with \`opentab-keyd cis8-proof --key ${name} --account <owner>\``,
+    );
+  }
 }
 
 export class KeydSessionKeys implements SessionKeys {
@@ -51,6 +65,7 @@ export class KeydSessionKeys implements SessionKeys {
     }
     try {
       if (key.role !== role) throw new OnboardError('key_mismatch', `key ${name} has role ${key.role}, not ${role}`);
+      assertEd25519(name, key.keyId.keyType);
       const publicKey = Uint8Array.from(key.secret.publicKey);
       return { name, publicKey, keyId: ed25519KeyId(publicKey, key.keyId.namespace) };
     } finally {
@@ -65,6 +80,7 @@ export class KeydSessionKeys implements SessionKeys {
     }
     const key = await readKeyFile(keyFilePath(this.dir, name));
     try {
+      assertEd25519(name, key.keyId.keyType);
       return key.secret.sign(canonical);
     } finally {
       key.secret.destroy();
