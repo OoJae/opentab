@@ -32,7 +32,7 @@
     "root": "tab_bureau-0.1.0/",
     "contents": "Cargo.lock, Cargo.toml, ENERGY.md, README.md, src/ (8 files, sig.rs new), tests/ (including the live CIS-8004, CIS-8 and tab_bureau 1d75944d fixture modules): every file of contracts/tab_bureau that git does not ignore",
     "sourceLink": "https://github.com/OoJae/opentab/releases/download/tab_bureau-v2/tab_bureau.wasm.v1.tar",
-    "sourceLinkStatus": "NOT PUBLISHED. The release tab_bureau-v2 does not exist yet, and the repository is private (the tab_bureau-v1 link answers 404 without access). Publish this exact archive (sha256 above) as the asset tab_bureau.wasm.v1.tar of a release tagged tab_bureau-v2; until the repository is public, verify-build needs --source.",
+    "sourceLinkStatus": "Published on 6 Dec 2026 as the asset tab_bureau.wasm.v1.tar of the release tab_bureau-v2 (tag at sourceCommit), with both modules and SHA256SUMS; verify-build on the release copies printed \"Source and module match.\". The repository is private, so the link answers 404 without access until it is public; until then verify-build needs --source.",
     "note": "target/ is gitignored: the modules and the archive are not committed. Any change to a file of contracts/tab_bureau (README.md, ENERGY.md and tests included) changes the archive hash and so the module reference: keep this archive, or rebuild from sourceCommit."
   },
   "module": {

@@ -151,8 +151,10 @@ of the block before the next upgrade's:
   Nov 2026 (until block 51037876);
 - `0e9c4127…1229`, the same verifiable build before the link was added, 20 to 26 Nov 2026 (blocks
   51037877 to 51333230, from upgrade `e2ddc385…`);
-- `1d75944d…0ab0`, the verifiable build with its source link, since 26 Nov 2026 (from block 51333231,
-  upgrade `0bb87cb3…`).
+- `1d75944d…0ab0`, the verifiable build with its source link, 26 Nov to 6 Dec 2026 (blocks 51333231
+  to 51735731, upgrade `0bb87cb3…`);
+- `ab406c91…d96d`, the verifiable build that accepts EVM buyer keys (ccd-tab 0.8), with its source
+  link, since 6 Dec 2026 (from block 51735732, upgrade `e6da637e…`).
 
 So a record of any day checks against the module of its day. A block that ran another module fails
 with, for example, `at the end of block 51400000 <13064,0> ran cca64e76…a93d, but

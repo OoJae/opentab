@@ -9,7 +9,8 @@ funds are at risk is in [`docs/threat-model.md`](threat-model.md) (§8) and
 ## Where testnet v1 stands (29 Nov 2026)
 
 - `tab_bureau` `<13064,0>` runs a verifiable build, with its source archive attached to the release
-  `tab_bureau-v1` (private with the repository until 9 Dec).
+  `tab_bureau-v2` (since the upgrade of 6 Dec 2026 that added EVM buyer keys; the earlier build's is
+  `tab_bureau-v1`; both private with the repository until 9 Dec).
 - Fourteen services run on Railway with Postgres (the uptime monitor of 28 Nov included), nine of
   them on `useopentab.com`, and seven agents are registered wallet-first with valid badges. Three
   credit lines (3, 4 and 5) were opened from owner consent in Browser Wallet with a V1 proof (T0).
@@ -27,7 +28,7 @@ funds are at risk is in [`docs/threat-model.md`](threat-model.md) (§8) and
 | When | Milestone | Depends on |
 |---|---|---|
 | 8 Dec 2026, 00:00 UTC | Deploy freeze: hotfixes only, every service pinned to a recorded commit ([`docs/runbooks/freeze.md`](runbooks/freeze.md)) | |
-| 9–11 Dec 2026 | **Testnet v1.** Submitted on 9 Dec; the repository and the `tab_bureau-v1` release made public; hosted services kept up with at least 99% uptime from 9 to 11 Dec, as measured once a minute by the uptime monitor on Railway (`services/uptime`; `.github/workflows/uptime.yml` runs the same checks from GitHub a few times a day: `docs/runbooks/freeze.md`); the x402 binding's pull request open upstream | Opened as a draft on 26 Nov 2026 ([x402-foundation/x402#4456](https://github.com/x402-foundation/x402/pull/4456)); ready for review since 28 Nov, after its author reviewed it |
+| 9–11 Dec 2026 | **Testnet v1.** Submitted on 9 Dec; the repository and the `tab_bureau-v1` and `tab_bureau-v2` releases made public; hosted services kept up with at least 99% uptime from 9 to 11 Dec, as measured once a minute by the uptime monitor on Railway (`services/uptime`; `.github/workflows/uptime.yml` runs the same checks from GitHub a few times a day: `docs/runbooks/freeze.md`); the x402 binding's pull request open upstream | Opened as a draft on 26 Nov 2026 ([x402-foundation/x402#4456](https://github.com/x402-foundation/x402/pull/4456)); ready for review since 28 Nov, after its author reviewed it |
 | Mid-Dec 2026 | A labelled preview of capital-backed tabs as a PLL Simple lock, on testnet | Protocol 11 reaching public testnet |
 | Dec 2026 | Register a company. Apply to Concordium's grants programme with on-chain evidence. Finish the DPIA ([`docs/dpia.md`](dpia.md) is a draft) and brief counsel on the Consumer Credit Directive (CCD2), PSD2 and MiCA, and the reveal tiers (T1/T2) | Counsel |
 | By 31 Jan 2027 | Prove the business tier (T2) on testnet: `RevealAttribute` (spike S4b) from a company identity of IdP 4, one T2 line opened through the consent page and checked with `opentab verify line`, then T2 offered by the hosted attestor (`OFFERED_TIERS`). Until then the consent page offers T0 only, and the mainnet beta, business tier only, cannot start | Browser Wallet and IdP 4 supporting the reveal on testnet |

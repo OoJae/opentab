@@ -68,8 +68,10 @@ copied by anyone, and making it private again does not take back what was copied
    ```
 
    It must download the archive from the link in its build info and print "Source and module
-   match." Then open `https://ccdexplorer.io/testnet/module/1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0`
-   and check that it shows the module as verified, and that `<13064,0>` runs it
+   match." Then open `https://ccdexplorer.io/testnet/module/ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d`
+   and check that it shows the module as verified, and that `<13064,0>` runs it (do the same for
+   the earlier module `1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0`, release
+   `tab_bureau-v1`)
    ([`docs/verify-kit.md`](../verify-kit.md), "The bureau module"). Record the result, with the
    date, in the decisions log.
 10. **The uptime workflow's schedule.** Actions minutes are free for a public repository, so set

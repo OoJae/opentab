@@ -428,35 +428,47 @@ such calls next to HTTP ones in one log (e2e/testnet/README.md, "A2A and MCP on 
 
 ## The bureau module
 
-Since 26 Nov 2026 the `tab_bureau` instance `<13064,0>` runs module
-`1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0`, a verifiable build whose build info
-names its source archive's URL. Upgrade
-[`0bb87cb3…aa85`](https://ccdexplorer.io/testnet/transaction/0bb87cb34bc5b068ad46a05d187b23ec33e23b1ebdf0a9a20583c23e11deaa85)
-installed it, keeping the address and the state. It is the module of 20 Nov,
-`0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229`, with
+Since 6 Dec 2026 the `tab_bureau` instance `<13064,0>` runs module
+`ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d`, a verifiable build whose build info
+names its source archive's URL. It adds EVM (secp256k1) buyer session keys (spec draft 0.8) and changes
+no stored layout. Deployment
+[`799c2627…48bc`](https://ccdexplorer.io/testnet/transaction/799c2627fff742c6d04aab6d4090779c42102d053365a99b292de8464afc48bc)
+put it on chain and upgrade
+[`e6da637e…46df`](https://ccdexplorer.io/testnet/transaction/e6da637e4bfa63af83b72df05e49c77fffcdf76bd3aa074273cfa3b0537a46df)
+(block 51735732) installed it, keeping the address and the state: all 134 views returned the same bytes
+after the upgrade as before it. [`docs/deployments/verifiable-build.json`](deployments/verifiable-build.json)
+has the build details, and [`docs/deployments/testnet.json`](deployments/testnet.json) every module ref and
+upgrade transaction.
+
+Before it, from 26 Nov 2026, the instance ran
+`1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0`, installed by upgrade
+[`0bb87cb3…aa85`](https://ccdexplorer.io/testnet/transaction/0bb87cb34bc5b068ad46a05d187b23ec33e23b1ebdf0a9a20583c23e11deaa85).
+That is the module of 20 Nov, `0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229`, with
 `cargo concordium edit-build-info --source-link` applied: every Wasm section except the build info is
-byte-identical, and all 110 views returned the same bytes after the upgrade as before it. Upgrade
+byte-identical, and all 110 views returned the same bytes after that upgrade as before it. Upgrade
 [`e2ddc385…f1c9`](https://ccdexplorer.io/testnet/transaction/e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9)
-had installed that 20 Nov module. Before that the instance ran
+had installed the 20 Nov module. Before that the instance ran
 `cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d`, a host build with no build info, so it
 cannot be checked as a verifiable build.
-The transactions of the 19 Nov run records ran on that module. The first golden path on the new module
-is [`2026-11-20-golden-path-003024Z`](../e2e/runs/2026-11-20-golden-path-003024Z.json) (CI). Every bureau
-transaction that run sent finalized after the upgrade block; it also reuses the CI sellers'
+The transactions of the 19 Nov run records ran on that module. The first golden path on a verifiable
+build is [`2026-11-20-golden-path-003024Z`](../e2e/runs/2026-11-20-golden-path-003024Z.json) (CI). Every
+bureau transaction that run sent finalized after the upgrade block; it also reuses the CI sellers'
 registrations and line 0, which were sent on 19 Nov on the previous module.
-[`docs/deployments/testnet.json`](deployments/testnet.json) has both refs and the upgrade transaction.
-[`docs/deployments/verifiable-build.json`](deployments/verifiable-build.json) has the build details.
+[`docs/deployments/verifiable-build-v1.json`](deployments/verifiable-build-v1.json) has the details of the
+26 Nov build (and of the 20 Nov one, the same build without its source link).
 
 The module embeds its build image (`concordium/verifiable-sc-wasm32v1:1@sha256:c839542a…5e78`), its build
-command and the SHA-256 of its source archive (`ace1ed25…9723`). Given the module bytes and that archive,
-cargo-concordium rebuilds the module in the image and compares the result.
+command and the SHA-256 of its source archive (`62205ae9…8d81`; `ace1ed25…9723` for the 26 Nov build).
+Given the module bytes and that archive, cargo-concordium rebuilds the module in the image and compares
+the result.
 
 The module also embeds a source link,
-`https://github.com/OoJae/opentab/releases/download/tab_bureau-v1/tab_bureau.wasm.v1.tar`. The source
+`https://github.com/OoJae/opentab/releases/download/tab_bureau-v2/tab_bureau.wasm.v1.tar`. The source
 archive (`tab_bureau.wasm.v1.tar`), the module the bureau runs (`tab_bureau-sourcelink.wasm.v1`), the
-20 Nov module without the link (`tab_bureau.wasm.v1`) and their `SHA256SUMS` are attached to the
-GitHub release [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1). The
-repository, and with it the release and the link, is private until submission, so until then only
+same build without the link (`tab_bureau.wasm.v1`, never deployed) and their `SHA256SUMS` are attached to
+the GitHub release [`tab_bureau-v2`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v2); the
+26 Nov build's files are in [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1).
+The repository, and with it the releases and the links, is private until submission, so until then only
 people with access to the repository can download them. With the files in one directory:
 
 ```sh
@@ -468,7 +480,7 @@ cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1 --source ta
 `cargo concordium verify-build --module tab_bureau-sourcelink.wasm.v1` downloads the archive from the
 link in its build info, and CCDExplorer shows the module as verified. Then check that the module is the
 one the instance runs: the module reference is the SHA-256 of `tab_bureau-sourcelink.wasm.v1`, and
-`getInstanceInfo` for `<13064,0>` returns `1d75944d…0ab0`.
+`getInstanceInfo` for `<13064,0>` returns `ab406c91…d96d`.
 
 The verify kit (from 0.1.4) runs this check for every bureau transaction it verifies. It reads, from
 the node, the module `<13064,0>` held at the end of the block before the transaction and at the end
@@ -478,7 +490,8 @@ block`) unless each is the module `docs/deployments/testnet.json` lists for that
 module the instance was created with and each upgrade (`upgrades`: from, to, `upgradeTx`); the kit
 reads each upgrade transaction from the node to place it at its block, and a recorded upgrade that
 is missing, failed or names another module fails the check. Today that is `cca64e76…a93d` from 18
-to 20 Nov 2026, `0e9c4127…1229` from 20 to 26 Nov 2026 and `1d75944d…0ab0` since 26 Nov 2026. So a
+to 20 Nov 2026, `0e9c4127…1229` from 20 to 26 Nov 2026, `1d75944d…0ab0` from 26 Nov to 6 Dec 2026 and
+`ab406c91…d96d` since 6 Dec 2026. So a
 module the instance ran at some other time is not taken for a block it did not run in. Both blocks
 matter because the kit reads the bureau's views at both, and a view answers with whatever code the
 instance holds. After an upgrade, the kit checks the new module's transactions only once the record

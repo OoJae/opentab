@@ -492,10 +492,11 @@ offline rules. The record is `e2e/runs/<UTC date>-evm-line-<HHMMSS>Z.json` (`ope
 must pass on it.
 
 **When it can run.** The bureau `<13064,0>` must run the module of
-`docs/deployments/verifiable-build-v2.json` (`module.moduleRef`), and `docs/deployments/testnet.json`
+`docs/deployments/verifiable-build.json` (`module.moduleRef`), and `docs/deployments/testnet.json`
 must record that upgrade, because `verify demo` checks each bureau transaction's block against that
-record. Until then the dry run reports `ready: false` with a `BLOCKER` that names both modules. The
-module the bureau runs today refuses EVM keys, so a run would fail at `openLine`.
+record. Both hold since the upgrade of 6 Dec 2026 to `ab406c91…d96d`. Otherwise the dry run reports
+`ready: false` with a `BLOCKER` that names both modules: a module without EVM keys (`1d75944d…0ab0`
+and earlier) refuses them, so a run would fail at `openLine`.
 
 ```sh
 pnpm exec tsx e2e/testnet/evm-line.ts             # dry run: reads only, signs and sends nothing on chain

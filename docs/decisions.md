@@ -1124,3 +1124,23 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     keeps each lane's voucher and the x402 client resyncs only on it; `railway-secrets.ts` is a dry
     run unless given `--execute`, and in production needs `--service`. `e2e/testnet/canary.ts` is
     still missing.
+- 6 Dec 2026 (owner approved): **review `ci-tab-50`: `resolve_default` on tab 50** (CI_OWNER, line 0,
+  Defaulted since a stopped nightly on 29 Nov 2026 left no run state to cure it by payment).
+  Transaction `5872cc2ec15c0bb7a6e7685b4f9f36f22dc13d7d1580ac3dbbd35622344a2bf6`; evidence hash
+  `03d5ca833f9c0ee3d2fbd3616e78ad19d2c898d97245b472ec3cab7805740097`. The next nightly's cleanup
+  closes the tab from the seller side.
+- 6 Dec 2026 (owner approved): **`tab_bureau` `<13064,0>` upgraded to `ab406c91…d96d`**, the
+  verifiable build that accepts EVM (secp256k1) buyer session keys (spec draft 0.8) and reads only
+  the `Config` prefix in `upgrade`. No stored layout changed (`migrate: None`). Run with
+  `scripts/testnet/upgrade-bureau.ts --build-record docs/deployments/verifiable-build-v2.json
+  --execute` (that record is now `verifiable-build.json`; the 26 Nov build's is
+  `verifiable-build-v1.json`). The state test from the saved on-chain module `1d75944d…0ab0` to the
+  new one passed (2 of 2). deployModule `799c2627fff742c6d04aab6d4090779c42102d053365a99b292de8464afc48bc`
+  (156167 NRG, 1641.31 CCD); the migrate probes read the live state in 134 of 134 views; upgrade
+  `e6da637e4bfa63af83b72df05e49c77fffcdf76bd3aa074273cfa3b0537a46df` at 04:17:08 UTC (block
+  51735732, 1615 NRG). All 134 views returned the same bytes after the upgrade as before it; config
+  unchanged, balance 0, 23 entrypoints, on-chain module bytes equal to the local file. The indexer's
+  `EXPECTED_BUREAU_MODULE` was set at about 04:18 and `/healthz` reported `ok` with the new module by
+  04:22 UTC (about 5 minutes from the upgrade). The source archive and modules are attached to the
+  release `tab_bureau-v2` (private until the repository is public). The way back is an upgrade to
+  `1d75944d…0ab0`, still deployed, which would refuse EVM lines (`KeyNotBound`) until moved forward.

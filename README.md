@@ -53,12 +53,13 @@ Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
 
 ## What runs on testnet
 
-- **The bureau.** The `tab_bureau` instance `<13064,0>` runs module `1d75944d…0ab0`, a verifiable build
-  (image `concordium/verifiable-sc-wasm32v1:1`) whose build info links its source archive, so
-  `cargo concordium verify-build --module <module>` and CCDExplorer can rebuild it and compare the result.
-  The archive is attached, with the module and `SHA256SUMS`, to the release
-  [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1); the repository, and with
-  it the release and the link, is private until submission. See
+- **The bureau.** The `tab_bureau` instance `<13064,0>` runs module `ab406c91…d96d` (since 6 Dec 2026; it
+  adds EVM buyer session keys), a verifiable build (image `concordium/verifiable-sc-wasm32v1:1`) whose
+  build info links its source archive, so `cargo concordium verify-build --module <module>` and
+  CCDExplorer can rebuild it and compare the result. The archive is attached, with the module and
+  `SHA256SUMS`, to the release [`tab_bureau-v2`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v2)
+  (the previous build's to [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1));
+  the repository, and with it the releases and the links, is private until submission. See
   [`docs/verify-kit.md`](docs/verify-kit.md#the-bureau-module) and
   [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
 - **Seven agents** in the CIS-8004 Agent Registry ([`docs/deployments/testnet.json`](docs/deployments/testnet.json)):

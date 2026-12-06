@@ -1,6 +1,6 @@
 # Runbook: a `tab_bureau` upgrade
 
-`tab_bureau` `<13064,0>` on testnet runs module `1d75944d…`, the verifiable build recorded in
+`tab_bureau` `<13064,0>` on testnet runs module `ab406c91…`, the verifiable build recorded in
 [`docs/deployments/verifiable-build.json`](../deployments/verifiable-build.json). A contract fix
 reaches the live instance through the admin entrypoint `upgrade`, sent from DEPLOYER by
 [`scripts/testnet/upgrade-bureau.ts`](../../scripts/testnet/upgrade-bureau.ts). The address, the
@@ -12,7 +12,9 @@ Who: the lead. Step 6 needs DEPLOYER's key, which is only on the owner's machine
 ([`freeze.md`](freeze.md)) an upgrade is allowed only as a hotfix, when nothing else fixes a failure
 that the freeze's hotfix rule names, and every hotfix rule applies to it.
 
-Written 29 Nov 2026. Nothing has been upgraded with it yet; the 20 Nov and 26 Nov upgrades
+Written 29 Nov 2026. The upgrade of 6 Dec 2026 to `ab406c91…` (EVM buyer keys) followed it, with
+`--build-record` naming that build's record (now `verifiable-build.json`; the previous build's is
+`verifiable-build-v1.json`); see the decisions log. The 20 Nov and 26 Nov upgrades
 (`docs/deployments/testnet.json`, `upgrades`) were made with earlier versions of the script.
 
 ## The one rule: the new module must read the state as it is stored
