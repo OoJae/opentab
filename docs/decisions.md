@@ -1395,3 +1395,42 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   is not redeployed yet). The same day `/sellers` gained each seller's catalog (c37b74b): the
   terms document its card's `urn:ccd-tab:v1` extension names, checked against the policy's price
   schedule hash (`apps/web/README.md`, `GET /catalogs.json`).
+
+- 6 Dec 2026: **the kill switch, end to end on testnet** (`e2e/testnet/kill-switch.ts --execute`,
+  record `e2e/runs/2026-12-06-kill-switch-165316Z`, CI accounts only, CI-labelled). The run used
+  line 7, a fresh CI line, and its tab 64 with CI seller 1. The close went through the facilitator's
+  `/sponsor/build` and the web app's own `closeLine`, as the `/close/<lineId>` page sends it:
+  - openLine 7 by CI_OWNER (2 CCD, valid 3 hours):
+    `dc873faf5e7f68c0723a4a0a3ca559d6496a79e0131450db00555962f1eda9c9`;
+  - openTab 64, sponsored, then 3 paid calls (0.003 CCD receipted):
+    `3e6b01395e93f6fe394b3be469e86b007994beaa7323b2b240baa63b48a0eae5`;
+  - closeLine 7, sent by CI_OWNER and sponsored by SPONSOR, block 51758435 at 16:54:03 UTC:
+    `924f4d1d27e423d21d98aa09b9cb4acea4b8ad3a45f62b65d7e13e4ce71c80c7`. It logged `LineClosed` and no
+    `TabClosed`. Tab 64 stayed Active with a close request at the block's time, and the run read
+    `check_spend` for it as NoGo `TabNotActive` (1). The close released 1 CCD of CI_OWNER's open
+    limits, the unused part of the line: 2 CCD less the 1 CCD tab.
+  - the next paid call, 6.1 s after the block's time (the gate's watcher had applied the block 1.0 s
+    after the runner saw it finalized), was refused before the upstream API saw it:
+    `HTTP 403 {"error":"tab_not_active","message":"check_spend refused this tab: TabNotActive","reason":"TabNotActive","reasonCode":1}`;
+  - settleTab 64 cycle 0 after the close, 0.003 CCD to seller 1's wallet, OnTime, acked:
+    `a244eeaf6639c820026e50beafdf863a8f7c9ed5532ad18d0dd9cc171f360484`;
+  - closeTab 64 by seller 1's wallet:
+    `4f95ccc864c871b6919f24971f03573653128ea09f2eef3c59a8162823a14163`. CI_OWNER's open limits
+    are back at 125 CCD, the same as before the line.
+
+  The refusal is `tab_not_active`, not `line_not_active` as `apps/web/src/lib/closeLine.ts` said
+  (the comment is corrected): closeLine puts a close request on every tab it leaves open, and
+  `check_spend` checks the tab before the line. `line_not_active` is what a new tab on the closed
+  line gets: the buyer SDK refuses it before dialling, and a hello sent anyway gets
+  `403 {"error":"line_not_active","message":"the line is closed"}` from the gate.
+
+  `opentab watch --owner <CI_OWNER>` ran from the start of the run and printed all five events,
+  among them `2026-12-06T16:54:03Z  line 7 closed: no new spending on it; its open tabs still settle
+  what was used` with the closeLine's link. Verify, with the CLI of this commit:
+  - `opentab verify tx 924f4d1d…` passed 10 checks, 0 failed, and names tab 64 as left open with a
+    close request;
+  - `opentab verify settlement a244eeaf…` passed 16 checks, 0 failed;
+  - `opentab verify demo --bundle` on the record passed 143 checks, 0 failed (8 items, 6.9 s).
+
+  Fees came to 205.3 CCD: 48.9 paid by CI_OWNER and 156.4 sponsored. The run was local, at
+  79e86a5 with the run's own code still uncommitted; the nightly was not running.
