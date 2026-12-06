@@ -1,7 +1,9 @@
 /**
  * `opentab init --role buyer|seller`: onboards an external team's agent through @opentab/onboard,
  * wallet-first: register, setAgentWallet with the raw proof, the CIS-8 session key, the badge, then
- * registerSeller or the openLine consent URL. The plan file makes it resumable: run it again after
+ * registerSeller or the openLine consent URL. The session key is ed25519, or for a buyer that passes
+ * `--key-type secp256k1 [--namespace eip155:<chain id>]` an EVM key (spec §1.2), which keyd creates or
+ * reuses and binds with an `ethereum-personal-sign` proof. The plan file makes it resumable: run it again after
  * hosting the card, after signing in Browser Wallet (`--step <step> --tx <hash>`) or after a
  * failure. Before any transaction it checks the owner's balance and prompts for the faucet.
  *
@@ -33,7 +35,7 @@ import {
   STEP_NAMES,
   type StepName,
 } from '@opentab/onboard';
-import { fromHex, sha256, toHex } from '@opentab/codec';
+import { BASE_SEPOLIA_CAIP2, fromHex, isEip155Namespace, sha256, toHex } from '@opentab/codec';
 import { agentBadge } from '@opentab/registry';
 import { CliError } from '../errors.js';
 import { type Report, ReportBuilder } from '../report.js';
@@ -50,6 +52,10 @@ export interface InitArgs {
   readonly wallet: string | undefined;
   readonly baseUrl: string | undefined;
   readonly keyName: string | undefined;
+  /** `ed25519` (the default) or `secp256k1`: an EVM buyer session key. */
+  readonly keyType?: string | undefined;
+  /** The `eip155:<chain id>` namespace of an EVM key (default eip155:84532, as keyd's). */
+  readonly namespace?: string | undefined;
   readonly plan: string | undefined;
   readonly cardsDir: string | undefined;
   readonly ownerKey: string | undefined;
@@ -116,11 +122,34 @@ function baseUrlOf(raw: string, role: 'buyer' | 'seller'): string {
   return normalized;
 }
 
+/**
+ * `--key-type` and `--namespace`, checked: the namespace goes with an EVM key only and is
+ * `eip155:<chain id>`. Returns the plan's session key form: nothing for ed25519 (as before EVM keys).
+ */
+function keyFormOf(a: InitArgs): { readonly keyType?: 'secp256k1'; readonly namespace?: string } {
+  if (a.keyType !== undefined && a.keyType !== 'ed25519' && a.keyType !== 'secp256k1') {
+    throw new CliError('usage', '--key-type must be ed25519 (the default) or secp256k1 (an EVM buyer session key)');
+  }
+  if (a.keyType !== 'secp256k1') {
+    if (a.namespace !== undefined) throw new CliError('usage', '--namespace is the eip155 chain of an EVM session key: give it with --key-type secp256k1');
+    return {};
+  }
+  const namespace = a.namespace ?? BASE_SEPOLIA_CAIP2;
+  if (!isEip155Namespace(namespace)) {
+    throw new CliError('usage', `--namespace must be eip155:<chain id> (1 to 32 digits, no leading zero), e.g. ${BASE_SEPOLIA_CAIP2}`);
+  }
+  return { keyType: 'secp256k1', namespace };
+}
+
 function specOf(env: CommandEnv, a: InitArgs, key: string): AgentSpecInput {
   if (a.role === undefined || a.name === undefined || a.owner === undefined || a.wallet === undefined || a.baseUrl === undefined) {
     throw new CliError('usage', NEEDED);
   }
   if (a.role !== 'buyer' && a.role !== 'seller') throw new CliError('usage', 'init needs --role buyer or --role seller');
+  const keyForm = keyFormOf(a);
+  if (keyForm.keyType === 'secp256k1' && a.role !== 'buyer') {
+    throw new CliError('usage', "only a buyer's session key may be an EVM (secp256k1) key; a seller's is ed25519, so drop --key-type");
+  }
   const base = baseUrlOf(a.baseUrl, a.role);
   const spec: AgentSpecInput = {
     name: a.name,
@@ -132,7 +161,7 @@ function specOf(env: CommandEnv, a: InitArgs, key: string): AgentSpecInput {
     publicBaseUrl: base,
     // The consent page lives on the web app, never on the agent's own card host.
     webBaseUrl: env.config.webUrl,
-    sessionKey: { name: key, role: a.role },
+    sessionKey: { name: key, role: a.role, ...keyForm },
   };
   if (a.role === 'buyer') return spec;
   let prices: Record<string, string>;
@@ -179,6 +208,10 @@ function checkResume(plan: Plan, a: InitArgs, path: string): void {
     }
     if ((given ?? a.baseUrl) !== s.publicBaseUrl) differs.push(`--base-url (the plan's: ${s.publicBaseUrl})`);
   }
+  // The session key's form: an ed25519 plan resumed with --key-type secp256k1 would bind no EVM key.
+  const planKeyType = s.sessionKey.keyType ?? 'ed25519';
+  if (a.keyType !== undefined && a.keyType !== planKeyType) differs.push(`--key-type (the plan's: ${planKeyType})`);
+  if (a.namespace !== undefined && a.namespace !== s.sessionKey.namespace) differs.push(`--namespace (the plan's: ${s.sessionKey.namespace ?? 'none, an ed25519 key'})`);
   if (differs.length > 0) {
     throw new CliError('plan_mismatch', `the saved plan ${path} is for another agent: ${differs.join(', ')}. Run with the plan's options to resume it, or with another --key-name (or --plan <file>) to onboard a new agent`);
   }
@@ -273,6 +306,10 @@ function describe(env: CommandEnv, a: InitArgs, r: RunResult, plan: Plan, rb: Re
       return 0;
     case 'awaiting_owner':
       rb.check('onboarding complete; the owner opens the line', true, r.consentUrl ?? '');
+      if (plan.spec.sessionKey.keyType === 'secp256k1') {
+        const bound = plan.steps.sessionKey.data;
+        rb.fact('session key', `EVM (secp256k1) ${bound.evmAddress ?? ''} under ${bound.namespace ?? ''}, bound with an ethereum-personal-sign proof`);
+      }
       rb.fact(
         'the owner needs',
         'Browser Wallet on testnet, holding the owner account, whose identity must come from an identity provider the bureau accepts; the page asks for a proof bound to the terms, then for the openLine signature (OpenTab sponsors its fee)',

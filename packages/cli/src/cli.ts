@@ -42,7 +42,13 @@ export const USAGE = `usage: opentab <command> [options] [--json]
        [--owner-key <export>] [--wallet-key <export>] [--step <s> --tx <hash>] [--wallet-signature <hex>]
        [--prices <json>] [--max-tab-ccd <n>] [--min-tier <0-2>] [--min-k <n>] [--tabs-per-day <n>]
        [--admit-badge-invalid] [--key-name <k>] [--plan <file>] [--cards-dir <dir>] [--no-mcp] [--yes]
-  line open --token <id> --owner <acct> --session-key <hex>
+       [--key-type ed25519|secp256k1] [--namespace eip155:<chain id>]
+                                         the session key is ed25519, or for a buyer with --key-type secp256k1
+                                         an EVM key (keyd secp256k1, default --namespace eip155:84532), bound
+                                         with an ethereum-personal-sign proof
+  line open --token <id> --owner <acct> --session-key <hex> [--namespace eip155:<chain id>]
+                                         the session key: 32 bytes (ed25519), or 33 (an EVM key, with the
+                                         eip155 namespace it is bound under)
   line status <id>
   line close <id> --owner <acct> [--owner-key <export>]
   tab status <id>
@@ -86,6 +92,8 @@ const OPTIONS = {
   wallet: { type: 'string' },
   'base-url': { type: 'string' },
   'key-name': { type: 'string' },
+  'key-type': { type: 'string' },
+  namespace: { type: 'string' },
   plan: { type: 'string' },
   'cards-dir': { type: 'string' },
   'owner-key': { type: 'string' },
@@ -155,6 +163,8 @@ async function dispatch(env: CommandEnv, positionals: string[], v: Values): Prom
         wallet: v.wallet,
         baseUrl: v['base-url'],
         keyName: v['key-name'],
+        keyType: v['key-type'],
+        namespace: v.namespace,
         plan: v.plan,
         cardsDir: v['cards-dir'],
         ownerKey: v['owner-key'],
@@ -175,8 +185,18 @@ async function dispatch(env: CommandEnv, positionals: string[], v: Values): Prom
     case 'line':
       if (sub === 'open') {
         const key = v['session-key']?.toLowerCase();
-        if (key === undefined || !/^[0-9a-f]{64}$/.test(key)) throw new CliError('usage', '--session-key must be the 32-byte session public key in hex');
-        const args = { tokenId: u64(v.token, '--token'), owner: await account(v.owner, '--owner'), sessionKeyHex: key };
+        if (key === undefined || !/^([0-9a-f]{2}){32,33}$/.test(key)) {
+          throw new CliError('usage', '--session-key must be the session public key in hex: 32 bytes (ed25519) or 33 (a compressed EVM key)');
+        }
+        // A 33-byte EVM key is bound under its chain's namespace; the consent page looks it up by both.
+        if (key.length === 66 && v.namespace === undefined) throw new CliError('usage', 'a 33-byte EVM --session-key needs --namespace eip155:<chain id>, the namespace it is bound under in CIS-8');
+        if (key.length === 64 && v.namespace !== undefined) throw new CliError('usage', '--namespace is for a 33-byte EVM session key; an ed25519 key is bound under ccdtab:session-v1');
+        const args = {
+          tokenId: u64(v.token, '--token'),
+          owner: await account(v.owner, '--owner'),
+          sessionKeyHex: key,
+          ...(v.namespace === undefined ? {} : { sessionKeyNamespace: v.namespace }),
+        };
         const { lineOpen } = await import('./commands/line.js');
         return { report: lineOpen(env, args) };
       }

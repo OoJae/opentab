@@ -1,6 +1,6 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { ed25519PublicKey, fromHex, sha256, toHex, utf8 } from '@opentab/codec';
+import { ed25519PublicKey, encodeExternalKeyId, evmAddress, fromHex, secp256k1KeyId, secp256k1PublicKey, sha256, toHex, utf8 } from '@opentab/codec';
 import { buildAgentCard, encodeSetAgentUriParams, KeyFileOwnerSigner, localBadge, OnboardError, type SetAgentUriParams, sha256Hex } from '@opentab/onboard';
 import { agentBadge } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
@@ -516,6 +516,29 @@ describe('line, tab, gate and notary commands', () => {
     expect(await runCli(['line', 'open', '--token', 'x', '--owner', OWNER, '--session-key', key], c.io, envFactory({}))).toBe(2);
   });
 
+  it('line open takes a 33-byte EVM session key with the eip155 namespace it is bound under', async () => {
+    /** TEST ONLY: a fixed secp256k1 key. */
+    const evm = toHex(secp256k1PublicKey(bytes32('evm k')));
+    const c = captureIo({ OPENTAB_PUBLIC_BASE_URL: 'https://opentab.example' });
+    expect(await runCli(['line', 'open', '--token', '41', '--owner', OWNER, '--session-key', evm, '--namespace', 'eip155:84532'], c.io, envFactory({}))).toBe(0);
+    const url = /https:\/\/opentab\.example\/line\/41#p=([A-Za-z0-9_-]+)/.exec(text(c));
+    expect(JSON.parse(Buffer.from(url?.[1] ?? '', 'base64url').toString('utf8'))).toMatchObject({ v: 1, sessionKey: evm, sessionKeyNamespace: 'eip155:84532' });
+
+    const ed = toHex(ed25519PublicKey(bytes32('k')));
+    for (const [args, code, words] of [
+      [['--session-key', evm], 2, 'usage: a 33-byte EVM --session-key needs --namespace eip155:<chain id>'],
+      [['--session-key', ed, '--namespace', 'eip155:84532'], 2, 'usage: --namespace is for a 33-byte EVM session key'],
+      [['--session-key', `${evm}00`, '--namespace', 'eip155:84532'], 2, 'usage: --session-key must be the session public key in hex: 32 bytes (ed25519) or 33'],
+      [['--session-key', `04${evm.slice(2)}`, '--namespace', 'eip155:84532'], 1, 'invalid_input: a 33-byte EVM session key must start with 02 or 03'],
+      [['--session-key', evm, '--namespace', 'eip155:0'], 1, 'invalid_input: the EVM session key namespace must be eip155:<chain id> (1 to 32 digits, no leading zero)'],
+      [['--session-key', evm, '--namespace', 'eip155:01'], 1, 'no leading zero'],
+    ] as const) {
+      const bad = captureIo();
+      expect(await runCli(['line', 'open', '--token', '41', '--owner', OWNER, ...args], bad.io, envFactory({}))).toBe(code);
+      expect(bad.err.join('')).toContain(words);
+    }
+  });
+
   it('line status and tab status read the chain', async () => {
     const w = makeWorld();
     w.chain.setView('standingOf', Uint8Array.of(0, ...w.line.owner), Uint8Array.from([2, ...new Uint8Array(8), 0, 0, ...new Uint8Array(8), 0, 0, 0, 0, 5, 0, 0, 0]));
@@ -942,6 +965,74 @@ describe('init', () => {
       expect(c.err.join('')).toContain(`no_account: ${who} ${address} is not an account on Concordium testnet: check the address, or create the account in Browser Wallet`);
       expect(s.chain.txCount).toBe(0);
     }
+  });
+
+  it('onboards a buyer with an EVM session key (--key-type secp256k1): keyd makes it, the link names its namespace', async () => {
+    const s = await setup();
+    s.chain.balances.set(s.owner, 50_000_000n);
+    const evmArgs = [...s.args('buyer'), '--key-type', 'secp256k1', '--yes'];
+    expect(await runCli(evmArgs, captureIo(s.env).io, envFactory({ onboardChain: s.chain }))).toBe(EXIT_RUN_AGAIN);
+    const c = captureIo(s.env);
+    expect(await runCli(evmArgs, c.io, envFactory({ onboardChain: s.chain, cardDir: s.cards }))).toBe(0);
+    const plan = JSON.parse(await fsp.readFile(path.join(s.dir, '.opentab', 'onboard', 'plans', 'acme-bot.plan.json'), 'utf8')) as {
+      tokenId: string;
+      spec: { sessionKey: Record<string, unknown> };
+      sessionKey: { publicKey: string; keyIdHex: string };
+    };
+    expect(plan.spec.sessionKey).toMatchObject({ name: 'acme-bot', role: 'buyer', keyType: 'secp256k1', namespace: 'eip155:84532' });
+    const pk = fromHex(plan.sessionKey.publicKey, 33);
+    const keyId = secp256k1KeyId(pk, 'eip155:84532');
+    expect(plan.sessionKey.keyIdHex).toBe(toHex(encodeExternalKeyId(keyId)));
+    expect(await s.chain.ownerOfKey(keyId)).toEqual({ owner: s.owner, status: 'Active' });
+    expect(text(c)).toMatch(/onboarding complete; the owner opens the line/);
+    expect(text(c)).toContain(`session key: EVM (secp256k1) ${evmAddress(pk)} under eip155:84532, bound with an ethereum-personal-sign proof`);
+    const link = new RegExp(`https://opentab\\.example/line/${plan.tokenId}#p=([A-Za-z0-9_-]+)`).exec(text(c));
+    expect(JSON.parse(Buffer.from(link?.[1] ?? '', 'base64url').toString('utf8'))).toMatchObject({ v: 1, sessionKey: plan.sessionKey.publicKey, sessionKeyNamespace: 'eip155:84532' });
+
+    // Resuming the plan with another key form is refused, not ignored.
+    for (const [extra, words] of [
+      [['--key-type', 'ed25519'], "--key-type (the plan's: secp256k1)"],
+      [['--key-type', 'secp256k1', '--namespace', 'eip155:1'], "--namespace (the plan's: eip155:84532)"],
+    ] as const) {
+      const sent = s.chain.txCount;
+      const mismatch = captureIo(s.env);
+      expect(await runCli([...s.args('buyer'), ...extra, '--yes'], mismatch.io, envFactory({ onboardChain: s.chain }))).toBe(1);
+      expect(mismatch.err.join('')).toContain(`plan_mismatch: the saved plan`);
+      expect(mismatch.err.join('')).toContain(words);
+      expect(s.chain.txCount).toBe(sent);
+    }
+  });
+
+  it('keeps an ed25519 buyer plan as it was, and refuses to resume it as an EVM key', async () => {
+    const s = await setup();
+    s.chain.balances.set(s.owner, 50_000_000n);
+    expect(await runCli([...s.args('buyer'), '--yes'], captureIo(s.env).io, envFactory({ onboardChain: s.chain }))).toBe(EXIT_RUN_AGAIN);
+    const plan = JSON.parse(await fsp.readFile(path.join(s.dir, '.opentab', 'onboard', 'plans', 'acme-bot.plan.json'), 'utf8')) as { spec: { sessionKey: Record<string, unknown> } };
+    expect(plan.spec.sessionKey).toEqual({ name: 'acme-bot', role: 'buyer', mustExist: false, expectedPublicKey: null });
+    const mismatch = captureIo(s.env);
+    expect(await runCli([...s.args('buyer'), '--key-type', 'secp256k1', '--yes'], mismatch.io, envFactory({ onboardChain: s.chain }))).toBe(1);
+    expect(mismatch.err.join('')).toContain("--key-type (the plan's: ed25519)");
+  });
+
+  it('refuses EVM key options that do not fit, before anything is saved or sent', async () => {
+    const s = await setup();
+    s.chain.balances.set(s.owner, 50_000_000n);
+    for (const [args, words] of [
+      [[...s.args('seller'), '--key-type', 'secp256k1'], "only a buyer's session key may be an EVM (secp256k1) key; a seller's is ed25519"],
+      [[...s.args('buyer'), '--namespace', 'eip155:84532'], '--namespace is the eip155 chain of an EVM session key: give it with --key-type secp256k1'],
+      [[...s.args('buyer'), '--key-type', 'ed25519', '--namespace', 'eip155:84532'], 'give it with --key-type secp256k1'],
+      [[...s.args('buyer'), '--key-type', 'rsa'], '--key-type must be ed25519 (the default) or secp256k1'],
+      [[...s.args('buyer'), '--key-type', 'secp256k1', '--namespace', 'eip155:0'], '--namespace must be eip155:<chain id> (1 to 32 digits, no leading zero)'],
+      [[...s.args('buyer'), '--key-type', 'secp256k1', '--namespace', 'eip155:084532'], 'no leading zero'],
+      [[...s.args('buyer'), '--key-type', 'secp256k1', '--namespace', 'ccdtab:session-v1'], '--namespace must be eip155:<chain id>'],
+    ] as const) {
+      const c = captureIo(s.env);
+      expect(await runCli([...args, '--yes'], c.io, envFactory({ onboardChain: s.chain }))).toBe(2);
+      expect(c.err.join('')).toMatch(/^opentab: usage: /);
+      expect(c.err.join('')).toContain(words);
+    }
+    expect(s.chain.txCount).toBe(0);
+    await expect(fsp.readdir(path.join(s.dir, '.opentab', 'onboard', 'plans'))).rejects.toThrow();
   });
 
   it('refuses a wallet equal to the owner and a missing role', async () => {
