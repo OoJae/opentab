@@ -7,7 +7,10 @@
  *  1. body: UTF-8 JSON, JCS-canonical, strict schema, buyer badge in the registry;
  *  2. times: `0 < exp - iat <= 60`, `iat <= now + skew`, `now <= exp + skew`;
  *  3. audience: `aud.badge` is this seller, `aud.url` is one of its exact public URLs;
- *  4. the hello signature, by the exact presented session key id (strict ed25519);
+ *  4. the hello signature, by the exact presented session key id, in its scheme: strict ed25519 for
+ *     `iss.sessionKey`, EIP-191 secp256k1 for an EVM key in `iss.sessionKeyId` (spec §2.0). Step 7
+ *     then requires the line to pin exactly that key id, so the signature verifies under the line's
+ *     pinned key, whose id alone decides the scheme;
  *  5. chain reads, in parallel; then the registry module pins;
  *  6. this seller: registered, its signer key is the pinned one, agent Active with the registered
  *     owner and wallet, key still bound in CIS-8;
@@ -36,7 +39,9 @@
 import {
   type AgentView,
   agentTokenAddress,
+  type AnyHandshakeHello,
   bytesEqual,
+  CodecError,
   type ContractAddress,
   ed25519KeyId,
   encodeTabAgreementV1,
@@ -44,9 +49,9 @@ import {
   externalKeyIdEqual,
   fromHex,
   type HandshakeAccept,
-  type HandshakeHello,
   handshakeHash,
   helloHash,
+  helloSessionKeyId,
   jcsString,
   type LineView,
   type Registration,
@@ -80,10 +85,10 @@ import { MemoryReplayStore } from './replay.js';
 import type { HandshakeSellerSigner } from './signer.js';
 import {
   describeIssues,
-  helloEnvelopeSchema,
   isCanonicalHttpUrl,
   parseAgentBadge,
   parseCanonicalJson,
+  parseHelloEnvelope,
 } from './wire.js';
 
 export interface ResponderConfig {
@@ -148,7 +153,7 @@ export interface ResponderConfig {
 
 /** A hello this seller accepted, and the response body to send. */
 export interface AcceptedHandshake {
-  readonly hello: HandshakeHello;
+  readonly hello: AnyHandshakeHello;
   readonly accept: HandshakeAccept;
   readonly acceptSig: Uint8Array;
   readonly agreement: TabAgreementV1;
@@ -162,11 +167,15 @@ export type ResponderOutcome =
   | { readonly ok: false; readonly error: HandshakeError };
 
 interface ParsedHello {
-  readonly hello: HandshakeHello;
+  readonly hello: AnyHandshakeHello;
   readonly sig: Uint8Array;
   readonly buyerToken: bigint;
   readonly lineId: bigint;
   readonly presentedKey: ExternalKeyId;
+  /** How the hello names the key: `iss.sessionKey` (ed25519) or `iss.sessionKeyId`. */
+  readonly keyField: 'sessionKey' | 'sessionKeyId';
+  /** The text of that field, which keys the nonce store. */
+  readonly keyText: string;
   readonly terms: ProposedTerms;
 }
 
@@ -210,19 +219,38 @@ function guard<T>(p: Promise<T>, code: ResponderErrorCode, what: string): Promis
 function parseHelloBody(body: Uint8Array, registry: ContractAddress): ParsedHello {
   const json = parseCanonicalJson(body);
   if (!json.ok) throw new HandshakeError(json.reason, json.message);
-  const parsed = helloEnvelopeSchema.safeParse(json.value);
+  const parsed = parseHelloEnvelope(json.value);
   if (!parsed.success) throw new HandshakeError('invalid_hello', describeIssues(parsed.error));
-  const hello: HandshakeHello = parsed.data.hello;
+  const hello: AnyHandshakeHello = parsed.data.hello;
   const buyerToken = parseAgentBadge(hello.iss.badge, registry);
   if (buyerToken === null) throw new HandshakeError('invalid_hello', 'iss.badge: not an agent badge of the registry');
+  const named = presentedKeyOf(hello);
   return {
     hello,
     sig: fromHex(parsed.data.sig, 64),
     buyerToken,
     lineId: BigInt(hello.iss.lineId),
-    presentedKey: ed25519KeyId(fromHex(hello.iss.sessionKey, 32), SESSION_KEY_NAMESPACE),
+    ...named,
     terms: { limit: BigInt(hello.terms.limit), cycleMs: BigInt(hello.terms.cycleMs), maxLanes: hello.terms.maxLanes },
   };
+}
+
+/**
+ * The session key id a hello presents: an ed25519 key of `ccdtab:session-v1` from
+ * `iss.sessionKey`, or the key id `iss.sessionKeyId` serializes, which must be a buyer session key
+ * that is not an ed25519 key (`invalid_hello` otherwise).
+ */
+function presentedKeyOf(hello: AnyHandshakeHello): Pick<ParsedHello, 'presentedKey' | 'keyField' | 'keyText'> {
+  if ('sessionKey' in hello.iss) {
+    const keyText = hello.iss.sessionKey;
+    return { presentedKey: ed25519KeyId(fromHex(keyText, 32), SESSION_KEY_NAMESPACE), keyField: 'sessionKey', keyText };
+  }
+  try {
+    return { presentedKey: helloSessionKeyId(hello), keyField: 'sessionKeyId', keyText: hello.iss.sessionKeyId };
+  } catch (e) {
+    if (e instanceof CodecError) throw new HandshakeError('invalid_hello', `iss.sessionKeyId: ${e.message}`);
+    throw e;
+  }
 }
 
 function randomU64(randomBytes: (n: number) => Uint8Array): bigint {
@@ -326,10 +354,16 @@ export class HandshakeResponder {
     if (!this.#publicUrls.has(hello.aud.url)) {
       throw new HandshakeError('wrong_audience_url', 'aud.url is not a URL this seller answers at');
     }
-    // Strict RFC 8032 verification: it refuses small-order keys, under which ZIP-215 accepts a
-    // forged signature for any message. Honest signatures pass both rule sets.
-    if (!verifyHello(hello, p.sig, p.presentedKey.publicKey, { strict: true })) {
-      throw new HandshakeError('bad_signature', 'the hello signature does not verify under iss.sessionKey');
+    // Strict RFC 8032 verification for an ed25519 key: it refuses small-order keys, under which
+    // ZIP-215 accepts a forged signature for any message. Honest signatures pass both rule sets.
+    // An EVM key verifies under its key id (EIP-191, low S); the line must pin that same id below,
+    // so this is the check under the line's pinned key, made before any chain read.
+    const signed =
+      p.keyField === 'sessionKey'
+        ? verifyHello(hello, p.sig, p.presentedKey.publicKey, { strict: true })
+        : verifyHello(hello, p.sig, p.presentedKey, { strict: true });
+    if (!signed) {
+      throw new HandshakeError('bad_signature', `the hello signature does not verify under iss.${p.keyField}`);
     }
 
     const lineP = guard(chain.lineOf(p.lineId), 'chain_unavailable', 'lineOf');
@@ -356,7 +390,7 @@ export class HandshakeResponder {
       try {
         verdict = await guard(
           Promise.resolve().then(() =>
-            this.#replay.checkAndSet(`${hello.iss.sessionKey}:${hello.nonce}`, (hello.exp + this.#skewSec + 1) * 1000),
+            this.#replay.checkAndSet(`${p.keyText}:${hello.nonce}`, (hello.exp + this.#skewSec + 1) * 1000),
           ),
           'replay_store_unavailable',
           'replay store',
@@ -393,7 +427,11 @@ export class HandshakeResponder {
 
     if (line === null || standings === null) throw new HandshakeError('line_not_found', `line ${p.lineId} does not exist`);
     if (!externalKeyIdEqual(line.sessionKey, p.presentedKey)) {
-      throw new HandshakeError('key_mismatch', 'iss.sessionKey is not the session key the line pins');
+      throw new HandshakeError('key_mismatch', `iss.${p.keyField} is not the session key the line pins`);
+    }
+    // The line's pinned key decides the scheme (spec §2.0); it is the key the signature verified under.
+    if (p.keyField === 'sessionKeyId' && !verifyHello(hello, p.sig, line.sessionKey, { strict: true })) {
+      throw new HandshakeError('bad_signature', 'the hello signature does not verify under the line\'s session key');
     }
     if (line.buyerToken !== p.buyerToken) throw new HandshakeError('badge_line_mismatch', 'iss.badge is not the line\'s buyer agent');
     if (replay === 'replay') throw new HandshakeError('replayed_nonce', 'this nonce was already used by this session key');

@@ -25,8 +25,15 @@ buyer                                                   seller
 ## Wire format
 
 Request body `{ "hello": HandshakeHello, "sig": hex(64) }`; `200` body
-`{ "accept": HandshakeAccept, "sig": hex(64) }`. `sig` is the session key's ed25519 signature over
-`"CCD-TAB/v1/hello" ‖ JCS(hello)` or `"CCD-TAB/v1/accept" ‖ JCS(accept)`. Both bodies must be the
+`{ "accept": HandshakeAccept, "sig": hex(64) }`. `sig` is the session key's signature over
+`"CCD-TAB/v1/hello" ‖ JCS(hello)` or `"CCD-TAB/v1/accept" ‖ JCS(accept)`: ed25519 for the seller,
+and for the buyer in the scheme of the key the line pins (spec §2.0). The hello names an ed25519
+buyer key in `iss.sessionKey` (64 hex digits) and an EVM buyer key (`eip155:<chain id>` /
+`secp256k1-compressed`, signing with EIP-191 `personal_sign` as 64-byte `r‖s`, low S) in
+`iss.sessionKeyId`, the lowercase hex of its serialized ExternalKeyId (spec §5); exactly one of the
+two. The responder checks the signature under the presented key id before any chain read, then
+requires the line to pin exactly that key id (`key_mismatch`), so the line's key decides the
+scheme. An ed25519 hello is parsed and answered as before. Both bodies must be the
 RFC 8785 serialization of the envelope byte for byte; anything else is refused. Errors are
 `{ "error": "<snake_case>", "message": "...", "explain"?: "<url>" }`, with the status listed in
 `RESPONDER_ERRORS` (`src/errors.ts`), for example `401 bad_signature`, `403 wrong_audience_url`,

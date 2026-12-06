@@ -2,9 +2,10 @@
  * The shared signing interfaces, from `@opentab/keyd` (its `src/signer.ts`), and the subsets the
  * handshake uses.
  *
- * Every signature is a 64-byte raw ed25519 signature over the codec's domain-tagged signing
- * preimage for that message (or `helloSigningBytes` / `acceptSigningBytes` for the handshake).
- * No signer ever signs caller-supplied raw bytes.
+ * Every signature is 64 bytes over the codec's domain-tagged signing preimage for that message (or
+ * `helloSigningBytes` / `acceptSigningBytes` for the handshake): raw ed25519, or for an EVM buyer
+ * session key EIP-191 secp256k1 `r‖s` (spec §2.0); the signer's key id says which. No signer ever
+ * signs caller-supplied raw bytes.
  */
 import type { BuyerSigner, SellerSigner } from '@opentab/keyd';
 
