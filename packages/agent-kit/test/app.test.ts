@@ -4,6 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import { describe, expect, it, vi } from 'vitest';
 import {
   type AgentApp,
+  BROWSER_SECURITY_HEADERS,
   cardPath,
   createAgentApp,
   createLogger,
@@ -155,6 +156,19 @@ describe('createAgentApp', () => {
       expect(res.headers.get('x-content-type-options'), path).toBe('nosniff');
     }
     expect(STRICT_TRANSPORT_SECURITY).toBe('max-age=63072000; includeSubDomains');
+  });
+
+  it('sends the browser security headers on every answer, and keeps a value a forwarded answer set itself', async () => {
+    const { app, card } = make();
+    app.get('/own', (c) => c.text('mine'));
+    app.get('/proxied', async () => new Response('from the gate', { headers: { 'content-type': 'text/plain', 'referrer-policy': 'same-origin' } }));
+    for (const path of ['/healthz', cardPath(card), '/.well-known/agent-card.json', '/own', '/proxied', '/missing']) {
+      const res = await app.request(path);
+      for (const [name, value] of Object.entries(BROWSER_SECURITY_HEADERS)) {
+        expect(res.headers.get(name), `${path} ${name}`).toBe(path === '/proxied' && name === 'Referrer-Policy' ? 'same-origin' : value);
+      }
+    }
+    expect(BROWSER_SECURITY_HEADERS['Content-Security-Policy']).toContain("frame-ancestors 'none'");
   });
 
   it('serves the card’s own A2A path from the same endpoint: one in-flight budget, the A2A limits', async () => {

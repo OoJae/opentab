@@ -3,6 +3,7 @@
  * the Hono app over its ports; `main.ts` wires the testnet adapters and keyd.
  */
 export {
+  API_SECURITY_HEADERS,
   createTabGate,
   DEFAULT_GATE_MAX_TAB_ID_AHEAD,
   DEFAULT_PENDING_TIMEOUT_MS,

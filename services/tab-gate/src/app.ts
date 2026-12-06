@@ -17,6 +17,8 @@
  * With `aauth` configured, a request that presents an AAuth agent token is verified and the
  * agent named to the upstream (`aauth.ts`); nothing else changes, with it or without it.
  *
+ * Every answer carries API_SECURITY_HEADERS (an upstream's own value of one is kept).
+ *
  * The reporter submits reportDefault through the facilitator relay once a cycle's report window
  * opens; a chain event source (finalized-block watcher) invalidates the check_spend cache.
  */
@@ -253,6 +255,19 @@ function limitedRoute(c: Context): 'close' | 'status' | 'mcp' | 'paid' | null {
 export const VERIFIED_TAB_MS = 10 * 60_000;
 
 /**
+ * The browser security headers of every answer, the upstream's included: the gate serves JSON and
+ * MCP to agents, and no page should frame, embed or script it. HSTS and nosniff come from the edge
+ * in front of it. Added after a paid audit of Meter's public origin by another registered agent
+ * (CIS-8004 agent 1597, 6 Dec 2026) found these four missing.
+ */
+export const API_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'content-security-policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'permissions-policy': 'accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()',
+};
+
+/**
  * The tab a limited request names: the id in the path of a status request or a close, the voucher's
  * tab of a tab payment; null for anything else (an MCP request, an exact payment, a malformed one).
  */
@@ -438,6 +453,16 @@ export function createTabGate(deps: TabGateDeps): TabGate {
   const admitted = (): void => refusalScope.getStore()?.admitted();
 
   const app = new Hono<TabPaymentEnv>();
+  app.use('*', async (c, next) => {
+    await next();
+    const missing = Object.entries(API_SECURITY_HEADERS).filter(([k]) => !c.res.headers.has(k));
+    if (missing.length === 0) return;
+    // A response passed through from fetch has immutable headers: copy it once (the body streams on).
+    const res = new Response(c.res.body, c.res);
+    for (const [k, v] of missing) res.headers.set(k, v);
+    c.res = undefined;
+    c.res = res;
+  });
   app.get('/healthz', (c) => c.json({ status: 'ok', mode: cfg.mode, sellerToken: cfg.sellerToken.toString() }));
   app.get('/metrics', (c) => c.text(metrics.render(), 200, { 'content-type': 'text/plain; version=0.0.4' }));
   app.get(TERMS_PATH, () => new Response(terms.bytes, { status: 200, headers: { 'content-type': 'application/json' } }));

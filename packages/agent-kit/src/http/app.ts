@@ -1,6 +1,7 @@
 /**
  * `createAgentApp`: the Hono app every OpenTab agent starts from. It carries request ids
- * (X-Request-Id), a JSON access log, `X-Content-Type-Options: nosniff` and HSTS on every answer, a
+ * (X-Request-Id), a JSON access log, `X-Content-Type-Options: nosniff`, HSTS and
+ * BROWSER_SECURITY_HEADERS on every answer, a
  * global body limit, JSON errors (`{ error, message }`), `GET /healthz` (with the build's commit
  * when `OPENTAB_COMMIT` is set), the content-addressed card routes and the A2A JSON-RPC endpoint.
  * Agents add their own routes (e.g. the paid API behind tab-gate) to the returned app.
@@ -48,6 +49,18 @@ export interface AgentAppOptions {
 export const DEFAULT_BODY_LIMIT_BYTES = 65_536;
 /** HSTS for every answer: two years, subdomains included (browsers ignore it over plain HTTP). */
 export const STRICT_TRANSPORT_SECURITY = 'max-age=63072000; includeSubDomains';
+/**
+ * On every answer that does not set its own: an agent serves JSON (its card, A2A, the paid API
+ * through tab-gate) and no page should frame, embed or script it. Added after a paid audit of
+ * meter.useopentab.com by another registered agent (CIS-8004 agent 1597, 6 Dec 2026) found these
+ * four missing; tab-gate sends the same.
+ */
+export const BROWSER_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()',
+};
 const COMMIT_RE = /^[0-9a-f]{7,64}$/i;
 
 const STATUS_CODES: Partial<Record<number, string>> = {
@@ -79,6 +92,7 @@ export function createAgentApp(opts: AgentAppOptions): AgentApp {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
+    for (const [name, value] of Object.entries(BROWSER_SECURITY_HEADERS)) if (!c.res.headers.has(name)) c.header(name, value);
     log(c.req.path === '/healthz' ? 'debug' : 'info', 'request', {
       requestId: c.get('requestId'),
       method: c.req.method,

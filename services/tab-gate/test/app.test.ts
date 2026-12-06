@@ -2,7 +2,7 @@ import { decodeReceiptV1, ed25519PublicKey, ReceiptV1Codec, sha256, toHex } from
 import { encodeTabAuthHeader, encodeTabStatusRequestV1, TAB_AUTH_HEADER } from '@opentab/keyd';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CHARGE_HEADER } from '@opentab/seller';
-import { exactPayload, exactPaymentId, ExactPaymentLog, INTERNAL_PAID_HEADER, MemoryExactDeliveryStore, publicResourceUrl, termsDocument } from '../src/index.js';
+import { API_SECURITY_HEADERS, exactPayload, exactPaymentId, ExactPaymentLog, INTERNAL_PAID_HEADER, MemoryExactDeliveryStore, publicResourceUrl, termsDocument } from '../src/index.js';
 import { IdempotentFacilitator } from './exactFacilitator.js';
 import { BUREAU, decodeB64, exactHeader as syntheticExact, type Fixture, fixture, GENESIS, NETWORK, PAY_TO, PUBLIC, SECRET, SELLER_SEED, SELLER_TOKEN, voucherHeader } from './helpers.js';
 
@@ -51,6 +51,30 @@ describe('control routes', () => {
     expect(own.status).toBe(200);
     expect(await own.json()).toMatchObject({ tabId: '4', lanes: [] });
     expect((await req('/tab/5', { headers: { [TAB_AUTH_HEADER]: await auth(5n) } })).status).toBe(404);
+  });
+});
+
+describe('security headers', () => {
+  it('puts the API security headers on every answer, the gate\'s own and the upstream\'s, keeping an upstream\'s own value', async () => {
+    f = await fixture();
+    const own = await req('/healthz');
+    const notFound = await req('/admin');
+    for (const res of [own, notFound]) {
+      for (const [k, v] of Object.entries(API_SECURITY_HEADERS)) expect(res.headers.get(k), k).toBe(v);
+    }
+    expect(own.headers.get('content-type')).toContain('application/json');
+    expect(API_SECURITY_HEADERS['content-security-policy']).toContain("frame-ancestors 'none'");
+    // A proxied answer, with one of the headers set by the upstream itself.
+    fx().upstream.respond = () => {
+      const r = Response.json({ ok: true });
+      r.headers.set('referrer-policy', 'same-origin');
+      return r;
+    };
+    const paid = await req('/v1/quote', { headers: { 'PAYMENT-SIGNATURE': voucherHeader('GET', '/v1/quote').header } });
+    expect(paid.status).toBe(200);
+    expect(paid.headers.get('referrer-policy')).toBe('same-origin');
+    expect(paid.headers.get('x-frame-options')).toBe('DENY');
+    expect(paid.headers.get('content-security-policy')).toBe(API_SECURITY_HEADERS['content-security-policy']);
   });
 });
 

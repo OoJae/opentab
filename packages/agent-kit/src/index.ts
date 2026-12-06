@@ -117,6 +117,7 @@ export {
   type PartKind,
 } from './a2a/jsonrpc.js';
 export {
+  BROWSER_SECURITY_HEADERS,
   createAgentApp,
   DEFAULT_BODY_LIMIT_BYTES,
   DEFAULT_HEADERS_TIMEOUT_MS,
