@@ -1359,3 +1359,39 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
 
   Still the owner's, from the checklist: the Claude workspace spend limit, and the backup of
   6 Dec 05:42 UTC moved off the laptop.
+- 6 Dec 2026: **the statement page checked against the indexer's own figures, and one fix.** The
+  logic of `/statement/<lineId>` (`apps/web/src/lib/statement.ts`, with the web app's indexer client
+  and schemas) was run against `https://index.useopentab.com` for every line, 0 to 6 (16:28–16:51
+  UTC), and `https://app.useopentab.com/statement/3` and `/statement/1` were read in a browser:
+  - line 3 (Scout, agent 1492): 5 tabs (32, 33, 35, 46, 48), 17 settlements (16 on time, 1 late:
+    tab 33's cycle 0), 79.925 CCD listed, the sum of the tabs' `settledTotal` (20 + 46.325 + 4 +
+    1.6 + 8 CCD), each tab matching on its own. The `TabSettled` feed (`/v1/bureau/events`, 73
+    events in all) holds the same 17 transactions, 79,925,000 microCCD and 9,691 calls; the
+    owner's standing record says 17 settlements, 16 on-time cycles, 1 late, 5 tabs, 0 defaults.
+    All 17 are in `/v1/metrics/ledger`'s lists: the 5 first settlements in `firstCycleAllIn`
+    (1,722 of its 1,740 calls), the other 12 are all 12 of `steadyStateTab` (its 7,969 calls);
+  - line 4 (Lapse-1, agent 1497, STAGED): 3 tabs (31, 39, 47), 3 settlements, all late, 3 defaults,
+    6.06 CCD = the settled totals (6 + 0.03 + 0.03); the feed, the owner's standing record (its
+    other line, 5, has no tab: 3 settlements, 3 late cycles, 3 defaults, 3 cures) and
+    `firstCycleAllIn` (the other 18 calls) agree;
+  - lines 3, 4 and 5 (Lapse-3, no tab yet), the lines that are not CI, add up to 8 tabs, 20
+    settlements, 85,985,000 microCCD and 9,709 calls: `/v1/metrics/summary`'s `ours` exactly
+    (`tabs`, `settledCycles`, `settledMicroCcd`, `settledCalls`), and the ledger's 1,740 + 7,969
+    calls. `firstCycleAllIn`'s 18 transactions are 2 openLine (line 5 has no tab), 8 openTab and 8
+    first settleTab. The CI lines 0, 1, 2 and 6 reconcile too (44, 2, 1 and 6 settlements; 8.192,
+    200, 0.008 and 0.018 CCD);
+  - every line's CSV opens in Python's `csv` reader in strict mode: the header and one row per
+    settlement (17 for line 3, 3 for line 4, none but the header for line 5), every row the same
+    width, CRLF only, no field that needs quoting (each is a decimal, hex or an ISO time), amounts
+    in CCD with up to six decimals that add up to the page's total exactly.
+
+  One count disagreed. Line 1 (CI's probe, agent 1318) read "2 (2 on time, 0 late)", but tab 13's
+  cycle 0 settled on time without the seller's CloseAck (`9bd2d856…`, the cap-step leg's unacked
+  settlement): the row said so, the CSV said only `on_time=true`, and the standing record counts
+  it in `onTimeUnackedCycles`, not `onTimeCycles`. The totals now count such a settlement apart,
+  "2 (1 on time, 1 on time without the seller's acknowledgement, 0 late)", so the CI owner's lines
+  0, 1 and 6 give 30, 1 and 21, its standing counters exactly; the CSV gains `acked` and `calls`
+  at the end, so a reader of the first eight columns keeps them (5e945ad, with tests; the web app
+  is not redeployed yet). The same day `/sellers` gained each seller's catalog (c37b74b): the
+  terms document its card's `urn:ccd-tab:v1` extension names, checked against the policy's price
+  schedule hash (`apps/web/README.md`, `GET /catalogs.json`).
