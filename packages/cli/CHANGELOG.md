@@ -55,15 +55,17 @@ reads Concordium testnet only.
   reads, from the node, the module `<13064,0>` held at the end of the block before and at the end of
   the transaction's block, and fails the transaction unless each is the module
   `docs/deployments/testnet.json` lists for that block: `cca64e76…a93d` (a host build with no build
-  info) from 18 Nov 2026 until block 51037876, `0e9c4127…1229` for blocks 51037877 to 51333230, and
-  `1d75944d…0ab0` from block 51333231 on. The kit places each upgrade by finding the record's
-  `upgradeTx` on the chain, which must be a finalized, successful `tab_bureau.upgrade` of
+  info) from 18 Nov 2026 until block 51037876, `0e9c4127…1229` for blocks 51037877 to 51333230,
+  `1d75944d…0ab0` for blocks 51333231 to 51735731, and `ab406c91…d96d` (the verifiable build that
+  accepts EVM buyer keys, ccd-tab 0.8) from block 51735732 on. The kit places each upgrade by
+  finding the record's `upgradeTx` on the chain, which must be a finalized, successful
+  `tab_bureau.upgrade` of
   `<13064,0>` to that module, the upgrades in block order; otherwise every bureau transaction fails
   with the reason. A record of any day checks against the module of its day. A block that ran
-  another module fails with, for example, `at the end of block 51400000 <13064,0> ran
-  cca64e76…a93d, but docs/deployments/testnet.json lists 1d75944d…0ab0 (the verifiable build with
-  its source link, run since 26 Nov 2026) from block 51333231 on`. A later upgrade needs only the
-  record (`upgrades`, `moduleRef` and `previousModuleRefs`, as scripts/testnet/upgrade-bureau.ts
+  another module fails with, for example, `at the end of block 51800000 <13064,0> ran
+  cca64e76…a93d, but docs/deployments/testnet.json lists ab406c91…d96d (the verifiable build that
+  accepts EVM buyer keys (ccd-tab 0.8), with its source link, run since 6 Dec 2026) from block
+  51735732 on`. A later upgrade needs only the record (`upgrades`, `moduleRef` and `previousModuleRefs`, as scripts/testnet/upgrade-bureau.ts
   writes them); a record whose fields disagree stops the command with `bad_config`. The report
   names the module. With `OPENTAB_BUREAU` set to another instance the check is left out. Two more
   node reads per block, and one per upgrade per command. The browser kit keeps the check that
@@ -103,6 +105,16 @@ reads Concordium testnet only.
   wallet`) and why a seller ack is missing.
 - `init` prints each step's `parameter SHA-256` beside its companion link: the `/init` page shows
   the same value as "Parameter SHA-256", so the owner can check the page signs what `init` built.
+- A buyer's session key may be an EVM key (spec §1.2). `init --role buyer --key-type secp256k1
+  [--namespace eip155:<chain id>]` (default `eip155:84532`) has keyd create or reuse a compressed
+  secp256k1 key and sign its CIS-8 binding with an `ethereum-personal-sign` proof (65 bytes
+  `r ‖ s ‖ v`) that names only that key; the owner's `registerExternalKey` binds it under the
+  namespace. The hosted registry MCP builds the same canonical bytes and parameter, so its
+  cross-checks run as for an ed25519 key. The consent URL names the namespace, and the report shows
+  the key's EIP-55 address. A seller's session key stays ed25519, and a plan made with one key type
+  refuses a resume with the other. `line open --session-key <33-byte hex> --namespace eip155:<chain
+  id>` prints the consent URL for a line on an EVM key; the web consent page lists the owner's EVM
+  keys beside the ed25519 ones and shows the address.
 
 ### Fixed
 
