@@ -1434,3 +1434,31 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
 
   Fees came to 205.3 CCD: 48.9 paid by CI_OWNER and 156.4 sponsored. The run was local, at
   79e86a5 with the run's own code still uncommitted; the nightly was not running.
+
+- 6 Dec 2026: **AAuth agent tokens for buyer session keys, opt-in and off** (on `feat/aauth`, not
+  deployed). Concordium's AAuth agent provider (AAuth Protocol draft -11; hosted on testnet at
+  `https://aauth-testnet.agentcards.site`) gives an agent token to an ed25519 key that is Active in
+  CIS-8 and linked by a live CIS-8004 badge of the same owner, and only to whoever signs with that
+  key. An OpenTab buyer session key is such a key, so a buyer can carry a standard identity that any
+  AAuth resource checks without Concordium code.
+  - **Chosen.** The buyer presents the token to its sellers: Scout (`AAUTH_PROVIDER`) and
+    `opentab mcp --aauth-provider`. tab-gate (`AAUTH_ISSUERS`) verifies it: the JWKS signature,
+    issuer, expiry and request signature. It checks the token against the tab's buyer (the line's
+    pinned key, and its buyer agent and owner) and names the agent to the upstream (`x-aauth-*`,
+    `tabgate_aauth_requests_total{result}`, one log line per token). It never refuses a call for it.
+  - **Not chosen.** A gate that requires AAuth: it would refuse buyers whose line and voucher are
+    valid, for nothing the voucher does not prove already. AAuth as the key to the sellers' free
+    routes: the agents serve those, not the gate, and they need no identity.
+  - **keyd.** The session key signs AAuth's RFC 9421 requests only through a new buyer-only,
+    ed25519-only method, `signAAuthRequest`, which builds the signature base itself. The base starts
+    with `"@method": `, which no ccd-tab, CIS-8 or card message does. The method is refused unless
+    `KEYD_AAUTH_AUTHORITIES` lists the host. `spec/cis8-namespace-ccdtab.md` §4 gains an additive
+    note that allows this one signature. `spec/ccd-tab-v1.md` and the contract are unchanged.
+  - **Live.** The hosted provider accepted keyd's enrolment signature for the CI probe key and then
+    refused on chain grounds: 403 `hint_mismatch`, because badge 1307 links no key (a bad signature
+    is answered 401).
+  - **Waiting on the owner.** A token needs one transaction from the badge owner,
+    `setExternalReference(1307 → the probe key)` (`scripts/testnet/aauth-link.ts`; its dry run
+    passes at 2,636 NRG). It was not sent: it is an on-chain change to a CI agent, so it is the
+    owner's call. Scout's badge 1492 links its ERC-8004 EVM key, and linking its session key would
+    end that link.

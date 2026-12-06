@@ -193,6 +193,11 @@ gets through ([`docs/threat-model.md`](docs/threat-model.md) covers more).
   [`e2e/runs/2026-12-06-evm-line-052118Z`](e2e/runs/2026-12-06-evm-line-052118Z.md).
 - [MCP tools on tabs](packages/mcp/README.md): add a seller's paid tools to an MCP host through `opentab mcp`, or
   serve your own routes as tools with tab-gate's `MCP_TOOLS` ([`services/tab-gate/README.md`](services/tab-gate/README.md)).
+- AAuth agent tokens (opt-in; off in the hosted services): a buyer agent can present an AAuth agent token
+  (AAuth Protocol draft -11) from Concordium's AAuth agent provider for its CIS-8-bound session key, each request
+  signed by keyd, and tab-gate verifies it, checks it against the tab's buyer and names the agent to its upstream.
+  Scout (`AAUTH_PROVIDER`), `opentab mcp --aauth-provider` and tab-gate (`AAUTH_ISSUERS`); see
+  [`packages/aauth/README.md`](packages/aauth/README.md).
 
 ## Layout
 
