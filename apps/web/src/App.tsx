@@ -3,6 +3,7 @@ import { Layout } from './components/Layout.js';
 import { AgentsPage } from './pages/AgentsPage.js';
 import { AgentWalletGuide } from './pages/AgentWalletGuide.js';
 import { BuildPage } from './pages/BuildPage.js';
+import { ClosePage } from './pages/ClosePage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { InitPage } from './pages/InitPage.js';
 import { Landing } from './pages/Landing.js';
@@ -21,6 +22,8 @@ function Routes() {
       return <Landing />;
     case 'line':
       return <LinePage key={route.agent} agent={route.agent} hash={location.hash} />;
+    case 'close':
+      return <ClosePage key={route.lineId} lineId={route.lineId} />;
     case 'init':
       return <InitPage hash={location.hash} />;
     case 'dashboard':

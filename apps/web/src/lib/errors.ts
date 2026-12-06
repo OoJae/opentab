@@ -46,6 +46,8 @@ const API_TITLES: Readonly<Record<string, string>> = {
   anchor_not_finalized: 'The proof’s anchors are still finalizing on chain. Try again in a minute.',
   issuer_not_allowed: 'Your identity provider is not accepted for this tier.',
   dry_run_failed: 'The bureau would reject this transaction, so nothing was sent.',
+  sender_not_owner: 'Only the owner can send this transaction: connect the owner’s account.',
+  line_not_found: 'The bureau has no such line.',
   not_found: 'Not found.',
 };
 

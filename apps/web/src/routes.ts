@@ -6,6 +6,8 @@
 export type Route =
   | { readonly name: 'home' }
   | { readonly name: 'line'; readonly agent: string }
+  /** `/close/<lineId>`: the line's owner closes it ("Freeze this agent"; the page checks the id). */
+  | { readonly name: 'close'; readonly lineId: string }
   | { readonly name: 'init' }
   | { readonly name: 'dashboard' }
   /** `/agents`: OpenTab's agents, read from the chain and their pinned cards, and checked. */
@@ -40,6 +42,10 @@ export function matchRoute(pathname: string): Route {
     case 'line': {
       const agent = segment(second);
       return agent === null ? NOT_FOUND : { name: 'line', agent };
+    }
+    case 'close': {
+      const lineId = segment(second);
+      return lineId === null ? NOT_FOUND : { name: 'close', lineId };
     }
     case 'init':
       return second === undefined ? { name: 'init' } : NOT_FOUND;

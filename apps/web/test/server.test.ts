@@ -160,7 +160,7 @@ describe('createWebServer', () => {
     expect(await (await app.request(path)).text()).not.toContain('<div id="root">');
   });
 
-  it.each(['/wp-admin', '/nowhere', '/line', '/init/extra', '/guides/other', '/verify/a/b', '/admin/config'])('answers 404 for %s, a path the app has no page for, with its not-found page', async (path) => {
+  it.each(['/wp-admin', '/nowhere', '/line', '/init/extra', '/close', '/close/5/x', '/guides/other', '/verify/a/b', '/admin/config'])('answers 404 for %s, a path the app has no page for, with its not-found page', async (path) => {
     const res = await app.request(path);
     expect(res.status).toBe(404);
     // index.html, so a person who follows a wrong link still sees the app's "Page not found" page.
@@ -169,7 +169,7 @@ describe('createWebServer', () => {
     expectSecurityHeaders(res);
   });
 
-  it.each(['/agents', '/verify/2026-11-28-hosted-211449Z', '/verify/not-an-id', '/standing', '/line/1494'])('still answers 200 for the client route %s', async (path) => {
+  it.each(['/agents', '/verify/2026-11-28-hosted-211449Z', '/verify/not-an-id', '/standing', '/line/1494', '/close/5'])('still answers 200 for the client route %s', async (path) => {
     const res = await app.request(path);
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('<div id="root">');
@@ -205,6 +205,7 @@ describe('createWebServer', () => {
   it('classifies routes for logs', () => {
     expect(routeClass('/line/7')).toBe('/line');
     expect(routeClass('/build')).toBe('/build');
+    expect(routeClass('/close/5')).toBe('/close');
     expect(routeClass('/guides/agent-wallet')).toBe('/guides');
     expect(routeClass('/')).toBe('/');
     expect(routeClass('/wp-admin')).toBe('other');
