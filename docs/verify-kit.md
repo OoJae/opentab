@@ -192,8 +192,8 @@ records hold the 400-call burst's); the hosted records of 25 and 26 Nov 2026, th
 and the CI contract-operation records carry none, so the page checks no voucher or receipt of
 theirs. The page also checks, on the node, that the registries run the module refs the kit pins
 (again once a passed check is 60 s old; a changed registry fails the agent and line checks rather
-than leaving them unchecked), and, for each bureau transaction and line, that the bureau ran one of
-its pinned modules in that block. It sums the transaction rows and gives one verdict for the whole
+than leaving them unchecked), and, for each bureau transaction and line, that the bureau ran the
+module `docs/deployments/testnet.json` lists for that block. It sums the transaction rows and gives one verdict for the whole
 record: the worst of the rows, the signatures, the receipt logs, the lines, the node checks and
 whether the record names the deployed bureau. Left to `verify demo`: each tab's agreement, each
 settlement's close voucher, transfer and the bureau's balance after it, each default report's
@@ -390,7 +390,8 @@ One tab's metered calls, as a buyer or seller kept them (`receiptLogSchema`):
   "genesis": "4221332d…f796",
   "bureau": "<13064,0>",
   "tabId": "7",
-  "buyerKey": "<32-byte session public key, hex>",
+  "buyerKey": "<the line's session public key, hex: 32 bytes (ed25519) or 33 (compressed secp256k1)>",
+  "buyerKeyId": "<serialize(ExternalKeyId) of the line's session key, hex: required for an EVM key>",
   "sellerKey": "<32-byte seller session public key, hex>",
   "calls": [
     {
@@ -406,13 +407,18 @@ One tab's metered calls, as a buyer or seller kept them (`receiptLogSchema`):
 ```
 
 `request` and `responseSha256` are optional; when present, `request_hash` and `response_hash` are
-recomputed. Checks per call: both messages decode and name the log's network, bureau and tab; the
-voucher signature verifies with `buyerKey` and the receipt's with `sellerKey`; the receipt answers
+recomputed. `buyerKeyId` is optional for an ed25519 line and required for an EVM line (spec §1.2:
+namespace `eip155:<chain id>`, key type `secp256k1-compressed`); it must be a buyer session key
+whose public key is `buyerKey`. Its scheme is how the vouchers verify (spec §2.0): ed25519, or
+EIP-191 `personal_sign` over the voucher's bytes for an EVM key. Checks per call: both messages
+decode and name the log's network, bureau and tab; the voucher signature verifies with `buyerKey`
+in that scheme and the receipt's with `sellerKey` (ed25519 always); the receipt answers
 the voucher (`voucher_hash` = its commitment id, same lane and seq); `charged ≤ max_price`;
 `charged_cumulative = acked_cumulative + charged`. Per lane: seqs run 1, 2, 3… without gaps or
 repeats; each voucher's `acked_cumulative` is the previous receipt's cumulative (0 first) and its
 `prev_receipt_hash` is the previous receipt's hash (32 zero bytes first). Unless `--offline`:
-`buyerKey` is the line's pinned session key, `sellerKey` is the tab's seller key, and every lane's
+`buyerKey` (and `buyerKeyId`, when the log names it) is the line's pinned session key, `sellerKey`
+is the tab's seller key, and every lane's
 settled record on chain is covered by the receipts.
 
 A call paid over MCP (spec §4.1) is logged as the request its voucher binds: `POST
@@ -467,13 +473,19 @@ one the instance runs: the module reference is the SHA-256 of `tab_bureau-source
 The verify kit (from 0.1.4) runs this check for every bureau transaction it verifies. It reads, from
 the node, the module `<13064,0>` held at the end of the block before the transaction and at the end
 of the transaction's block, and fails the transaction (`the bureau ran a pinned module in this
-block`) unless both are among the three the instance has run (`TESTNET_BUREAU_MODULES` in
-`packages/cli/src/verify/expectRules.ts`, tied by a test to `docs/deployments/testnet.json`):
-`1d75944d…0ab0` since 26 Nov 2026, `0e9c4127…1229` from 20 to 26 Nov 2026 and `cca64e76…a93d` from 18
-to 20 Nov 2026. Both blocks matter because the kit reads the bureau's views at both, and a view
-answers with whatever code the instance holds. With `OPENTAB_BUREAU` set to another instance the
-check is left out. The web app's `/verify` runs the same check per transaction and line. 0.1.3 does
-not run it.
+block`) unless each is the module `docs/deployments/testnet.json` lists for that block
+(`TESTNET_BUREAU_HISTORY` in `packages/cli/src/verify/moduleHistory.ts`). The record lists the
+module the instance was created with and each upgrade (`upgrades`: from, to, `upgradeTx`); the kit
+reads each upgrade transaction from the node to place it at its block, and a recorded upgrade that
+is missing, failed or names another module fails the check. Today that is `cca64e76…a93d` from 18
+to 20 Nov 2026, `0e9c4127…1229` from 20 to 26 Nov 2026 and `1d75944d…0ab0` since 26 Nov 2026. So a
+module the instance ran at some other time is not taken for a block it did not run in. Both blocks
+matter because the kit reads the bureau's views at both, and a view answers with whatever code the
+instance holds. After an upgrade, the kit checks the new module's transactions only once the record
+lists the upgrade (commit `docs/deployments/testnet.json` at once, runbook
+[`bureau-upgrade.md`](runbooks/bureau-upgrade.md) step 7). With `OPENTAB_BUREAU` set to another
+instance the check is left out. The web app's `/verify` runs the same check per transaction and
+line. 0.1.3 does not run it.
 
 ## Rejection dry-runs
 
