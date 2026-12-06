@@ -5,6 +5,7 @@
  * wrong lengths and out-of-range values are refused) that produce the codec's own types.
  */
 import {
+  type AAuthSigningRequest,
   type CloseAckV1,
   type CloseVoucherV1,
   type ConsentAttestationV1,
@@ -231,3 +232,30 @@ export const limitWire = wireCodec<LimitV1>({
   nonce: 'u64',
   expiry: 'u64',
 });
+
+/**
+ * `signAAuthRequest`'s request: strings as they are, the body digest as 32 bytes of hex, `created`
+ * as a number. keyd's own checks (codec `checkAAuthRequestParts`) decide what is well formed.
+ */
+export const aauthRequestWire: WireCodec<AAuthSigningRequest> = {
+  schema: z.strictObject({
+    method: z.string().max(16),
+    authority: z.string().max(260),
+    path: z.string().max(4096),
+    query: z.string().max(4096).nullable(),
+    contentType: z.string().max(256).nullable(),
+    contentDigest: bytesWire(32).nullable(),
+    token: z.string().max(8192).nullable(),
+    created: z.number().int().min(0).max(2 ** 40),
+  }),
+  toWire: (r) => ({
+    method: r.method,
+    authority: r.authority,
+    path: r.path,
+    query: r.query,
+    contentType: r.contentType,
+    contentDigest: r.contentDigest === null ? null : toHex(r.contentDigest),
+    token: r.token,
+    created: r.created,
+  }),
+};

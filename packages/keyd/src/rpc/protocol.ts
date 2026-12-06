@@ -10,6 +10,7 @@ import { KEY_NAME_RE } from '../keys/key.js';
 import { KEY_ROLES } from '../roles.js';
 import { acceptSchema, anyHelloSchema } from '../validate.js';
 import {
+  aauthRequestWire,
   agreementWire,
   attestationWire,
   bytesWire,
@@ -91,6 +92,8 @@ export const METHOD_PARAMS = {
   signLimit: signed({ limit: limitWire.schema }),
   // The card as JSON; keyd's card checks (card.ts) decide what it signs.
   signCard: signed({ card: z.record(z.string(), z.unknown()) }),
+  // An AAuth request's typed parts; keyd builds the signature base (aauth.ts).
+  signAAuthRequest: signed({ request: aauthRequestWire.schema }),
   // `answered`: the buyer-signed voucher the receipt answers (absent from older clients).
   resyncLane: signed({
     receipt: receiptWire.schema,

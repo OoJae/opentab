@@ -8,6 +8,7 @@
  */
 import type { AccountTransactionSignature, Transaction } from '@concordium/web-sdk';
 import type {
+  AAuthSigningRequest,
   AgentCardSignatureJson,
   AnyHandshakeHello,
   CloseAckV1,
@@ -86,6 +87,15 @@ export interface LimitSigner {
  */
 export interface CardSigner {
   signCard(card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson>;
+}
+
+/**
+ * Signs an AAuth request (AAuth Protocol draft -11) with the buyer session key: keyd builds the
+ * RFC 9421 signature base from the parts, presenting the key inline (`token` null) or the agent
+ * token, and signs it only for the authorities its operator allows.
+ */
+export interface AAuthRequestSigner {
+  signAAuthRequest(request: AAuthSigningRequest): Promise<Uint8Array>;
 }
 
 export interface SellerSigner extends KeyIdentity {

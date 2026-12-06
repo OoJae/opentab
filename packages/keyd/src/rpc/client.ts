@@ -6,6 +6,9 @@
  */
 import net from 'node:net';
 import {
+  aauthPartsFor,
+  aauthSignatureBase,
+  type AAuthSigningRequest,
   acceptSigningBytes,
   type AgentCardSignatureJson,
   base64urlDecode,
@@ -16,6 +19,7 @@ import {
   CloseAckV1Codec,
   type CloseVoucherV1,
   CloseVoucherV1Codec,
+  CodecError,
   type ConsentAttestationV1,
   ConsentAttestationV1Codec,
   decodeCardProtected,
@@ -68,6 +72,7 @@ import {
   statusSchema,
 } from './protocol.js';
 import {
+  aauthRequestWire,
   agreementWire,
   attestationWire,
   closeAckWire,
@@ -227,6 +232,22 @@ export class KeydClient implements KeydBackend {
 
   signLimit(name: string, limit: LimitV1): Promise<Uint8Array> {
     return this.#signed('signLimit', name, { limit: limitWire.toWire(limit) }, LimitV1Codec.encode(limit));
+  }
+
+  /** The base keyd signs presents this key inline for an enrolment, so the client needs the key to check it. */
+  async signAAuthRequest(name: string, request: AAuthSigningRequest): Promise<Uint8Array> {
+    const info = await this.identity(name);
+    let preimage: Uint8Array = new Uint8Array();
+    if (info.keyType === undefined) {
+      try {
+        preimage = aauthSignatureBase(aauthPartsFor(request, fromHex(info.publicKey, 32)));
+      } catch (err) {
+        if (err instanceof CodecError) throw new KeydError('invalid_message', err.message);
+        throw err;
+      }
+    }
+    // A secp256k1 key: keyd refuses (key_type_unsupported); a signature it returned would not verify.
+    return this.#signed('signAAuthRequest', name, { request: aauthRequestWire.toWire(request) }, preimage);
   }
 
   /**

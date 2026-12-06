@@ -14,6 +14,7 @@ import {
   parseContractAddress,
   TESTNET_GENESIS_HEX,
 } from '@opentab/codec';
+import { parseAAuthAuthorities } from './aauth.js';
 import { AlertLedger, alertUrlHost, DEFAULT_ALERT_THRESHOLDS, DEFAULT_ALERT_WEB_URL, parseAlertThresholds, SpendAlerts } from './alerts.js';
 import { FileAuditLog } from './audit/log.js';
 import { BureauTabDirectory } from './chain/bureauTabDirectory.js';
@@ -67,6 +68,11 @@ export interface DaemonConfig {
   pruneIntervalMs: number;
   /** Serve `signCard` over the socket (`KEYD_SIGN_CARDS=1`). Off by default: only the offline card scripts sign cards. */
   signCards: boolean;
+  /**
+   * The hosts `signAAuthRequest` may sign AAuth requests for (`KEYD_AAUTH_AUTHORITIES`, comma-separated
+   * `host[:port]` or https origins: the AAuth agent provider and the sellers). Empty by default: off.
+   */
+  aauthAuthorities: readonly string[];
   /**
    * Where spend alerts go (`KEYD_ALERT_URL`, https: an ntfy topic URL or any webhook); undefined
    * turns them off. A capability: never logged, only its host.
@@ -163,7 +169,7 @@ export function defaultSocketPath(env: NodeJS.ProcessEnv = process.env): string 
  * `index,subindex`), KEYD_GENESIS, KEYD_GRPC_HOST, KEYD_GRPC_PORT, KEYD_CI_OWNERS (comma-separated
  * account addresses), KEYD_MAX_TAB_LIMIT, KEYD_MAX_PRICE, KEYD_MAX_SKEW_MS, KEYD_MAX_ATTESTATION_TTL_MS,
  * KEYD_RESTORED=<restore date and time>, KEYD_INIT=1, KEYD_PRUNE_INTERVAL_MS, KEYD_SIGN_CARDS=1,
- * KEYD_ALERT_URL, KEYD_ALERT_AT, KEYD_ALERT_WEB_URL (else OPENTAB_PUBLIC_BASE_URL).
+ * KEYD_AAUTH_AUTHORITIES, KEYD_ALERT_URL, KEYD_ALERT_AT, KEYD_ALERT_WEB_URL (else OPENTAB_PUBLIC_BASE_URL).
  */
 export function daemonConfigFromEnv(env: NodeJS.ProcessEnv, overrides: Partial<DaemonConfig> = {}): DaemonConfig {
   const stateDir = overrides.stateDir ?? env.KEYD_STATE_DIR ?? path.join(os.homedir(), '.opentab', 'keyd-state');
@@ -216,6 +222,7 @@ export function daemonConfigFromEnv(env: NodeJS.ProcessEnv, overrides: Partial<D
     pruneIntervalMs:
       overrides.pruneIntervalMs ?? pruneInterval(int('KEYD_PRUNE_INTERVAL_MS', env.KEYD_PRUNE_INTERVAL_MS)) ?? DEFAULT_PRUNE_INTERVAL_MS,
     signCards: overrides.signCards ?? env.KEYD_SIGN_CARDS === '1',
+    aauthAuthorities: overrides.aauthAuthorities ?? parseAAuthAuthorities(env.KEYD_AAUTH_AUTHORITIES ?? ''),
     alertUrl: 'alertUrl' in overrides ? overrides.alertUrl : alertUrl(env.KEYD_ALERT_URL),
     alertAt: overrides.alertAt ?? alertThresholds(env.KEYD_ALERT_AT),
     alertWebUrl: overrides.alertWebUrl ?? alertWebUrl(env),
@@ -305,6 +312,7 @@ export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory, opts: 
       });
       opts.log?.(`keyd spend alerts: on, to ${alerts.host}, at ${cfg.alertAt.join(', ')}%`);
     }
+    if (cfg.aauthAuthorities.length > 0) opts.log?.(`keyd AAuth request signing: on, for ${cfg.aauthAuthorities.join(', ')}`);
   } catch (err) {
     for (const k of keys) k.secret.destroy();
     throw err;
@@ -320,6 +328,7 @@ export async function startDaemon(cfg: DaemonConfig, tabs?: TabDirectory, opts: 
       store: new FileStateStore(storeOpts),
       audit,
       cardSigning: cfg.signCards,
+      aauthAuthorities: cfg.aauthAuthorities,
       ciOwners: cfg.ciOwners,
       onFailure: failed,
       notices,

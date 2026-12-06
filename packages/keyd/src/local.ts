@@ -75,6 +75,8 @@ export interface LocalKeyringOptions {
   requireOnChainLimit?: boolean;
   /** Serve `signCard` (default true; `KeydCoreOptions.cardSigning`). */
   cardSigning?: boolean;
+  /** The hosts `signAAuthRequest` may sign for (`KeydCoreOptions.aauthAuthorities`; default none: off). */
+  aauthAuthorities?: readonly string[];
   /** Longest attestation validity, ms (`KeydCoreOptions.maxAttestationTtlMs`; default and most 7 days). */
   maxAttestationTtlMs?: number;
   /** Told about every voucher signed (`KeydCoreOptions.alerts`): spend alerts. */
@@ -122,6 +124,7 @@ export class LocalKeyring {
       ...(opts.maxPricePerCall === undefined ? {} : { maxPricePerCall: opts.maxPricePerCall }),
       ...(opts.requireOnChainLimit === undefined ? {} : { requireOnChainLimit: opts.requireOnChainLimit }),
       ...(opts.cardSigning === undefined ? {} : { cardSigning: opts.cardSigning }),
+      ...(opts.aauthAuthorities === undefined ? {} : { aauthAuthorities: opts.aauthAuthorities }),
       ...(opts.maxAttestationTtlMs === undefined ? {} : { maxAttestationTtlMs: opts.maxAttestationTtlMs }),
       ...(opts.alerts === undefined ? {} : { alerts: opts.alerts }),
     };

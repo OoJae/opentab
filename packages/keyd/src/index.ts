@@ -7,6 +7,7 @@
  * account-transaction signers (used in the services' own processes, not in the daemon).
  */
 export * from './signer.js';
+export { aauthSigningBytes, parseAAuthAuthorities } from './aauth.js';
 export * from './statusRequest.js';
 export * from './drpRequest.js';
 export * from './errors.js';

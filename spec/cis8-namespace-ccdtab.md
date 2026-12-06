@@ -172,6 +172,14 @@ Requirements:
   agent's A2A card (§9), which keyd builds itself under a fixed protected header. That input starts
   with `eyJ`, so it is never one of the other messages, whose first bytes are `CCD-TAB/v1/` or
   `CIS-8/v1/canonical`.
+- (Additive, opt-in, informative for ccd-tab.) An ed25519 buyer session key MAY also sign the
+  RFC 9421 signature base of an AAuth request (AAuth Protocol draft -11), to enrol at an AAuth
+  agent provider with the key presented inline or to present the agent token that provider issued
+  for this key. Its signer builds the base itself from the request's parts and signs it only for the
+  hosts its operator lists (keyd's `signAAuthRequest`, off by default). The base starts with
+  `"@method": `, so it is never one of the messages above, and none of them is ever an AAuth
+  signature. Nothing in ccd-tab depends on it: a party MUST NOT treat an AAuth signature as
+  consent to any ccd-tab message.
 - Registrants MUST NOT bind a small-order point. Off-chain verifiers SHOULD verify signatures
   under strict RFC 8032 rules, which reject such keys; the contract uses ZIP-215 rules through
   the Concordium host function, which accept a superset.
@@ -351,3 +359,5 @@ proof signature   f6df837983907f4cd4e40b7c62da8229e997fdd3cf93ef37817268da392121
 - Card signatures (§9): `@opentab/codec` (`cardKid`, `parseCardKid`, `a2aCardPayload`,
   `cardSigningInput`), keyd (`signCard`), `@opentab/registry` (`verifyCardSignature`,
   `checkCardSignatures`, `signerBindingProblem`).
+- AAuth request signatures (§4, opt-in): `@opentab/codec` (`aauthSignatureBase`), keyd
+  (`signAAuthRequest`), `@opentab/aauth` (the agent and the verifier).

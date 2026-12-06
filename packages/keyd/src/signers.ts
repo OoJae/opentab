@@ -3,6 +3,7 @@
  * the daemon over its socket (KeydClient). Both implement {@link KeydBackend}.
  */
 import {
+  type AAuthSigningRequest,
   type AgentCardSignatureJson,
   type AnyHandshakeHello,
   type CloseAckV1,
@@ -22,6 +23,7 @@ import type { KeyInfo } from './keys/key.js';
 import type { LaneSyncResult } from './policy/engine.js';
 import type { DrpRequestV1 } from './drpRequest.js';
 import type {
+  AAuthRequestSigner,
   AttestorSigner,
   BuyerSigner,
   CardSigner,
@@ -51,6 +53,7 @@ export interface KeydBackend {
   signDrpRequest(name: string, request: DrpRequestV1): Promise<Uint8Array>;
   signLimit(name: string, limit: LimitV1): Promise<Uint8Array>;
   signCard(name: string, card: Readonly<Record<string, unknown>>): Promise<AgentCardSignatureJson>;
+  signAAuthRequest(name: string, request: AAuthSigningRequest): Promise<Uint8Array>;
   resyncLane(name: string, receipt: ReceiptV1, signature: Uint8Array, answered?: SignedVoucher): Promise<LaneSyncResult>;
 }
 
@@ -64,8 +67,11 @@ export interface LaneResyncer {
   resyncLane(receipt: ReceiptV1, signature: Uint8Array, answered?: SignedVoucher): Promise<LaneSyncResult>;
 }
 
-/** A buyer signer that can also resync lanes, prove the line key to a seller's status route and sign the agent's card. */
-export type KeydBuyerSigner = BuyerSigner & LaneResyncer & StatusRequestSigner & CardSigner;
+/**
+ * A buyer signer that can also resync lanes, prove the line key to a seller's status route, sign the
+ * agent's card and sign AAuth requests (when its keyd allows them).
+ */
+export type KeydBuyerSigner = BuyerSigner & LaneResyncer & StatusRequestSigner & CardSigner & AAuthRequestSigner;
 
 /** A seller signer that can also sign the seller's DRP-1 claimant requests, limit raises and the agent's card. */
 export type KeydSellerSigner = SellerSigner & DrpRequestSigner & LimitSigner & CardSigner;
@@ -109,6 +115,7 @@ export function bindBuyer(backend: KeydBackend, name: string): KeydBuyerSigner {
     signClose: (close) => backend.signClose(name, close),
     signStatusRequest: (request) => backend.signStatusRequest(name, request),
     signCard: (card) => backend.signCard(name, card),
+    signAAuthRequest: (request) => backend.signAAuthRequest(name, request),
     resyncLane: (receipt, signature, answered) => backend.resyncLane(name, receipt, signature, answered),
   };
 }

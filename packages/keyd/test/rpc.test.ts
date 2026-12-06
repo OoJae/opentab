@@ -278,6 +278,7 @@ describe('protocol hardening', () => {
       [
         'identity',
         'resyncLane',
+        'signAAuthRequest',
         'signAccept',
         'signAgreement',
         'signAttestation',

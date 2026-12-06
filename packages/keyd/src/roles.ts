@@ -32,6 +32,7 @@ export const SIGNING_METHODS = [
   'signDrpRequest',
   'signLimit',
   'signCard',
+  'signAAuthRequest',
   'resyncLane',
 ] as const;
 export type SigningMethod = (typeof SIGNING_METHODS)[number];
@@ -51,12 +52,15 @@ const ROLE_METHODS: Readonly<Record<SigningMethod, readonly KeyRole[]>> = {
   signLimit: ['seller'],
   // An agent's A2A card, by the CIS-8 key that agent's owner bound (card.ts checks which card).
   signCard: ['buyer', 'seller', 'attestor'],
+  // An AAuth request (aauth.ts): the buyer session key presenting its agent token. Off by default.
+  signAAuthRequest: ['buyer'],
   resyncLane: ['buyer'],
 };
 
 /**
  * The methods a secp256k1 key may call (spec §2.0): the hello, the agreement as the buyer, vouchers,
- * closes and status requests, and lane resyncs. It signs no agent card (spec §2.12).
+ * closes and status requests, and lane resyncs. It signs no agent card (spec §2.12) and no AAuth
+ * request (AAuth signs with Ed25519).
  */
 const SECP256K1_METHODS: ReadonlySet<SigningMethod> = new Set<SigningMethod>([
   'signHello',

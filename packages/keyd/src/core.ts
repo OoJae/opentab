@@ -9,6 +9,7 @@
  * `onFailure` is told once, and the daemon then exits non-zero so its supervisor restarts it.
  */
 import {
+  type AAuthSigningRequest,
   acceptSigningBytes,
   type AgentCardSignatureJson,
   type AnyHandshakeHello,
@@ -40,6 +41,7 @@ import {
   type VoucherV1,
   VoucherV1Codec,
 } from '@opentab/codec';
+import { aauthSigningBytes } from './aauth.js';
 import type { SpendObserver } from './alerts.js';
 import { AUDIT_ROTATE_BYTES, type AuditHead, type AuditRecord, type AuditSink, MAX_AUDIT_BYTES } from './audit/log.js';
 import { cardSigningParts, checkCard } from './card.js';
@@ -104,6 +106,12 @@ export interface KeydCoreOptions {
    */
   cardSigning?: boolean;
   /**
+   * The authorities (`host[:port]`) `signAAuthRequest` may sign AAuth requests for: the AAuth agent
+   * provider and the sellers the buyer presents its agent token to (`KEYD_AAUTH_AUTHORITIES`).
+   * Default none: the method is off (`method_disabled`).
+   */
+  aauthAuthorities?: readonly string[];
+  /**
    * Longest an attestation keyd signs may stay valid, ms (`KEYD_MAX_ATTESTATION_TTL_MS`; default
    * and largest value 7 days, the verifier's own cap).
    */
@@ -166,6 +174,7 @@ export class KeydCore {
   readonly #tabs: TabDirectory;
   readonly #cis8: ContractAddress;
   readonly #cardSigning: boolean;
+  readonly #aauthAuthorities: readonly string[];
   readonly #maxAttestationTtlMs: number;
   readonly #store: StateStore;
   readonly #onFailure: ((reason: string) => void) | undefined;
@@ -188,6 +197,7 @@ export class KeydCore {
     this.#tabs = opts.tabs;
     this.#cis8 = opts.cis8 ?? TESTNET_CIS8;
     this.#cardSigning = opts.cardSigning ?? true;
+    this.#aauthAuthorities = [...(opts.aauthAuthorities ?? [])];
     this.#maxAttestationTtlMs = opts.maxAttestationTtlMs ?? MAX_ATTESTATION_TTL_MS;
     this.#store = opts.store;
     this.#onFailure = opts.onFailure;
@@ -249,6 +259,7 @@ export class KeydCore {
       signDrpRequest: (name, m) => this.signDrpRequest(name, m),
       signLimit: (name, m) => this.signLimit(name, m),
       signCard: (name, card) => this.signCard(name, card),
+      signAAuthRequest: (name, request) => this.signAAuthRequest(name, request),
       resyncLane: (name, r, sig, answered) => this.resyncLane(name, r, sig, answered),
     };
   }
@@ -436,6 +447,17 @@ export class KeydCore {
     });
     if (prot === undefined) throw new KeydError('internal', 'signCard produced no protected header');
     return { protected: prot, signature: base64urlEncode(signature) };
+  }
+
+  /**
+   * An AAuth request signature (aauth.ts): keyd builds the RFC 9421 signature base from the request's
+   * typed parts, presenting this key inline (`token` null, enrolment at the AAuth provider) or the
+   * given agent token, which must confirm this key. Buyer ed25519 keys only; no policy state; the
+   * audit entry's message hash is SHA-256 of the base. Refused, and audited, with `method_disabled`
+   * unless the request's authority is one of `aauthAuthorities` (none by default).
+   */
+  signAAuthRequest(name: string, request: AAuthSigningRequest): Promise<Uint8Array> {
+    return this.#sign('signAAuthRequest', name, (key, ctx) => aauthSigningBytes(request, key.secret.publicKey, ctx, this.#aauthAuthorities));
   }
 
   /**
