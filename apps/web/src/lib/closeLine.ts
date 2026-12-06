@@ -2,8 +2,11 @@
  * Closing a line from the owner's wallet (`tab_bureau.closeLine`, owner only): the facilitator
  * builds the sponsored transaction (`POST /sponsor/build`, which allows closeLine only for the
  * line's owner), the build is checked byte for byte against the request, and the wallet signs and
- * sends it. The line is then Closed: `check_spend` answers `LINE_NOT_ACTIVE`, so every seller's
- * tab-gate refuses new vouchers on it; its open tabs still settle what was used.
+ * sends it. The line is then Closed, and each tab it leaves open has a close request. `check_spend`
+ * checks the tab before the line, so it answers `TabNotActive` for those tabs. Every seller's
+ * tab-gate then refuses new vouchers on them (403 `tab_not_active`), and a new tab on the line is
+ * refused `line_not_active`. The open tabs still settle what was used
+ * (e2e/runs/2026-12-06-kill-switch-165316Z).
  */
 import { type ContractAddress, encodeCloseLineParams, toHex } from '@opentab/codec';
 import type { FacilitatorClient } from '../api/facilitator.js';
