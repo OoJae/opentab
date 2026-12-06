@@ -32,7 +32,7 @@ import { type AgentView, CIS8004, evaluateBadge, formatContractAddress } from '@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { type LintReport, lintSubject } from '../lint.js';
-import { type CardFetcher, inlineBytes, inlineCard, type NotaryChain, readAgent, tokenParam } from '../subject.js';
+import { type CardFetcher, inlineBytes, inlineCard, type NotaryChain, readAgent, tokenBodyParam } from '../subject.js';
 import { cardHosts, urlProblems } from '../urls.js';
 import { type FieldChange, fieldDiff } from './diff.js';
 import { editProse, type Explanation } from './prose.js';
@@ -40,7 +40,7 @@ import { transformCard } from './transforms.js';
 
 /** The repair request. `hostAt`: where the owner will host the bytes (an https URL, or `data` for a data: URI). */
 export const RepairRequest = z.strictObject({
-  token: tokenParam,
+  token: tokenBodyParam,
   card: inlineCard.optional(),
   hostAt: z.string().min(4).max(2048).optional(),
 });

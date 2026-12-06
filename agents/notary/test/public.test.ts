@@ -80,6 +80,8 @@ describe('Notary public app: free routes', () => {
     expect(await (await post(a, '/v1/lint', { token: '5' })).json()).toMatchObject({ pass: false, signature: 'invalid', failed: ['card.signature'] });
     chain.keys.set(toHex(serializeExternalKeyId(key)), { owner: agentView().ownerAccount, externalKey: key, proofScheme: 'solana-ed25519', metadata: [], status: 'Active', lastUpdated: 0n });
     expect(await (await post(a, '/v1/lint', { token: '5' })).json()).toEqual({ pass: true, mode: 'token', failed: [], warnings: [], signature: 'signed' });
+    // A token id typed as a JSON number is the same request.
+    expect(await (await post(a, '/v1/lint', { token: 5 })).json()).toEqual({ pass: true, mode: 'token', failed: [], warnings: [], signature: 'signed' });
     chain.ownerOfKey = async () => {
       throw new Error('UNAVAILABLE');
     };
@@ -118,7 +120,8 @@ describe('Notary public app: free routes', () => {
 
   it('validates lint requests', async () => {
     const { app: a } = app();
-    for (const body of [{}, { token: 'abc' }, { card: 5 }, { token: '5', extra: 1 }, { card: 'x' }]) expect((await post(a, '/v1/lint', body)).status, JSON.stringify(body)).toBe(400);
+    for (const body of [{}, { token: 'abc' }, { card: 5 }, { token: '5', extra: 1 }, { card: 'x' }, { token: -1 }, { token: 1.5 }, { token: 2 ** 53 }, { token: '05' }])
+      expect((await post(a, '/v1/lint', body)).status, JSON.stringify(body)).toBe(400);
     expect((await a.request('/v1/lint', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).status).toBe(415);
     expect((await a.request('/v1/lint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{' })).status).toBe(400);
     expect((await post(a, '/v1/lint', { card: 'x'.repeat(300_000) })).status).toBe(413);

@@ -28,6 +28,9 @@ The edge, the card directory loader and the card-path A2A alias come from @opent
 | `POST /v1/recheck/:token` | free | `{ token, lint: { pass, failed, warnings, card }, hosted: { badgeValid, issues } \| null, hostedError }` |
 | `GET /v1/rules`, `GET /v1/catalog` | free | the rule catalogue; endpoints and prices |
 
+In a body, `token` is the agent's CIS-8004 token id as a decimal string (`"1492"`) or, since 6 Dec
+2026, a JSON number (`1492`, a non-negative safe integer).
+
 Modes of a lint: `card` (inline card; registry rules skipped), `token` (the CIS-8004 record and the
 card fetched with `@opentab/registry`'s SSRF-safe fetch), `draft` (an inline card checked against a
 token's record; only `card.hash` skipped).

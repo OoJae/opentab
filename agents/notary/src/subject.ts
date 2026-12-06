@@ -41,12 +41,26 @@ export const tokenParam = z
   .regex(U64_RE, 'expected a u64 decimal string')
   .refine((s) => !U64_RE.test(s) || BigInt(s) < 1n << 64n, 'out of u64 range');
 
+/**
+ * A token id in a JSON body: the u64 decimal string, or a JSON number for the ids people type
+ * (`{"token": 1492}`), taken only as a non-negative safe integer and read as its decimal string.
+ */
+export const tokenBodyParam = z.union([
+  tokenParam,
+  z
+    .number()
+    .int()
+    .nonnegative()
+    .max(Number.MAX_SAFE_INTEGER)
+    .transform((n) => String(n)),
+]);
+
 /** An inline card: the JSON object, or its exact text (the bytes that would be hosted). */
 export const inlineCard = z.union([z.string().min(2).max(MAX_CARD_BYTES), z.record(z.string(), z.unknown())]);
 
 /** `POST /v1/lint` and `/v1/lint/bulk`: a token, a card, or both (a draft checked against the record). */
 export const LintRequest = z
-  .strictObject({ token: tokenParam.optional(), card: inlineCard.optional() })
+  .strictObject({ token: tokenBodyParam.optional(), card: inlineCard.optional() })
   .refine((r) => r.token !== undefined || r.card !== undefined, 'send a token, a card, or both');
 export type LintRequest = z.infer<typeof LintRequest>;
 
