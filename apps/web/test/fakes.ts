@@ -15,6 +15,8 @@ import {
   ed25519Sign,
   encodeConsentAttestationV1,
   fromHex,
+  KEY_TYPE_SECP256K1_COMPRESSED,
+  secp256k1PublicKey,
   SESSION_KEY_NAMESPACE,
   termsHash,
   toHex,
@@ -64,6 +66,10 @@ export const ATTESTOR_SEED = bytes(0x22);
 export const ATTESTOR_PUB = ed25519PublicKey(ATTESTOR_SEED);
 export const CI_ATTESTOR_SEED = bytes(0x33);
 export const CI_ATTESTOR_PUB = ed25519PublicKey(CI_ATTESTOR_SEED);
+/** TEST ONLY: an EVM buyer session key (spec §1.2), bound under {@link EVM_NAMESPACE}. */
+export const EVM_SESSION_SECRET = bytes(0x46);
+export const EVM_SESSION_PUB = secp256k1PublicKey(EVM_SESSION_SECRET);
+export const EVM_NAMESPACE = 'eip155:84532';
 
 export const VRA_TX = 'a1'.repeat(32);
 export const VAA_TX = 'b2'.repeat(32);
@@ -93,6 +99,21 @@ export function agentDetail(overrides: Partial<AgentDetail> = {}): AgentDetail {
         revokedAt: null,
       },
     ],
+    ...overrides,
+  };
+}
+
+/** The indexer's listing of {@link EVM_SESSION_PUB}, bound Active to the owner under {@link EVM_NAMESPACE}. */
+export function evmKeyListing(overrides: Partial<AgentDetail['keys'][number]> = {}): AgentDetail['keys'][number] {
+  return {
+    namespace: EVM_NAMESPACE,
+    keyType: KEY_TYPE_SECP256K1_COMPRESSED,
+    keyId: toHex(EVM_SESSION_PUB),
+    owner: OWNER,
+    status: 'Active',
+    registeredAt: '2026-11-18T10:06:00Z',
+    txHash: 'e5'.repeat(32),
+    revokedAt: null,
     ...overrides,
   };
 }

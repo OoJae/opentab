@@ -1,13 +1,28 @@
 // @vitest-environment jsdom
-import { decodeLineTermsV1, decodeOpenLineParams, ed25519KeyId, fromHex, sessionKeyHash, termsHash, toHex } from '@opentab/codec';
+import { decodeLineTermsV1, decodeOpenLineParams, ed25519KeyId, evmAddress, fromHex, secp256k1KeyId, sessionKeyHash, termsHash, toHex } from '@opentab/codec';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { encodeJsonBase64url } from '../src/lib/base64url.js';
 import { buildLineTerms, TERMS_TTL_MS } from '../src/lib/terms.js';
 import { ApiError } from '../src/lib/http.js';
 import { verifierConfigSchema } from '../src/api/verifier.js';
-import { agentDetail, BUREAU_INDEX, type FakeServices, fakeServices, NOW, OPEN_TX, OTHER, OWNER, SESSION_PUB, verifierConfig, WalletError } from './fakes.js';
-import { proposal } from './payloads.js';
+import {
+  agentDetail,
+  BUREAU_INDEX,
+  EVM_NAMESPACE,
+  EVM_SESSION_PUB,
+  evmKeyListing,
+  type FakeServices,
+  fakeServices,
+  NOW,
+  OPEN_TX,
+  OTHER,
+  OWNER,
+  SESSION_PUB,
+  verifierConfig,
+  WalletError,
+} from './fakes.js';
+import { evmProposal, proposal } from './payloads.js';
 import { renderAt } from './render.js';
 
 const NONCE = 0x0707070707070707n;
@@ -33,14 +48,14 @@ function setup(now: () => number = () => NOW): FakeServices {
 
 const linkPath = `/line/7#p=${encodeJsonBase64url(proposal)}`;
 
-function expectedHash(startedAt = NOW): string {
+function expectedHash(startedAt = NOW, key: { sessionKey: Uint8Array; sessionKeyNamespace?: string } = { sessionKey: SESSION_PUB }): string {
   return toHex(
     termsHash(
       buildLineTerms({
         bureauIndex: BUREAU_INDEX,
         buyerToken: 7n,
         owner: OWNER,
-        sessionKey: SESSION_PUB,
+        ...key,
         lineLimit: BigInt(proposal.lineLimit),
         perSellerMax: BigInt(proposal.perSellerMax),
         maxCycleMs: BigInt(proposal.maxCycleMs),
@@ -400,6 +415,104 @@ describe('/line/:agent', () => {
       services.indexer.agents.set('7', agentDetail({ keys: [] }));
       renderAt('/line/7', services);
       await screen.findByText(/no active session key/);
+    });
+  });
+
+  describe('an EVM session key (spec §1.2)', () => {
+    const evmPath = `/line/7#p=${encodeJsonBase64url(evmProposal)}`;
+    const evmKey = { sessionKey: EVM_SESSION_PUB, sessionKeyNamespace: EVM_NAMESPACE };
+    const evmId = secp256k1KeyId(EVM_SESSION_PUB, EVM_NAMESPACE);
+
+    function evmSetup(keys = [...agentDetail().keys, evmKeyListing()]): FakeServices {
+      const services = setup();
+      services.indexer.agents.set('7', agentDetail({ keys }));
+      return services;
+    }
+
+    it('says plainly that the key is an EVM key, with its address, and hashes terms that pin its key id', async () => {
+      renderAt(evmPath, evmSetup());
+      expect((await screen.findByTestId('terms-hash')).textContent).toBe(expectedHash(NOW, evmKey));
+      const facts = screen.getByTestId('session-key-facts').textContent ?? '';
+      expect(facts).toContain('EVM (secp256k1, signs with EIP-191 personal_sign)');
+      expect(facts).toContain(EVM_NAMESPACE);
+      expect(facts).toContain(evmAddress(EVM_SESSION_PUB));
+      expect(screen.getByText(new RegExp(`EVM session key, address ${evmAddress(EVM_SESSION_PUB)}`))).toBeTruthy();
+      expect(screen.queryByText(/does not list this session key/)).toBeNull();
+    });
+
+    it('opens the line with the 33-byte key and its eip155 key id', async () => {
+      const services = evmSetup();
+      renderAt(evmPath, services);
+      await connect();
+      fireEvent.click(button(/prove eligibility/i));
+      await screen.findByText(/Eligibility attested/);
+      expect(toHex(termsHash(decodeLineTermsV1(fromHex(services.verifier.created[0]?.terms ?? ''))))).toBe(expectedHash(NOW, evmKey));
+      fireEvent.click(button(/open the line/i));
+      await screen.findByText('Line #5 is open.');
+      const params = decodeOpenLineParams(fromHex(services.facilitator.requests[0]?.parameter ?? ''));
+      expect(params.sessionKey).toEqual(evmId);
+      expect(params.terms.sessionKeyHash).toEqual(sessionKeyHash(evmId));
+    });
+
+    it('shows the scheme of an ed25519 key too', async () => {
+      renderAt(linkPath, setup());
+      const facts = (await screen.findByTestId('session-key-facts')).textContent ?? '';
+      expect(facts).toContain('ed25519');
+      expect(facts).not.toContain('EVM');
+    });
+
+    it('refuses an EVM key that CIS-8 lists as revoked', async () => {
+      renderAt(evmPath, evmSetup([evmKeyListing({ status: 'Revoked', revokedAt: '2026-11-19T00:00:00Z' })]));
+      await screen.findByText(/session key is revoked/);
+      await connect();
+      expect(button(/prove eligibility/i).disabled).toBe(true);
+    });
+
+    it('looks the key up by its whole key id: the same key under another chain id is not it', async () => {
+      renderAt(evmPath, evmSetup([evmKeyListing({ namespace: 'eip155:1', status: 'Revoked' })]));
+      await screen.findByText(/does not list this session key/);
+      expect(screen.queryByText(/session key is revoked/)).toBeNull();
+    });
+
+    it.each([
+      ['33 bytes with a bad prefix', { sessionKey: `04${toHex(EVM_SESSION_PUB).slice(2)}` }, /start with 02 or 03/],
+      ['eip155:0', { sessionKeyNamespace: 'eip155:0' }, /no leading zero/],
+      ['no namespace', { sessionKeyNamespace: undefined }, /needs its eip155/],
+      ['an ed25519 key under eip155', { sessionKey: toHex(SESSION_PUB) }, /not under an eip155 namespace/],
+    ])('refuses a link whose EVM key has %s, and shows no terms', async (_n, patch, words) => {
+      const services = evmSetup();
+      renderAt(`/line/7#p=${encodeJsonBase64url({ ...evmProposal, ...patch })}`, services);
+      await screen.findByText(words);
+      expect(screen.queryByTestId('terms-hash')).toBeNull();
+      expect(screen.queryByRole('button', { name: /prove eligibility/i })).toBeNull();
+      expect(services.verifier.calls).not.toContain('createRequest');
+    });
+
+    it('lets the owner choose an active EVM key in the form, by its address', async () => {
+      const services = evmSetup();
+      renderAt('/line/7', services);
+      const ed25519Hash = (await screen.findByTestId('terms-hash')).textContent;
+      const select = screen.getByLabelText('Session key') as HTMLSelectElement;
+      const evmOption = Array.from(select.options).find((o) => o.textContent?.startsWith('EVM '));
+      expect(evmOption?.textContent).toContain(evmAddress(EVM_SESSION_PUB));
+      expect(evmOption?.textContent).toContain(EVM_NAMESPACE);
+      fireEvent.change(select, { target: { value: evmOption?.value } });
+      await waitFor(() => expect(screen.getByTestId('terms-hash').textContent).not.toBe(ed25519Hash));
+      expect(screen.getByTestId('session-key-facts').textContent).toContain(evmAddress(EVM_SESSION_PUB));
+      await connect();
+      fireEvent.click(button(/prove eligibility/i));
+      await screen.findByText(/Eligibility attested/);
+      fireEvent.click(button(/open the line/i));
+      await screen.findByText('Line #5 is open.');
+      expect(decodeOpenLineParams(fromHex(services.facilitator.requests[0]?.parameter ?? '')).sessionKey).toEqual(evmId);
+    });
+
+    it('offers an owner with only an EVM key that key, and leaves out keys of other forms', async () => {
+      renderAt('/line/7', evmSetup([evmKeyListing(), evmKeyListing({ keyType: 'ed25519' }), evmKeyListing({ namespace: 'eip155:01' })]));
+      await screen.findByTestId('terms-hash');
+      const select = screen.getByLabelText('Session key') as HTMLSelectElement;
+      expect(select.options).toHaveLength(1);
+      expect(select.value).toBe(`${EVM_NAMESPACE}/${toHex(EVM_SESSION_PUB)}`);
     });
   });
 });

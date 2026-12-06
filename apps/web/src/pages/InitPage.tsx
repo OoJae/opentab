@@ -5,7 +5,7 @@
  * Wallet to sign and send the steps one at a time, in order. Each step is titled by its call, not by
  * the link: the link's own label is shown only as the link's words.
  */
-import { contractAddress, formatContractAddress, toHex } from '@opentab/codec';
+import { contractAddress, formatContractAddress, fromHex, toHex } from '@opentab/codec';
 import { useMemo, useState } from 'react';
 import { ConnectWallet } from '../components/ConnectWallet.js';
 import { ErrorNotice, Facts, Hex, Notice, Progress, TxLink } from '../components/ui.js';
@@ -14,6 +14,7 @@ import { fragmentParam, PayloadError } from '../lib/base64url.js';
 import { formatCcd, formatUtc } from '../lib/format.js';
 import { agentText, callTitle, type PreparedInit, type PreparedStep, prepareInit } from '../lib/initPayload.js';
 import { sponsoredCall, walletTxHash } from '../lib/sponsoredCall.js';
+import { describeSessionKey } from '../lib/terms.js';
 import { Link } from '../router.js';
 import { useServices } from '../services.js';
 import { useOwnerWallet } from '../wallet/useOwnerWallet.js';
@@ -177,6 +178,8 @@ function InitSteps({ init }: { init: PreparedInit }) {
 function StepDetails({ step }: { step: PreparedStep }) {
   if (step.kind === 'openLine') {
     const p = step.proposal;
+    // prepareInit checked the key: an ed25519 key, or an EVM key under its eip155 namespace.
+    const key = describeSessionKey(fromHex(p.sessionKey), p.sessionKeyNamespace);
     return (
       <Facts
         items={[
@@ -184,6 +187,8 @@ function StepDetails({ step }: { step: PreparedStep }) {
           ['Most for one seller', formatCcd(BigInt(p.perSellerMax))],
           ['Valid until', formatUtc(BigInt(p.validUntil))],
           ['Session key', <span key="k" className="mono">{p.sessionKey}</span>],
+          ['Session key scheme', key.evmAddress === null ? key.schemeText : `${key.schemeText}, under ${key.namespace}`],
+          ...(key.evmAddress === null ? [] : ([['EVM address', <span key="a" className="mono">{key.evmAddress}</span>]] as const)),
         ]}
       />
     );

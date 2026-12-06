@@ -1,11 +1,25 @@
-import { ed25519KeyId, sha256, TESTNET_CIS8, toHex } from '@opentab/codec';
+import { ed25519KeyId, evmAddress, secp256k1KeyId, sha256, TESTNET_CIS8, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { companionLabel, companionUrl } from '../../../packages/cli/src/commands/initLink.js';
 import { RECEIVE } from '../../../packages/onboard/src/cis8004.js';
 import { decodeJsonBase64url, fragmentParam, PayloadError } from '../src/lib/base64url.js';
 import { agentText, callTitle, prepareInit } from '../src/lib/initPayload.js';
-import { OTHER, OWNER, SESSION_PUB } from './fakes.js';
-import { BUREAU, CARD_URI, encodeInit, initRequest, proposal, registerAgentParam, registerKeyParam, registerSellerParam, setAgentUriParam, setWalletParam } from './payloads.js';
+import { EVM_NAMESPACE, EVM_SESSION_PUB, OTHER, OWNER, SESSION_PUB, SESSION_SEED } from './fakes.js';
+import {
+  BUREAU,
+  CARD_URI,
+  encodeInit,
+  evmProof,
+  evmProposal,
+  evmRegisterKeyParam,
+  initRequest,
+  proposal,
+  registerAgentParam,
+  registerKeyParam,
+  registerSellerParam,
+  setAgentUriParam,
+  setWalletParam,
+} from './payloads.js';
 
 type Json = Record<string, unknown>;
 const steps = (r: Json): Json[] => r['steps'] as Json[];
@@ -22,6 +36,16 @@ const oneStep = (step: Json, agent?: string): Json => {
   return agent === undefined ? r : { ...r, agent };
 };
 const update = (receiveName: string, parameter: string, index = '12802'): Json => ({ kind: 'update', label: 'x', contract: { index, subindex: '0' }, receiveName, maxEnergy: '30000', parameter });
+/** A buyer's one-step link for agent #7, as `opentab init --role buyer` prints them after register. */
+const buyerStep = (step: Json, role: 'buyer' | 'seller' = 'buyer'): Json => initRequest({ role, agent: '7', steps: [step] });
+const bindKey = (parameter: string): Json => update('CIS-8.registerExternalKey', parameter, '12801');
+const EVM_ID = secp256k1KeyId(EVM_SESSION_PUB, EVM_NAMESPACE);
+/** The TEST-ONLY EVM key's proof for the owner with the other recovery id, which recovers another key. */
+function otherV(): Uint8Array {
+  const sig = evmProof(OWNER, EVM_ID);
+  sig[64] = sig[64] === 27 ? 28 : 27;
+  return sig;
+}
 
 function refusal(value: unknown): string {
   try {
@@ -63,6 +87,48 @@ describe('prepareInit', () => {
     if (step?.kind !== 'openLine') throw new Error('expected openLine');
     expect(step.href.startsWith('/line/7#p=')).toBe(true);
     expect(decodeJsonBase64url(fragmentParam(step.href.split('#')[1] ?? '', 'p') ?? '')).toEqual(proposal);
+  });
+
+  it('decodes a buyer’s EVM session key registration and checks its ethereum-personal-sign proof', () => {
+    const init = prepareInit(encodeInit(buyerStep(bindKey(evmRegisterKeyParam()))), BUREAU);
+    const step = init.steps[0];
+    if (step?.kind !== 'update') throw new Error('expected an update');
+    expect(step.decoded?.fields).toContainEqual(['externalKey.namespace', EVM_NAMESPACE]);
+    expect(step.decoded?.fields).toContainEqual(['externalKey.keyType', 'secp256k1-compressed']);
+    expect(step.decoded?.fields).toContainEqual(['externalKey.publicKey', toHex(EVM_SESSION_PUB)]);
+    expect(step.decoded?.fields).toContainEqual(['proof.scheme', 'ethereum-personal-sign']);
+    expect(step.decoded?.checks[0]).toBe('The key ownership proof (ethereum-personal-sign) verifies for this account (CIS-8 canonical message).');
+    expect(step.decoded?.checks[1]).toContain(evmAddress(EVM_SESSION_PUB));
+    expect(step.decoded?.checks[1]).toContain(EVM_NAMESPACE);
+  });
+
+  it('turns an openLine step for an EVM key into a link carrying its namespace', () => {
+    const init = prepareInit(encodeInit(buyerStep({ kind: 'openLine', label: 'Open the line', buyerToken: '7', proposal: evmProposal })), BUREAU);
+    const step = init.steps[0];
+    if (step?.kind !== 'openLine') throw new Error('expected openLine');
+    expect(decodeJsonBase64url(fragmentParam(step.href.split('#')[1] ?? '', 'p') ?? '')).toEqual(evmProposal);
+  });
+
+  it.each([
+    ['an EVM key in a seller’s link', buyerStep(bindKey(evmRegisterKeyParam()), 'seller'), 'only a buyer binds an EVM (secp256k1) session key'],
+    ['an EVM key with a solana-ed25519 proof', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { scheme: 'solana-ed25519' }))), 'does not carry an ethereum-personal-sign proof'],
+    ['an ed25519 key with an ethereum-personal-sign proof', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { externalKey: ed25519KeyId(SESSION_PUB) }))), 'not an ed25519 key with a solana-ed25519 proof'],
+    ['an ed25519 key under eip155', buyerStep(bindKey(registerKeyParam(OWNER, SESSION_SEED, EVM_NAMESPACE))), 'not a ccdtab:session-v1 session key'],
+    ['an EVM key under ccdtab:session-v1', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { externalKey: { namespace: 'ccdtab:session-v1' } }))), 'not under an eip155:<chain id> namespace'],
+    ['an EVM key under eip155:0', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { externalKey: { namespace: 'eip155:0' } }))), 'not under an eip155:<chain id> namespace'],
+    ['an EVM key under a chain id with a leading 0', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { externalKey: { namespace: 'eip155:084532' } }))), 'not under an eip155:<chain id> namespace'],
+    ['an EVM key of 33 bytes with a bad prefix', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { externalKey: { publicKey: Uint8Array.of(4, ...EVM_SESSION_PUB.subarray(1)) } }))), 'not a 33-byte compressed secp256k1 key'],
+    ['an EVM key of 32 bytes', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { externalKey: { publicKey: EVM_SESSION_PUB.subarray(1) } }))), 'not a 33-byte compressed secp256k1 key'],
+    ['an EVM proof for another account', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { signature: evmProof(OTHER, EVM_ID) }))), 'does not verify'],
+    ['an EVM proof by another key', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { signature: evmProof(OWNER, EVM_ID, new Uint8Array(32).fill(0x47)) }))), 'does not verify'],
+    ['an EVM proof whose v recovers another key', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { signature: otherV() }))), 'does not verify'],
+    ['a 64-byte EVM proof', buyerStep(bindKey(evmRegisterKeyParam(OWNER, { signature: evmProof(OWNER, EVM_ID).subarray(0, 64) }))), 'does not verify'],
+    ['an openLine for an EVM key of 33 bytes with a bad prefix', buyerStep({ kind: 'openLine', label: 'x', buyerToken: '7', proposal: { ...evmProposal, sessionKey: `05${evmProposal.sessionKey.slice(2)}` } }), 'step 1: the line proposal\'s session key is not usable: A 33-byte EVM session key must start with 02 or 03'],
+    ['an openLine for an EVM key under eip155:0', buyerStep({ kind: 'openLine', label: 'x', buyerToken: '7', proposal: { ...evmProposal, sessionKeyNamespace: 'eip155:0' } }), 'no leading zero'],
+    ['an openLine for an EVM key with no namespace', buyerStep({ kind: 'openLine', label: 'x', buyerToken: '7', proposal: { ...evmProposal, sessionKeyNamespace: undefined } }), 'needs its eip155'],
+    ['an openLine for an ed25519 key under eip155', buyerStep({ kind: 'openLine', label: 'x', buyerToken: '7', proposal: { ...proposal, sessionKeyNamespace: EVM_NAMESPACE } }), 'not under an eip155 namespace'],
+  ])('refuses %s', (_n, value, words) => {
+    expect(refusal(value)).toContain(words);
   });
 
   it.each([
@@ -152,6 +218,8 @@ describe('the companion link opentab init prints', () => {
     ['CIS-8004.register', { index: '12802', subindex: '0' }, registerAgentParam(), 'agentUri'],
     ['CIS-8004.setAgentWallet', { index: '12802', subindex: '0' }, setWalletParam(), 'tokenId'],
     ['CIS-8.registerExternalKey', { index: '12801', subindex: '0' }, registerKeyParam(), 'externalKey.namespace'],
+    // A buyer's EVM session key (opentab init --key-type secp256k1), with its ethereum-personal-sign proof.
+    ['CIS-8.registerExternalKey', { index: '12801', subindex: '0' }, evmRegisterKeyParam(), 'proof.scheme'],
     // The badge step (decoded: the token, the card URI and its hash) and a seller's last owner call.
     ['CIS-8004.setAgentURI', { index: '12802', subindex: '0' }, setAgentUriParam(7n), 'metadataHash'],
     ['tab_bureau.registerSeller', { index: BUREAU.toString(), subindex: '0' }, registerSellerParam(7n), 'policy.maxTabLimit'],

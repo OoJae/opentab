@@ -9,7 +9,7 @@
  * The page offers only the tiers the attestor's `GET /config` lists (T0 only on the hosted
  * deployment), and shows text from the URL only once it is a valid token id.
  */
-import { SESSION_KEY_NAMESPACE, fromHex, toHex } from '@opentab/codec';
+import { type ExternalKeyId, fromHex, toHex } from '@opentab/codec';
 import { type FormEvent, useMemo, useState } from 'react';
 import type { AgentDetail, Cis8Key } from '../api/indexer.js';
 import type { CredentialType, Tier, VerifierConfig } from '../api/verifier.js';
@@ -27,8 +27,13 @@ import {
   buildLineTerms,
   DEFAULT_TERMS,
   decodeLineProposal,
+  describeSessionKey,
   describeTerms,
+  keyChoice,
   type LineProposal,
+  listedKeyIs,
+  listedSessionKey,
+  parseKeyChoice,
   sessionKeyId,
   TERMS_TTL_MS,
   type TermsInput,
@@ -113,9 +118,12 @@ export function LinePage({ agent, hash }: { agent: string; hash: string }) {
   );
 }
 
-/** Active session keys of the agent's owner, in the OpenTab namespace. */
+/**
+ * Active session keys of the agent's owner: ed25519 keys in the OpenTab namespace and EVM keys
+ * (secp256k1) under an eip155 namespace.
+ */
 function sessionKeyCandidates(agent: AgentDetail): Cis8Key[] {
-  return agent.keys.filter((k) => k.namespace === SESSION_KEY_NAMESPACE && k.status === 'Active' && k.owner === agent.owner && k.keyId.length === 64);
+  return agent.keys.filter((k) => listedSessionKey(k) !== null && k.status === 'Active' && k.owner === agent.owner);
 }
 
 interface Draft {
@@ -123,6 +131,7 @@ interface Draft {
   readonly perSellerMax: string;
   readonly cycleHours: string;
   readonly validDays: string;
+  /** The chosen key as `<namespace>/<public key hex>` ({@link keyChoice}), or empty. */
   readonly sessionKey: string;
 }
 
@@ -167,7 +176,7 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
     perSellerMax: ccdInputValue(DEFAULT_TERMS.perSellerMax),
     cycleHours: String(DEFAULT_TERMS.maxCycleMs / 3_600_000n),
     validDays: String(DEFAULT_TERMS.validForMs / 86_400_000n),
-    sessionKey: candidates[0]?.keyId ?? '',
+    sessionKey: candidates[0] === undefined ? '' : keyChoice(candidates[0].namespace, candidates[0].keyId),
   }));
   // Only what the attestor offers (`GET /config`), and only what the page can describe.
   const tierOptions: [CredentialType, Tier][] = [
@@ -190,12 +199,17 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
   const locked = proof.status !== 'idle' && proof.status !== 'error';
   const expiry = BigInt(session.startedAt + TERMS_TTL_MS);
 
-  // The session key: from the proposal (checked against the indexer) or chosen in the form.
-  const keyHex = proposal?.sessionKey ?? draft.sessionKey;
-  const listed = agent.keys.find((k) => k.namespace === SESSION_KEY_NAMESPACE && k.keyId === keyHex && k.owner === agent.owner);
+  // The session key: from the proposal (checked against the indexer) or chosen in the form. It is
+  // looked up in CIS-8 by its whole key id: namespace, key type and public key.
+  const chosen = useMemo(
+    () => (proposal !== null ? { publicKey: fromHex(proposal.sessionKey), namespace: proposal.sessionKeyNamespace } : parseKeyChoice(draft.sessionKey)),
+    [proposal, draft.sessionKey],
+  );
+  const keyId: ExternalKeyId | null = chosen === null ? null : sessionKeyId(chosen.publicKey, chosen.namespace);
+  const listed = keyId === null ? undefined : agent.keys.find((k) => listedKeyIs(k, keyId) && k.owner === agent.owner);
   const keyProblem =
-    keyHex === ''
-      ? 'The owner of this agent has no active session key in ccdtab:session-v1. Run `opentab init` first.'
+    proposal === null && draft.sessionKey === ''
+      ? 'The owner of this agent has no active session key, ed25519 in ccdtab:session-v1 or EVM (secp256k1) under eip155. Run `opentab init` first.'
       : listed?.status === 'Revoked'
         ? 'This session key is revoked in CIS-8. Ask for a new link with an active key.'
         : null;
@@ -206,7 +220,8 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
         bureauIndex: BigInt(services.config.bureauIndex),
         buyerToken: token,
         owner: agent.owner,
-        sessionKey: fromHex(proposal.sessionKey, 32),
+        sessionKey: fromHex(proposal.sessionKey),
+        sessionKeyNamespace: proposal.sessionKeyNamespace,
         lineLimit: BigInt(proposal.lineLimit),
         perSellerMax: BigInt(proposal.perSellerMax),
         maxCycleMs: BigInt(proposal.maxCycleMs),
@@ -221,12 +236,14 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
     const days = /^[0-9]{1,4}$/.test(draft.validDays) ? BigInt(draft.validDays) : null;
     if (lineLimit === null || perSellerMax === null) return 'Enter amounts in CCD with at most 6 decimals.';
     if (hours === null || days === null) return 'Enter whole hours and days.';
-    if (!/^[0-9a-f]{64}$/.test(draft.sessionKey)) return 'Choose a session key.';
+    const key = parseKeyChoice(draft.sessionKey);
+    if (key === null) return 'Choose a session key.';
     return {
       bureauIndex: BigInt(services.config.bureauIndex),
       buyerToken: token,
       owner: agent.owner,
-      sessionKey: fromHex(draft.sessionKey, 32),
+      sessionKey: key.publicKey,
+      sessionKeyNamespace: key.namespace,
       lineLimit,
       perSellerMax,
       maxCycleMs: hours * 3_600_000n,
@@ -286,7 +303,7 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
         { facilitator, wallet },
         {
           terms,
-          sessionKey: sessionKeyId(input.sessionKey),
+          sessionKey: sessionKeyId(input.sessionKey, input.sessionKeyNamespace),
           eligibility: proof.value,
           sender: owner.state.account,
           nowMs: services.now(),
@@ -330,6 +347,7 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
         ) : (
           <TermsForm draft={draft} candidates={candidates} disabled={locked} onChange={setDraft} />
         )}
+        {keyId !== null ? <SessionKeyFacts keyId={keyId} /> : null}
         {keyProblem !== null ? <ErrorNotice error={new UserFacingError(keyProblem)} /> : null}
         {keyProblem === null && listed === undefined ? (
           <Notice tone="warning" title="The indexer does not list this session key for the owner yet.">
@@ -348,7 +366,7 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
         {terms !== null && hashHex !== null && typeof input !== 'string' ? (
           <>
             <dl className="clauses">
-              {describeTerms(terms, input.sessionKey).map((c) => (
+              {describeTerms(terms, input.sessionKey, input.sessionKeyNamespace).map((c) => (
                 <div key={c.title} className="clause">
                   <dt>{c.title}</dt>
                   <dd>{c.text}</dd>
@@ -474,6 +492,23 @@ function StepError({ error, onRetry, onStartOver }: { error: unknown; onRetry: (
   );
 }
 
+/** Which key signs for the agent: its scheme in plain words, its namespace, and an EVM key's address. */
+function SessionKeyFacts({ keyId }: { keyId: ExternalKeyId }) {
+  const key = describeSessionKey(keyId.publicKey, keyId.namespace);
+  return (
+    <div data-testid="session-key-facts">
+      <Facts
+        items={[
+          ['Session key scheme', key.schemeText],
+          ['CIS-8 namespace', <span key="n" className="mono">{key.namespace}</span>],
+          ...(key.evmAddress === null ? [] : ([['EVM address', <span key="a" className="mono">{key.evmAddress}</span>]] as const)),
+          ['Session public key', <span key="k" className="mono">{key.publicKeyHex}</span>],
+        ]}
+      />
+    </div>
+  );
+}
+
 function TermsForm({ draft, candidates, disabled, onChange }: { draft: Draft; candidates: readonly Cis8Key[]; disabled: boolean; onChange: (d: Draft) => void }) {
   const set = (field: keyof Draft) => (e: FormEvent<HTMLInputElement | HTMLSelectElement>) => onChange({ ...draft, [field]: e.currentTarget.value });
   return (
@@ -501,8 +536,8 @@ function TermsForm({ draft, candidates, disabled, onChange }: { draft: Draft; ca
           <select id="session-key" value={draft.sessionKey} onChange={set('sessionKey')}>
             {candidates.length === 0 ? <option value="">No active session key</option> : null}
             {candidates.map((k) => (
-              <option key={k.keyId} value={k.keyId}>
-                {shortHex(k.keyId, 10)} (registered {formatUtc(k.registeredAt)})
+              <option key={keyChoice(k.namespace, k.keyId)} value={keyChoice(k.namespace, k.keyId)}>
+                {keyOptionText(k)}
               </option>
             ))}
           </select>
@@ -510,4 +545,12 @@ function TermsForm({ draft, candidates, disabled, onChange }: { draft: Draft; ca
       </fieldset>
     </form>
   );
+}
+
+/** A key in the form's list: an ed25519 key by its public key, an EVM key by its address and chain. */
+function keyOptionText(k: Cis8Key): string {
+  const key = listedSessionKey(k);
+  const registered = `registered ${formatUtc(k.registeredAt)}`;
+  if (key === null || key.publicKey.length === 32) return `${shortHex(k.keyId, 10)} (${registered})`;
+  return `EVM ${describeSessionKey(key.publicKey, key.namespace).evmAddress ?? ''} on ${k.namespace} (${registered})`;
 }
