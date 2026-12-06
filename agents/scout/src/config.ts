@@ -5,6 +5,7 @@
  */
 import os from 'node:os';
 import path from 'node:path';
+import { isServerIdentifier } from '@opentab/aauth';
 import { envFields, loadEnv } from '@opentab/agent-kit';
 import { contractAddress } from '@opentab/codec';
 import { z } from 'zod';
@@ -253,6 +254,14 @@ export const runEnvShape = {
    * A2A endpoint (its card's JSON-RPC interface, else `<origin>/a2a/v1`).
    */
   HANDSHAKE_BINDING: z.enum(['auto', 'http', 'a2a']).default('auto'),
+  /**
+   * AAuth (opt-in): the AAuth agent provider that issues Scout's session key an agent token, e.g.
+   * https://aauth-testnet.agentcards.site. Scout then presents it, signed per request by keyd, on its
+   * calls to the sellers; keyd signs them only for the hosts in its KEYD_AAUTH_AUTHORITIES. Unset: off.
+   */
+  AAUTH_PROVIDER: z.string().max(260).refine((s) => isServerIdentifier(s), 'an https issuer identifier (no path, no trailing slash)').optional(),
+  /** The badge the provider should find the key linked from (a hint; default SCOUT_TOKEN). */
+  AAUTH_BADGE: u64.optional(),
   LOG_LEVEL: envFields.logLevel(),
 } as const;
 

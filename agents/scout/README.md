@@ -184,6 +184,31 @@ deployment: it records `RAILWAY_DEPLOYMENT_ID` in `<OUTPUT_DIR>/run-on-start.jso
 so a restart of the same deployment (which keeps its old variables) does not start another paid
 run.
 
+## AAuth (opt-in)
+
+With `AAUTH_PROVIDER` set, Scout presents an AAuth agent token (AAuth Protocol draft -11) on every
+request its client sends to a seller (the probes, the handshake, paid calls, status and close): the
+provider's JWT for Scout's session key, each request signed by that key in keyd (RFC 9421,
+`signAAuthRequest`). A tab-gate with `AAUTH_ISSUERS` verifies it, checks it against the tab's buyer
+and names the agent to its upstream (`services/tab-gate/README.md`, "AAuth agent tokens"); a seller
+without it ignores the headers. Nothing else changes: vouchers, receipts and the handshake are the
+same with it or without it.
+
+- **Enrolment.** At the first request Scout enrols its key at the provider (a signed `POST
+  /.well-known/aauth/enroll` with the hint `{ namespace: ccdtab:session-v1, badge: AAUTH_BADGE or
+  SCOUT_TOKEN }`) and keeps the token until 5 minutes before it expires (an hour). The provider
+  issues one only when the key is Active in CIS-8 and the badge's external reference links that
+  key: `scripts/testnet/aauth-link.ts` sets it (one transaction from the badge owner, dry run by
+  default). Scout's badge links its ERC-8004 EVM key today; linking the session key instead needs
+  `--replace` and ends that link.
+- **Fail open.** Without a token (the provider down or refusing, keyd not allowing AAuth for a
+  host) the request goes out unsigned, as before, and Scout logs the reason once a minute
+  (`AAuth: request sent without an agent token`). After a failed enrolment it asks the provider
+  again at most every 30 s.
+- **keyd.** Scout's keyd must allow it: `KEYD_AAUTH_AUTHORITIES` lists the provider's host and the
+  sellers' (`packages/keyd/README.md`, "AAuth request signatures"). keyd then makes two signatures
+  per paid call (the voucher and the request).
+
 ## Configuration
 
 | Variable | Default | |
@@ -208,6 +233,7 @@ run.
 | `WALLET_SIGNER`, `WALLET_KEY_FILE` | `keyfile` | `keyfile` loads W_scout's exported key from a path outside the repo; `ccd-signer` uses ccd-signer for `SCOUT_WALLET` |
 | `ANCHOR_REPORTS` | `0` | `1`: anchor each report hash from the wallet |
 | `HANDSHAKE_SELLER_CHECKS` | `on` | before a tab is opened, the seller's badge recomputes valid and its card at agent_uri hashes to the on-chain metadata_hash and declares the handshake URL dialled (cached 5 min per seller; a card that could not be fetched is not cached, and that open fails `card_unavailable`); `off` skips both |
+| `AAUTH_PROVIDER`, `AAUTH_BADGE` | unset, `SCOUT_TOKEN` | AAuth (above): the agent provider's issuer URL (`https://aauth-testnet.agentcards.site`; unset: off) and the badge named in its hint; needs `KEYD_AAUTH_AUTHORITIES` in Scout's keyd |
 | `HANDSHAKE_BINDING` | `auto` | the handshake's binding (spec §5.1): `auto` dials HTTP unless the seller's card (read by the checks above) declares the A2A binding alone; `http`; `a2a` sends the hello as an A2A `SendMessage` to the seller's A2A endpoint (its card's JSON-RPC interface on the seller's origin, else `<origin>/a2a/v1`) |
 | `PORT`, `PUBLIC_BASE_URL`, `LOG_LEVEL` | 8080, required for the service, `info` | every public URL derives from `PUBLIC_BASE_URL` |
 | `SCOUT_OWNER` | required for the service | the card's badge owner |

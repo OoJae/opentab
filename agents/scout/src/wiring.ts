@@ -10,9 +10,10 @@
  * together.
  */
 import Anthropic from '@anthropic-ai/sdk';
+import { AAuthAgent, aauthFetch, type AAuthSigner } from '@opentab/aauth';
 import { createClaude, createLogger, type Logger } from '@opentab/agent-kit';
 import { GrpcClientChain, HttpFacilitator, OpenTabClient, type OpenTabClientOptions } from '@opentab/client';
-import { caip2FromGenesis, testnetGenesis } from '@opentab/codec';
+import { caip2FromGenesis, SESSION_KEY_NAMESPACE, testnetGenesis } from '@opentab/codec';
 import { type RegistryAdapters, registryAdapters } from '@opentab/handshake';
 import { IndexerClient } from '@opentab/indexer-client';
 import { type AccountTxSigner, CcdSignerAccountSigner, defaultSocketPath, KeydClient, type KeydClientOptions, KeyFileAccountSigner } from '@opentab/keyd';
@@ -63,6 +64,31 @@ export function keydClientOptions(env: Pick<RunEnv, 'KEYD_SOCKET'>): KeydClientO
  */
 export function sellerChecks(on: 'on' | 'off', adapters: Pick<RegistryAdapters, 'cards' | 'badges'>): Pick<OpenTabClientOptions, 'cards' | 'badges'> {
   return on === 'on' ? { cards: adapters.cards, badges: adapters.badges } : {};
+}
+
+/**
+ * The client's fetch with AAuth (`AAUTH_PROVIDER`): every request to a configured seller presents
+ * the session key's agent token, signed per request by keyd. Without a token (the provider refuses,
+ * keyd does not allow the host) requests go out as before, and the reason is logged once a minute.
+ * Unset: `inner` itself.
+ */
+export function aauthClientFetch(
+  env: Pick<RunEnv, 'AAUTH_PROVIDER' | 'AAUTH_BADGE' | 'SCOUT_TOKEN'>,
+  signer: AAuthSigner,
+  origins: readonly string[],
+  inner: typeof fetch,
+  log: Logger,
+): typeof fetch {
+  if (env.AAUTH_PROVIDER === undefined) return inner;
+  const badge = env.AAUTH_BADGE ?? env.SCOUT_TOKEN;
+  const agent = new AAuthAgent({
+    provider: env.AAUTH_PROVIDER,
+    signer,
+    hint: { namespace: SESSION_KEY_NAMESPACE, ...(badge === undefined ? {} : { badge }) },
+    onToken: (t) => log('info', 'AAuth agent token', { agent: t.claims.agent, issuer: t.claims.issuer, expiresAt: new Date(t.claims.expiresAt * 1000).toISOString() }),
+  });
+  log('info', 'AAuth on: presenting an agent token to the sellers', { provider: env.AAUTH_PROVIDER, sellers: origins.length });
+  return aauthFetch({ agent, fetch: inner, origins, log });
 }
 
 /** Thrown by {@link buildLiveScout} for a paid run whose variables are missing: retrying cannot help. */
@@ -143,12 +169,13 @@ export async function buildLiveScout(env: RunEnv, opts: { readonly dryRun: boole
       if (env.SCOUT_WALLET !== undefined && wallet.address !== env.SCOUT_WALLET) throw new Error('the wallet signer is not SCOUT_WALLET');
       const handshake = registryAdapters({ client: grpc, bureau: env.BUREAU });
       const clientChain = retryingClientChain(new GrpcClientChain(grpc, { bureau: env.BUREAU }), { onRetry });
+      const buyer = keyd.buyer(env.KEYD_BUYER_KEY);
       const client = new OpenTabClient({
         genesis,
         bureau: env.BUREAU,
         buyerToken: required(env.SCOUT_TOKEN, 'SCOUT_TOKEN'),
         lineId: required(env.LINE_ID, 'LINE_ID'),
-        signer: keyd.buyer(env.KEYD_BUYER_KEY),
+        signer: buyer,
         wallet,
         chain: clientChain,
         facilitator: new HttpFacilitator({ baseUrl: required(env.FACILITATOR_URL, 'FACILITATOR_URL') }),
@@ -157,7 +184,7 @@ export async function buildLiveScout(env: RunEnv, opts: { readonly dryRun: boole
         handshakeBinding: env.HANDSHAKE_BINDING,
         cycleBudget: config.policy.sellerBudget,
         maxExactAmount: config.policy.maxExactPerCall,
-        fetch: guard.fetch,
+        fetch: aauthClientFetch(env, buyer, config.sellers.map((s) => s.origin), guard.fetch, log),
       });
       live = new ClientPayments({ client, guard, fetch, network, state: new TabStateFile(env.OUTPUT_DIR), chain: clientChain, log, walletTask: (task) => gate.walletUse(task) });
       const restored = await live.restore(config.sellers);
