@@ -224,6 +224,34 @@ describe('topology', () => {
     expect([service.RUN_EVERY_MS, service.RUN_ON_START, service.SETTLE_EVERY_MS, service.LINE_ID]).toEqual([604_800_000, 'off', 15_000, 3n]);
   });
 
+  it('declares the AAuth variables by name only, so AAuth is off as deployed, and each service accepts them once set', async () => {
+    const GATE = ['AAUTH_ISSUERS', 'AAUTH_AUTHORITY'];
+    const SCOUT = ['AAUTH_PROVIDER', 'AAUTH_BADGE', 'KEYD_AAUTH_AUTHORITIES'];
+    const json = JSON.parse(servicesJson()) as { services: { name: string; operatorVariables: { name: string }[] }[] };
+    for (const [name, names] of [['tab-gate-meter', GATE], ['tab-gate-notary', GATE], ['scout', SCOUT]] as const) {
+      expect(Object.keys(byName.get(name)?.operatorEnv ?? {})).toEqual(names);
+      for (const n of names) expect(allEnv(byName.get(name)!)[n], `${name}.${n}`).toBeUndefined();
+      expect(json.services.find((s) => s.name === name)?.operatorVariables.map((v) => v.name)).toEqual(names);
+    }
+    const provider = 'https://aauth-testnet.agentcards.site';
+    // The gate: on with AAUTH_ISSUERS alone, buyers signing for its public host.
+    const { loadEnv: loadGateEnv } = await import('../../services/tab-gate/src/config.js');
+    expect(loadGateEnv(rendered('tab-gate-meter')).aauth).toBeNull();
+    expect(loadGateEnv(rendered('tab-gate-meter', { AAUTH_ISSUERS: provider })).aauth).toEqual({ issuers: [provider], authority: 'meter.opentab.example' });
+    // Scout and its keyd: the provider, and the hosts keyd signs AAuth requests for.
+    const { loadRunEnv } = await import('../../agents/scout/src/config.js');
+    expect(loadRunEnv(rendered('scout', { LINE_ID: '3' })).AAUTH_PROVIDER).toBeUndefined();
+    expect(loadRunEnv(rendered('scout', { LINE_ID: '3', AAUTH_PROVIDER: provider })).AAUTH_PROVIDER).toBe(provider);
+    const { daemonConfigFromEnv } = await import('../../packages/keyd/src/daemon.js');
+    const keyd = { KEYD_BUREAU: '<13064,0>', KEYD_KEY_DIR: '/run/secrets/keyd', KEYD_STATE_DIR: '/data/keyd-state' };
+    expect(daemonConfigFromEnv(keyd).aauthAuthorities ?? []).toEqual([]);
+    expect(daemonConfigFromEnv({ ...keyd, KEYD_AAUTH_AUTHORITIES: 'aauth-testnet.agentcards.site,meter.opentab.example,notary.opentab.example' }).aauthAuthorities).toEqual([
+      'aauth-testnet.agentcards.site',
+      'meter.opentab.example',
+      'notary.opentab.example',
+    ]);
+  });
+
   it("declares Lapse-1's and Lapse-3's drill settings, so a Lapse rebuilt from the topology proposes the tabs the live one does", async () => {
     // Without TAB_LIMIT_MICROCCD a rebuilt Lapse-1 would propose the code's 200 CCD default.
     expect(byName.get('lapse')?.env).toMatchObject({ TAB_LIMIT_MICROCCD: '10000000', SWITCH_AFTER_CALLS: '6', RUN_ON_START: 'off' });

@@ -159,7 +159,7 @@ export function servicesJson(): string {
       deployTier: FIRST_TIER.includes(s.name) ? 1 : 2,
       variables: { RAILWAY_DOCKERFILE_PATH: s.dockerfile, ...s.env },
       variablesAfterAgents: s.envAfterAgents ?? {},
-      // Set by a person for a drill, never from here (topology.ts, operatorEnv).
+      // Set by a person, for a drill or to turn on an opt-in feature, never from here (topology.ts, operatorEnv).
       operatorVariables: Object.entries(s.operatorEnv ?? {}).map(([name, purpose]) => ({ name, purpose })),
       secretVariables: s.secrets.map((v) => ({ name: v.name, required: v.required, purpose: v.purpose, source: v.source })),
     })),

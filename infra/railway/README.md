@@ -58,15 +58,17 @@ Policy) and check it there; the Railway CLI does not show it.
 The variables a service runs with are declared in `topology.ts`, including the ones a person
 chose for production (Scout's schedule, tab size and limits on 29 Nov 2026; Lapse-1's and
 Lapse-3's drill tab limits and Lapse-1's switch, as `docs/runbooks/lapse-drill.md` keeps them), so
-a service rebuilt from this repository runs as the live one does. The one exception is a drill
-variable whose value changes with every drill (Lapse-1's `DRILL_ID`): it is declared by name only
-(`operatorVariables` in `services.json`) and a person sets it for the drill. Values a person
-chooses at setup, such as `LINE_ID`, are placeholders here and set on Railway.
+a service rebuilt from this repository runs as the live one does. The exceptions are declared by
+name only (`operatorVariables` in `services.json`) and set by a person: a drill variable whose
+value changes with every drill (Lapse-1's `DRILL_ID`), and the variables that turn on AAuth, off
+while unset (Scout's `AAUTH_PROVIDER`, `AAUTH_BADGE` and `KEYD_AAUTH_AUTHORITIES`, each tab-gate's
+`AAUTH_ISSUERS` and `AAUTH_AUTHORITY`; docs/decisions.md, 6 Dec 2026). Values a person chooses at
+setup, such as `LINE_ID`, are placeholders here and set on Railway.
 
 `scripts/ops/railway-drift.ts` compares the variable names on Railway with `services.json`, names
 only, and exits 1 on any difference: a name set by hand and never declared, or a declared name that
-is missing. Optional secrets that are not set, and drill variables that are, are listed but are not
-drift. Variables a drill sets and the runbook removes afterwards (Lapse-3's `PROBE_WAIT_MS` and
+is missing. Optional secrets that are not set, and variables set by hand (a drill's, AAuth's) that
+are, are listed but are not drift. Variables a drill sets and the runbook removes afterwards (Lapse-3's `PROBE_WAIT_MS` and
 `METER_QUERIES`) show as drift until they are removed. A person runs it, logged in to the Railway
 CLI (`pnpm exec tsx scripts/ops/railway-drift.ts`); it prints no value and changes nothing. It does
 not compare values, so a value changed by hand on Railway (a tab limit, say) is not caught: check

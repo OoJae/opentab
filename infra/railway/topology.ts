@@ -87,9 +87,10 @@ export interface RailwayService {
    */
   readonly envAfterAgents?: Readonly<Record<string, string>>;
   /**
-   * Variables a person sets on Railway by hand for one drill (a docs/runbooks step) and keeps set
-   * afterwards, name → what it is for. Their value changes from drill to drill, so nothing here sets
-   * them; they are declared so scripts/ops/railway-drift.ts knows them (listed when set, never drift).
+   * Variables a person sets on Railway by hand, name → what it is for: for one drill (a docs/runbooks
+   * step, kept set afterwards; the value changes from drill to drill), or to turn on an opt-in
+   * feature that is off while they are unset (AAuth). Nothing here sets them; they are declared so
+   * scripts/ops/railway-drift.ts knows them (listed when set, never drift).
    */
   readonly operatorEnv?: Readonly<Record<string, string>>;
   readonly secrets: readonly SecretVar[];
@@ -259,6 +260,25 @@ const CVS_API_PORT = 8000;
 /** Its monitoring address, the only one that answers `GET /health`. */
 const CVS_MONITORING_PORT = 8001;
 
+/**
+ * AAuth (docs/decisions.md, 6 Dec 2026), off while these are unset: a gate verifies the AAuth agent
+ * tokens buyers present, never refusing a request for one (services/tab-gate/README.md, "AAuth").
+ */
+const AAUTH_GATE_ENV: Readonly<Record<string, string>> = {
+  AAUTH_ISSUERS:
+    'turns on AAuth: the agent providers whose tokens the gate verifies, comma-separated issuer URLs (https://aauth-testnet.agentcards.site); verified agents reach the upstream as x-aauth-* headers, and tabgate_aauth_requests_total counts them',
+  AAUTH_AUTHORITY: "with AAUTH_ISSUERS: the host buyers sign their requests for; default the host of PUBLIC_URL, the right one behind the agent's edge",
+};
+
+/** Scout's side of AAuth, off while AAUTH_PROVIDER is unset (agents/scout/README.md, "AAuth"). */
+const AAUTH_SCOUT_ENV: Readonly<Record<string, string>> = {
+  AAUTH_PROVIDER:
+    "turns on AAuth: the AAuth agent provider (https://aauth-testnet.agentcards.site) that issues Scout's session key an agent token, which every request to the sellers presents; needs KEYD_AAUTH_AUTHORITIES, and a badge that links the key (scripts/testnet/aauth-link.ts)",
+  AAUTH_BADGE: 'the badge the provider is told to read (its hint); default SCOUT_TOKEN',
+  KEYD_AAUTH_AUTHORITIES:
+    "keyd's opt-in to sign AAuth requests with Scout's key: the provider's host and the sellers' hosts (aauth-testnet.agentcards.site,meter.<PUBLIC_DOMAIN>,notary.<PUBLIC_DOMAIN>); keyd signs no AAuth request for any other host",
+};
+
 function tabGate(seller: 'meter' | 'notary', prices: Readonly<Record<string, string>>, extra: Readonly<Record<string, string>>): RailwayService {
   return {
     name: `tab-gate-${seller}`,
@@ -297,6 +317,7 @@ function tabGate(seller: 'meter' | 'notary', prices: Readonly<Record<string, str
       HANDSHAKE_A2A_URL: `${publicUrl(seller)}/a2a/v1`,
       ...extra,
     },
+    operatorEnv: AAUTH_GATE_ENV,
     secrets: [
       {
         name: `KEYD_KEY__${seller.toUpperCase()}`,
@@ -609,6 +630,7 @@ export const SERVICES: readonly RailwayService[] = [
       CARDS_DIR: cardsDir('scout'),
       CARD_SHA256: afterRegistration('scout', 'cardSha256'),
     },
+    operatorEnv: AAUTH_SCOUT_ENV,
     secrets: [
       { name: 'KEYD_KEY__SCOUT', source: { kind: 'keyd-key', name: 'scout' }, required: true, purpose: "Scout's line session key (signs vouchers and closes)" },
       { name: 'SECRET_FILE__WALLET_KEY_FILE', source: { kind: 'keys-file', path: 'W_scout.export' }, required: true, purpose: `W_scout (${ACCOUNTS.W_scout}) sends openTab and settleTab` },

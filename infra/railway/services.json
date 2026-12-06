@@ -291,7 +291,16 @@
         "MCP_TOOLS": "[{\"name\":\"meter_list_agents\",\"title\":\"List registry agents\",\"description\":\"CIS-8004 agents on Concordium testnet, newest first, with cached badge results; filter by status or owner.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"status\":{\"type\":\"string\",\"enum\":[\"Active\",\"Revoked\"]},\"owner\":{\"type\":\"string\",\"maxLength\":64,\"description\":\"A base58check Concordium account address.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":500,\"description\":\"Page size (default the index default).\"},\"cursor\":{\"type\":\"string\",\"maxLength\":512,\"description\":\"The `next` cursor of a previous page.\"}}},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":true},\"route\":{\"method\":\"GET\",\"path\":\"/v1/agents\",\"query\":[\"status\",\"owner\",\"limit\",\"cursor\"]}},{\"name\":\"meter_agent\",\"title\":\"Agent lookup\",\"description\":\"One agent with its decoded CIS-8004 and CIS-2 history and its CIS-8 keys. When the index cannot answer, the current registry record alone (source \\\"registry\\\"), not charged.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"token\":{\"type\":\"string\",\"pattern\":\"^(0|[1-9][0-9]{0,19})$\",\"description\":\"A CIS-8004 agent token id (u64 decimal).\"}},\"required\":[\"token\"]},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":true},\"route\":{\"method\":\"GET\",\"path\":\"/v1/agents/{token}\"}},{\"name\":\"meter_wallet_history\",\"title\":\"Agent wallet history\",\"description\":\"Every agentWallet the agent has had, with the transaction that set it.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"token\":{\"type\":\"string\",\"pattern\":\"^(0|[1-9][0-9]{0,19})$\",\"description\":\"A CIS-8004 agent token id (u64 decimal).\"}},\"required\":[\"token\"]},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":true},\"route\":{\"method\":\"GET\",\"path\":\"/v1/agents/{token}/wallet-history\"}},{\"name\":\"meter_badge\",\"title\":\"Agent badge\",\"description\":\"The agent's cached badge result: local recomputation from the chain and its card, and the last hosted check-badge.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"token\":{\"type\":\"string\",\"pattern\":\"^(0|[1-9][0-9]{0,19})$\",\"description\":\"A CIS-8004 agent token id (u64 decimal).\"}},\"required\":[\"token\"]},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":true},\"route\":{\"method\":\"GET\",\"path\":\"/v1/agents/{token}/badge\"}},{\"name\":\"meter_list_keys\",\"title\":\"List CIS-8 keys\",\"description\":\"CIS-8 external keys by owner and namespace.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"owner\":{\"type\":\"string\",\"maxLength\":64,\"description\":\"A base58check Concordium account address.\"},\"namespace\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128,\"pattern\":\"^[A-Za-z0-9][A-Za-z0-9:._-]*$\",\"description\":\"A CIS-8 namespace, e.g. ccdtab:session-v1.\"},\"status\":{\"type\":\"string\",\"enum\":[\"Active\",\"Revoked\"]},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":500,\"description\":\"Page size (default the index default).\"},\"cursor\":{\"type\":\"string\",\"maxLength\":512,\"description\":\"The `next` cursor of a previous page.\"}}},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":true},\"route\":{\"method\":\"GET\",\"path\":\"/v1/cis8/keys\",\"query\":[\"owner\",\"namespace\",\"status\",\"limit\",\"cursor\"]}},{\"name\":\"meter_key\",\"title\":\"Key lookup\",\"description\":\"One exact CIS-8 ExternalKeyId: its owner and status.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"namespace\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":128,\"pattern\":\"^[A-Za-z0-9][A-Za-z0-9:._-]*$\",\"description\":\"A CIS-8 namespace, e.g. ccdtab:session-v1.\"},\"keyId\":{\"type\":\"string\",\"pattern\":\"^(?:[0-9a-f]{2}){1,128}$\",\"description\":\"Lowercase hex of the key bytes.\"},\"keyType\":{\"type\":\"string\",\"pattern\":\"^[a-z0-9][a-z0-9_-]{0,31}$\",\"description\":\"Default ed25519.\"}},\"required\":[\"namespace\",\"keyId\"]},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":true},\"route\":{\"method\":\"GET\",\"path\":\"/v1/cis8/keys/{namespace}/{keyId}\",\"query\":[\"keyType\"]}},{\"name\":\"meter_check\",\"title\":\"Payment check\",\"description\":\"Before paying an agent: ok only if it is Active, payTo is its current agentWallet (read on chain) and not its owner, its badge is valid and its owner is not flagged in the bureau; reasons otherwise.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"token\":{\"type\":\"string\",\"pattern\":\"^(0|[1-9][0-9]{0,19})$\",\"description\":\"A CIS-8004 agent token id (u64 decimal).\"},\"payTo\":{\"type\":\"string\",\"maxLength\":64,\"description\":\"A base58check Concordium account address.\"}},\"required\":[\"token\",\"payTo\"]},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":true},\"route\":{\"method\":\"GET\",\"path\":\"/v1/check\",\"query\":[\"token\",\"payTo\"]}},{\"name\":\"meter_ask\",\"title\":\"Ask about registry data\",\"description\":\"A question in plain language, turned into one of the reads above by a model and answered from the index. Refused or unanswerable questions, and registry-only agent records, are not charged.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":3,\"maxLength\":1000,\"description\":\"At least one word.\"}},\"required\":[\"question\"]},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":true},\"route\":{\"method\":\"POST\",\"path\":\"/v1/ask\",\"body\":[\"question\"]}}]"
       },
       "variablesAfterAgents": {},
-      "operatorVariables": [],
+      "operatorVariables": [
+        {
+          "name": "AAUTH_ISSUERS",
+          "purpose": "turns on AAuth: the agent providers whose tokens the gate verifies, comma-separated issuer URLs (https://aauth-testnet.agentcards.site); verified agents reach the upstream as x-aauth-* headers, and tabgate_aauth_requests_total counts them"
+        },
+        {
+          "name": "AAUTH_AUTHORITY",
+          "purpose": "with AAUTH_ISSUERS: the host buyers sign their requests for; default the host of PUBLIC_URL, the right one behind the agent's edge"
+        }
+      ],
       "secretVariables": [
         {
           "name": "KEYD_KEY__METER",
@@ -344,7 +353,16 @@
         "HANDSHAKE_A2A_URL": "https://notary.${{shared.PUBLIC_DOMAIN}}/a2a/v1"
       },
       "variablesAfterAgents": {},
-      "operatorVariables": [],
+      "operatorVariables": [
+        {
+          "name": "AAUTH_ISSUERS",
+          "purpose": "turns on AAuth: the agent providers whose tokens the gate verifies, comma-separated issuer URLs (https://aauth-testnet.agentcards.site); verified agents reach the upstream as x-aauth-* headers, and tabgate_aauth_requests_total counts them"
+        },
+        {
+          "name": "AAUTH_AUTHORITY",
+          "purpose": "with AAUTH_ISSUERS: the host buyers sign their requests for; default the host of PUBLIC_URL, the right one behind the agent's edge"
+        }
+      ],
       "secretVariables": [
         {
           "name": "KEYD_KEY__NOTARY",
@@ -513,7 +531,20 @@
         "CARD_SHA256": "<set after register-agents: scout cardSha256>"
       },
       "variablesAfterAgents": {},
-      "operatorVariables": [],
+      "operatorVariables": [
+        {
+          "name": "AAUTH_PROVIDER",
+          "purpose": "turns on AAuth: the AAuth agent provider (https://aauth-testnet.agentcards.site) that issues Scout's session key an agent token, which every request to the sellers presents; needs KEYD_AAUTH_AUTHORITIES, and a badge that links the key (scripts/testnet/aauth-link.ts)"
+        },
+        {
+          "name": "AAUTH_BADGE",
+          "purpose": "the badge the provider is told to read (its hint); default SCOUT_TOKEN"
+        },
+        {
+          "name": "KEYD_AAUTH_AUTHORITIES",
+          "purpose": "keyd's opt-in to sign AAuth requests with Scout's key: the provider's host and the sellers' hosts (aauth-testnet.agentcards.site,meter.<PUBLIC_DOMAIN>,notary.<PUBLIC_DOMAIN>); keyd signs no AAuth request for any other host"
+        }
+      ],
       "secretVariables": [
         {
           "name": "KEYD_KEY__SCOUT",

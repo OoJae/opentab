@@ -78,7 +78,7 @@ describe('railway-drift.ts', () => {
       ['lapse', [], [], ['DRILL_ID']],
       ['lapse-3', [], [], []],
     ]);
-    expect(driftLines(drift)[0]).toBe('lapse: ok (set by hand for a drill: DRILL_ID)');
+    expect(driftLines(drift)[0]).toBe('lapse: ok (set by hand: DRILL_ID)');
     // A drill variable is never required: a lapse rebuilt before its first drill has none.
     const [fresh] = variableDrift(d, new Map([['lapse', all('lapse', [])]]));
     expect([fresh?.missing, fresh?.operatorSet]).toEqual([[], []]);

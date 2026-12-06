@@ -18,8 +18,8 @@
  *   set on Railway;
  * - extra: set on Railway but not declared (Railway's own `RAILWAY_*` variables are left out);
  * - optional secrets not set (for example ALERT_WEBHOOK): listed, not counted as drift;
- * - drill variables a person set by hand (`operatorVariables`, for example Lapse's DRILL_ID): listed
- *   when set, never drift.
+ * - variables a person sets by hand (`operatorVariables`: a drill's, such as Lapse's DRILL_ID, or an
+ *   opt-in feature's, such as AAUTH_ISSUERS): listed when set, never drift.
  * A service declared in services.json that Railway does not have is drift too (the CLI's "service
  * not found" answer); any other CLI failure (no project, not logged in, no binary) is an error.
  * Exit 0 without drift, 1 with drift, 2 on a usage or Railway CLI error.
@@ -40,7 +40,7 @@ export interface Declared {
   readonly required: ReadonlySet<string>;
   /** Optional secrets: reported when not set. */
   readonly optional: ReadonlySet<string>;
-  /** Drill variables a person sets by hand: reported when set. */
+  /** Variables a person sets by hand (a drill, an opt-in feature): reported when set. */
   readonly operator: ReadonlySet<string>;
 }
 
@@ -119,7 +119,7 @@ export function driftLines(drift: readonly ServiceDrift[]): string[] {
       ...(d.extra.length > 0 ? [`extra ${d.extra.join(', ')}`] : []),
     ];
     const optional = d.optionalUnset.length > 0 ? ` (optional, not set: ${d.optionalUnset.join(', ')})` : '';
-    const operator = d.operatorSet.length > 0 ? ` (set by hand for a drill: ${d.operatorSet.join(', ')})` : '';
+    const operator = d.operatorSet.length > 0 ? ` (set by hand: ${d.operatorSet.join(', ')})` : '';
     lines.push(`${d.service}: ${parts.length === 0 ? 'ok' : `DRIFT: ${parts.join('; ')}`}${optional}${operator}`);
   }
   const drifted = drift.filter(hasDrift).length;
