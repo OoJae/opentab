@@ -736,7 +736,7 @@ longer read: CI never opens a line.
 ### The other workflows that touch testnet
 
 - `.github/workflows/verify-demo.yml`, every 6 hours and by hand: runs the published CLI as a
-  visitor does, `npx -y @useopentab/cli@0.1.5 verify demo`, in an empty directory with no checkout
+  visitor does, `npx -y @useopentab/cli@0.1.6 verify demo`, in an empty directory with no checkout
   and no secret, against the web app's evidence record and the public node. It fails when the
   command fails or takes more than 30 s, and writes the time in the job summary. Read-only.
 - `.github/workflows/canary.yml`, started by hand only: one paid call to the hosted Meter on the CI

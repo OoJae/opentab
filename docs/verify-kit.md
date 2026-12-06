@@ -28,7 +28,7 @@ npx @useopentab/cli verify demo --bundle <path-or-url of an opentab-evidence/v1 
 npx @useopentab/cli verify tx <hash>
 ```
 
-npm has 0.1.5 (published 6 Dec 2026: `verify attacks` and `watch`; what 0.1.4 added is below). 0.1.3 (28 Nov 2026) checks the same things as 0.1.2, faster. 0.1.0 needs `--bundle` and has no `verify agents`. From 0.1.1,
+npm has 0.1.6 (published 6 Dec 2026: the MCP Registry name and `opentab mcp --aauth-provider`; its checks are 0.1.5's). 0.1.5 (6 Dec 2026) added `verify attacks` and `watch`; what 0.1.4 added is below. 0.1.3 (28 Nov 2026) checks the same things as 0.1.2, faster. 0.1.0 needs `--bundle` and has no `verify agents`. From 0.1.1,
 `verify demo` alone reads the latest run, and:
 
 ```sh
@@ -41,8 +41,8 @@ From 0.1.1, without `--bundle`, `verify demo` reads `OPENTAB_EVIDENCE_URL`, else
 the bundle of OpenTab's latest recorded run that the web app serves. (0.1.1 to 0.1.3 read
 `PUBLIC_BASE_URL`; from 0.1.4 the CLI reads only `OPENTAB_` variables.)
 
-**This page describes 0.1.5**, on npm since 6 Dec 2026
-([`packages/cli/CHANGELOG.md`](../packages/cli/CHANGELOG.md)): 0.1.4's checks, plus `verify attacks`
+**This page describes 0.1.6**, on npm since 6 Dec 2026
+([`packages/cli/CHANGELOG.md`](../packages/cli/CHANGELOG.md)): 0.1.4's checks, plus (from 0.1.5) `verify attacks`
 ([below](#from-any-terminal-opentab-verify-attacks)) and `watch`. What 0.1.4 adds to 0.1.3's checks:
 the bureau module check of every bureau transaction ([below](#the-bureau-module)), the contract's
 own rules for `reportDefault`, the settlement sender as a fact rather than a check, `verify demo`

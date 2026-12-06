@@ -77,7 +77,7 @@ export function BuildPage() {
             <a href={NPM_CLI} target="_blank" rel="noopener noreferrer">
               <code>@useopentab/cli</code>
             </a>{' '}
-            0.1.5 is on npm (<code>npx @useopentab/cli</code>, command <code>opentab</code>, Node.js 22.19 or later).
+            0.1.6 is on npm (<code>npx @useopentab/cli</code>, command <code>opentab</code>, Node.js 22.19 or later).
             {ANY_UNRELEASED ? (
               <>
                 {' '}Commands marked <Label kind="unreleased" /> need its next release.

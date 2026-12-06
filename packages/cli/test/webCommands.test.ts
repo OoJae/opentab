@@ -33,8 +33,9 @@ function shellWords(text: string): string[] {
 }
 
 /**
- * What @useopentab/cli 0.1.5 on npm accepts: the commands of its usage and its options (its
- * `--help`, read 6 Dec 2026 from the packed tarball; `--description` and `--image` are parsed but
+ * What @useopentab/cli 0.1.6 on npm accepts: the commands of its usage and its options (its
+ * `--help`, read 6 Dec 2026 from the published tarball; 0.1.6 lists the same as 0.1.5, its new
+ * `--aauth-provider` being an option of `mcp`'s own; `--description` and `--image` are parsed but
  * not listed there, as in dist/bin.js of 0.1.2, read 27 Nov). 0.1.5 adds `verify attacks` and
  * `watch` (with `--notify`). 0.1.4 added `verify erc8004`,
  * `mcp tab list`, `--key-type` and `--namespace` (an EVM session key), `--rpc`, and the options of
@@ -42,7 +43,7 @@ function shellWords(text: string): string[] {
  * options of its own).
  */
 const NPM_LATEST = {
-  version: '0.1.5',
+  version: '0.1.6',
   commands: ['verify tx', 'verify settlement', 'verify line', 'verify tab', 'verify receipts', 'verify demo', 'verify agents', 'verify erc8004', 'verify attacks', 'watch', 'init', 'line open', 'line status', 'line close', 'tab status', 'tab settle', 'notary repair', 'gate up', 'mcp'],
   options: [
     'json', 'help', 'version', 'tx', 'settlement', 'bundle', 'offline', 'timeout', 'role', 'name', 'description', 'owner', 'wallet', 'base-url', 'key-name', 'plan', 'cards-dir',

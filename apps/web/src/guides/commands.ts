@@ -1,7 +1,7 @@
 /**
  * Every command the /build page, the agentWallet guide, the line statement page and /verify show, in one
  * place so the tests can check each of them: an `opentab` command must parse with the CLI's own options (and, unless it is marked
- * `unreleased`, use only what @useopentab/cli 0.1.5, the latest on npm, has); a command run from a checkout must
+ * `unreleased`, use only what @useopentab/cli 0.1.6, the latest on npm, has); a command run from a checkout must
  * name files and scripts the repository has.
  */
 
@@ -17,7 +17,7 @@ export const INDEXER = 'https://index.useopentab.com';
 export interface Command {
   /** Shell text, shown as is. Lines may continue with a trailing backslash. */
   readonly text: string;
-  /** Needs a CLI version that is not on npm yet (npm has 0.1.5). */
+  /** Needs a CLI version that is not on npm yet (npm has 0.1.6). */
   readonly unreleased?: boolean;
   /** Runs from a checkout of the repository (not published as a package). */
   readonly checkout?: boolean;
