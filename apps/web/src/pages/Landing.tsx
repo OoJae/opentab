@@ -25,7 +25,7 @@ const LOOP: readonly (readonly [string, string])[] = [
   ],
   [
     'Unpaid tabs are provable',
-    'If a tab goes unpaid, the seller proves the default on-chain from the agent’s own vouchers, and every seller that reads the bureau refuses that owner account or verified subject.',
+    'If a tab goes unpaid, the seller proves the default on-chain from the agent’s own vouchers, and every seller that reads the bureau refuses new credit to that owner account (and, on a T1 or T2 line, its verified subject) until it is paid.',
   ],
 ];
 
@@ -123,7 +123,7 @@ export function Landing() {
             explanations; people decide reviews.
           </li>
           <li>
-            <strong>No directly identifying data on-chain.</strong> Events carry ids and keyed commitments. Owner accounts still appear as
+            <strong>No directly identifying data on-chain.</strong> Events carry ids, small counters, flags and unkeyed hashes of bytes the transactions already show. Owner accounts still appear as
             transaction senders, and a settlement shows its amount and recipient. Chain history is permanent; flags stop affecting
             decisions after their time limit.
           </li>
