@@ -122,7 +122,7 @@ export interface LiveRunPaidSide {
 
 /** What {@link LiveRunPaidSide.walletBusy} answers while only a settlement check runs. */
 export const CHECK_RUNNING = 'a settlement check is running';
-/** How long `POST /v1/live-run` waits for a running settlement check before it refuses, and how often it looks. */
+/** How long `POST /v1/live-run` waits for a settlement or anchor check before it refuses, and how often it looks. */
 export const CHECK_WAIT_MS = 8_000;
 const CHECK_POLL_MS = 250;
 
@@ -214,8 +214,9 @@ export interface LiveRefusal {
   readonly message: string;
   /** Seconds until asking again may succeed; null when waiting does not help by itself. */
   readonly retryAfterSeconds: number | null;
-  /** Only a settlement check stood in the way: `POST /v1/live-run` waits for it. Not sent. */
-  readonly checkRunning?: true;
+  /** Only Scout's routine 15 s tick (a settlement check, then an anchor check) stood in the way:
+   * `POST /v1/live-run` waits for it. Not sent. */
+  readonly routine?: true;
 }
 
 export type LiveStartResult = { readonly ok: true; readonly run: LiveRun; readonly start: LiveStart } | { readonly ok: false; readonly refusal: LiveRefusal };
@@ -296,12 +297,12 @@ export class LiveRuns {
     const holder = this.#o.lock.holder;
     if (holder === 'live') return refuse(409, 'busy', 'a live run is in progress', 30);
     if (holder === 'report') return refuse(409, 'busy', 'Scout is running its scheduled report', 300);
-    if (holder === 'anchor') return refuse(409, 'busy', 'Scout is anchoring its report', 60);
+    if (holder === 'anchor') return { ok: false, refusal: { status: 409, error: 'busy', message: 'Scout is anchoring its report', retryAfterSeconds: 10, routine: true } };
     const walletBusy = paid.walletBusy();
     if (walletBusy !== null) {
       // A settlement check alone takes seconds (the route waits for it); a settlement or a due tab
       // can take a minute.
-      if (walletBusy === CHECK_RUNNING) return { ok: false, refusal: { status: 409, error: 'settling', message: `Scout is settling a tab (${walletBusy})`, retryAfterSeconds: 5, checkRunning: true } };
+      if (walletBusy === CHECK_RUNNING) return { ok: false, refusal: { status: 409, error: 'settling', message: `Scout is settling a tab (${walletBusy})`, retryAfterSeconds: 5, routine: true } };
       return refuse(409, 'settling', `Scout is settling a tab (${walletBusy})`, 60);
     }
 
@@ -504,7 +505,7 @@ export interface LiveRunRoutesOptions {
   readonly runs: LiveRuns | null;
   /** Web origins allowed to call the routes from a browser. */
   readonly corsOrigins: readonly string[];
-  /** How long the POST waits for a running settlement check (default {@link CHECK_WAIT_MS}). */
+  /** How long the POST waits for Scout's routine tick (default {@link CHECK_WAIT_MS}). */
   readonly checkWaitMs?: number;
 }
 
@@ -536,11 +537,12 @@ export function mountLiveRun(app: AgentApp, opts: LiveRunRoutesOptions): void {
   app.post('/v1/live-run', async (c) => {
     const runs = opts.runs;
     if (runs === null) return off(c);
-    // Scout's settlement check runs every 15 s for a moment: wait for one in progress (it may decide
-    // nothing is due) rather than refuse the visitor. Each attempt is synchronous, as start() is.
+    // Every 15 s Scout checks its tabs for a settlement, then whether its report is anchored, each
+    // for a moment: wait for that rather than refuse the visitor. Each attempt is synchronous, as
+    // start() is.
     const waitUntil = Date.now() + (opts.checkWaitMs ?? CHECK_WAIT_MS);
     let r = runs.start();
-    while (!r.ok && r.refusal.checkRunning === true && Date.now() < waitUntil) {
+    while (!r.ok && r.refusal.routine === true && Date.now() < waitUntil) {
       await new Promise((resolve) => setTimeout(resolve, CHECK_POLL_MS));
       r = runs.start();
     }

@@ -252,8 +252,19 @@ describe('live runs', () => {
     expect(res.headers.get('retry-after')).toBe('5');
     const body = (await res.json()) as Record<string, unknown>;
     expect(body).toMatchObject({ error: 'settling', retryAfterSeconds: 5 });
-    expect(body).not.toHaveProperty('checkRunning');
+    expect(body).not.toHaveProperty('routine');
     expect(short.paid.paths).toEqual([]);
+  });
+
+  it('waits for the anchor check that follows a settlement check', async () => {
+    const w = await world({ checkWaitMs: 2_000 });
+    const release = w.lock.tryAcquire('anchor');
+    expect(release).not.toBeNull();
+    setTimeout(() => release?.(), 300);
+    const res = await w.post();
+    expect(res.status).toBe(202);
+    const { id } = (await res.json()) as { id: string };
+    await readEvents(await w.app.request(`/v1/live-run/${id}/events`));
   });
 
   it('keeps a least interval between runs and a cap per UTC day, with Retry-After', async () => {
