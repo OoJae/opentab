@@ -13,3 +13,7 @@ allowBuilds:
 # (typecheck, test) take the packages in any order instead of refusing the cycle; no build step
 # depends on the order.
 ignoreWorkspaceCycles: true
+# A patched cross-spawn (through @modelcontextprotocol/sdk, whose range ^7.0.5 includes it; the
+# advisories are Windows-only), until the SDK moves up.
+overrides:
+  cross-spawn: '>=7.1.1 <8'
