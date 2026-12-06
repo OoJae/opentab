@@ -597,6 +597,9 @@ export const SERVICES: readonly RailwayService[] = [
       PLANNER_MAX_TURNS: '60',
       ANCHOR_REPORTS: '1',
       HANDSHAKE_BINDING: 'auto',
+      // "Watch it live" on /verify (6 Dec 2026): a visitor starts a short paid run on Scout's Meter
+      // tab; the defaults bound it (one run per 3 minutes, 30 a day, a reserve kept for the report).
+      LIVE_RUN: 'on',
       CARDS_DIR: cardsDir('scout'),
       CARD_SHA256: afterRegistration('scout', 'cardSha256'),
     },
@@ -604,6 +607,12 @@ export const SERVICES: readonly RailwayService[] = [
       { name: 'KEYD_KEY__SCOUT', source: { kind: 'keyd-key', name: 'scout' }, required: true, purpose: "Scout's line session key (signs vouchers and closes)" },
       { name: 'SECRET_FILE__WALLET_KEY_FILE', source: { kind: 'keys-file', path: 'W_scout.export' }, required: true, purpose: `W_scout (${ACCOUNTS.W_scout}) sends openTab and settleTab` },
       ANTHROPIC,
+      {
+        name: 'KEYD_ALERT_URL',
+        source: { kind: 'manual', how: "the owner's ntfy topic URL (https://ntfy.sh/<long random topic>) or a webhook URL; the URL is the credential, so keep it out of logs and the repository" },
+        required: false,
+        purpose: "keyd's spend alerts to Scout's owner: a tab at 50, 80 and 100% of its limit, with a link to close the line (packages/keyd/README.md)",
+      },
     ],
   },
   {
@@ -754,6 +763,8 @@ export const SERVICES: readonly RailwayService[] = [
       BUREAU_INDEX,
       NETWORK: 'testnet',
       EVIDENCE_URL: '/evidence/latest.json',
+      // Scout's public origin, for "Watch it live" on /verify (the page also allows it in connect-src).
+      SCOUT_URL: publicUrl('scout'),
     },
     secrets: [],
   },

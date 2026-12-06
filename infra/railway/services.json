@@ -499,6 +499,7 @@
         "PLANNER_MAX_TURNS": "60",
         "ANCHOR_REPORTS": "1",
         "HANDSHAKE_BINDING": "auto",
+        "LIVE_RUN": "on",
         "CARDS_DIR": "/repo/infra/cards/scout",
         "CARD_SHA256": "<set after register-agents: scout cardSha256>"
       },
@@ -530,6 +531,15 @@
           "source": {
             "kind": "manual",
             "how": "Anthropic Console > API keys; paste it as a sealed variable (infra/railway/README.md)"
+          }
+        },
+        {
+          "name": "KEYD_ALERT_URL",
+          "required": false,
+          "purpose": "keyd's spend alerts to Scout's owner: a tab at 50, 80 and 100% of its limit, with a link to close the line (packages/keyd/README.md)",
+          "source": {
+            "kind": "manual",
+            "how": "the owner's ntfy topic URL (https://ntfy.sh/<long random topic>) or a webhook URL; the URL is the credential, so keep it out of logs and the repository"
           }
         }
       ]
@@ -788,7 +798,8 @@
         "VERIFIER_URL": "https://verify.${{shared.PUBLIC_DOMAIN}}",
         "BUREAU_INDEX": "13064",
         "NETWORK": "testnet",
-        "EVIDENCE_URL": "/evidence/latest.json"
+        "EVIDENCE_URL": "/evidence/latest.json",
+        "SCOUT_URL": "https://scout.${{shared.PUBLIC_DOMAIN}}"
       },
       "variablesAfterAgents": {},
       "operatorVariables": [],
