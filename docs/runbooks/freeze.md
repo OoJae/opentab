@@ -93,22 +93,26 @@ To stop it altogether instead: `gh workflow disable nightly-testnet`, and
 Fill this in when the freeze deploys finish, and keep it current. Postgres is Railway's image and
 has no commit.
 
+Freeze commit `3a2ab4eeda8e2d61e1ab3fbb3a8a50e13b58d897` (6 Dec 2026, CI green), every service
+deployed from it with the message `freeze <service> <commit>`. Later commits on `main` that change
+only documentation are not deployed.
+
 | Service | Public | Pinned commit | Deployed (UTC) | Deployment id |
 |---|---|---|---|---|
-| `facilitator` | `pay` | | | |
-| `cvs` | private | | | |
-| `verifier` | `verify` | | | |
-| `indexer` | `index` | | | |
-| `web` | `app` | | | |
-| `tab-gate-meter` | private | | | |
-| `tab-gate-notary` | private | | | |
-| `meter` | `meter` | | | |
-| `notary` | `notary` | | | |
-| `scout` | `scout` | | | |
-| `bureau` | `bureau` | | | |
-| `lapse` | `lapse` | | | |
-| `lapse-3` | private | | | |
-| `uptime` | Railway domain | | | |
+| `facilitator` | `pay` | `3a2ab4e` | 2026-12-06 14:36 | `224bac05-0ba9-4933-ab28-daa2c69c19e2` |
+| `cvs` | private | `3a2ab4e` | 2026-12-06 14:41 | `2322d05e-ecfc-403a-bb4d-e583ebe4794e` |
+| `verifier` | `verify` | `3a2ab4e` | 2026-12-06 14:43 | `356a8a04-d48e-412a-93a7-86547131c780` |
+| `indexer` | `index` | `3a2ab4e` | 2026-12-06 14:45 | `da2617de-515a-49ee-a7a7-57e99331a1c1` |
+| `web` | `app` | `3a2ab4e` | 2026-12-06 14:47 | `f7f9e6d8-f1b1-4db9-9409-2719f8216927` |
+| `tab-gate-meter` | private | `3a2ab4e` | 2026-12-06 15:28 | `6e782957-34ce-419a-9d86-39f3697aa265` |
+| `tab-gate-notary` | private | `3a2ab4e` | 2026-12-06 15:31 | `eaf0b34f-a637-4264-8fca-ea08f8c7967e` |
+| `meter` | `meter` | `3a2ab4e` | 2026-12-06 14:48 | `dd4c3dcc-e425-4390-b747-d5cb4ceec140` |
+| `notary` | `notary` | `3a2ab4e` | 2026-12-06 14:50 | `540963cb-7fca-4938-8872-0bc8e499ad62` |
+| `scout` | `scout` | `3a2ab4e` | 2026-12-06 14:52 | `68138f3c-5485-4624-8640-c81d7abe5b59` |
+| `bureau` | `bureau` | `3a2ab4e` | 2026-12-06 14:54 | `2e364f7e-ad40-4562-8a4c-e31893b82dff` |
+| `lapse` | `lapse` | `3a2ab4e` | 2026-12-06 14:56 | `b6839c42-868f-4de3-b53c-acff31e4a449` |
+| `lapse-3` | private | `3a2ab4e` | 2026-12-06 15:26 | `0afae824-778a-4c3e-97c0-6187213324b8` |
+| `uptime` | Railway domain | `3a2ab4e` | 2026-12-06 15:33 | `83d318fe-1b9a-48b7-8a05-50138da65552` |
 
 What each service runs now, from a checkout linked to the project (`railway link`). A deployment's
 message names its commit: domain day writes `domain-day <domain> <phase> <commit>`, and this

@@ -1339,3 +1339,23 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   `npx -y @useopentab/cli@0.1.5` installs in about 8 s and `verify attacks` answers 35 of 35 in
   3.6 s. The documented pins (the MCP host configs, `verify-demo.yml`, the docs) move from 0.1.4 to
   0.1.5, and the web app no longer labels `verify attacks` "not on npm yet".
+- 6 Dec 2026: **the freeze deploy: every service from `3a2ab4e`** (CI green), two days before the
+  8 Dec cutoff so it runs overnight before the freeze. The deployment ids are in
+  [`docs/runbooks/freeze.md`](runbooks/freeze.md), "Pinned commits". Two uploads failed on
+  Railway's side and were sent again: cvs's first deployment failed at Railway's code snapshot,
+  before any build, and lapse-3's first upload never created a deployment. Checked after the
+  deploy (6 Dec, 14:25–15:40 UTC):
+  - `node scripts/ops/uptime.ts`: the nine public endpoints up; Meter's paid route answers 402 to an
+    unpaid call; every service that reports a commit on `/healthz` reports `3a2ab4e`; Scout's runner
+    is ready;
+  - `npx -y @useopentab/cli@0.1.5 verify agents`: 7 of 7; `scripts/ops/railway-drift.ts`: no drift
+    in 14 services; `render-cards.ts` and `repin-registry.ts`: nothing to re-pin;
+  - a Watch it live run on the new build: 20 of 20 calls receipted in 6.3 s; a second run within
+    3 minutes is refused (429, `too_soon`);
+  - the alert path: the uptime monitor run locally against `example.com`, with the `ALERT_WEBHOOK`
+    the hosted monitor uses, sent one ntfy message ("DOWN app.example.com …") and nothing more;
+  - float: SPONSOR 12,576 CCD and SPONSOR2 19,272 CCD, against `LOW_FLOAT_CCD` 1,600;
+  - the scheduled `verify-demo.yml` on 0.1.5 passed on GitHub, and the nightly of 12:11 UTC passed.
+
+  Still the owner's, from the checklist: the Claude workspace spend limit, and the backup of
+  6 Dec 05:42 UTC moved off the laptop.
