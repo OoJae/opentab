@@ -48,6 +48,26 @@ describe('httpIndexerClient', () => {
     await expect(httpIndexerClient('https://indexer.opentab.example', bad.fetchFn).bureauModule()).rejects.toBeInstanceOf(ApiError);
   });
 
+  it('reads a seller and pages of bureau events from their documented routes', async () => {
+    const page = { items: [], next: null };
+    const { calls, fetchFn } = recorder(page);
+    const client = httpIndexerClient('https://indexer.opentab.example', fetchFn);
+    await expect(client.bureauEvents({ kind: 'SellerRegistered', limit: 500 })).resolves.toEqual(page);
+    await client.bureauEvents({ kind: 'SellerRegistered', since: 'WyI1MTczNjI1OSIsIjAiLCIwIl0', limit: 500 });
+    await client.bureauEvents({});
+    expect(calls.map((c) => c.url)).toEqual([
+      'https://indexer.opentab.example/v1/bureau/events?kind=SellerRegistered&limit=500',
+      'https://indexer.opentab.example/v1/bureau/events?kind=SellerRegistered&since=WyI1MTczNjI1OSIsIjAiLCIwIl0&limit=500',
+      'https://indexer.opentab.example/v1/bureau/events',
+    ]);
+    await expect(client.bureauEvents({ since: '../x' })).rejects.toThrow('invalid events cursor');
+    await expect(client.bureauEvents({ limit: 501 })).rejects.toThrow('invalid events limit');
+    await expect(client.seller('../1')).rejects.toThrow('invalid token id');
+    await expect(client.seller('1494')).rejects.toBeInstanceOf(ApiError);
+    expect(calls.at(-1)?.url).toBe('https://indexer.opentab.example/v1/bureau/sellers/1494');
+    expect(calls).toHaveLength(4);
+  });
+
   it('validates path parameters before building a URL', async () => {
     const { calls, fetchFn } = recorder({});
     const client = httpIndexerClient('https://indexer.opentab.example', fetchFn);

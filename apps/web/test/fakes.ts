@@ -28,7 +28,23 @@ import type { InstanceModule } from '../src/lib/moduleRefs.js';
 import { VERIFIABLE_BUILD } from '../src/lib/verifiableBuild.js';
 import type { AgentReads } from '../src/lib/agentReads.js';
 import type { FacilitatorClient, SponsorBuildRequest, SponsorBuildResult } from '../src/api/facilitator.js';
-import type { AgentDetail, BureauModule, IndexerClient, LineRecord, MetricsLedger, MetricsSummary, ReviewRequest, Standing, Explanation, TabRecord, TxDetail } from '../src/api/indexer.js';
+import type {
+  AgentDetail,
+  BureauEvent,
+  BureauEventQuery,
+  BureauModule,
+  IndexerClient,
+  LineRecord,
+  MetricsLedger,
+  MetricsSummary,
+  Page,
+  ReviewRequest,
+  SellerRecord,
+  Standing,
+  Explanation,
+  TabRecord,
+  TxDetail,
+} from '../src/api/indexer.js';
 import type { AttestBody, AttestResult, CreateRequestBody, CreateRequestResult, VerifierClient, VerifierConfig, VerifyResult } from '../src/api/verifier.js';
 import { ApiError } from '../src/lib/http.js';
 import { buyerResourceId } from '../src/lib/terms.js';
@@ -322,6 +338,11 @@ export class FakeIndexer implements IndexerClient {
   txs = new Map<string, TxDetail>();
   tabs = new Map<string, TabRecord>();
   lines = new Map<string, LineRecord>();
+  sellers = new Map<string, SellerRecord>();
+  /** Every tab_bureau event, in chain order, for `bureauEvents`. */
+  events: BureauEvent[] = [];
+  /** The queries `bureauEvents` was asked. */
+  eventQueries: BureauEventQuery[] = [];
   standings = new Map<string, Standing>();
   explanations = new Map<string, Explanation>();
   summary: MetricsSummary | null = null;
@@ -361,6 +382,23 @@ export class FakeIndexer implements IndexerClient {
     const l = this.lines.get(lineId);
     if (l === undefined) throw notFound();
     return l;
+  }
+
+  async seller(token: string): Promise<SellerRecord> {
+    this.guard();
+    const r = this.sellers.get(token);
+    if (r === undefined) throw notFound();
+    return r;
+  }
+
+  /** Pages as the indexer does, with `next` the position after the page (the indexer's cursor is opaque). */
+  async bureauEvents(query: BureauEventQuery): Promise<Page<BureauEvent>> {
+    this.guard();
+    this.eventQueries.push(query);
+    const matching = this.events.filter((e) => query.kind === undefined || e.kind === query.kind);
+    const start = query.since === undefined ? 0 : Number(query.since.replace(/^at/, ''));
+    const items = matching.slice(start, start + (query.limit ?? 100));
+    return { items, next: items.length === 0 ? null : `at${start + items.length}` };
   }
 
   async metricsSummary(): Promise<MetricsSummary> {

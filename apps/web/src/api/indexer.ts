@@ -6,6 +6,7 @@
  */
 import {
   agentDetailSchema,
+  bureauEventPageSchema,
   bureauModuleSchema,
   ciShareSchema,
   decimalSchema,
@@ -15,16 +16,21 @@ import {
   metricsSchema as indexerMetricsSchema,
   paidCallsSourceSchema,
   reviewAcceptedSchema,
+  sellerRecordSchema,
   standingKeySchema,
   standingSchema,
   tabRecordSchema,
   txDetailSchema,
   type AgentDetail,
+  type BureauEvent,
+  type BureauEventKind,
   type BureauModule,
   type Explain,
   type Ledger,
   type LineRecord,
+  type Page,
   type ReviewRequest,
+  type SellerRecord,
   type Standing,
   type TabRecord,
   type TxDetail,
@@ -40,14 +46,17 @@ export {
   type AgentEvent,
   type AgentSummary,
   type BureauEvent,
+  type BureauEventKind,
   type BureauModule,
   type BureauModuleEntry,
   type CiShare,
   type Cis8Key,
   type LedgerLine,
   type LineRecord,
+  type Page,
   type PaidCallsSource,
   type ReviewRequest,
+  type SellerRecord,
   type Standing,
   type TabRecord,
   type TxDetail,
@@ -93,6 +102,14 @@ const metricsSummarySchema = z.object({
 });
 export type MetricsSummary = z.infer<typeof metricsSummarySchema>;
 
+/** A query of `GET /v1/bureau/events`: `since` is a block height or the `next` cursor of the page before. */
+export interface BureauEventQuery {
+  readonly kind?: BureauEventKind;
+  readonly since?: string;
+  /** 1 to 500; the indexer's default is 100. */
+  readonly limit?: number;
+}
+
 /** The calls the web app makes to the indexer. */
 export interface IndexerClient {
   agent(token: string): Promise<AgentDetail>;
@@ -101,6 +118,10 @@ export interface IndexerClient {
   tab(tabId: string): Promise<TabRecord>;
   /** A line's decoded `lineOf` view and events (`GET /v1/bureau/lines/:lineId`). */
   line(lineId: string): Promise<LineRecord>;
+  /** A seller's decoded `sellerOf` view and events (`GET /v1/bureau/sellers/:token`). */
+  seller(token: string): Promise<SellerRecord>;
+  /** One page of tab_bureau events in chain order (`GET /v1/bureau/events`). */
+  bureauEvents(query: BureauEventQuery): Promise<Page<BureauEvent>>;
   /** The module tab_bureau runs, the indexer's expected one and the module history (`GET /v1/bureau/module`). */
   bureauModule(): Promise<BureauModule>;
   metricsSummary(): Promise<MetricsSummary>;
@@ -113,6 +134,8 @@ export interface IndexerClient {
 
 const TOKEN = /^(0|[1-9][0-9]{0,19})$/;
 const TX = /^[0-9a-f]{64}$/;
+/** A `since` of the events route: a block height or an opaque cursor (base64url). */
+const SINCE = /^[A-Za-z0-9_-]{1,512}$/;
 /** Largest agent or standing record read (they carry full histories). */
 const LARGE = { maxChars: 4_194_304 };
 
@@ -134,6 +157,21 @@ export function httpIndexerClient(baseUrl: string, fetchFn: FetchFn = (i, init) 
     tx: async (hash) => requestJson(fetchFn, url(`/v1/tx/${checked(hash, TX.test(hash), 'transaction hash')}`), txDetailSchema),
     tab: async (tabId) => requestJson(fetchFn, url(`/v1/bureau/tabs/${checked(tabId, TOKEN.test(tabId), 'tab id')}`), tabRecordSchema, LARGE),
     line: async (lineId) => requestJson(fetchFn, url(`/v1/bureau/lines/${checked(lineId, TOKEN.test(lineId), 'line id')}`), lineRecordSchema, LARGE),
+    seller: async (token) => requestJson(fetchFn, url(`/v1/bureau/sellers/${checked(token, TOKEN.test(token), 'token id')}`), sellerRecordSchema, LARGE),
+    bureauEvents: async ({ kind, since, limit }) => {
+      const params = new URLSearchParams();
+      if (kind !== undefined) params.set('kind', kind);
+      if (since !== undefined) {
+        if (!SINCE.test(since)) throw new TypeError('invalid events cursor');
+        params.set('since', since);
+      }
+      if (limit !== undefined) {
+        if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new TypeError('invalid events limit');
+        params.set('limit', String(limit));
+      }
+      const query = params.toString();
+      return requestJson(fetchFn, url(`/v1/bureau/events${query === '' ? '' : `?${query}`}`), bureauEventPageSchema, LARGE);
+    },
     bureauModule: () => requestJson(fetchFn, url('/v1/bureau/module'), bureauModuleSchema, LARGE),
     metricsSummary: () => requestJson(fetchFn, url('/v1/metrics/summary'), metricsSummarySchema),
     metricsLedger: () => requestJson(fetchFn, url('/v1/metrics/ledger'), ledgerSchema),
