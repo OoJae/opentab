@@ -1152,3 +1152,22 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   `9c2098342938a10d17c8158ba5cfbd9b3458dc0c295c8c6a280581c913193ce6`, Notary
   `588eeea7a4272ed6dcfea44b9118d2ff9fa34b028f357c0946130ea03f400d4d`; existing tabs keep their
   snapshots (spec §3, `registerSeller`).
+- 6 Dec 2026 (owner asked for the recommended options): **the audit's open policy items, decided for
+  the testnet submission.** Each can be revisited; none needs a transaction.
+  - SEC-2: no owner-signed create of terms yet. The verifier's per-client limits (40 creates per
+    client a day) and the 100-anchor reserve for new owners stay the defence; the residual (about
+    ten addresses can spend the 500-a-day anchor budget with unsigned terms) is accepted on testnet
+    and listed for mainnet.
+  - COR-6: Notary uses the same bound on unprovable charges as Meter (twice the highest price plus
+    16 times the lowest: 36 CCD at 2 CCD per lint); no tighter Notary-specific bound.
+  - DOC-7: `opentab mcp --settle-on-exit` stays opt-in. Settling the current cycle stops the tab
+    taking vouchers until the cycle ends, which would surprise a default user; the exit and
+    near-deadline warnings print the exact settle command.
+  - MIS-1: the facilitator does not host the x402 batch-settlement scheme for the submission; the
+    binding's spec says no deployed facilitator serves it.
+  - MIS-3: no promised response time for human reviews; the web form already says so.
+  - OPS-18: Scout keeps the shared sealed Claude key; its per-run call budget bounds its use.
+  - PRV-15: CLI 0.1.4 is published by the owner from a tested tarball, without npm provenance; a
+    tag-triggered OIDC publish comes after the submission.
+  - COR-35 was fixed in code the same day (repeated fields, a future `decidedAt` and the template
+    reviewer are refused).
