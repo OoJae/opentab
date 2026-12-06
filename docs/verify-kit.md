@@ -41,8 +41,9 @@ From 0.1.1, without `--bundle`, `verify demo` reads `OPENTAB_EVIDENCE_URL`, else
 the bundle of OpenTab's latest recorded run that the web app serves. (0.1.1 to 0.1.3 read
 `PUBLIC_BASE_URL`; from 0.1.4 the CLI reads only `OPENTAB_` variables.)
 
-**This page describes 0.1.4**, on npm since 6 Dec 2026
-([`packages/cli/CHANGELOG.md`](../packages/cli/CHANGELOG.md)). What 0.1.4 adds to 0.1.3's checks:
+**This page describes 0.1.5**, on npm since 6 Dec 2026
+([`packages/cli/CHANGELOG.md`](../packages/cli/CHANGELOG.md)): 0.1.4's checks, plus `verify attacks`
+([below](#from-any-terminal-opentab-verify-attacks)) and `watch`. What 0.1.4 adds to 0.1.3's checks:
 the bureau module check of every bureau transaction ([below](#the-bureau-module)), the contract's
 own rules for `reportDefault`, the settlement sender as a fact rather than a check, `verify demo`
 refusing two lines that share an identity-proof anchor, `--timeout` on every verify command, and
@@ -586,8 +587,7 @@ Not covered by a dry-run without keys:
 
 ### From any terminal: `opentab verify attacks`
 
-The CLI runs the same dry runs, and one more, without a checkout (from 0.1.5; until it is on npm,
-`pnpm --dir packages/cli opentab verify attacks`):
+The CLI runs the same dry runs, and one more, without a checkout (from 0.1.5):
 
 ```sh
 npx @useopentab/cli verify attacks

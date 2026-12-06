@@ -157,7 +157,7 @@ today's, or a block of the CI runs of 20 Nov 2026 where the attack matters (a ta
 settlement due, an owner flagged). Nothing is signed or sent, and a run takes a few seconds.
 
 ```sh
-npx @useopentab/cli verify attacks   # CLI 0.1.5, not on npm yet; from a checkout: pnpm --dir packages/cli opentab verify attacks
+npx @useopentab/cli verify attacks   # CLI 0.1.5 and later
 ```
 
 ```text

@@ -1295,3 +1295,47 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   - a run stops after 3 failed calls; CORS answers only `LIVE_RUN_CORS_ORIGINS`
     (`https://app.useopentab.com`); responses carry no key, file path or internal URL.
   Off by default. The web app shows the card only when `SCOUT_URL` is set.
+- 6 Dec 2026 (recorded late): **Scout's payment record is on ERC-8004.** With the consent Scout's
+  owner gave on agent 1492, Meter and Notary each posted Scout's settlement record as feedback for
+  agent 11072 (Scout's ERC-8004 identity) to the Reputation Registry `0x8004B663…8713` on Base
+  Sepolia:
+  - Meter (seller 1494, poster `0xf626614b101CA28a5F1B6f909939edc8BAdC6598`), 5 Dec 20:15 UTC, 10
+    settled cycles up to 5 Dec 20:11 UTC:
+    `0xd165f80aa0ca0f8bf7042db77e7d4f351df7954a2208a48ed24d444b5ddc9e81`;
+  - Notary (seller 1495, poster `0x73fCabfC9824979F4b71EABC372361b3940C3D78`), 6 Dec 00:12 UTC, 3
+    settled cycles up to 6 Dec 00:00 UTC:
+    `0xba11e99ad8f93c19d9ab77e751f5c04a6482afe330b993d9d49efb332ff39c78`.
+
+  `npx -y @useopentab/cli@0.1.5 verify erc8004 <tx>` re-derives each from both chains: 0 FAIL for
+  both (6 Dec, 15:30 UTC).
+- 6 Dec 2026 (owner approved): **Scout bought a check from another team's agent**: one x402 exact
+  payment of 1 testnet CCD, at 06:58:10 UTC, from Scout's buyer wallet, for a check of Meter
+  (seller 1494); the other team's sponsor paid the fee:
+  `d3116afd51b0829db262209f40b7b62fe3dcc364fb5351db09d035061764af86`. Scout is the buyer here, and
+  the payment is not a tab: it is not another team using OpenTab.
+- 6 Dec 2026: **Watch it live on the hosted Scout, and a fix.** After the deploy, a run could be
+  refused (409) only because Scout's settlement check, which runs every 15 s, or the report-anchor
+  check after it, held the wallet for a moment. `POST /v1/live-run` now waits up to 8 s for those
+  routine checks to end before it answers (8f07bb2, 0ba8613), and then refuses with `Retry-After`
+  5 or 10 s; a settlement in flight still refuses with 60 s. Checked in a browser on
+  `https://app.useopentab.com/verify` the same morning: 20 paid calls on tab 33, 20 of 20 receipts
+  verified in the page, the buyer wallet's next nonce 29 before and after the run. The tab's cycle
+  514 then settled on time at 08:27:26 UTC (80 calls, 0.4 CCD):
+  `86b4877a6b290c115ca847e49b44caa441b2271d246ba05b6a112360f1bff33e`.
+- 6 Dec 2026: **an owner alert, end to end.** Scout's `KEYD_ALERT_URL` is a private ntfy topic.
+  With `KEYD_ALERT_AT=1` set for one cycle (about 08:33 UTC), keyd sent exactly one notification,
+  "agent at 1% of its tab limit", whose button opened `/close/3`. The variable was then removed and
+  Scout redeployed, so it is back on the default 50, 80 and 100%. (Removing a Railway variable
+  does not redeploy the service: run `railway redeploy`.)
+- 6 Dec 2026: **cross-spawn moves to 7.1.2** (417fe6e, an override in `pnpm-workspace.yaml`), inside
+  the `^7.0.5` range that `@modelcontextprotocol/sdk` declares, so the CLI's shrinkwrap stays valid;
+  the diff from 7.0.6 was read first. Its advisories concern Windows only. The two other Dependabot
+  alerts stay open until after the freeze: `ws` (viem pins 8.21.0 exactly) and `uuid`
+  (`@concordium/web-sdk` declares it and never imports it); an override of either breaks the CLI's
+  shrinkwrap check, and neither is reachable from our code.
+- 6 Dec 2026 (the owner published it): **`@useopentab/cli` 0.1.5 is on npm** (14:20 UTC, shasum
+  `d75fa8d8871c49e9f053c2d0133b365152e6a67e`, the tarball packed from d77cc60 and tested before:
+  `verify demo` 66 PASS, 0 FAIL, 36 items in 27.4 s). From an empty directory,
+  `npx -y @useopentab/cli@0.1.5` installs in about 8 s and `verify attacks` answers 35 of 35 in
+  3.6 s. The documented pins (the MCP host configs, `verify-demo.yml`, the docs) move from 0.1.4 to
+  0.1.5, and the web app no longer labels `verify attacks` "not on npm yet".
