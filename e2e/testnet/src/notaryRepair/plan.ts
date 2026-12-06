@@ -8,7 +8,7 @@
  * Why a CI agent buys a repair: the golden path's buyer, agent 1307 (CI probe), was registered with
  * a placeholder `agent_uri` (`https://ci.opentab.invalid/...`) and no metadata hash, so its badge
  * cannot verify and a seller that refuses invalid badges (the handshake's P1 badge check) would
- * refuse it. The run buys the repair the way any owner would: it pays Notary 25 CCD by x402 exact
+ * refuse it. The run buys the repair the way any owner would: it pays Notary 30 CCD by x402 exact
  * from the agent's own wallet (the payer must control the agent for the indexer to count the
  * repair), hosts the exact bytes Notary returns, and pins them with setAgentURI from the owner.
  *
@@ -35,7 +35,7 @@ export const REPAIR = {
   /** Notary, the seller agent of the repair (docs/deployments/testnet.json). */
   notaryToken: 1495n,
   /** Notary's repair price (agents/notary REPAIR_PRICE_MICROCCD), paid by x402 exact. */
-  priceMicroCcd: 25n * CCD,
+  priceMicroCcd: 30n * CCD,
   /** The payer: the agent's own wallet, so the indexer counts the repair as completed. */
   payer: 'CI_WALLET',
   /** The owner signs setAgentURI. */

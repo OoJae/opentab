@@ -56,7 +56,7 @@ describe('topology', () => {
 
   it("offers x402 exact on Meter's gate at Meter's exact price, and tabs only on Notary's", () => {
     expect(byName.get('tab-gate-meter')?.env.EXACT_PRICE_MICROCCD).toBe(METER_EXACT_PRICE_MICROCCD.toString());
-    expect(byName.get('tab-gate-meter')?.env.EXACT_PRICE_MICROCCD).toBe('25000000');
+    expect(byName.get('tab-gate-meter')?.env.EXACT_PRICE_MICROCCD).toBe('30000000');
     expect(byName.get('tab-gate-notary')?.env).not.toHaveProperty('EXACT_PRICE_MICROCCD');
   });
 

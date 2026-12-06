@@ -27,7 +27,7 @@ async function serve(call: PaidToolCall): Promise<Response> {
   return new Response(JSON.stringify({ path: call.upstream.pathAndQuery }), { status: 200, headers: { 'content-type': 'application/json', 'PAYMENT-RESPONSE': b64(RECEIPT) } });
 }
 
-const handler = paidToolsHandler({ name: 'meter', version: '1.0.0', tools: [AGENT], network: NETWORK, priceOf: () => 5000n, exactPriceMicroCcd: 25_000_000n, serve });
+const handler = paidToolsHandler({ name: 'meter', version: '1.0.0', tools: [AGENT], network: NETWORK, priceOf: () => 5000n, exactPriceMicroCcd: 30_000_000n, serve });
 let client: Client;
 
 beforeEach(async () => {
@@ -43,9 +43,9 @@ afterEach(async () => {
 describe('the seller MCP endpoint', () => {
   it('lists each tool free, with its price in the description and in _meta', async () => {
     const { tools } = await client.listTools();
-    expect(tools).toEqual([listedTool(AGENT, 5000n, 25_000_000n)]);
-    expect(tools[0]?.description).toContain('0.005 CCD a call on a ccd-tab/v1 tab, or 25 CCD as one x402 exact payment');
-    expect(tools[0]?._meta?.[CCD_TAB_META_KEY]).toEqual({ asset: 'CCD', priceMicroCcd: '5000', exactPriceMicroCcd: '25000000' });
+    expect(tools).toEqual([listedTool(AGENT, 5000n, 30_000_000n)]);
+    expect(tools[0]?.description).toContain('0.005 CCD a call on a ccd-tab/v1 tab, or 30 CCD as one x402 exact payment');
+    expect(tools[0]?._meta?.[CCD_TAB_META_KEY]).toEqual({ asset: 'CCD', priceMicroCcd: '5000', exactPriceMicroCcd: '30000000' });
     expect(calls).toHaveLength(0);
   });
 

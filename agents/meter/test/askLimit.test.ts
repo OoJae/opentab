@@ -57,7 +57,7 @@ function exactJson(sender: string, extra: Record<string, unknown> = {}): Record<
   return {
     x402Version: 2,
     resource: { url: 'https://meter.useopentab.com/v1/ask' },
-    accepted: { scheme: 'exact', network: NETWORK, asset: 'CCD', amount: '25000000', payTo: WALLET, maxTimeoutSeconds: 300 },
+    accepted: { scheme: 'exact', network: NETWORK, asset: 'CCD', amount: '30000000', payTo: WALLET, maxTimeoutSeconds: 300 },
     payload: { signedTransaction: { version: 1, header: { sender, nonce: '17', expiry: 1_795_000_000, numSignatures: 1 }, signature: 'ab'.repeat(64) } },
     ...extra,
   };

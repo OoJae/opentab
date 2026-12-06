@@ -478,7 +478,7 @@ export const SERVICES: readonly RailwayService[] = [
       },
     ],
   },
-  // Meter's gate also offers x402 exact for buyers without a tab, at Meter's exact price (25 CCD:
+  // Meter's gate also offers x402 exact for buyers without a tab, at Meter's exact price (30 CCD:
   // at least EUR 0.05 at the chain's CCD/EUR rate, at most the buyer client's default exact cap),
   // and serves Meter's paid routes as MCP tools at POST /mcp, which Meter's edge forwards.
   tabGate('meter', METER_PRICES, { UPSTREAM_TIMEOUT_MS: '60000', EXACT_PRICE_MICROCCD: METER_EXACT_PRICE_MICROCCD.toString(), MCP_TOOLS: meterMcpToolsJson() }),

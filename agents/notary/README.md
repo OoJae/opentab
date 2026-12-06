@@ -24,7 +24,7 @@ The edge, the card directory loader and the card-path A2A alias come from @opent
 |---|---|---|
 | `POST /v1/lint` `{ token?, card? }` | free | `{ pass, mode, failed: RuleId[], warnings: RuleId[], signature: "signed" \| "unsigned" \| "unverifiable" \| "invalid" \| "unchecked" \| null }` |
 | `POST /v1/lint/bulk` `{ token?, card? }` | 2 CCD per call on a tab (`NOTARY_PRICES`) | `LintReport`: every rule with status (`pass`/`fail`/`skip`), severity, message and JSON paths. One check per call; "bulk" is many calls on one tab |
-| `POST /v1/repair` `{ token, card?, hostAt? }` | 25 CCD, x402 `exact` only | `RepairResult` (below) |
+| `POST /v1/repair` `{ token, card?, hostAt? }` | 30 CCD, x402 `exact` only | `RepairResult` (below) |
 | `POST /v1/recheck/:token` | free | `{ token, lint: { pass, failed, warnings, card }, hosted: { badgeValid, issues } \| null, hostedError }` |
 | `GET /v1/rules`, `GET /v1/catalog` | free | the rule catalogue; endpoints and prices |
 
@@ -153,7 +153,7 @@ it is used:
 ### x402 exact, not tab-gate
 
 tab-gate has one `EXACT_PRICE_MICROCCD` for every priced route and accepts vouchers on all of them,
-so a 25 CCD exact-only route next to the 2 CCD tab-paid lint cannot be configured there.
+so a 30 CCD exact-only route next to the 2 CCD tab-paid lint cannot be configured there.
 `exactOnly` puts `POST /v1/repair` behind `@x402/core`'s `x402ResourceServer` /
 `x402HTTPResourceServer` with `@x402/concordium`'s exact server scheme and our facilitator
 (`HTTPFacilitatorClient` on `FACILITATOR_URL`; `extra.feePayer` from `/supported`, plus

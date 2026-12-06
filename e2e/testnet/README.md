@@ -385,7 +385,7 @@ The run does what any owner would:
 1. **Lint** (free): Notary's `POST /v1/lint` of the registered card (it cannot be fetched) and of the
    owner's draft card (`draftCard()`, the onboarding card of a buyer without a badge), sent inline.
 2. **Pay and repair**: an unpaid `POST /v1/repair {token, card, hostAt}` must answer 402 with an exact
-   accept of 25 CCD in CCD to Notary's registry agentWallet (`payTo`, `extra.sellerToken` 1495), the
+   accept of 30 CCD in CCD to Notary's registry agentWallet (`payTo`, `extra.sellerToken` 1495), the
    fee paid by a team sponsor. The run signs the sponsored transfer from `CI_WALLET` (the agent's own
    wallet: the indexer counts a repair only when the payer controls the agent) and sends the request
    again with `PAYMENT-SIGNATURE`. Notary verifies the payment with the facilitator, repairs the card
@@ -393,7 +393,7 @@ The run does what any owner would:
 3. **Check, then keep**: the run re-checks the answer instead of trusting it: the bytes hash to the
    stated SHA-256, they are hosted where it asked, the setAgentURI parameter is the local encoding of
    (1307, URI, hash) for `CI_OWNER`'s zero-amount call, and the badge recomputes valid over the bytes.
-   It checks the payment on chain (a sponsored transfer of 25 CCD from `CI_WALLET` to agent 1495's
+   It checks the payment on chain (a sponsored transfer of 30 CCD from `CI_WALLET` to agent 1495's
    registry agentWallet at the block before), writes the bytes to
    `e2e/testnet/cards/agent-1307-<date>-<time>Z.json` and the CI record's `buyerCard`
    (`docs/deployments/testnet-ci.json`), and **pauses** (exit code 3).
@@ -425,14 +425,14 @@ the answer's checks or while writing the card, resumes on the next `--execute` f
 without paying again. A settled payment whose answer was not kept (lost in transit, cut off while
 being read, or a run killed in between) cannot be delivered again, because Notary delivers one repair
 per payment: every later `--execute` stops with the payment's hash, and only `--new` buys another
-repair (another 25 CCD). A payment whose outcome is unknown is asked of the facilitator first; it is
+repair (another 30 CCD). A payment whose outcome is unknown is asked of the facilitator first; it is
 paid again only when no answer was kept, its nonce is still unused and it has expired, so it can never
 execute. `--new` moves the state it replaces aside (`<GP_STATE_DIR>/notary-repair/agent-1307-<run>.json`)
 and warns when that run had paid for a repair it never pinned.
 
 ```sh
 pnpm exec tsx e2e/testnet/notary-repair.ts                # dry run: reads only, signs and sends nothing
-pnpm exec tsx e2e/testnet/notary-repair.ts --execute      # phase 1: pays 25 CCD, keeps the card, pauses (exit 3)
+pnpm exec tsx e2e/testnet/notary-repair.ts --execute      # phase 1: pays 30 CCD, keeps the card, pauses (exit 3)
 git add e2e/testnet/cards docs/deployments/testnet-ci.json e2e/runs && git commit   # then deploy the web app
 pnpm exec tsx e2e/testnet/notary-repair.ts --execute      # phase 2: setAgentURI, badge checks, record, verify demo
 ```

@@ -7,7 +7,7 @@
  * Two phases, with a pause between them (exit code 3):
  *
  * 1. **repair**: the free lint (registered card and the owner's draft), Notary's 402 offer checked
- *    (CCD, 25 CCD, payTo = Notary's registry agentWallet, a team sponsor pays the fee), the payment
+ *    (CCD, 30 CCD, payTo = Notary's registry agentWallet, a team sponsor pays the fee), the payment
  *    from CI_WALLET, Notary's answer re-checked (bytes, hash, hosting URL, setAgentURI parameter,
  *    badge over the bytes), the payment checked on chain, and the bytes written to
  *    e2e/testnet/cards with the CI record's `buyerCard`. The run then pauses: the card is served by
@@ -93,7 +93,7 @@ const RUNS_DIR = path.join(REPO_ROOT, 'e2e', 'runs');
 const RECORD_FILE = path.join(REPO_ROOT, 'docs', 'deployments', 'testnet-ci.json');
 /** The facilitator's sponsors the indexer counts (docs/provenance.md `SPONSOR*`). */
 const TEAM_SPONSORS = [ACCOUNTS.SPONSOR, ACCOUNTS.SPONSOR2] as const;
-/** What each sender needs, with room: the 25 CCD payment (its fee is sponsored), and setAgentURI's fee. */
+/** What each sender needs, with room: the 30 CCD payment (its fee is sponsored), and setAgentURI's fee. */
 const MIN_BALANCE = { CI_WALLET: REPAIR.priceMicroCcd + 5n * CCD, CI_OWNER: 20n * CCD } as const;
 /** Exit code of a run that paused until the card is hosted. */
 export const PAUSED_EXIT = 3;
