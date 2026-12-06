@@ -3,6 +3,17 @@
 All notable changes to `@useopentab/cli` (command `opentab`). Versions follow semver; the CLI
 reads Concordium testnet only.
 
+## Unreleased
+
+### Added
+
+- `opentab mcp --aauth-provider <url>` (or `OPENTAB_AAUTH_PROVIDER`), off by default: every request
+  the proxy sends to the seller presents an AAuth agent token (AAuth Protocol draft -11) for the
+  line's session key, from that provider (`https://aauth-testnet.agentcards.site`), each request
+  signed by keyd. The local keyd must allow it (`KEYD_AAUTH_AUTHORITIES`, the provider's and the
+  seller's hosts); without a token the requests go out as before. Nothing else changes: tools,
+  payments and receipts are the same. See packages/mcp/README.md, "AAuth".
+
 ## 0.1.5 (6 Dec 2026)
 
 ### Added

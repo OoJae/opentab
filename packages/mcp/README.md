@@ -105,13 +105,25 @@ Options (`opentab mcp --help`): `--seller` (required), `--mcp-url` (default `<se
 `--buyer-token`, `--line`, `--key` (keyd's buyer key, default `buyer`), `--wallet-key`,
 `--facilitator`, `--tab <id>`, `--open-limit <microCCD>` with `--cycle-ms` (default 1 day) and
 `--lanes` (default 4), `--max-price <microCCD>` (default 3 CCD), `--settle-every <s>` (default
-60), `--settle-on-exit`, `--no-seller-checks`, `--state` (default `~/.opentab/mcp/tabs.json`).
-`OPENTAB_GRPC_HOST`, `OPENTAB_GRPC_PORT` and `OPENTAB_BUREAU` as for the CLI. From a checkout,
+60), `--settle-on-exit`, `--no-seller-checks`, `--state` (default `~/.opentab/mcp/tabs.json`),
+`--aauth-provider <url>` (AAuth, below; also `OPENTAB_AAUTH_PROVIDER`). `OPENTAB_GRPC_HOST`, `OPENTAB_GRPC_PORT` and `OPENTAB_BUREAU` as for the CLI. From a checkout,
 the proxy also reads `OPENTAB_FACILITATOR_URL`, `OPENTAB_KEYD_SOCKET` and `OPENTAB_KEYD_BUYER_KEY`
 before `FACILITATOR_URL`, `KEYD_SOCKET` and `KEYD_BUYER_KEY` (0.1.3 reads only the bare names). A
 `--seller` on `http://localhost` or `http://127.0.0.1` is dialled as a local seller; any other
 seller must be https on a public host. Every log line goes to stderr as a JSON line; stdout is the
 MCP stream.
+
+**AAuth (opt-in).** With `--aauth-provider https://aauth-testnet.agentcards.site`, every request
+the proxy sends to the seller (its MCP endpoint, the handshake, tab status and close) presents an
+AAuth agent token (AAuth Protocol draft -11) for the line's session key, signed per request by keyd
+(RFC 9421, `signAAuthRequest`). The proxy enrols the key at the provider with the hint
+`{ namespace: ccdtab:session-v1, badge: --buyer-token }`; the provider issues a token only when that
+badge links the key on chain (`scripts/testnet/aauth-link.ts` sets the link). The local keyd must
+allow it: `KEYD_AAUTH_AUTHORITIES=aauth-testnet.agentcards.site,<the seller's host>`
+(`packages/keyd/README.md`, "AAuth request signatures"). A tab-gate with `AAUTH_ISSUERS` verifies
+the token and names the agent to its upstream. Without a token (keyd not allowing it, the provider
+refusing or down) the requests go out as before and the reason is logged once a minute; payments,
+receipts and tools are the same with it or without it.
 
 `opentab mcp tab list [--state <file>] [--seller <origin>] [--buyer-token <id>] [--line <id>]
 [--json]` prints the tab records: each tab with its seller, buyer and line, the proxy process that

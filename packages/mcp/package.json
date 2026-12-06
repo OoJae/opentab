@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@opentab/aauth": "workspace:*",
     "@opentab/client": "workspace:*",
     "@opentab/codec": "workspace:*",
     "@opentab/handshake": "workspace:*",

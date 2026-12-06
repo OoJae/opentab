@@ -12,8 +12,9 @@ import { parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { AAuthAgent, aauthFetch, isServerIdentifier } from '@opentab/aauth';
 import { GrpcClientChain, HttpFacilitator, OpenTabClient } from '@opentab/client';
-import { caip2FromGenesis, type ContractAddress, parseContractAddress, testnetGenesis } from '@opentab/codec';
+import { caip2FromGenesis, type ContractAddress, parseContractAddress, SESSION_KEY_NAMESPACE, testnetGenesis } from '@opentab/codec';
 import { registryAdapters } from '@opentab/handshake';
 import { KeydClient, type KeydClientOptions, KeyFileAccountSigner } from '@opentab/keyd';
 import { createTestnetGrpcClient } from '@opentab/registry';
@@ -64,6 +65,10 @@ ccd-tab/v1 tab. Options (each also read from the environment variable in bracket
                           then takes no calls until that cycle ends)
   --no-seller-checks      skip the seller's badge and card checks before a handshake
   --state <file>          tab records (default ~/.opentab/mcp/tabs.json)
+  --aauth-provider <url>  present an AAuth agent token from this provider on every request to the
+                          seller (keyd signs them when its KEYD_AAUTH_AUTHORITIES names the
+                          provider's and the seller's hosts; without a token requests go out as
+                          before)                                              [OPENTAB_AAUTH_PROVIDER]
 
 Every tab the proxy opens or attaches is recorded in --state under the seller, your agent and your
 line. At start, on every settlement tick and at exit it settles the finished cycles of every
@@ -93,6 +98,8 @@ export interface ProxyConfig {
   readonly settleOnExit: boolean;
   readonly sellerChecks: boolean;
   readonly stateFile: string;
+  /** The AAuth agent provider whose token the proxy presents to the seller (`--aauth-provider`); null: off. */
+  readonly aauthProvider: string | null;
 }
 
 export class UsageError extends Error {
@@ -156,6 +163,7 @@ export function proxyConfig(argv: readonly string[], env: Readonly<Record<string
       'settle-on-exit': { type: 'boolean', default: false },
       'no-seller-checks': { type: 'boolean', default: false },
       state: { type: 'string' },
+      'aauth-provider': { type: 'string' },
     },
   });
   const origin = new URL(serviceUrl(values.seller, '--seller')).origin;
@@ -176,6 +184,8 @@ export function proxyConfig(argv: readonly string[], env: Readonly<Record<string
   if (wallet === undefined || wallet === '') throw new UsageError('--wallet-key (or OPENTAB_WALLET_KEY_FILE) is required');
   const keyName = values.key ?? env.OPENTAB_KEYD_BUYER_KEY ?? env.KEYD_BUYER_KEY ?? 'buyer';
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(keyName)) throw new UsageError('--key is not a keyd key name');
+  const aauthProvider = values['aauth-provider'] ?? env.OPENTAB_AAUTH_PROVIDER ?? '';
+  if (aauthProvider !== '' && !isServerIdentifier(aauthProvider)) throw new UsageError('--aauth-provider must be an https issuer identifier (no path, no trailing slash)');
   return {
     origin,
     mcpUrl,
@@ -198,6 +208,7 @@ export function proxyConfig(argv: readonly string[], env: Readonly<Record<string
     settleOnExit: values['settle-on-exit'],
     sellerChecks: !values['no-seller-checks'],
     stateFile: values.state ?? defaultStateFile(env),
+    aauthProvider: aauthProvider === '' ? null : aauthProvider,
   };
 }
 
@@ -441,6 +452,29 @@ export interface ProxyRunOptions {
 }
 
 /**
+ * The fetch the proxy reaches the seller with (its MCP endpoint, handshake, status and close): with
+ * `--aauth-provider`, each request presents the line key's AAuth agent token, signed per request by
+ * keyd, with the buyer's badge as the provider's hint. Without a token requests go out unsigned (the
+ * reason logged once a minute). Off: `base` itself.
+ */
+export function aauthSellerFetch(
+  config: Pick<ProxyConfig, 'aauthProvider' | 'origin' | 'mcpUrl' | 'buyerToken'>,
+  signer: ConstructorParameters<typeof AAuthAgent>[0]['signer'],
+  base: typeof fetch,
+  log: ProxyLog,
+): typeof fetch {
+  if (config.aauthProvider === null) return base;
+  const agent = new AAuthAgent({
+    provider: config.aauthProvider,
+    signer,
+    hint: { badge: config.buyerToken, namespace: SESSION_KEY_NAMESPACE },
+    onToken: (t) => log('info', 'AAuth agent token', { agent: t.claims.agent, issuer: t.claims.issuer, expiresAt: new Date(t.claims.expiresAt * 1000).toISOString() }),
+  });
+  log('info', 'AAuth on: presenting an agent token to the seller', { provider: config.aauthProvider, seller: config.origin });
+  return aauthFetch({ agent, fetch: base, origins: [...new Set([config.origin, new URL(config.mcpUrl).origin])], log: (level, message, fields) => log(level, message, { ...fields }) });
+}
+
+/**
  * Connects to the seller and the buyer's keys, then {@link startProxy}: the proxy is served on
  * `host` at once, and the recorded tabs are attached and settled in the background before the
  * seller's MCP endpoint is connected. `opts.version` is what it announces over MCP (default
@@ -455,9 +489,11 @@ export async function runProxy(config: ProxyConfig, host: Transport, log: ProxyL
   const keyd = new KeydClient(keydOptions(config));
   const chain = new GrpcClientChain(grpc, { bureau: config.bureau });
   const handshake = registryAdapters({ client: grpc, bureau: config.bureau });
+  const buyer = keyd.buyer(config.keyName);
+  const sellerFetch = aauthSellerFetch(config, buyer, fetch, log);
   const seller = new SellerLink(async () => {
     const c = new Client({ name: PROXY_NAME, version }, { capabilities: {} });
-    await c.connect(new StreamableHTTPClientTransport(new URL(config.mcpUrl)));
+    await c.connect(new StreamableHTTPClientTransport(new URL(config.mcpUrl), sellerFetch === fetch ? undefined : { fetch: sellerFetch }));
     return c;
   });
   const client = new OpenTabClient({
@@ -465,7 +501,7 @@ export async function runProxy(config: ProxyConfig, host: Transport, log: ProxyL
     bureau: config.bureau,
     buyerToken: config.buyerToken,
     lineId: config.lineId,
-    signer: keyd.buyer(config.keyName),
+    signer: buyer,
     wallet,
     chain,
     facilitator: new HttpFacilitator({ baseUrl: config.facilitatorUrl }),
@@ -476,7 +512,7 @@ export async function runProxy(config: ProxyConfig, host: Transport, log: ProxyL
     ...(isLocalOrigin(config.origin) ? { allowPrivateHosts: true } : {}),
     // Self-paid settlements (the facilitator would not sponsor) and settlements without a seller ack.
     log: (level, message, fields) => log(level, message, { ...fields }),
-    fetch: toolCallFetch(config.origin, seller, fetch),
+    fetch: toolCallFetch(config.origin, seller, sellerFetch),
   });
   // The line's open tabs, read from the chain: how a tab opened by a run that stopped before
   // recording it is found.

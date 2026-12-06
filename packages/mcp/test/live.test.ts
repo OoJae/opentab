@@ -5,10 +5,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { SettleOptions } from '@opentab/client';
+import { ed25519PublicKey, sha256, utf8 } from '@opentab/codec';
 import { DEFAULT_KEYD_TIMEOUT_MS } from '@opentab/keyd';
 import { describe, expect, it } from 'vitest';
 import { TAB_STATUS_TOOL } from '../src/buyer.js';
-import { isLocalOrigin, KEYD_TIMEOUT_MS, keydOptions, PROXY_USAGE, type ProxyParts, type ProxyRunOptions, proxyConfig, serveStdio, settleCommand, startProxy, tabCommand, UsageError } from '../src/live.js';
+import { aauthSellerFetch, isLocalOrigin, KEYD_TIMEOUT_MS, keydOptions, PROXY_USAGE, type ProxyParts, type ProxyRunOptions, proxyConfig, serveStdio, settleCommand, startProxy, tabCommand, UsageError } from '../src/live.js';
 import { type DueTab, FileTabRecords } from '../src/tabs.js';
 import { PROXY_VERSION } from '../src/version.js';
 import { CCD_TAB_META_KEY } from '../src/wire.js';
@@ -73,6 +74,46 @@ describe('proxyConfig', () => {
     expect(() => proxyConfig(['--seller', 'https://meter.example', '--lanes', '17'], ENV)).toThrow(/lanes/);
     expect(() => proxyConfig(['--seller', 'https://meter.example', '--max-price', '1.5'], ENV)).toThrow(/u64/);
     expect(() => proxyConfig(['--seller', 'https://meter.example', '--bogus'], ENV)).toThrow();
+  });
+});
+
+describe('--aauth-provider', () => {
+  const seed = sha256(utf8('opentab mcp TEST-ONLY seed: aauth'));
+  const SELLER = ['--seller', 'https://meter.example'];
+
+  it('is off by default, and read from the option or OPENTAB_AAUTH_PROVIDER as an https issuer', () => {
+    expect(proxyConfig(SELLER, ENV).aauthProvider).toBeNull();
+    expect(proxyConfig([...SELLER, '--aauth-provider', 'https://aauth-testnet.agentcards.site'], ENV).aauthProvider).toBe('https://aauth-testnet.agentcards.site');
+    expect(proxyConfig(SELLER, { ...ENV, OPENTAB_AAUTH_PROVIDER: 'https://aauth.example' }).aauthProvider).toBe('https://aauth.example');
+    for (const bad of ['http://aauth.example', 'https://aauth.example/', 'aauth.example', 'https://aauth.example/x']) {
+      expect(() => proxyConfig([...SELLER, '--aauth-provider', bad], ENV)).toThrow(UsageError);
+    }
+  });
+
+  it('leaves the seller fetch as it is when off', () => {
+    const base = (() => Promise.resolve(new Response('x'))) as unknown as typeof fetch;
+    const signer = { publicKey: () => Promise.resolve(ed25519PublicKey(seed)), signAAuthRequest: () => Promise.reject(new Error('unused')) };
+    expect(aauthSellerFetch(proxyConfig(SELLER, ENV), signer, base, () => undefined)).toBe(base);
+  });
+
+  it('sends a request to the seller unsigned, and says why, when keyd does not sign AAuth requests', async () => {
+    const seen: Request[] = [];
+    const base = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen.push(new Request(input, init));
+      return new Response('ok');
+    }) as typeof fetch;
+    const logs: { msg: string; fields?: Record<string, unknown> }[] = [];
+    const signer = {
+      publicKey: () => Promise.resolve(ed25519PublicKey(seed)),
+      signAAuthRequest: () => Promise.reject(Object.assign(new Error('this keyd does not sign AAuth requests'), { code: 'method_disabled' })),
+    };
+    const config = proxyConfig([...SELLER, '--aauth-provider', 'https://aauth.example'], ENV);
+    const f = aauthSellerFetch(config, signer, base, (_l, msg, fields) => logs.push({ msg, ...(fields === undefined ? {} : { fields }) }));
+    const res = await f('https://meter.example/mcp', { method: 'POST', body: '{}' });
+    expect(await res.text()).toBe('ok');
+    expect(seen[0]!.headers.get('signature-key')).toBeNull();
+    expect(logs.map((l) => l.msg)).toEqual(['AAuth on: presenting an agent token to the seller', 'AAuth: request sent without an agent token']);
+    expect(logs[1]!.fields).toMatchObject({ code: 'signer_refused' });
   });
 });
 
