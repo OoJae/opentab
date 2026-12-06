@@ -167,6 +167,11 @@ describe('the CIS-8 ethereum-personal-sign proof', () => {
     expect(evmAddressOfKeyId(id)).toBe(TEST_ONLY.address);
     expect(() => secp256k1KeyId(pk33, 'ccdtab:session-v1')).toThrow(/eip155/);
     expect(() => evmAddressOfKeyId({ ...id, keyType: 'ed25519' })).toThrow(/not an EVM key/);
+    // The namespace rule is the contract's is_eip155_namespace: a chain id, no leading zero.
+    for (const namespace of ['eip155:', 'eip155:01', 'eip155:0x14a34']) {
+      expect(() => evmAddressOfKeyId({ ...id, namespace }), namespace).toThrow(/not an EVM key/);
+      expect(() => cis8EvmCanonicalMessage({ account: accountAddressFromBase58(TEST_ONLY.account), externalKey: { ...id, namespace } }), namespace).toThrow(/ethereum-personal-sign/);
+    }
   });
 
   it('encodes the registerExternalKey parameter with the 65-byte signature', () => {

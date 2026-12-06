@@ -250,7 +250,7 @@ export function secp256k1KeyId(publicKey: Uint8Array, namespace: string = BASE_S
 
 /** The EVM address an `eip155` / `secp256k1-compressed` key id names. Throws for any other key type. */
 export function evmAddressOfKeyId(key: ExternalKeyId): string {
-  if (!key.namespace.startsWith('eip155:') || key.keyType !== KEY_TYPE_SECP256K1_COMPRESSED) {
+  if (!isEip155Namespace(key.namespace) || key.keyType !== KEY_TYPE_SECP256K1_COMPRESSED) {
     throw new CodecError(`not an EVM key id: ${key.namespace} / ${key.keyType}`);
   }
   return evmAddress(key.publicKey);
@@ -261,7 +261,7 @@ export type Cis8EvmProofInput = Omit<Cis8CanonicalInput, 'proofScheme'>;
 
 function evmCanonicalInput(input: Cis8EvmProofInput): Cis8CanonicalInput {
   const { keyType, namespace } = input.externalKey;
-  if (keyType !== KEY_TYPE_SECP256K1_COMPRESSED || !namespace.startsWith('eip155:')) {
+  if (keyType !== KEY_TYPE_SECP256K1_COMPRESSED || !isEip155Namespace(namespace)) {
     throw new CodecError(`the ethereum-personal-sign proof here is for eip155 secp256k1-compressed keys, got ${namespace} / ${keyType}`);
   }
   decompressSecp256k1(input.externalKey.publicKey);
