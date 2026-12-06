@@ -3,7 +3,7 @@
 All notable changes to `@useopentab/cli` (command `opentab`). Versions follow semver; the CLI
 reads Concordium testnet only.
 
-## 0.1.5 (unreleased)
+## 0.1.5 (6 Dec 2026)
 
 ### Added
 

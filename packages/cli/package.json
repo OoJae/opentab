@@ -1,6 +1,6 @@
 {
   "name": "@useopentab/cli",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "OpenTab CLI for Concordium testnet: the verify kit, init, line, tab, notary and gate commands",
   "keywords": [
     "concordium",
