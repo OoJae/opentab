@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { commitmentId, contractAddress, encodeVoucherV1, receiptHash, toHex } from '@opentab/codec';
+import { commitmentId, contractAddress, ed25519PublicKey, ed25519Sign, encodeExternalKeyId, encodeVoucherV1, receiptHash, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import type { TxKind } from '@useopentab/cli/bundle';
 import {
@@ -8,6 +8,7 @@ import {
   type BundleTransaction,
   BUREAU_EVENTS_OF,
   checkExpectedEvents,
+  checkLogKeys,
   checkTransaction,
   leftToCli,
   MAX_BROWSER_SIGNATURES,
@@ -17,7 +18,8 @@ import {
   verifySignature,
 } from '../src/lib/bundle.js';
 import { describeFields } from '../src/lib/fields.js';
-import { bundleJson, bundleWithCalls, OPEN_TAB_TX, receipt, SETTLE_TX, voucher } from './bundles.js';
+import { bundleJson, bundleWithCalls, EVM_KEY_ID, evmBundleJson, OPEN_TAB_TX, receipt, SELLER_SEED, SETTLE_TX, voucher } from './bundles.js';
+import { tabAndLine } from './tabAndLine.js';
 import { DRP_ANCHOR, DRP_ROOT, DRP_SENDER, extendedBundle, FLAGGED, REJECTED_OPEN_LINE, SETTLE_ACKED } from './extended.js';
 import { OWNER, SPONSOR } from './fakes.js';
 
@@ -150,7 +152,7 @@ describe('verifySignature', () => {
 describe('receipt log rules (the same rules as `opentab verify receipts --offline`)', () => {
   it('passes the honest log', () => {
     const view = parseBundle(JSON.stringify(bundleJson()));
-    expect(view.receiptLogs).toEqual([{ tabId: '3', buyerKey: bundleJson().receipts[0]!.buyerKey, sellerKey: bundleJson().receipts[0]!.sellerKey, calls: 1, problems: [] }]);
+    expect(view.receiptLogs).toEqual([{ tabId: '3', buyerKey: bundleJson().receipts[0]!.buyerKey, buyerKeyId: null, sellerKey: bundleJson().receipts[0]!.sellerKey, calls: 1, problems: [] }]);
   });
 
   it('fails a validly signed receipt that charges more than the voucher allows', () => {
@@ -411,5 +413,48 @@ describe('leftToCli: what the page leaves to opentab verify demo', () => {
       expect(left, id).not.toContain(UNLISTED_LINE);
       expect(left, id).not.toContain(ANCHORS);
     }
+  });
+});
+
+describe('an EVM line’s receipt log (spec §1.2, §2.0)', () => {
+  it('verifies its vouchers EIP-191 under the key id the log names, and its receipts ed25519', () => {
+    const view = parseBundle(JSON.stringify(evmBundleJson()));
+    expect(view.receiptLogs).toEqual([
+      { tabId: '3', buyerKey: toHex(EVM_KEY_ID.publicKey), buyerKeyId: toHex(encodeExternalKeyId(EVM_KEY_ID)), sellerKey: toHex(ed25519PublicKey(SELLER_SEED)), calls: 1, problems: [] },
+    ]);
+    expect(view.signatures.map((s) => [s.kind, s.keyId !== null])).toEqual([
+      ['VoucherV1', true],
+      ['ReceiptV1', false],
+    ]);
+    expect(view.signatures.map((s) => verifySignature(s, view).status)).toEqual(['valid', 'valid']);
+  });
+
+  it('fails a voucher signed in the other scheme or changed, and an ed25519 log’s voucher under an EVM key id', () => {
+    const view = parseBundle(JSON.stringify(evmBundleJson()));
+    const v = view.signatures[0]!;
+    const edSig = toHex(ed25519Sign(Buffer.from(v.message, 'hex'), new Uint8Array(32).fill(0x45)));
+    expect(verifySignature({ ...v, signature: edSig }, view).status).toBe('invalid');
+    expect(verifySignature({ ...v, signature: flip(v.signature) }, view).status).toBe('invalid');
+    expect(verifySignature({ ...v, keyId: 'zz' }, view).status).toBe('invalid');
+    const ed = parseBundle(JSON.stringify(bundleJson()));
+    expect(verifySignature({ ...ed.signatures[0]!, keyId: v.keyId }, ed).status).toBe('invalid');
+  });
+
+  it('refuses a log that names an EVM key without its key id', () => {
+    const b = evmBundleJson();
+    const { buyerKeyId: _, ...bare } = b.receipts[0]!;
+    expect(() => parseBundle(JSON.stringify({ ...b, receipts: [bare] }))).toThrow();
+  });
+
+  it('matches the key id against the line the indexer reports: the key, then its namespace and type', () => {
+    const view = parseBundle(JSON.stringify(evmBundleJson())).receiptLogs[0]!;
+    const sellerKey = toHex(ed25519PublicKey(SELLER_SEED));
+    const { tab, line } = tabAndLine(toHex(EVM_KEY_ID.publicKey), sellerKey);
+    const pinned = { ...line, view: { ...line.view, sessionKey: { namespace: EVM_KEY_ID.namespace, keyType: EVM_KEY_ID.keyType, publicKey: toHex(EVM_KEY_ID.publicKey) } } };
+    expect(checkLogKeys(view, tab, pinned)).toEqual([]);
+    const otherChain = { ...pinned, view: { ...pinned.view, sessionKey: { ...pinned.view.sessionKey, namespace: 'eip155:1' } } };
+    expect(checkLogKeys(view, tab, otherChain)).toEqual(['the buyer key id names eip155:84532 / secp256k1-compressed; line 1 pins eip155:1 / secp256k1-compressed']);
+    const otherKey = tabAndLine('02'.padEnd(66, '1'), sellerKey);
+    expect(checkLogKeys(view, otherKey.tab, otherKey.line)).toEqual(['the buyer key is not line 1’s session key']);
   });
 });

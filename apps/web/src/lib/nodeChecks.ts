@@ -19,9 +19,10 @@
  *   check, and a host that stopped serving the card since is not seen here. When the page cannot
  *   decide the badge, only the badge is left unchecked; the pin itself is still checked;
  * - and every transaction's sender, amount, tab and line expectations;
- * - with the testnet bureau, that it ran one of its pinned modules (TESTNET_BUREAU_MODULES) in the
- *   block of each bureau transaction and line, as `verify demo` checks it (`verifyBureauModule`),
- *   when the chain reads instance modules (the page's node does).
+ * - with the testnet bureau, that it ran the module docs/deployments/testnet.json records for the
+ *   block of each bureau transaction and line (TESTNET_BUREAU_HISTORY: each upgrade placed at its
+ *   block), as `verify demo` checks it (`verifyBureauModule`), when the chain reads instance modules
+ *   (the page's node does).
  *
  * Each line the bundle lists runs the CLI's own `verifyLine` ({@link checkLineOnNode}), exactly as
  * `verify demo` runs it: the attestation's signature and attestor, its anchors and the stored line.
@@ -40,10 +41,11 @@ import {
   memoizeChain,
   type PinnedBadgeCheck,
   type PinnedModule,
+  type BureauModuleHistory,
   type Report,
   ReportBuilder,
   TESTNET_ANCHOR_ACCOUNT,
-  TESTNET_BUREAU_MODULES,
+  TESTNET_BUREAU_HISTORY,
   TESTNET_DRP_ANCHOR_ACCOUNTS,
   type TxLookup,
   type TxRecord,
@@ -176,18 +178,22 @@ export interface NodeContext {
   /** Decides a pinned badge (`expect.badgeValid`); {@link indexerPinnedBadge} on the page. */
   readonly badges?: PinnedBadgeCheck;
   /**
-   * Every module the bureau may have run, checked in each bureau transaction's and line's block when
-   * the chain reads instance modules. Default: the CLI's TESTNET_BUREAU_MODULES for the deployed
-   * testnet bureau (docs/deployments/testnet.json), as `verify demo` pins them; none for another.
+   * Modules the bureau may have run, at any block: checked in each bureau transaction's and line's
+   * block when the chain reads instance modules. Given, it replaces the default: for the deployed
+   * testnet bureau, the CLI's TESTNET_BUREAU_HISTORY (docs/deployments/testnet.json, each module
+   * at the blocks it ran), as `verify demo` pins it; nothing for another bureau.
    */
   readonly bureauModules?: readonly PinnedModule[];
 }
 
-/** The modules the bureau must have run: the context's, else the CLI's pins for the deployed testnet bureau. */
-function bureauModulesOf(ctx: Pick<NodeContext, 'bureau' | 'bureauModules'>): { readonly bureauModules?: readonly PinnedModule[] } {
+/** The modules the bureau must have run: the context's, else the CLI's history for the deployed testnet bureau. */
+function bureauModulesOf(ctx: Pick<NodeContext, 'bureau' | 'bureauModules'>): {
+  readonly bureauModules?: readonly PinnedModule[];
+  readonly bureauHistory?: BureauModuleHistory;
+} {
   if (ctx.bureauModules !== undefined) return { bureauModules: ctx.bureauModules };
   const deployed = ctx.bureau.index === DEPLOYED_BUREAU.index && ctx.bureau.subindex === DEPLOYED_BUREAU.subindex;
-  return deployed ? { bureauModules: TESTNET_BUREAU_MODULES } : {};
+  return deployed ? { bureauHistory: TESTNET_BUREAU_HISTORY } : {};
 }
 
 /**

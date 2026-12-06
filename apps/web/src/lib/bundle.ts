@@ -30,7 +30,19 @@
  * The signatures are checked a chunk at a time ({@link checkSignaturesInChunks}), each chunk in its
  * own task, so a record near the browser limit does not hold the page still while it is checked.
  */
-import { bytesEqual, contractAddressEqual, ed25519Verify, formatContractAddress, fromHex, MESSAGE_CODECS, parseContractAddress, TESTNET_GENESIS_HEX } from '@opentab/codec';
+import {
+  bytesEqual,
+  contractAddressEqual,
+  decodeExternalKeyId,
+  ed25519Verify,
+  type ExternalKeyId,
+  formatContractAddress,
+  fromHex,
+  MESSAGE_CODECS,
+  parseContractAddress,
+  TESTNET_GENESIS_HEX,
+  verifySessionSignature,
+} from '@opentab/codec';
 import { EVIDENCE_FORMAT, evidenceBundleSchema, MAX_BUNDLE_BYTES, type TxKind } from '@useopentab/cli/bundle';
 import { checkReceiptLog } from '@useopentab/cli/receipts';
 import type { LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
@@ -86,8 +98,13 @@ export interface BundleTransaction {
 /** One receipt log of the bundle and what the offline receipt rules found in it. */
 export interface ReceiptLogView {
   readonly tabId: string;
-  /** The log's buyer (session) and seller public keys, lowercase hex. */
+  /**
+   * The log's buyer (session) and seller public keys, lowercase hex: the buyer key is 32 bytes for
+   * an ed25519 key, 33 (compressed secp256k1) for an EVM key (spec §1.2).
+   */
   readonly buyerKey: string;
+  /** The buyer's whole key id (`serialize(ExternalKeyId)`, lowercase hex) when the log names it; always for an EVM key. */
+  readonly buyerKeyId: string | null;
   readonly sellerKey: string;
   readonly calls: number;
   /** `call <n>: <why>` per broken rule (signatures are checked separately); empty when it follows them all. */
@@ -101,6 +118,11 @@ export interface BundleSignature {
   readonly message: string;
   readonly signature: string;
   readonly publicKey: string;
+  /**
+   * The signer's whole key id (lowercase hex) when the log names it: a voucher then verifies in
+   * that key's scheme (spec §2.0), EIP-191 for an EVM key. Null: ed25519 under `publicKey`.
+   */
+  readonly keyId: string | null;
 }
 
 /** A line the bundle lists, by the transaction that opened it. */
@@ -202,6 +224,7 @@ export function parseBundle(textValue: string): EvidenceBundle {
     (log): ReceiptLogView => ({
       tabId: log.tabId,
       buyerKey: log.buyerKey,
+      buyerKeyId: log.buyerKeyId ?? null,
       sellerKey: log.sellerKey,
       calls: log.calls.length,
       problems: [
@@ -220,8 +243,8 @@ export function parseBundle(textValue: string): EvidenceBundle {
       total += 2;
       if (signatures.length >= MAX_BROWSER_SIGNATURES) return;
       const at = `tab ${log.tabId}, call ${i + 1}`;
-      signatures.push({ label: `${at}: voucher`, kind: 'VoucherV1', message: call.voucher, signature: call.voucherSig, publicKey: log.buyerKey });
-      signatures.push({ label: `${at}: receipt`, kind: 'ReceiptV1', message: call.receipt, signature: call.receiptSig, publicKey: log.sellerKey });
+      signatures.push({ label: `${at}: voucher`, kind: 'VoucherV1', message: call.voucher, signature: call.voucherSig, publicKey: log.buyerKey, keyId: log.buyerKeyId ?? null });
+      signatures.push({ label: `${at}: receipt`, kind: 'ReceiptV1', message: call.receipt, signature: call.receiptSig, publicKey: log.sellerKey, keyId: null });
     });
   }
 
@@ -318,10 +341,26 @@ export function verifySignature(item: BundleSignature, bundle: Pick<EvidenceBund
   if (!bytesEqual(decoded.genesis, fromHex(bundle.genesis, 32)) || !contractAddressEqual(decoded.bureau, bureau)) {
     return { status: 'wrong_domain', reason: 'The message names another network or bureau.', fields };
   }
-  const ok = ed25519Verify(fromHex(item.signature, 64), bytes, fromHex(item.publicKey, 32));
+  const ok = signatureOk(item, bytes);
   return ok
     ? { status: 'valid', reason: 'The signature verifies over these exact bytes.', fields }
     : { status: 'invalid', reason: 'The signature does not verify: the bytes, the signature or the key were changed.', fields };
+}
+
+/**
+ * Whether the signature verifies over `bytes`: in the scheme of the key id the log names (the
+ * receipt-log schema has already checked it is a buyer session key whose public key is
+ * `publicKey`), else ed25519. False for a key or signature that does not decode.
+ */
+function signatureOk(item: BundleSignature, bytes: Uint8Array): boolean {
+  try {
+    const signature = fromHex(item.signature, 64);
+    if (item.keyId === null) return ed25519Verify(signature, bytes, fromHex(item.publicKey, 32));
+    const id: ExternalKeyId = decodeExternalKeyId(fromHex(item.keyId));
+    return verifySessionSignature(id, signature, bytes);
+  } catch {
+    return false;
+  }
 }
 
 /** Runs `task` in a later task of its own; returns a function that cancels it. */
@@ -412,11 +451,26 @@ export function checkTransaction(item: Pick<BundleTransaction, 'expectEvents' | 
  * of the tab's line and the seller key the tab's seller key, as the indexer decodes them. Returns
  * the mismatches in plain words (empty when both keys match).
  */
-export function checkLogKeys(log: Pick<ReceiptLogView, 'tabId' | 'buyerKey' | 'sellerKey'>, tab: TabRecord, line: LineRecord): string[] {
+export function checkLogKeys(log: Pick<ReceiptLogView, 'tabId' | 'buyerKey' | 'buyerKeyId' | 'sellerKey'>, tab: TabRecord, line: LineRecord): string[] {
   const problems: string[] = [];
   if (tab.view.tabId !== log.tabId) problems.push(`the indexer answered for tab ${tab.view.tabId}`);
   if (line.view.lineId !== tab.view.lineId) problems.push(`the indexer answered for line ${line.view.lineId}`);
-  if (line.view.sessionKey.publicKey !== log.buyerKey) problems.push(`the buyer key is not line ${tab.view.lineId}’s session key`);
+  const pinned = line.view.sessionKey;
+  const named = logKeyIdOf(log.buyerKeyId);
+  if (pinned.publicKey !== log.buyerKey) problems.push(`the buyer key is not line ${tab.view.lineId}’s session key`);
+  else if (named !== null && (named.namespace !== pinned.namespace || named.keyType !== pinned.keyType)) {
+    problems.push(`the buyer key id names ${named.namespace} / ${named.keyType}; line ${tab.view.lineId} pins ${pinned.namespace} / ${pinned.keyType}`);
+  }
   if (tab.view.sellerKey !== log.sellerKey) problems.push(`the seller key is not tab ${log.tabId}’s seller key`);
   return problems;
+}
+
+/** A receipt log's `buyerKeyId`, decoded; null when it names none (the schema refuses one that does not decode). */
+function logKeyIdOf(hex: string | null): ExternalKeyId | null {
+  if (hex === null) return null;
+  try {
+    return decodeExternalKeyId(fromHex(hex));
+  } catch {
+    return null;
+  }
 }

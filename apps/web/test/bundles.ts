@@ -5,10 +5,15 @@ import {
   ed25519PublicKey,
   ed25519Sign,
   encodeReceiptV1,
+  encodeExternalKeyId,
   encodeVoucherV1,
+  type ExternalKeyId,
   type ReceiptV1,
   requestHash,
   responseHash,
+  secp256k1KeyId,
+  secp256k1PublicKey,
+  secp256k1SignEip191,
   testnetGenesis,
   toHex,
   type VoucherV1,
@@ -87,6 +92,28 @@ export function bundleJson(): EvidenceBundle {
         buyerKey: toHex(ed25519PublicKey(SESSION_SEED)),
         sellerKey: toHex(ed25519PublicKey(SELLER_SEED)),
         calls: [{ voucher: toHex(v), voucherSig: toHex(ed25519Sign(v, SESSION_SEED)), receipt: toHex(r), receiptSig: toHex(ed25519Sign(r, SELLER_SEED)) }],
+      },
+    ],
+  };
+}
+
+/** TEST ONLY: an EVM buyer session key (spec §1.2) on Base Sepolia. */
+export const EVM_SECRET = new Uint8Array(32).fill(0x45);
+export const EVM_KEY_ID: ExternalKeyId = secp256k1KeyId(secp256k1PublicKey(EVM_SECRET), 'eip155:84532');
+
+/** {@link bundleJson} for a line that pins {@link EVM_KEY_ID}: its vouchers are signed EIP-191 and the log names the key id. */
+export function evmBundleJson(): EvidenceBundle {
+  const b = bundleJson();
+  const log = b.receipts[0]!;
+  const v = encodeVoucherV1(voucher);
+  return {
+    ...b,
+    receipts: [
+      {
+        ...log,
+        buyerKey: toHex(EVM_KEY_ID.publicKey),
+        buyerKeyId: toHex(encodeExternalKeyId(EVM_KEY_ID)),
+        calls: log.calls.map((c) => ({ ...c, voucherSig: toHex(secp256k1SignEip191(v, EVM_SECRET)) })),
       },
     ],
   };
