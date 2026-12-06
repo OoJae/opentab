@@ -1483,7 +1483,10 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     route, say) is answered 404 by the edge and is not counted.
 - 6 Dec 2026: **`io.github.OoJae/opentab` 0.1.6 is in the official MCP Registry**, published
   19:05:25 UTC by `mcp-registry.yml` (run 47689204065) after npm served `@useopentab/cli@0.1.6`
-  with the same `mcpName`. Registry status `active`, `isLatest` true.
+  with the same `mcpName`. Registry status `active`, `isLatest` true. The owner published 0.1.6
+  from the tarball packed from babd826 (shasum `553cbcdb0d5bb283d17f5f3b204a645869bdc13c`, as npm
+  reports it); its `--help` lists the same commands and options as 0.1.5. The documented pins
+  moved from 0.1.5 to 0.1.6 (8120229).
 - 6 Dec 2026 (owner approved): **Scout bought from three more agents** (one x402 exact payment
   each, from Scout's buyer wallet; each offer's `payTo` checked equal to the seller agent's registry
   `agent_wallet` before signing, and the seller's sponsor paid the fee). Scout is the buyer here:
