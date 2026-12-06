@@ -24,6 +24,7 @@ import { type ChangeEvent, type ReactNode, useEffect, useMemo, useState } from '
 import type { BureauModule, LineRecord, TabRecord, TxDetail } from '../api/indexer.js';
 import { AgentCheckList, AgentSources, agentsSummary, STATUS_CLASS, STATUS_ICON, useOpenTabAgents, VERDICT_TEXT } from '../components/agents.js';
 import { ErrorNotice, Facts, Hex, Loading, Notice, TxLink } from '../components/ui.js';
+import { WatchLive } from '../components/WatchLive.js';
 import { useAsync, useTitle } from '../hooks.js';
 import {
   BundleError,
@@ -1186,6 +1187,7 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
         report’s vouchers and the registry events. Each record below gives one verdict for what this page checked, and says what it
         leaves to <code>opentab verify demo</code>.
       </p>
+      <WatchLive />
       <div className="card">
         <label htmlFor="bundle-file">Check another evidence bundle (JSON file)</label>
         <input id="bundle-file" type="file" accept="application/json,.json" onChange={(e) => void onFile(e)} />

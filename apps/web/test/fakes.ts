@@ -587,6 +587,8 @@ export function fakeServices(overrides: Partial<Services> = {}): FakeServices {
     wallet: new FakeWallet(),
     node: new FakeNode(),
     registry: new FakeRegistryNode(),
+    // No Scout live runs unless a test sets them (test/watchLive.test.tsx).
+    liveRun: null,
     // No server behind the agents pages unless a test sets one (test/agentWorld.ts).
     agentReads: async (): Promise<AgentReads> => {
       throw new ApiError(404, 'http_404', 'not found');
