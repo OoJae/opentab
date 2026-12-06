@@ -1,6 +1,6 @@
 # Scheme: `batch-settlement` on `Concordium`
 
-Status: draft 0.3 (29 Nov 2026), for ccd-tab/v1 draft 0.7. This document binds the upstream x402
+Status: draft 0.4 (6 Dec 2026), for ccd-tab/v1 draft 0.8 (draft 0.4 adds EVM buyer session keys, ccd-tab §2.0). This document binds the upstream x402
 [`batch-settlement`](https://github.com/x402-foundation/x402/blob/main/specs/schemes/batch-settlement/scheme_batch_settlement.md)
 scheme to Concordium. Every byte that is signed, hashed or sent to the contract is defined in
 [`ccd-tab-v1.md`](ccd-tab-v1.md) (cited below as "ccd-tab §n"); this document says how those
@@ -46,8 +46,8 @@ every seller that reads the bureau refuses it.
 - **CIS-8004 Agent Registry.** Buyer and seller are registered agents, each with an owner account and
   an `agentWallet` account.
 - **CIS-8 key registry.** An agent's owner binds an ed25519 **session key** under namespace
-  `ccdtab:session-v1`. Session keys sign vouchers, receipts and closes; wallet keys never sign per
-  call.
+  `ccdtab:session-v1`, or, for a buyer, an EVM key under `eip155:<chain id>` (ccd-tab §1.2).
+  Session keys sign vouchers, receipts and closes; wallet keys never sign per call.
 - **`tab_bureau`** (ccd-tab §3), named by `extra.bureau` in every requirement. It records sellers,
   lines and tabs, verifies settlements and defaults, and answers `check_spend`. It holds no value
   between transactions.
@@ -57,7 +57,8 @@ every seller that reads the bureau refuses it.
 The agent's human owner approves `LineTermsV1` (ccd-tab §2.1) once. The approval combines a Concordium
 Verify & Access V1 eligibility proof, whose `contextString` is the terms hash, with the owner's
 signature on `openLine`. `openLine` pins the agent's buyer **session key**: an `ExternalKeyId` with
-namespace `ccdtab:session-v1`, key type `ed25519`, bound to the owner in CIS-8. It also checks the
+namespace `ccdtab:session-v1`, key type `ed25519`, or namespace `eip155:<chain id>`, key type
+`secp256k1-compressed` (ccd-tab §1.2), bound to the owner in CIS-8. It also checks the
 owner's identity policy and standing (ccd-tab §3.7). The line sets the total limit, the per-seller
 limit, the longest cycle and the expiry.
 
@@ -235,7 +236,9 @@ VoucherV1 ::= "CCD-TAB/v1/voucher"       18 bytes, the domain tag
               issued_at: Timestamp         8   ms since the Unix epoch
 ```
 
-The buyer's session key signs these bytes with ed25519 and no other prefix. The key is held by
+The buyer's session key signs these bytes in the scheme its pinned key id names (ccd-tab §2.0):
+ed25519 over the bytes with no other prefix, or, for an EVM key, EIP-191 `personal_sign` over the
+same bytes as a 64-byte low-S `r‖s`. Either way `sig` is 64 bytes. The key is held by
 `keyd`. Before keyd signs, it checks the domain, that `seq` continues the lane, that the tab total
 stays within `settled_total + limit`, and an optional per-cycle budget. It also persists the lane's
 high-water mark durably.
@@ -263,7 +266,7 @@ with this package's client scheme. Servers MUST accept it:
     "tabId": "<u64 decimal>",
     "lane": 0,
     "voucher": "<hex(VoucherV1), 344 characters>",
-    "sig": "<hex(ed25519 signature), 128 characters>"
+    "sig": "<hex(64-byte session signature), 128 characters>"
   },
   "resource": { "url": "<the 402's resource.url>" },
   "accepted": {
@@ -303,7 +306,7 @@ accepts both forms; when a header has both `scheme`/`network` and `accepted`, th
     "tabId": "<u64 decimal>",
     "lane": 0,
     "voucher": "<hex(VoucherV1), 344 characters>",
-    "sig": "<hex(ed25519 signature), 128 characters>"
+    "sig": "<hex(64-byte session signature), 128 characters>"
   }
 }
 ```
@@ -350,8 +353,10 @@ these checks.
    `valid_until` (`line_expired`), so a buyer cannot date calls past the point where its credit
    stops.
 7. **The pinned CIS-8 session key.** The signature verifies over the voucher bytes against
-   `lineOf(tab.line_id).session_key`. That key must be namespace `ccdtab:session-v1`, type
-   `ed25519`, 32 bytes (`key_not_bound`, `bad_signature`). `tab_bureau` pinned this key at
+   `lineOf(tab.line_id).session_key`, in that key's scheme (ccd-tab §2.0). That key must be a
+   buyer session key of ccd-tab §1.2: `ccdtab:session-v1` / `ed25519` / 32 bytes, or
+   `eip155:<chain id>` / `secp256k1-compressed` / 33 bytes (`key_not_bound`). A signature of the
+   other scheme does not verify (`bad_signature`). `tab_bureau` pinned this key at
    `openLine` and re-checks its CIS-8 binding in `check_spend`.
 8. **Price.** `max_price ≥ amount` (`max_price_too_low`).
 9. **Standing.** `check_spend(tab_id, 0)` is Go, from a cache of at most 30 s that finalized
@@ -413,7 +418,7 @@ object** `{ commitmentId, charged, receipt, sig }`. `commitmentId` and `receipt`
   "commitmentId": "<hex(SHA-256(VoucherV1)), 64 characters>",
   "charged": "<microCCD, u64 decimal>",
   "receipt": "<hex(ReceiptV1), 344 characters>",
-  "sig": "<hex(ed25519 signature), 128 characters>"
+  "sig": "<hex(64-byte session signature), 128 characters>"
 }
 ```
 
@@ -433,7 +438,7 @@ identifier the generic scheme requires. This mirrors the EVM binding's voucher-o
     "commitmentId": "<hex(SHA-256(VoucherV1)), 64 characters>",
     "charged": "<microCCD, u64 decimal>",
     "receipt": "<hex(ReceiptV1), 344 characters>",
-    "sig": "<hex(ed25519 signature), 128 characters>"
+    "sig": "<hex(64-byte session signature), 128 characters>"
   }
 }
 ```
@@ -772,7 +777,7 @@ The codes are bare snake_case, as tab-gate sends them.
 | `request_hash_mismatch` | seller | the voucher binds another request |
 | `voucher_stale` | seller, facilitator | `issued_at` more than 120 s behind or 15 s ahead, or before the tab opened |
 | `unknown_tab`, `wrong_seller`, `lane_out_of_range` | seller, facilitator | the tab is unknown, with another seller, or has no such lane |
-| `key_not_bound`, `bad_signature` | seller, facilitator | not signed by the line's pinned `ccdtab:session-v1` key |
+| `key_not_bound`, `bad_signature` | seller, facilitator | not signed by the line's pinned session key, in its scheme (ccd-tab §2.0) |
 | `max_price_too_low` | seller, facilitator | `max_price < amount` |
 | `tab_not_active`, `line_not_active`, `line_expired`, `owner_defaulted`, `registry_changed`, `agent_revoked`, `owner_changed`, `key_revoked_or_displaced`, `seller_not_active`, `over_limit` | seller, facilitator | check_spend NoGo reasons (ccd-tab §3.9) |
 | `lane_out_of_sync` | seller | corrective: the voucher does not continue its lane |

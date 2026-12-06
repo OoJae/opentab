@@ -1460,6 +1460,8 @@ every byte layout are unchanged; the new tests pin the contract's behaviour as i
 - Existing lines, tabs and records are untouched: the state layout is unchanged and the upgrade
   takes `migrate: None`. Every ed25519 path runs the same host call on the same bytes as before.
 - Implementations: `contracts/tab_bureau` implements this draft (`tests/evm.rs`, `tests/cis8_evm.rs`,
-  `tests/upgrade.rs`). The TypeScript packages (codec, keyd, client, seller, handshake and the
-  verify kit) still accept ed25519 session keys only; an EVM line can be used through them once
-  they implement §2.0 and the `sessionKeyId` hello.
+  `tests/upgrade.rs`), and so do the TypeScript packages: codec (`evm.ts`, `session.ts`), keyd
+  (secp256k1 buyer keys and their `ethereum-personal-sign` proof), handshake (`iss.sessionKeyId`),
+  client, seller, the x402 batch-settlement binding and the verify kit. The web app's line consent
+  and `opentab init` still pin ed25519 keys only; an EVM key is bound with `opentab-keyd
+  cis8-proof`.
