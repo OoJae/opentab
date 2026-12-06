@@ -62,6 +62,10 @@ export const USAGE = `usage: opentab <command> [options] [--json]
                                          each call paid from your tab (\`opentab mcp --help\`)
   mcp tab list [--state <file>] [--seller <origin>] [--buyer-token <id>] [--line <id>] [--json]
                                          the tabs the MCP proxy recorded, per seller, agent and line
+  watch --owner <account> [--notify <url>] [--json]
+                                         the owner's lines and tabs as they change, from the indexer's event
+                                         stream, one line per event with its CCDExplorer link, until Ctrl-C;
+                                         --notify also pushes each (an ntfy topic, or JSON to any https URL)
 
   --help                                 this text
   --version                              the version of this CLI
@@ -289,6 +293,11 @@ export async function runCli(argv: readonly string[], io: CliIo, makeEnv: (io: C
   if (argv[0] === 'mcp') {
     const { runMcp } = await import('./commands/mcp.js');
     return runMcp(argv.slice(1), io);
+  }
+  // `watch` prints events as they come until Ctrl-C: its own options, no report.
+  if (argv[0] === 'watch') {
+    const { runWatch } = await import('./commands/watch.js');
+    return runWatch(argv.slice(1), io);
   }
   let json = argv.includes('--json');
   let env: CommandEnv | undefined;

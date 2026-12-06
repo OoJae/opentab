@@ -9,6 +9,9 @@ The OpenTab command line, for Concordium **testnet**.
   [docs/verify-kit.md](https://github.com/OoJae/opentab/blob/main/docs/verify-kit.md).
 - `opentab init` onboards an agent wallet-first through `@opentab/onboard`.
 - `opentab line`, `opentab tab`, `opentab notary repair` and `opentab gate up`.
+- `opentab watch --owner <account>` follows the owner's lines and tabs on the indexer's event
+  stream, one line per event with its CCDExplorer link, and can push each to an ntfy topic or a
+  webhook (not on npm yet: it comes with 0.1.5).
 
 Every command prints a report: `PASS` or `FAIL` for each subject, `ok` or `FAIL` for each of its
 checks, then facts; `--json` prints it as JSON. `init` marks a step that waits for someone `WAIT`
@@ -94,6 +97,7 @@ published package exports no library entry points.
 | `notary repair <badge> [--host-at <url>] [--out <file>]` | A probe of Notary's `POST /v1/repair {token, hostAt?}`. The repair is an x402 exact payment and this command cannot pay, so a paid Notary's 402 is reported with its price, for a paying agent to make the call. An answer it does get is re-checked: bytes hash to the stated SHA-256, A2A v1.0, badge valid for the on-chain owner and agent wallet, the hosting URI is `--host-at` when given, and the setAgentURI parameter, decoded, pins this agent, that URI and the card's hash. Only then are the parameter (for the owner to sign) and, with `--out`, the card written; the field diff, what could not be fixed and the hosting steps are printed either way |
 | `gate up --seller-token --upstream [--public-url] [--key] [--prices] [--mode]` | Prints the tab-gate env file and `docker run` line (no secrets). `--key` is the seller key's name in keyd (default `seller`; `init` names it after the agent). `--prices` defaults to `{"GET /*":"1000000"}`, as `init` does; give both the same table. The line mounts keyd's socket: tab-gate runs as uid 1000 in the image, so the socket (and a passthrough secret file) must belong to uid 1000 on a Linux host. 0.1.0 wrote `PRICES` in single quotes, which `--env-file` keeps: delete them |
 | `mcp --seller <origin> …` | A local MCP server over stdio for an MCP host (`claude mcp add`): lists the seller's paid tools (its `POST /mcp`) and pays each call from your tab, the voucher signed through keyd in `_meta["x402/payment"]` and the receipt verified before the answer is returned; records every tab it opens or attaches per seller, agent and line (or opens one with `--open-limit`), settles the finished cycles of every recorded tab no other running proxy holds (at start, on a timer and at exit), and warns at exit with the command that settles a tab by hand; `opentab mcp tab list` prints the records. Its options and setup: [packages/mcp/README.md](https://github.com/OoJae/opentab/blob/main/packages/mcp/README.md) (`opentab mcp --help`). Prints no report: stdout is the MCP stream |
+| `watch --owner <account> [--notify <url>] [--json]` | Not on npm yet (0.1.5). Reads the owner's lines from the indexer (every page of `GET /v1/bureau/events?kind=LineOpened`, then `GET /v1/bureau/lines/:id` and `GET /v1/bureau/tabs/:id` for each open tab), prints them with the close page of each Active line (`<web>/close/<line id>`), then follows `GET /v1/events` and prints each event of the owner's lines as one line with its CCDExplorer link (`https://ccdexplorer.io/testnet/transaction/<hash>`): `LineOpened`, `LineClosed`, `TabOpened`, `TabSettled` (on time or LATE, the CCD forwarded and the calls), `TabClosed`, `DefaultReported`, `DefaultCured`, `FlagCleared` (on a standing key of the owner's lines; with a `DefaultCured` in the same transaction, a default resolved after a review) and `CapStepped`. A line or tab opened later is followed from its event. The stream opens before the lines are read, so nothing falls between them; a dropped stream is opened again with backoff (1 s doubling to 30 s), resuming after the last event seen, and when the indexer cannot replay that far (`resync`) the lines are read again. `--notify <url>` also pushes each event, in the format keyd's spend alerts use: to an ntfy server (`ntfy.sh`, or a host whose name starts with `ntfy.`) a titled notification whose click opens the transaction and, while the line is open, a "Freeze this agent" button for its close page; to any other https URL a JSON POST (`source: "opentab-watch"`, `kind`, `at`, `owner`, `lineId`, `tabId`, `txHash`, `explorerUrl`, `title`, `message`, `closeUrl`). Each push has 10 s and never holds up the watch; a failure is reported on stderr with the URL's host only, since the URL is the credential. `--json` prints one JSON object per line (`watching`, then `event`). Ctrl-C ends it with exit code 0; it exits 1 when the lines cannot be read at the start. Prints no report. Nothing it reads is trusted beyond the links: each event names its transaction |
 
 ## Configuration (environment)
 
@@ -104,8 +108,8 @@ published package exports no library entry points.
 | `OPENTAB_ANCHOR_ACCOUNT` | ANCHOR from docs/provenance.md | `verify line`, CCDVRA/CCDVAA anchors |
 | `OPENTAB_DRP_ANCHOR_ACCOUNTS` | ANCHOR_DRP,ANCHOR (comma-separated) | DRP-1 anchors (`anchorDRP`) |
 | `OPENTAB_EVIDENCE_URL` | `<OPENTAB_PUBLIC_BASE_URL>/evidence/latest.json` when `OPENTAB_PUBLIC_BASE_URL` is set, else `https://app.useopentab.com/evidence/latest.json` | `verify demo` without `--bundle` |
-| `OPENTAB_INDEXER_URL` | none | `verify line`/`tab` without `--tx` (locator only, read with @opentab/indexer-client) |
-| `OPENTAB_PUBLIC_BASE_URL` | none (links: `https://app.useopentab.com`) | `verify demo` default bundle (when `OPENTAB_EVIDENCE_URL` is unset); the web app the links of `line open` and `init` point at (consent page, onboarding companion, guides) |
+| `OPENTAB_INDEXER_URL` | none (`watch`: `https://index.useopentab.com`) | `verify line`/`tab` without `--tx` (locator only, read with @opentab/indexer-client); `watch` (the owner's lines and the event stream) |
+| `OPENTAB_PUBLIC_BASE_URL` | none (links: `https://app.useopentab.com`) | `verify demo` default bundle (when `OPENTAB_EVIDENCE_URL` is unset); the web app the links of `line open`, `init` and `watch` point at (consent page, onboarding companion, guides, close page) |
 | `OPENTAB_NOTARY_URL` | none | `notary repair` |
 | `OPENTAB_FACILITATOR_URL` | none | `tab settle`, `gate up` |
 | `OPENTAB_KEYD_SOCKET` | `~/.opentab/run/keyd.sock` | `tab settle`, `gate up` |
@@ -327,7 +331,9 @@ gRPC client against a local HTTP/2 node that never answers, stops mid-answer, an
 every connection (every item "not checked", every stream reset at the deadline, no attempt after
 it), the live environment against a node whose TLS handshake never completes, and the process entry,
 which exits as soon as its output is out. `verify demo`'s default bundle is tested with a fake fetch,
-offline included. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
+offline included. `test/watch.test.ts` runs `watch` against a fake indexer on this machine (HTTP and
+server-sent events): every page of the owner's lines, only the owner's events, a dropped stream
+resumed after its last event, `--notify` pushes, `--json`, and the exit codes. The `LIVE=1` test (read-only) checks that the live `<13064,0>` config
 view equals `docs/deployments/testnet.json`, that `verify tx` passes the S1/S2 spike transactions,
 and that `verify agents` passes against the testnet node, the hosted cards and the hosted
 check-badge.
@@ -345,6 +351,8 @@ check-badge.
   browser, and `@useopentab/cli/agents` exports the live reads of `verify agents` (registry reader,
   SSRF-safe card fetch, hosted check-badge), which the web server makes for them (`/agents.json`).
 - `verify line`/`tab` without `--tx` need the indexer (`OPENTAB_INDEXER_URL`).
+- `watch` reads the indexer (`OPENTAB_INDEXER_URL`, else `https://index.useopentab.com`) and its
+  event stream.
 - `tab settle` needs a live tab, keyd serving the line key, the buyer wallet's key export and the
   facilitator; `line close` and `init` need funded owners; `notary repair` needs the Notary API.
 

@@ -3,6 +3,22 @@
 All notable changes to `@useopentab/cli` (command `opentab`). Versions follow semver; the CLI
 reads Concordium testnet only.
 
+## 0.1.5 (unreleased)
+
+### Added
+
+- `opentab watch --owner <account> [--notify <url>] [--json]`: the owner's lines and tabs as they
+  change. It reads the owner's lines from the indexer (`LineOpened` events, then each line and its
+  open tabs), prints them with the web app's close page of each Active line
+  (`<web>/close/<line id>`), and follows the indexer's event stream (`GET /v1/events`), printing
+  each event of the owner's lines (lines opened and closed, tabs opened, settled on time or late,
+  and closed, defaults reported and cured, flags cleared, ladder steps) as one line with its
+  CCDExplorer link. A dropped stream is opened again with backoff and resumes after the last event
+  seen. `--notify` also pushes each event: to an ntfy topic a titled notification with a "Freeze
+  this agent" button for an open line, to any other https URL a JSON POST; a failed push is
+  reported with the URL's host only. Ctrl-C ends it (exit code 0). The indexer is
+  `OPENTAB_INDEXER_URL`, else `https://index.useopentab.com`.
+
 ## 0.1.4 (6 Dec 2026)
 
 ### Changed
