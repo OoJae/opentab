@@ -112,7 +112,7 @@ describe('a lane refused before its first receipt', () => {
     const evidence = await f.store.highestVouchers(f.tabId, T0, T0 + HOUR);
     expect(evidence).toHaveLength(1);
     const tab = (await f.bureau.tabOf(f.tabId))!;
-    const signed = (v: typeof again.voucher) => ({ voucher: v, sig: VoucherV1Codec.sign(v, f.buyer.seed) });
+    const signed = (v: typeof again.voucher) => ({ voucher: v, sig: f.buyer.key.sign(VoucherV1Codec.encode(v)) });
     expect(provenTotal(tab, [signed(first.voucher)])).toBe(0n);
     expect(provenTotal(tab, [signed(again.voucher)])).toBe(0n);
   });

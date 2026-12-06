@@ -205,10 +205,10 @@ describe('SellerEngine: admitting vouchers and issuing receipts', () => {
     expect([err.status, err.code]).toEqual([402, 'bad_signature']);
   });
 
-  it('refuses when the line pins a key that is not a ccdtab:session-v1 ed25519 key', async () => {
+  it('refuses when the line pins a key that is neither a ccdtab:session-v1 ed25519 key nor an eip155 secp256k1 key', async () => {
     const f = setup({ line: { sessionKey: ed25519KeyId(ed25519PublicKey(BUYER_SEED), 'ccdtab:attestor-v1') } });
     const err = await refusal(f.engine.begin(f.buyer.voucher().payment, REQ, CCD));
-    expect([err.status, err.code]).toEqual([403, 'key_not_bound']);
+    expect([err.status, err.code, err.message]).toEqual([403, 'key_not_bound', 'the line does not pin a supported session key']);
   });
 
   it('refuses the next call once a CIS-8 revocation of the buyer key arrives, despite a cached Go', async () => {

@@ -13,7 +13,9 @@
  * 4. the tab id is not far above the highest tab id known (`maxTabIdAhead`; when it is, the bound is
  *    raised from the chain at most once per {@link TAB_BOUND_REFRESH_MS}, reading ids derived from
  *    the bound, never the one asked for), then the tab (tabOf): known, this seller's, lane < max_lanes;
- * 5. the signature against the line's pinned session key (lineOf);
+ * 5. the signature against the line's pinned session key (lineOf), in that key's scheme (spec §2.0):
+ *    ed25519 for a `ccdtab:session-v1` key, EIP-191 secp256k1 for an `eip155` key; a line that pins
+ *    neither form is refused 403 `key_not_bound`;
  * 6. issued_at before the tab's credit stops: before its close_requested_at (403 tab_not_active) and
  *    before the line's valid_until (403 line_expired), as the contract's `buyer_close_at` counts it;
  * 7. max_price covers the route price (dynamic pricing: the buyer authorizes its acked cumulative
@@ -45,17 +47,15 @@ import {
   contractAddressEqual,
   decodeCloseVoucherV1,
   decodeVoucherV1,
-  ed25519Verify,
   encodeCloseAckV1,
   encodeReceiptV1,
-  type ExternalKeyId,
-  KEY_TYPE_ED25519,
   type ReceiptV1,
   requestHash,
   responseHash,
-  SESSION_KEY_NAMESPACE,
+  sessionKeyScheme,
   sha256,
   type TabView,
+  verifySessionSignature,
   type VoucherV1,
 } from '@opentab/codec';
 import { parseTabAuthHeader } from '@opentab/keyd';
@@ -226,13 +226,6 @@ export const TAB_BOUND_REFRESH_MS = 10_000n;
 /** The most chain reads one raise of the tab id bound makes. */
 export const TAB_BOUND_MAX_READS = 16;
 
-/** The raw ed25519 key of a pinned `ccdtab:session-v1` key, or null for any other key. */
-function sessionPublicKey(key: ExternalKeyId): Uint8Array | null {
-  return key.namespace === SESSION_KEY_NAMESPACE && key.keyType === KEY_TYPE_ED25519 && key.publicKey.length === 32
-    ? key.publicKey
-    : null;
-}
-
 export class SellerEngine {
   readonly config: SellerConfig;
   readonly #gate: SpendGate;
@@ -384,9 +377,9 @@ export class SellerEngine {
     if (v.issuedAt < tab.openedAt) throw new SellerError(402, 'voucher_stale', 'issued_at is before the tab opened');
     const line = await this.#read(() => this.#gate.line(tab.lineId));
     if (line === null) throw noGoError('LineNotActive');
-    const buyerKey = sessionPublicKey(line.sessionKey);
-    if (buyerKey === null) throw new SellerError(403, 'key_not_bound', 'the line does not pin an ed25519 session key');
-    if (!ed25519Verify(payment.sig, payment.voucherBytes, buyerKey)) {
+    // The scheme follows the pinned key id alone (spec §2.0): never the voucher or its signature.
+    if (sessionKeyScheme(line.sessionKey) === null) throw new SellerError(403, 'key_not_bound', 'the line does not pin a supported session key');
+    if (!verifySessionSignature(line.sessionKey, payment.sig, payment.voucherBytes)) {
       throw new SellerError(402, 'bad_signature', "the voucher is not signed by the line's session key");
     }
     // Credit stops at the earlier of close_requested_at and valid_until (contract `buyer_close_at`):
@@ -520,8 +513,7 @@ export class SellerEngine {
     if (tab === null) throw new SellerError(400, 'unknown_tab', `tab ${tabId} does not exist`);
     if (tab.sellerToken !== this.config.sellerToken) throw new SellerError(400, 'wrong_seller', 'the tab is with another seller');
     const line = await this.#read(() => this.#gate.line(tab.lineId));
-    const buyerKey = line === null ? null : sessionPublicKey(line.sessionKey);
-    if (buyerKey === null || !ed25519Verify(buyerSig, closeBytes, buyerKey)) {
+    if (line === null || !verifySessionSignature(line.sessionKey, buyerSig, closeBytes)) {
       throw new SellerError(400, 'bad_signature', "the close is not signed by the line's session key");
     }
     const now = this.#clock();
@@ -564,8 +556,7 @@ export class SellerEngine {
       throw new SellerError(404, 'unknown_tab', `tab ${tabId} is not a tab of this seller`);
     }
     const line = await this.#read(() => this.#gate.line(tab.lineId));
-    const key = line === null ? null : sessionPublicKey(line.sessionKey);
-    if (key === null || !ed25519Verify(auth.sig, auth.bytes, key)) throw unauthorized("the request is not signed by the line's session key");
+    if (line === null || !verifySessionSignature(line.sessionKey, auth.sig, auth.bytes)) throw unauthorized("the request is not signed by the line's session key");
   }
 
   /**
