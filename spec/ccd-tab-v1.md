@@ -1463,5 +1463,9 @@ every byte layout are unchanged; the new tests pin the contract's behaviour as i
   `tests/upgrade.rs`), and so do the TypeScript packages: codec (`evm.ts`, `session.ts`), keyd
   (secp256k1 buyer keys and their `ethereum-personal-sign` proof), handshake (`iss.sessionKeyId`),
   client, seller, the x402 batch-settlement binding and the verify kit. The web app's line consent
-  and `opentab init` still pin ed25519 keys only; an EVM key is bound with `opentab-keyd
-  cis8-proof`.
+  takes a key of either form (a `LineProposalV1` names an EVM key's namespace in
+  `sessionKeyNamespace`), says which scheme it is, shows an EVM key's address and checks the key in
+  CIS-8 by its whole key id; its `/init` page checks a buyer's `ethereum-personal-sign` binding.
+  `opentab init --key-type secp256k1 [--namespace eip155:<chain id>]` (@opentab/onboard) creates or
+  reuses the keyd EVM buyer key and binds it with that proof, signed inside keyd, as
+  `opentab-keyd cis8-proof` also does by hand.
