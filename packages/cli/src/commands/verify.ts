@@ -1,8 +1,9 @@
 /**
- * `opentab verify tx|tab|line|settlement|receipts|demo|agents`: the verify kit. Every check is
+ * `opentab verify tx|tab|line|settlement|receipts|demo|agents|attacks`: the verify kit. Every check is
  * re-derived from public chain data and signed bytes; the indexer (when configured) only locates
  * transactions. `verify agents` also asks the hosted Agent Registry's check-badge, and reports its
- * verdict next to the chain's. Every subcommand ends by `--timeout` (default 60 s) plus a second.
+ * verdict next to the chain's. `verify attacks` dry-runs requests the bureau must refuse. Every
+ * subcommand ends by `--timeout` (default 60 s) plus a second.
  */
 import { contractAddressEqual, fromHex, TESTNET_GENESIS_HEX } from '@opentab/codec';
 import { type EvidenceBundle, MAX_BUNDLE_BYTES, parseEvidenceBundle, parseReceiptLog } from '../bundle.js';
@@ -15,6 +16,7 @@ import { verifyDemo } from '../verify/demo.js';
 import { TESTNET_BUREAU_HISTORY } from '../verify/expectRules.js';
 import { fetchErrorText } from '../verify/httpRetry.js';
 import { verifyLine } from '../verify/line.js';
+import { memoizeChain } from '../verify/memo.js';
 import { nodePinnedBadge } from '../verify/pinnedBadge.js';
 import { NOT_CHECKED_FACT } from '../verify/pool.js';
 import { verifyReceipts } from '../verify/receipts.js';
@@ -343,6 +345,34 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
         );
       });
     }
+    case 'attacks': {
+      if (a.target !== undefined) throw new CliError('usage', 'verify attacks takes no argument');
+      // The cases replay transactions of the testnet bureau and read its state at their blocks.
+      if (!contractAddressEqual(env.config.bureau, TESTNET_BUREAU)) {
+        throw new CliError('usage', `verify attacks runs against the testnet bureau <${TESTNET_BUREAU.index},${TESTNET_BUREAU.subindex}> only: its cases replay that bureau's own transactions (OPENTAB_BUREAU names another)`);
+      }
+      const dryRunner = env.bureauDryRun?.bind(env);
+      if (dryRunner === undefined) throw new CliError('usage', 'verify attacks is not available in this environment');
+      // One clock for the whole command, as for `verify demo`: the genesis check, every read of the
+      // blocks' facts and every dry run, retries and waits included, end by the deadline.
+      const startedAt = env.io.now();
+      const deadlineMs = a.timeoutS * 1000;
+      const deadlineAt = startedAt + deadlineMs;
+      const step = <T>(p: Promise<T>, what: string): Promise<T> => beforeItems(p, deadlineAt, env, a.timeoutS, what);
+      return noticingStalls(env, async () => {
+        const { attackGroups, verifyAttacks } = await step(import('../verify/attacks.js'), 'loading the checks');
+        const [chain, dryRun] = await step(Promise.all([env.verifyChain({ deadlineAt }), dryRunner({ deadlineAt })]), 'connecting to the node');
+        const genesis = await step(chain.genesis(), 'checking that the node is testnet');
+        if (genesis !== TESTNET_GENESIS_HEX) throw new CliError('wrong_network', `the node is not testnet (genesis ${genesis})`);
+        // Each transaction and each view at a named block is read once per run (memo.ts).
+        return verifyAttacks(attackGroups({ chain: memoizeChain(chain), dryRun, bureau: env.config.bureau }), dryRun, {
+          deadlineMs,
+          startedAt,
+          now: () => env.io.now(),
+          retries: () => (chain.retries?.() ?? 0) + (dryRun.retries?.() ?? 0),
+        });
+      });
+    }
     case 'erc8004': {
       const txHash = a.target?.toLowerCase();
       if (txHash === undefined || !/^0x[0-9a-f]{64}$/.test(txHash)) throw new CliError('usage', 'verify erc8004 <0x-prefixed Base Sepolia transaction hash> [--rpc <url>]');
@@ -362,6 +392,6 @@ export async function runVerify(env: CommandEnv, a: VerifyArgs): Promise<Report>
       return verifyErc8004(deps, txHash);
     }
     default:
-      throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>] | agents [--token <id>] | erc8004 <0x tx hash> [--rpc <url>]');
+      throw new CliError('usage', 'verify tx <hash> | tab <id> | line <id> | settlement <txHash> | receipts <file> | demo [--bundle <path-or-url>] | agents [--token <id>] | attacks | erc8004 <0x tx hash> [--rpc <url>]');
   }
 }

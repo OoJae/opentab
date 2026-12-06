@@ -33,6 +33,11 @@ export const USAGE = `usage: opentab <command> [options] [--json]
                                          OpenTab's own agents, or the agent --token names: registered and Active,
                                          agentWallet not the owner, card at agent_uri = on-chain metadata_hash,
                                          hosted check-badge valid
+  verify attacks [--timeout <s>]         requests the testnet bureau must refuse (wrong owner, attestor, expiry,
+                                         domain, key, agent, parameter or amount; replays; over limit; early or
+                                         empty default reports; a flagged owner), each dry-run on the node at a
+                                         block where it matters, and the code it answers compared with the
+                                         contract's error code; nothing signed, nothing sent
   verify erc8004 <0x Base Sepolia tx hash> [--rpc <url>]
                                          an OpenTab ERC-8004 post, from both chains: not revoked, the file's hash,
                                          the poster bound in CIS-8 to the seller's owner, the buyer's consent, the
@@ -147,14 +152,25 @@ async function account(text: string | undefined, what: string): Promise<string> 
   return text;
 }
 
-async function dispatch(env: CommandEnv, positionals: string[], v: Values): Promise<{ report: Report; exitCode?: number }> {
+/** A command's report, its exit code when not the report's own, and its text when not {@link renderReport}'s. */
+interface Dispatched {
+  readonly report: Report;
+  readonly exitCode?: number;
+  readonly text?: string;
+}
+
+async function dispatch(env: CommandEnv, positionals: string[], v: Values): Promise<Dispatched> {
   const [command, sub, target] = positionals;
   switch (command) {
     case 'verify': {
       const timeoutS = Number(v.timeout);
       if (!Number.isInteger(timeoutS) || timeoutS < 1 || timeoutS > 3600) throw new CliError('usage', '--timeout must be whole seconds');
       const { runVerify } = await import('./commands/verify.js');
-      return { report: await runVerify(env, { sub, target, tx: v.tx, settlements: v.settlement ?? [], bundle: v.bundle, offline: v.offline, timeoutS, token: v.token, rpc: v.rpc }) };
+      const report = await runVerify(env, { sub, target, tx: v.tx, settlements: v.settlement ?? [], bundle: v.bundle, offline: v.offline, timeoutS, token: v.token, rpc: v.rpc });
+      if (sub !== 'attacks') return { report };
+      // `verify attacks` prints a table of its cases (`--json` prints the report itself).
+      const { renderAttacks } = await import('./verify/attacks.js');
+      return { report, text: renderAttacks(report) };
     }
     case 'init': {
       if (sub !== undefined) throw new CliError('usage', 'init takes options only');
@@ -314,8 +330,8 @@ export async function runCli(argv: readonly string[], io: CliIo, makeEnv: (io: C
     }
     const { cliConfig } = await import('./config.js');
     env = makeEnv(io, cliConfig(io.env));
-    const { report, exitCode } = await dispatch(env, positionals, values);
-    io.stdout(`${json ? reportJson(report) : renderReport(report)}\n`);
+    const { report, exitCode, text } = await dispatch(env, positionals, values);
+    io.stdout(`${json ? reportJson(report) : (text ?? renderReport(report))}\n`);
     return exitCode ?? (report.ok ? 0 : 1);
   } catch (err) {
     const code = await errorCode(err);

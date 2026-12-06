@@ -3,7 +3,8 @@
  * - the live tab_bureau <13064,0> `config` view equals docs/deployments/testnet.json;
  * - `verify tx` passes the S1/S2 spike transactions recorded in docs/deployments/testnet-spikes.json;
  * - `verify agents` passes OpenTab's agents (the testnet node, their hosted cards and the hosted
- *   Agent Registry's check-badge), as `npx @useopentab/cli verify agents` runs it.
+ *   Agent Registry's check-badge), as `npx @useopentab/cli verify agents` runs it;
+ * - `verify attacks` gets the expected answer to every request it dry-runs on `<13064,0>`.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -63,4 +64,20 @@ describe.skipIf(!live)('live testnet (read-only)', () => {
     expect(report.children.flatMap((c) => c.checks.filter((k) => !k.ok).map((k) => `${c.subject}: ${k.name}: ${k.detail}`))).toEqual([]);
     expect(code).toBe(0);
   }, 180_000);
+
+  it('verify attacks gets the expected answer to every dry run, within its time limit', async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { ...processIo(), env: {}, stdout: (t: string) => void out.push(t), stderr: (t: string) => void err.push(t) };
+    const code = await runCli(['verify', 'attacks', '--json'], io, liveEnv);
+    expect(err.join('')).toBe('');
+    const report = JSON.parse(out.join('')) as { ok: boolean; checks: { name: string; ok: boolean; detail: string }[]; children: { subject: string; checks: { name: string; ok: boolean; detail: string }[]; children: { subject: string; ok: boolean; facts: Record<string, string> }[] }[] };
+    const failed = report.children.flatMap((g) => [
+      ...g.checks.filter((k) => !k.ok).map((k) => `${g.subject}: ${k.name}: ${k.detail}`),
+      ...g.children.filter((c) => !c.ok).map((c) => `${g.subject}: ${c.subject}: expected ${c.facts.expected}, got ${c.facts.got}`),
+    ]);
+    expect(failed).toEqual([]);
+    expect(report.checks.filter((k) => !k.ok)).toEqual([]);
+    expect(code).toBe(0);
+  }, 120_000);
 });
