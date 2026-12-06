@@ -59,6 +59,15 @@ describe('/standing', () => {
     expect(screen.getByText(/not a credit rating/)).toBeTruthy();
   });
 
+  it('links to the statement of each line its history names', async () => {
+    const s = services();
+    const event = (kind: Standing['history'][number]['kind'], n: number, data: Record<string, string>) => ({ kind, txHash: String(n).repeat(64), blockHeight: '10', at: '2026-11-19T10:00:00Z', data });
+    s.indexer.standings.set(OWNER, standing({ history: [event('LineOpened', 1, { lineId: '3' }), event('TabSettled', 2, { tabId: '9', lineId: '3' }), event('LineOpened', 3, { lineId: '7' }), event('FlagCleared', 4, {})] }));
+    renderAt(`/standing/${OWNER}`, s);
+    await screen.findByText('This account settles on time.');
+    expect(screen.getAllByRole('link', { name: /^line \d+$/ }).map((a) => a.getAttribute('href'))).toEqual(['/statement/3', '/statement/7']);
+  });
+
   it('labels an explanation drafted by a language model', async () => {
     const s = services();
     s.indexer.explanations.set(OWNER, { key: OWNER, facts: [], explanation: 'Draft.', generatedBy: 'llm-draft' });

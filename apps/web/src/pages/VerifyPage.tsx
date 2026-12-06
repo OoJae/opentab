@@ -260,7 +260,9 @@ function LineRow({ line, state }: { line: BundleLine; state: LineState | undefin
   }
   return (
     <tr>
-      <th scope="row">Line {line.lineId}</th>
+      <th scope="row">
+        <Link to={`/statement/${line.lineId}`}>Line {line.lineId}</Link>
+      </th>
       <td>
         <TxLink hash={line.openTx} />
       </td>

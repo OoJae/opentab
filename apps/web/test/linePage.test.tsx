@@ -107,6 +107,7 @@ describe('/line/:agent', () => {
     fireEvent.click(button(/open the line/i));
     await screen.findByText('Transaction sent.');
     await screen.findByText('Line #5 is open.');
+    expect(screen.getByRole('link', { name: 'statement' }).getAttribute('href')).toBe('/statement/5');
 
     expect(services.wallet.calls).toEqual(['connect', 'selectedChain', 'requestPresentation', 'sendSponsored']);
     const params = decodeOpenLineParams(fromHex(services.facilitator.requests[0]?.parameter ?? ''));

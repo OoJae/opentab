@@ -40,6 +40,7 @@ describe('/verify: the lines a record lists', () => {
       '✓ the attestation’s signature verifies, by a production attestor allow-listed at the block before; its CCDVRA and CCDVAA anchors come from the verifier’s anchor account, before the line; the stored line matches its terms',
     );
     expect(screen.getByTestId('line-node-3').className).toBe('status-ok');
+    expect(screen.getByRole('link', { name: 'Line 3' }).getAttribute('href')).toBe('/statement/3');
     expect(screen.getByTestId('lines-summary').textContent).toBe('✓ The line passes on the node: its attestation’s signature verifies and its attestor is allow-listed.');
     const details = within(screen.getByTestId('line-node-checks-3'));
     for (const check of ['attestation signature verifies', 'attestor is allow-listed in the bureau config', 'commitment = H(terms_hash ‖ H(attestation))', 'CCDVRA sent by the verifier’s anchor account', 'stored line matches the terms']) {

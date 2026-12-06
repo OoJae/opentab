@@ -16,7 +16,7 @@ import { isStandingKey, type Standing } from '../api/indexer.js';
 import { ErrorNotice, Facts, Loading, Notice, Progress, TxLink } from '../components/ui.js';
 import { useAsync, useTitle } from '../hooks.js';
 import { formatCcd, formatCount, formatUtc } from '../lib/format.js';
-import { useRouter } from '../router.js';
+import { Link, useRouter } from '../router.js';
 import { useServices } from '../services.js';
 
 const MAX_REASON_CHARS = 2000;
@@ -170,6 +170,7 @@ function StandingDetail({ standingKey }: { standingKey: string }) {
       {standing.status === 'ready' && standing.data.history.length > 0 ? (
         <section className="card" aria-labelledby="history-title">
           <h2 id="history-title">History</h2>
+          <LineStatements history={standing.data.history} />
           <div className="table-scroll">
             <table className="table table-wide">
               <caption>Bureau events for this standing key</caption>
@@ -198,6 +199,23 @@ function StandingDetail({ standingKey }: { standingKey: string }) {
 
       <ReviewForm standingKey={standingKey} />
     </>
+  );
+}
+
+/** Links to the statement of each line the history names, in the order it first names them. */
+function LineStatements({ history }: { history: Standing['history'] }) {
+  const ids = [...new Set(history.flatMap((e) => (/^(0|[1-9][0-9]{0,19})$/.test(e.data['lineId'] ?? '') ? [e.data['lineId'] as string] : [])))];
+  if (ids.length === 0) return null;
+  return (
+    <p>
+      Line statements:{' '}
+      {ids.map((id, i) => (
+        <span key={id}>
+          {i === 0 ? '' : ', '}
+          <Link to={`/statement/${id}`}>line {id}</Link>
+        </span>
+      ))}
+    </p>
   );
 }
 

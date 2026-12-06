@@ -2,7 +2,7 @@
  * Follows a submitted transaction through the indexer until it appears, then reports whether the
  * expected bureau event was recorded. Gives up politely after a bounded number of polls.
  */
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import type { TxDetail } from '../api/indexer.js';
 import { ApiError } from '../lib/http.js';
 import { useServices } from '../services.js';
@@ -21,12 +21,15 @@ export function TxConfirmation({
   hash,
   expectKind,
   describe,
+  more,
 }: {
   hash: string;
   /** The bureau event kind that marks success, e.g. `LineOpened`. */
   expectKind: string;
   /** Success text from the event's decoded data. */
   describe: (data: Readonly<Record<string, string | null>>) => string;
+  /** More to show on success, from the same data. */
+  more?: (data: Readonly<Record<string, string | null>>) => ReactNode;
 }) {
   const { indexer, sleep } = useServices();
   const [outcome, setOutcome] = useState<Outcome>({ status: 'waiting' });
@@ -76,6 +79,7 @@ export function TxConfirmation({
       <p>
         Finalized in block {outcome.tx.blockHeight}: <TxLink hash={hash} full />
       </p>
+      {more?.(event.data)}
     </Notice>
   );
 }

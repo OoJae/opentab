@@ -41,6 +41,7 @@ import {
   termsHex,
   termsProblems,
 } from '../lib/terms.js';
+import { Link } from '../router.js';
 import { useServices } from '../services.js';
 import { useOwnerWallet } from '../wallet/useOwnerWallet.js';
 
@@ -474,6 +475,14 @@ function LineConsent({ token, agent, verifierConfig, proposal }: { token: bigint
               describe={(data) => {
                 const id = data['lineId'] ?? data['line_id'] ?? null;
                 return id === null ? 'The line is open.' : `Line #${id} is open.`;
+              }}
+              more={(data) => {
+                const id = data['lineId'] ?? null;
+                return id === null || !/^(0|[1-9][0-9]{0,19})$/.test(id) ? null : (
+                  <p>
+                    Its tabs and settlements will be on its <Link to={`/statement/${id}`}>statement</Link>.
+                  </p>
+                );
               }}
             />
           </>
