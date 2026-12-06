@@ -38,7 +38,7 @@ The freeze holds through 11 Dec, while testnet v1 must stay up (target: at least
    Without the variable the monitor only logs its transitions (`endpoint down`, `endpoint up
    again`) in its Railway logs.
 7. **The scheduled `verify demo` passes.** `.github/workflows/verify-demo.yml` runs the published
-   CLI the way a visitor does (`npx -y @useopentab/cli@0.1.4 verify demo` in an empty directory)
+   CLI the way a visitor does (`npx -y @useopentab/cli@0.1.5 verify demo` in an empty directory)
    every 6 hours and fails above 30 s. Its last runs passed:
    `gh run list --workflow verify-demo.yml --limit 5`. Start it once by hand after the freeze
    deploys (`gh workflow run verify-demo.yml`).

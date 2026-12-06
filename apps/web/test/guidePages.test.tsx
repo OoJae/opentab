@@ -53,9 +53,8 @@ describe('/build', () => {
     }
     // The buyer example is the SDK file itself.
     expect(shown("const offer = await client.discover(url);")).toBe(true);
-    // Every opentab command shown is in 0.1.4 on npm but verify attacks (0.1.5): its label, and the
-    // notice's sentence on what the label means.
-    expect(screen.queryAllByText('NOT ON NPM YET')).toHaveLength(2);
+    // Every opentab command shown is in 0.1.5 on npm: no label, and no notice of one.
+    expect(screen.queryAllByText('NOT ON NPM YET')).toHaveLength(0);
     expect(screen.getAllByText('FROM A CHECKOUT').length).toBeGreaterThan(0);
     // Starter limits come from the deployment record: 500 CCD for T0 at k = 0, steps of 100 CCD.
     expect(shown('500 CCD for a new owner')).toBe(true);

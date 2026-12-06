@@ -33,21 +33,22 @@ function shellWords(text: string): string[] {
 }
 
 /**
- * What @useopentab/cli 0.1.4 on npm accepts: the commands of its usage and its options (its
- * `--help`, read 6 Dec 2026 from the published package; `--description` and `--image` are parsed but
- * not listed there, as in dist/bin.js of 0.1.2, read 27 Nov). 0.1.4 adds `verify erc8004`,
+ * What @useopentab/cli 0.1.5 on npm accepts: the commands of its usage and its options (its
+ * `--help`, read 6 Dec 2026 from the packed tarball; `--description` and `--image` are parsed but
+ * not listed there, as in dist/bin.js of 0.1.2, read 27 Nov). 0.1.5 adds `verify attacks` and
+ * `watch` (with `--notify`). 0.1.4 added `verify erc8004`,
  * `mcp tab list`, `--key-type` and `--namespace` (an EVM session key), `--rpc`, and the options of
  * `mcp tab list`. 0.1.1 to 0.1.3 had the rest; 0.1.0 lacked `verify agents` and `mcp` (`mcp` parses
  * options of its own).
  */
 const NPM_LATEST = {
-  version: '0.1.4',
-  commands: ['verify tx', 'verify settlement', 'verify line', 'verify tab', 'verify receipts', 'verify demo', 'verify agents', 'verify erc8004', 'init', 'line open', 'line status', 'line close', 'tab status', 'tab settle', 'notary repair', 'gate up', 'mcp'],
+  version: '0.1.5',
+  commands: ['verify tx', 'verify settlement', 'verify line', 'verify tab', 'verify receipts', 'verify demo', 'verify agents', 'verify erc8004', 'verify attacks', 'watch', 'init', 'line open', 'line status', 'line close', 'tab status', 'tab settle', 'notary repair', 'gate up', 'mcp'],
   options: [
     'json', 'help', 'version', 'tx', 'settlement', 'bundle', 'offline', 'timeout', 'role', 'name', 'description', 'owner', 'wallet', 'base-url', 'key-name', 'plan', 'cards-dir',
     'owner-key', 'wallet-key', 'step', 'wallet-signature', 'prices', 'max-tab-ccd', 'min-tier', 'min-k', 'tabs-per-day', 'admit-badge-invalid', 'yes', 'no-mcp', 'token',
     'session-key', 'url', 'key', 'max-price', 'through', 'out', 'host-at', 'seller-token', 'upstream', 'public-url', 'mode', 'exact-price', 'image',
-    'key-type', 'namespace', 'rpc', 'state', 'seller', 'buyer-token', 'line',
+    'key-type', 'namespace', 'rpc', 'state', 'seller', 'buyer-token', 'line', 'notify',
   ],
 };
 

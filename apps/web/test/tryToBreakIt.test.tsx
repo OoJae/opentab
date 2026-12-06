@@ -6,12 +6,12 @@ import { fakeServices } from './fakes.js';
 import { renderAt } from './render.js';
 
 describe('/verify: Try to break it', () => {
-  it('shows the verify attacks command, marked as not on npm yet, with what it shows and what it does not', async () => {
+  it('shows the verify attacks command (on npm since 0.1.5), with what it shows and what it does not', async () => {
     renderAt('/verify', fakeServices());
     const section = (await screen.findByRole('heading', { level: 2, name: 'Try to break it' })).closest('section')!;
     const s = within(section);
     expect(s.getByLabelText('Command: verifyAttacks').textContent).toBe(COMMANDS.verifyAttacks.text);
-    expect(s.getByText('NOT ON NPM YET')).toBeTruthy();
+    expect(s.queryByText('NOT ON NPM YET')).toBeNull();
     expect(section.textContent).toContain('33 it must refuse');
     expect(section.textContent).toContain('Nothing is signed or sent.');
     expect(section.textContent).toContain('What it does not show: that no other request gets through.');
