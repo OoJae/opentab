@@ -1239,3 +1239,33 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   0.1.4. 0.1.4 reads only the `OPENTAB_` variables, so the web app's guide commands now set
   `OPENTAB_PUBLIC_BASE_URL` and `OPENTAB_FACILITATOR_URL` (they set the 0.1.3 names, which 0.1.4
   ignores, and for `gate up` refuses); a test keeps the old names out of them.
+- 6 Dec 2026: **owner alerts and the close-line page.** An owner can now learn that an agent is
+  spending and stop it, without OpenTab holding any contact detail:
+  - **keyd's spend alerts** (`packages/keyd/src/alerts.ts`). With `KEYD_ALERT_URL` set (https: an
+    ntfy topic, or any webhook, which gets a small JSON body), keyd sends one notification per tab,
+    cycle and threshold (`KEYD_ALERT_AT`, default 50, 80 and 100%) when a voucher it signs crosses
+    that share of the tab's limit or of the key's `cycleBudget`. The tab-limit share is the
+    committed amount not settled yet over what the limit still allows beyond `settled_total`, and
+    keyd reads the tab again from the node before sending, so a settlement its cache has not seen
+    yet does not raise a false alert. What was sent is kept in `alerts.json` in keyd's state
+    directory, so a restart does not send it again. ntfy notifications carry a "Freeze this agent"
+    button to the web app's close page (`KEYD_ALERT_WEB_URL`, default `https://app.useopentab.com`).
+    Sending never holds up a signature: it starts after the voucher is signed, times out after 5 s,
+    keeps at most 8 in flight and logs only the host. infra's entrypoint passes the three variables
+    to keyd only, so the service beside it does not see the URL.
+  - **`opentab watch --owner <account> [--notify <url>] [--json]`** (CLI 0.1.5, not on npm yet)
+    follows the indexer's event stream for the owner's lines and tabs, prints one line per event
+    with its CCDExplorer link, and can push the same ntfy or JSON notifications.
+  - **`/close/<lineId>`** on the web app: the line, its open tabs and what closing does; the owner
+    signs a sponsored `closeLine` in Browser Wallet, then the page waits for `LineClosed`. The
+    facilitator's `/sponsor/build` already allowed `closeLine` from the line's owner, so its policy
+    did not change.
+
+  Limits: the alerts come from the buyer's own keyd, so they cover only the vouchers that keyd signs,
+  and only while it runs; nothing is sent from OpenTab's services, and OpenTab stores no contact data
+  (the URL lives in the buyer's environment). A delivery that fails is logged and not retried. An
+  ntfy.sh topic can be read by anyone who knows its name, so the topic is a credential. `opentab
+  watch` reads the public indexer and notifies only while it runs. Closing needs the owner's account
+  in Browser Wallet, a desktop browser extension, so a phone notification's button opens a page the
+  owner finishes on a computer (`opentab line close` with the owner's key file is the other way).
+  Closing stops new spending; it does not cancel what open tabs already owe.
