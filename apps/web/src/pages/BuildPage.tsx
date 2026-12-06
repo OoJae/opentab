@@ -32,7 +32,7 @@ export const GATE_VARIABLES: readonly (readonly [string, string])[] = [
   ['MODE', 'full or passthrough (below).'],
   ['STORE_PATH', 'The SQLite file of receipts and exact-payment states; keep it on a volume.'],
   ['PASSTHROUGH_SECRET_FILE', 'passthrough only: a file with the secret (32 characters or more) tab-paid calls carry to the upstream.'],
-  ['EXACT_PRICE_MICROCCD', 'full mode, optional: also take one-off x402 exact payments at this price, at least the EUR 0.05 equivalent (20.92 CCD on 25 Nov 2026).'],
+  ['EXACT_PRICE_MICROCCD', 'full mode, optional: also take one-off x402 exact payments at this price, at least the EUR 0.05 equivalent (26.29 CCD on 6 Dec 2026).'],
 ];
 
 const SECTIONS: readonly (readonly [string, string])[] = [

@@ -259,19 +259,19 @@ describe('ExactGuard', () => {
 
   it('passes a 402 whose CCD exact accepts pay the pinned wallet within the cap', async () => {
     const g = new ExactGuard(upstream(402, header([exactAccept()])), NETWORK);
-    g.pin(meter.origin, { payTo: SELLER_WALLET, maxAmount: 25n * CCD });
+    g.pin(meter.origin, { payTo: SELLER_WALLET, maxAmount: 30n * CCD });
     expect((await g.fetch(`${meter.origin}/v1/agents/1`)).status).toBe(402);
   });
 
   it('turns a changed payTo, an over-cap price, an unpinned seller or a malformed 402 into a local 409', async () => {
     for (const [hdr, pinned] of [
       [header([exactAccept(addr('attacker'))]), true],
-      [header([exactAccept(SELLER_WALLET, '26000000')]), true],
+      [header([exactAccept(SELLER_WALLET, '31000000')]), true],
       [header([exactAccept()]), false],
       ['%%%', true],
     ] as const) {
       const g = new ExactGuard(upstream(402, hdr), NETWORK);
-      if (pinned) g.pin(meter.origin, { payTo: SELLER_WALLET, maxAmount: 25n * CCD });
+      if (pinned) g.pin(meter.origin, { payTo: SELLER_WALLET, maxAmount: 30n * CCD });
       const res = await g.fetch(`${meter.origin}/v1/agents/1`);
       expect(res.status).toBe(409);
       expect(await res.json()).toMatchObject({ error: 'offer_changed' });

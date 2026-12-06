@@ -80,8 +80,8 @@ Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
   runs the same checks from GitHub: it is scheduled every 30 minutes while the repository is private,
   but GitHub started it only about three times a day on 26–28 Nov.
 - **Paid calls on tabs.** Meter sells decoded registry data at 0.005 CCD a call on a tab (3 CCD for
-  `ask`), or 25 CCD as one x402 exact payment ([`agents/meter/README.md`](agents/meter/README.md)); Notary
-  sells card lints on tabs and badge repairs for 25 CCD exact
+  `ask`), or 30 CCD as one x402 exact payment ([`agents/meter/README.md`](agents/meter/README.md)); Notary
+  sells card lints on tabs and badge repairs for 30 CCD exact
   ([`agents/notary/README.md`](agents/notary/README.md)). Scout, the buyer, pays Meter and Notary on
   tabs. The hosted record [`e2e/runs/2026-11-28-hosted-211449Z`](e2e/runs/2026-11-28-hosted-211449Z.md)
   (not CI; what `npx @useopentab/cli verify demo` checks by default) has 7,944 receipted calls (calls
@@ -98,7 +98,7 @@ Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
   and in Scout and Lapse.
 - **MCP tools on tabs** (spec §4.1). Meter's paid routes are MCP tools at
   `POST https://meter.useopentab.com/mcp` (Streamable HTTP; `tools/list` is free and lists 8 tools with
-  their prices), each call paid by a voucher or an x402 exact payment (25 CCD) in
+  their prices), each call paid by a voucher or an x402 exact payment (30 CCD) in
   `_meta["x402/payment"]`. `opentab mcp` is the buyer's local proxy for an MCP host, which pays each
   call from the buyer's tab
   ([`packages/mcp/README.md`](packages/mcp/README.md)), in the CLI on npm since 0.1.1

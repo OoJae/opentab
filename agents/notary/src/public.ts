@@ -4,7 +4,7 @@
  * - from @opentab/agent-kit: `GET /healthz`, `GET /cards/<sha256>.json`,
  *   `GET /.well-known/agent-card.json` (the current card, 200), `POST /a2a/v1` (and the card's own A2A path);
  * - free: `GET /v1/catalog`, `GET /v1/rules`, `POST /v1/lint`, `POST /v1/recheck/:token`;
- * - `POST /v1/repair`: 25 CCD, x402 `exact` only (its middleware is given in `repair.pay`);
+ * - `POST /v1/repair`: 30 CCD, x402 `exact` only (its middleware is given in `repair.pay`);
  * - the edge: tab-gate's routes and `POST /v1/lint/bulk` forwarded to `TAB_GATE_URL`;
  * - the handshake's A2A binding (spec §5.1): a `SendMessage` that activates `urn:ccd-tab:v1` and
  *   carries a hello is relayed to tab-gate's handshake route, which holds the responder.

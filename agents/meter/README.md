@@ -41,16 +41,16 @@ tab-gate's `PRICES` to `meterPricesJson()`.
 | `POST /v1/ask` `{ question }` (3..1000 chars, at least one letter) | 3 CCD | `{ query, result }` |
 
 **Without a tab**, every paid route takes one x402 `exact` CCD payment per call of
-`METER_EXACT_PRICE_MICROCCD` = 25 CCD (tab-gate has one exact price for all routes; the catalog's
+`METER_EXACT_PRICE_MICROCCD` = 30 CCD (tab-gate has one exact price for all routes; the catalog's
 `exact`). Spec §4 asks for at least the €0.05 equivalent, which keeps the sponsored transfer's fee
 (about €0.013, paid by the facilitator's sponsor; the facilitator enforces no amount itself) a
-small share of the payment. At the testnet chain's `microGTUPerEuro` on 25 Nov 2026 (418.37 CCD
-per EUR) the floor is 20.92 CCD; 25 CCD stays above it while the rate is under 500 CCD per EUR (it
-was 462 on 4 Nov), and tab-gate logs a warning at start when the price is under the floor at the
-current rate. 25 CCD is also the most an exact payment may cost by default in `@opentab/client` and
-in Scout, so default buyers can pay it. A tab call costs 0.005 CCD: exact is for a one-off call.
-Exact prices are not in the seller policy's `price_schedule_hash`, so a change needs no new
-`registerSeller`.
+small share of the payment. At the testnet chain's `microGTUPerEuro` on 6 Dec 2026 (525.74 CCD
+per EUR) the floor is 26.29 CCD; 30 CCD stays above it while the rate is under 600 CCD per EUR (it
+was 418.37 on 25 Nov and 462 on 4 Nov; the 25 CCD of 25 Nov held only up to 500), and tab-gate logs
+a warning at start when the price is under the floor at the current rate. 30 CCD is also the most
+an exact payment may cost by default in `@opentab/client` and in Scout, so default buyers can pay
+it. A tab call costs 0.005 CCD: exact is for a one-off call. Exact prices are not in the seller
+policy's `price_schedule_hash`, so a change needs no new `registerSeller`.
 
 Types are the indexer contract's (`@opentab/indexer-client`). Every input is parsed strictly
 (unknown query parameters are a 400). tab-gate charges an answer only when its status is below
@@ -152,7 +152,7 @@ checks, receipts and store as the HTTP route it maps to (`services/tab-gate/READ
 | `meter_check` | `GET /v1/check` (`token`, `payTo`) | 0.005 CCD |
 | `meter_ask` | `POST /v1/ask` (`question`) | 3 CCD |
 
-Without a tab, a call takes one exact payment of 25 CCD in `_meta["x402/payment"]`, as over HTTP. A
+Without a tab, a call takes one exact payment of 30 CCD in `_meta["x402/payment"]`, as over HTTP. A
 buyer adds Meter to an MCP host with `@opentab/mcp`'s proxy (`packages/mcp/README.md`).
 
 Every tool is paid, so none is annotated `readOnlyHint` or `idempotentHint` true (all are
@@ -224,7 +224,7 @@ enables `ask`), `REGISTRY_READS` (on), `HOSTED_BADGE_REFRESH` (on), `BADGE_TTL_M
 tab-gate for Meter: `UPSTREAM_URL=http://<meter private host>:<API_PORT>`,
 `PUBLIC_URL=<PUBLIC_BASE_URL>`, `PRICES=<meterPricesJson()>`, `MCP_TOOLS=<meterMcpToolsJson()>`, `UPSTREAM_TIMEOUT_MS=60000` (an
 `ask` makes one model call of at most 25 s per attempt, with one retry), and for buyers without a
-tab `EXACT_PRICE_MICROCCD=<METER_EXACT_PRICE_MICROCCD>` (25 CCD, below).
+tab `EXACT_PRICE_MICROCCD=<METER_EXACT_PRICE_MICROCCD>` (30 CCD, above).
 
 ## Run
 

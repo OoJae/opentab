@@ -21,7 +21,7 @@ monitor, which is served at its Railway-generated domain (`railwayDomain` in the
 | `cvs` | Concordium credential-verification-service 0.3.1 | `infra/cvs/Dockerfile` | 8001 (health check); API 8000 (private) | private | | |
 | `verifier` | the Bureau consent attestor | `services/verifier/Dockerfile` | 8080 | `verify` | attestor key | `/data` |
 | `indexer` | indexer and standing API | `services/indexer/Dockerfile` | 8080 | `index` | | |
-| `tab-gate-meter` | Meter's tab-gate (`PRICES` = Meter's table; x402 exact at `EXACT_PRICE_MICROCCD` = 25 CCD; `MCP_TOOLS` = Meter's tools, served at `POST /mcp` behind Meter's edge; handshake P1 checks on, `TRUST_PROXY=1` behind Meter's edge; `HANDSHAKE_A2A_URL` = Meter's A2A endpoint, for the handshake's A2A binding) | `services/tab-gate/Dockerfile` | 8403 | private | `meter` | `/data` |
+| `tab-gate-meter` | Meter's tab-gate (`PRICES` = Meter's table; x402 exact at `EXACT_PRICE_MICROCCD` = 30 CCD; `MCP_TOOLS` = Meter's tools, served at `POST /mcp` behind Meter's edge; handshake P1 checks on, `TRUST_PROXY=1` behind Meter's edge; `HANDSHAKE_A2A_URL` = Meter's A2A endpoint, for the handshake's A2A binding) | `services/tab-gate/Dockerfile` | 8403 | private | `meter` | `/data` |
 | `tab-gate-notary` | Notary's tab-gate (`PRICES` = Notary's table; tabs only: Notary serves its exact-paid repair itself; handshake P1 checks on, `TRUST_PROXY=1` behind Notary's edge; `HANDSHAKE_A2A_URL` = Notary's A2A endpoint) | `services/tab-gate/Dockerfile` | 8403 | private | `notary` | `/data` |
 | `meter` | Meter (seller) | `agents/meter/Dockerfile` | 8080 | `meter` | | |
 | `notary` | Notary (seller) | `agents/notary/Dockerfile` | 8080 | `notary` | | |

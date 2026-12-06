@@ -115,6 +115,18 @@ describe('the exact price floor (EUR 0.05 at the chain rate)', () => {
     expect(lines[0]?.msg).toMatch(/under the EUR 0.05 floor/);
     expect(lines[2]?.msg).toMatch(/could not be read/);
   });
+
+  it('warns about 25 CCD and passes 30 CCD at the 6 Dec 2026 rate', async () => {
+    // microGTUPerEuro read from the testnet node on 6 Dec 2026: about 525.74 CCD per EUR.
+    const rate = { numerator: 10_749_997_986_781_069_312n, denominator: 20_447_514_283n };
+    expect(exactFloorMicroCcd(rate)).toBe(26_286_809n);
+    const levels: string[] = [];
+    const log = (level: 'info' | 'warn' | 'error') => void levels.push(level);
+    const chain = { getBlockChainParameters: async () => ({ microGTUPerEuro: rate }) };
+    await checkExactFloor(chain, 25_000_000n, log);
+    await checkExactFloor(chain, 30_000_000n, log);
+    expect(levels).toEqual(['warn', 'info']);
+  });
 });
 
 describe('the own card check at start', () => {

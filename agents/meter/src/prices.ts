@@ -29,20 +29,21 @@ export function meterPricesJson(): string {
 
 /**
  * tab-gate's `EXACT_PRICE_MICROCCD` for Meter: what one x402 `exact` CCD payment costs on any paid
- * route (tab-gate has one exact price for all of them), for a buyer without a tab. 25 CCD:
+ * route (tab-gate has one exact price for all of them), for a buyer without a tab. 30 CCD:
  *
  * - at least €0.05 (spec §4, tab-gate's `EXACT_FLOOR_MICRO_EUR`), so the sponsored transfer's fee
  *   (about €0.013, paid by the facilitator's sponsor) stays a small share of the payment. At the
- *   testnet chain's `microGTUPerEuro` on 25 Nov 2026 (418.37 CCD per EUR) that is 20.92 CCD; 25 CCD
- *   stays above it while the rate is under 500 CCD per EUR (it was 462 on 4 Nov). tab-gate warns at
- *   start when the price is under the floor at the current rate;
- * - at most 25 CCD, the most one exact payment may cost by default in @opentab/client
+ *   testnet chain's `microGTUPerEuro` on 6 Dec 2026 (525.74 CCD per EUR) that is 26.29 CCD; 30 CCD
+ *   stays above it while the rate is under 600 CCD per EUR (it was 418.37 on 25 Nov and 462 on
+ *   4 Nov; the 25 CCD it was until 6 Dec held only up to 500). tab-gate warns at start when the
+ *   price is under the floor at the current rate;
+ * - at most 30 CCD, the most one exact payment may cost by default in @opentab/client
  *   (`DEFAULT_MAX_EXACT_AMOUNT`) and in Scout (`MAX_EXACT_MICROCCD`), so default buyers can pay it.
  *
  * A tab call costs 0.005 CCD: exact pays for a one-off call, a tab for volume. Exact prices are not
  * in the seller policy's `price_schedule_hash`, so this changes without registering again.
  */
-export const METER_EXACT_PRICE_MICROCCD = 25n * CCD;
+export const METER_EXACT_PRICE_MICROCCD = 30n * CCD;
 
 export interface CatalogEndpoint {
   readonly method: 'GET' | 'POST';

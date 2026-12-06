@@ -3,7 +3,7 @@
  * @x402/concordium's `exact` server scheme and our facilitator (services/facilitator API.md).
  *
  * Why not tab-gate: tab-gate offers one exact price for every priced route and accepts vouchers on
- * all of them, so a 25 CCD exact-only route next to 2 CCD tab-paid lint cannot be configured there.
+ * all of them, so a 30 CCD exact-only route next to 2 CCD tab-paid lint cannot be configured there.
  * This middleware follows tab-gate's exact path where the two share a rule (services/tab-gate
  * src/exact.ts): the sender nonce reservation and the per-header binding below are the same.
  *

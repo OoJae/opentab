@@ -357,7 +357,7 @@ export async function startScoutWorld(opts: ScoutWorldOptions = {}): Promise<Sco
         allowPrivateHosts: true,
         fetch: guard.fetch,
         now: clock.now,
-        maxExactAmount: 25n * CCD,
+        maxExactAmount: 30n * CCD,
       });
       const payments = new ClientPayments({ client, guard, fetch, network, state: new TabStateFile(outputDir) });
       const base = runConfig(notaryWorld === null ? [seller] : [seller, notaryWorld.seller]);

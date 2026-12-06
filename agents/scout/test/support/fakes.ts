@@ -251,7 +251,7 @@ export function runConfig(sellers: readonly SellerConfig[], overrides: Partial<R
     sellers,
     policy: {
       maxPricePerCall: CCD,
-      maxExactPerCall: 25n * CCD,
+      maxExactPerCall: 30n * CCD,
       sellerBudget: 200n * CCD,
       runBudget: 300n * CCD,
       maxCalls: 600,

@@ -36,8 +36,8 @@ import { ClientError } from './errors.js';
 export const CCD_ASSET = 'CCD';
 /** The x402 scheme of a one-off payment. */
 export const EXACT_SCHEME = 'exact';
-/** Default cap on one exact payment: 25 CCD in microCCD. */
-export const DEFAULT_MAX_EXACT_AMOUNT = 25_000_000n;
+/** Default cap on one exact payment: 30 CCD in microCCD. */
+export const DEFAULT_MAX_EXACT_AMOUNT = 30_000_000n;
 
 const MAX_HEADER_CHARS = 16 * 1024;
 

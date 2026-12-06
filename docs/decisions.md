@@ -1173,3 +1173,12 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     tag-triggered OIDC publish comes after the submission.
   - COR-35 was fixed in code the same day (repeated fields, a future `decidedAt` and the template
     reviewer are refused).
+- 6 Dec 2026: **exact prices and the buyer client's default exact cap rise from 25 to 30 CCD.** The
+  testnet chain's `microGTUPerEuro` on 6 Dec is about 525.74 CCD per EUR, so spec §4's EUR 0.05
+  floor is 26.29 CCD, and the 25 CCD set on 25 Nov (which held the floor only up to 500 CCD per EUR)
+  is under it; tab-gate warns at start about such a price. Meter's exact price
+  (`METER_EXACT_PRICE_MICROCCD`, tab-gate-meter's `EXACT_PRICE_MICROCCD`), Notary's repair
+  (`REPAIR_PRICE_MICROCCD`), `@opentab/client`'s `DEFAULT_MAX_EXACT_AMOUNT` and Scout's default
+  `MAX_EXACT_MICROCCD` are now 30 CCD, which holds the floor up to 600 CCD per EUR and lets default
+  buyers still pay both prices. The badge repair run (`e2e/testnet/notary-repair.ts`) now expects
+  30 CCD. Nothing on chain changes: exact prices are not part of `price_schedule_hash`.

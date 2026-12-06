@@ -149,9 +149,9 @@ describe('x402 exact one-off purchases', () => {
     expect(CCD_ASSET).toBe('CCD');
   });
 
-  it('caps a single exact payment (default 25 CCD, configurable)', async () => {
+  it('caps a single exact payment (default 30 CCD, configurable)', async () => {
     const { w } = await setup();
-    w.rewrite = () => paymentRequired([exactAccept(w, { amount: '25000001' })]);
+    w.rewrite = () => paymentRequired([exactAccept(w, { amount: '30000001' })]);
     await expect(w.client({ exactOrigins: [ORIGIN] }).fetch(`${ORIGIN}/v1/quote`)).rejects.toSatisfy(
       (e: unknown) => e instanceof ClientError && e.code === 'exact_not_allowed',
     );

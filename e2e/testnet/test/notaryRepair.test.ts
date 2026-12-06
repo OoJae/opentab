@@ -138,13 +138,13 @@ describe('Notary’s offer', () => {
     scheme: 'exact',
     network: TESTNET_NETWORK,
     asset: 'CCD',
-    amount: '25000000',
+    amount: '30000000',
     payTo: NOTARY_WALLET,
     extra: { sellerToken: '1495', feePayer: ACCOUNTS.SPONSOR },
   };
   const facts = { notaryWallet: NOTARY_WALLET, sponsors: [ACCOUNTS.SPONSOR] };
 
-  it('accepts 25 CCD exact to Notary’s registry agentWallet, sponsored by a team sponsor', () => {
+  it('accepts 30 CCD exact to Notary’s registry agentWallet, sponsored by a team sponsor', () => {
     expect(offerProblems(accept, facts)).toEqual([]);
   });
 
@@ -256,7 +256,7 @@ describe('what a resumed run does in the repair phase', () => {
     // PAYMENT-RESPONSE before the body was read, or the process was killed in between: all the same state.
     const next = repairNext(settled);
     expect(next.kind).toBe('stop');
-    expect(next.kind === 'stop' ? next.reason : '').toMatch(new RegExp(`payment ${hash('a')} settled.*will not pay again; --new buys another repair \\(another 25 CCD\\)`));
+    expect(next.kind === 'stop' ? next.reason : '').toMatch(new RegExp(`payment ${hash('a')} settled.*will not pay again; --new buys another repair \\(another 30 CCD\\)`));
     // It stays stopped on every later --execute: nothing in the state changes.
     expect(repairNext(settled)).toEqual(next);
     expect(repairNext({ ...fresh, answer: '{}' }).kind).toBe('stop');
@@ -321,7 +321,7 @@ describe('the state between phases', () => {
 describe('the record', () => {
   const state = { ...newRepairState({ runId: RUN, startedAt: new Date('2026-11-26T12:00:00Z'), hostAt: HOST, countsBefore: { paid: 0n, done: 0n } }), payment: { paymentId: 'pay_0123456789abcdef', payload: {}, requirements: {}, txHash: hash('a') } };
   const txs = [
-    { hash: hash('a'), kind: 'exactPayment' as const, what: 'payment', energy: 600n, feeMicroCcd: 4_600_000n, feePayer: 'SPONSOR', expect: { sender: ACCOUNTS.CI_WALLET, amountMicroCcd: '25000000', payeeAgent: '1495' } },
+    { hash: hash('a'), kind: 'exactPayment' as const, what: 'payment', energy: 600n, feeMicroCcd: 4_600_000n, feePayer: 'SPONSOR', expect: { sender: ACCOUNTS.CI_WALLET, amountMicroCcd: '30000000', payeeAgent: '1495' } },
     { hash: hash('b'), kind: 'setAgentURI' as const, what: 'pin', energy: 1500n, feeMicroCcd: 3_000_000n, feePayer: 'CI_OWNER', expect: { sender: ACCOUNTS.CI_OWNER, agentToken: '1307', agentUri: HOST, metadataHash: hash('c'), badgeValid: true } },
   ];
 

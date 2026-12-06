@@ -369,7 +369,7 @@ export async function startAgentsWorld(): Promise<AgentsWorld> {
       handshakeTransport: fetchTransport({ allowPrivateHosts: true }),
       fetch: fetchImpl,
       now: clock.now,
-      maxExactAmount: 25n * CCD,
+      maxExactAmount: 30n * CCD,
       // TEST ONLY: the agents listen on http://127.0.0.1.
       allowPrivateHosts: true,
     });
@@ -409,7 +409,7 @@ export async function startAgentsWorld(): Promise<AgentsWorld> {
       const config: RunConfig = {
         network: NETWORK,
         sellers: opts.notarySeller === true ? [meterSeller, notarySeller] : [meterSeller],
-        policy: { maxPricePerCall: CCD, maxExactPerCall: 25n * CCD, sellerBudget: 200n * CCD, runBudget: 300n * CCD, maxCalls: 600, tab: { limit: 100n * CCD, cycleMs: 3_600_000n, lanes: 16 } },
+        policy: { maxPricePerCall: CCD, maxExactPerCall: 30n * CCD, sellerBudget: 200n * CCD, runBudget: 300n * CCD, maxCalls: 600, tab: { limit: 100n * CCD, cycleMs: 3_600_000n, lanes: 16 } },
         scope: { owners: null, maxAgents: 200, recentDays: 30 },
         plannerMaxTurns: 20,
       };
