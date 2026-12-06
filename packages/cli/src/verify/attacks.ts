@@ -13,7 +13,8 @@
  * settlement due, the owner flagged); the rest run at the last finalized block, whose facts are read
  * first. Those facts decide what an openTab on line 0 answers there (BadSignature while the line is
  * usable; LineNotActive, Expired or Flagged otherwise), so the command does not go stale when the line
- * runs out (19 Dec 2026) or a stopped run leaves its owner flagged.
+ * runs out (19 Dec 2026) or a stopped run leaves its owner flagged. At a past block the node runs the
+ * module the bureau ran then; the report names it for each block (docs/deployments/testnet.json).
  *
  * Where a call needs an ed25519 signature, it carries one by a throwaway key made for this run (on no
  * allow-list, never stored or printed), all zeros, or one already public on chain. Every case runs
@@ -68,6 +69,7 @@ import { CliError } from '../errors.js';
 import { printable, type Report, ReportBuilder } from '../report.js';
 import type { TxRecord, VerifyChain } from './chain.js';
 import { ranOutOfTime } from './deadline.js';
+import { TESTNET_BUREAU_HISTORY } from './moduleHistory.js';
 import type { BureauDryRunner, DryRunCall, DryRunOutcome } from './dryRun.js';
 import { NOT_CHECKED_FACT, type PoolTask, runPool, timeDetail } from './pool.js';
 
@@ -222,17 +224,26 @@ interface PreparedGroup {
   run(i: number, dry: BureauDryRunner): Promise<{ readonly expected: string; readonly got: string }>;
 }
 
-function group<F>(g: GroupSpec<F>): AttackGroup {
+/** The module a bureau ran at a block, as the report names it: `0e9c4127…1229 (what build it is)`. */
+export function moduleText(ref: string): string {
+  const run = TESTNET_BUREAU_HISTORY.runs.find((r) => r.ref === ref);
+  return `${ref.slice(0, 8)}…${ref.slice(-4)} (${run === undefined ? `not a module ${TESTNET_BUREAU_HISTORY.source} lists` : run.note})`;
+}
+
+/** `g` with its facts' type erased; `moduleAt`, when the chain can say it, names the module that answered at the block. */
+function group<F>(g: GroupSpec<F>, moduleAt?: (blockHash: string) => Promise<string>): AttackGroup {
   return {
     title: g.title,
     why: g.why,
     cases: g.cases.map((c) => ({ name: c.name, entrypoint: c.entrypoint, ...(c.control === true ? { control: true as const } : {}) })),
     prepare: async () => {
       const p = await g.setup();
+      // A fact, not a check: a read that fails leaves it unsaid rather than failing the block's cases.
+      const module = moduleAt === undefined ? null : await moduleAt(p.block.hash).then(moduleText, (e: unknown) => `not read: ${e instanceof Error ? e.message : String(e)}`);
       return {
         block: p.block,
         checks: p.checks,
-        shown: p.shown,
+        shown: module === null ? p.shown : { ...p.shown, 'bureau module at this block': module },
         run: async (i, dry) => {
           const c = g.cases[i];
           if (c === undefined) throw new Error(`no case ${i}`);
@@ -246,8 +257,11 @@ function group<F>(g: GroupSpec<F>): AttackGroup {
 }
 
 export interface AttackPorts {
-  /** Finalized transactions and bureau views at named blocks (memoized per run, memo.ts). */
-  readonly chain: Pick<VerifyChain, 'transaction' | 'bureauView'>;
+  /**
+   * Finalized transactions, bureau views at named blocks and, when the chain can read it, the module
+   * the bureau ran there (memoized per run, memo.ts).
+   */
+  readonly chain: Pick<VerifyChain, 'transaction' | 'bureauView' | 'instanceModule'>;
   readonly dryRun: BureauDryRunner;
   readonly bureau: ContractAddress;
   /** Fresh random bytes (the throwaway key, nonces). Default: crypto.getRandomValues. */
@@ -286,6 +300,8 @@ function settledOnce<T>(f: () => Promise<T>): { get(): Promise<T>; state(): Sett
 /** The groups of cases, reading what they need through `ports` when prepared. */
 export function attackGroups(ports: AttackPorts): AttackGroup[] {
   const { chain, dryRun, bureau } = ports;
+  const instanceModule = chain.instanceModule?.bind(chain);
+  const moduleAt = instanceModule === undefined ? undefined : (blockHash: string): Promise<string> => instanceModule(bureau, blockHash);
   const random = ports.randomBytes ?? ((n: number) => crypto.getRandomValues(new Uint8Array(n)));
   const throwaway = random(32);
   const junkSig = new Uint8Array(64);
@@ -553,7 +569,7 @@ export function attackGroups(ports: AttackPorts): AttackGroup[] {
         call: (f) => ({ parameter: f.lineParameter, invoker: f.owner }),
       },
     ],
-  });
+  }, moduleAt);
 
   // ---------------------------------------------------------------- while tab 10 was Active
   interface TabActive {
@@ -617,7 +633,7 @@ export function attackGroups(ports: AttackPorts): AttackGroup[] {
         call: (f) => ({ parameter: encodeReportDefaultParams({ tabId: S.tab, cycle: 0, vouchers: [], reportSig: null }), invoker: accountAddressToBase58(f.tab.sellerWallet) }),
       },
     ],
-  });
+  }, moduleAt);
 
   // ---------------------------------------------------------------- around the settlement of tab 10
   interface Settle {
@@ -658,7 +674,7 @@ export function attackGroups(ports: AttackPorts): AttackGroup[] {
         call: (f) => ({ parameter: f.parameter, invoker: f.sender, amount: f.amount }),
       },
     ],
-  });
+  }, moduleAt);
   const afterSettle = group<Settle>({
     title: `once tab ${S.tab} settled: the end of its settleTab block`,
     why: 'the same close again after it settled: nothing is due',
@@ -674,7 +690,7 @@ export function attackGroups(ports: AttackPorts): AttackGroup[] {
         call: (f) => ({ parameter: f.parameter, invoker: f.sender, amount: f.amount }),
       },
     ],
-  });
+  }, moduleAt);
 
   // ---------------------------------------------------------------- while the owner was flagged
   interface Flagged {
@@ -761,7 +777,7 @@ export function attackGroups(ports: AttackPorts): AttackGroup[] {
         call: (f) => ({ parameter: report(S.defaultedTab, []), invoker: f.buyerWallet }),
       },
     ],
-  });
+  }, moduleAt);
 
   // ---------------------------------------------------------------- the openLine refused while flagged
   interface FlaggedLine {
@@ -800,7 +816,7 @@ export function attackGroups(ports: AttackPorts): AttackGroup[] {
         call: (f) => ({ parameter: f.parameter, invoker: f.sender }),
       },
     ],
-  });
+  }, moduleAt);
 
   return [now, tabActive, beforeSettle, afterSettle, flagged, flaggedLine];
 }

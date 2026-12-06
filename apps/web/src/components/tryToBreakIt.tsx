@@ -20,7 +20,8 @@ export function TryToBreakItSection() {
       <p className="small">
         What it shows: the contract deployed on testnet, not a copy of it, answers each of these requests with the error code{' '}
         <RepoLink path="contracts/tab_bureau/src/errors.rs" /> assigns (or accepts the two controls), and the command exits 1 when any
-        answer differs. What it does not show: that no other request gets through. The contract's own tests and the{' '}
+        answer differs. At a past block the node runs the module the bureau ran then, and the output names it for each block. What it
+        does not show: that no other request gets through. The contract's own tests and the{' '}
         <RepoLink path="docs/threat-model.md">threat model</RepoLink> cover more.
       </p>
     </section>

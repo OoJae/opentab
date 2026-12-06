@@ -134,6 +134,9 @@ const OPEN_TAB_PARAM = encodeOpenTabParams({
   sellerSig: new Uint8Array(64).fill(2),
 });
 const SETTLE_PARAM = new Uint8Array([9, 9, 9]);
+/** The modules docs/deployments/testnet.json lists for 6 Dec 2026 on and for 20 Nov 2026. */
+const MODULE_NOW = 'ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d';
+const MODULE_THEN = '0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229';
 const DUE = 400_000n;
 
 function tx(hash: string, block: { hash: string; height: bigint; timeMs: bigint }, sender: string, calls: ContractCall[], extra: Partial<TxRecord> = {}): TxRecord {
@@ -359,6 +362,7 @@ function fakeNode(opts: FakeOptions = {}): Fake {
       return t === undefined || opts.absent?.includes(hash) === true ? { status: 'absent' } : { status: 'finalized', tx: t };
     },
     instanceBalance: async () => 0n,
+    instanceModule: async (_contract, block) => (block === LATEST.hash ? MODULE_NOW : MODULE_THEN),
     bureauView: async (entrypoint, parameter, block) => {
       const s = at(block);
       switch (entrypoint) {
@@ -428,6 +432,9 @@ describe('verify attacks', () => {
       ['before the openLine the bureau refused on chain: the block before it, height 79', 1],
     ]);
     expect(r.children[0]?.facts['facts read']).toBe('line 0 Active, 14 days left; owner not flagged (open defaults 0); tab 10 Closed');
+    // The module that answered at each block, as the deployment record names it.
+    expect(r.children[0]?.facts['bureau module at this block']).toBe('ab406c91…d96d (the verifiable build that accepts EVM buyer keys (ccd-tab 0.8), with its source link, run since 6 Dec 2026)');
+    expect(r.children[1]?.facts['bureau module at this block']).toMatch(/^0e9c4127…1229 \(the same verifiable build before its source link, run from /);
     // Each case names its entrypoint, the answer it must get and the one it got.
     expect(row(r, /^wrong owner: openLine/).facts).toEqual({ entrypoint: 'openLine', expected: '-7308 NotAgentOwner', got: '-7308 NotAgentOwner' });
     expect(row(r, /^control: the same close/).facts).toEqual({ entrypoint: 'settleTab', expected: 'success', got: 'success' });
