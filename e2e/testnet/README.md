@@ -455,6 +455,119 @@ which loses https headers on Node 26.0.0 once undici holds its dispatcher; `@ope
 only importer of undici here, loads Node's fetch first (`packages/registry/src/nodeFetchFirst.ts`), so
 the script needs no guard of its own (the one it had, `src/nodeFetch.ts`, is removed).
 
+## EVM line (local runs only until the bureau runs the EVM module)
+
+`evm-line.ts` runs a buyer line whose session key is an EVM key, end to end, CI accounts only and
+CI-labelled throughout. The line is a CI line attested by the CI attestor, so it is `ci = true` on
+chain and left out of the usage figures. It is separate from the golden path, and the nightly
+workflow does not run it.
+
+1. **Key**: EVM-CI, a keyd secp256k1 buyer key (`eip155:84532`, `secp256k1-compressed`), is created
+   once in its own key directory and then reused.
+2. **Binding**: `CI_OWNER` binds it in CIS-8 `<12801,0>` with a 65-byte `ethereum-personal-sign`
+   proof (`r‖s‖v`, as `opentab-keyd cis8-proof` signs it). Once it is bound Active to `CI_OWNER`,
+   later runs reuse the binding.
+3. **Line**: `openLine` from `CI_OWNER` for agent 1307 pins EVM-CI. Terms: 5 CCD, 5 CCD per seller,
+   valid 30 days, attested by the CI attestor in keyd. Later runs reuse it while 6 hours remain. A
+   stale EVM line of the key with no open tab is closed once the new one is open.
+4. **Tab E**: the handshake with CI seller 1. Its hello names the key by `iss.sessionKeyId`, and the
+   agreement is signed EIP-191 by EVM-CI and ed25519 by seller 1. Then `openTab`, sponsored and sent
+   by `CI_WALLET`.
+5. **Three calls** through seller 1's tab-gate, each paid with an EVM voucher (keyd, EIP-191, 64-byte
+   `r‖s`, low S).
+6. **Settle**: `settleTab` with a close signed EIP-191 by EVM-CI and seller 1's CloseAck: 0.003 CCD
+   to seller 1's wallet, OnTime. Then seller 1's wallet closes the tab.
+7. **Default**: tab F, on a one-minute cycle, gets three calls and is never paid. After the grace
+   period the gate refuses calls (403 `past_due`). Once the bureau's settle window opens, seller 1's
+   reporter sends `reportDefault` through the facilitator's relay with the buyer's own EVM-signed
+   vouchers.
+8. **Cure**: the buyer settles every receipted call of tab F (`DefaultCured`), `CI_OWNER`'s open
+   defaults return to 0, and seller 1's wallet closes the tab.
+
+Every buyer signature is checked in the key's scheme, both locally and from the `openTab`,
+`settleTab` and `reportDefault` parameters on chain. The receipt logs name the line's whole key id
+(`buyerKeyId`), which `opentab-receipts/v1` requires for a 33-byte key, and pass the verify kit's
+offline rules. The record is `e2e/runs/<UTC date>-evm-line-<HHMMSS>Z.json` (`opentab-evidence/v1`,
+`run.ci = true`, as the golden path writes it) with a `.md` companion, and `opentab verify demo`
+must pass on it.
+
+**When it can run.** The bureau `<13064,0>` must run the module of
+`docs/deployments/verifiable-build-v2.json` (`module.moduleRef`), and `docs/deployments/testnet.json`
+must record that upgrade, because `verify demo` checks each bureau transaction's block against that
+record. Until then the dry run reports `ready: false` with a `BLOCKER` that names both modules. The
+module the bureau runs today refuses EVM keys, so a run would fail at `openLine`.
+
+```sh
+pnpm exec tsx e2e/testnet/evm-line.ts             # dry run: reads only, signs and sends nothing on chain
+pnpm exec tsx e2e/testnet/evm-line.ts --execute   # the run (real testnet transactions)
+pnpm --dir packages/cli opentab verify demo --bundle "$PWD/e2e/runs/<id>.json"
+```
+
+The dry run makes these checks:
+
+- the testnet genesis;
+- agent 1307 (Active, owner `CI_OWNER`, agentWallet `CI_WALLET`);
+- CI seller 1, as `docs/deployments/testnet-ci.json` records it;
+- the bureau's module, against the two records above;
+- whether EVM-CI's key file exists (it is never opened);
+- EVM-CI's CIS-8 binding and its line, when its public key is known (from the run state, or from
+  the newest EVM line on chain);
+- `CI_OWNER`'s flag and credentials, when a line must be opened;
+- `CI_OWNER`'s open defaults. A Defaulted tab of the reused EVM line is cured by the run's cleanup
+  step. Any other open default stops a run, even after its flag has run out: tab F's report would
+  flag `CI_OWNER` again, and tab F's cure would leave the flag on while that default stays open. Cure
+  it first; the golden path's cleanup step cures one left on line 0;
+- whether each key file and keyd key a run reads exists, without opening it;
+- each sender's balance.
+
+It then makes a throwaway secp256k1 key in memory, never written or bound. With it, an in-process keyd
+keyring signs the run's messages: the line's attestation and `openLine` parameter, an agreement, a
+voucher, a receipt, a close and its ack, a ReportV1 and the CIS-8 proof. Each signature is checked
+as the contract checks it, and no EVM signature may verify as an ed25519 one. Finally the node
+dry-runs `registerExternalKey` from `CI_OWNER` with the throwaway key's proof (InvokeInstance,
+read-only). The dry run exits 1 with `BLOCKER` notes when a run could not go ahead. It starts no
+keyd, and it signs nothing with an account key or a real session key.
+
+What one run sends. The first run sends 9 transactions: `registerExternalKey` and `openLine` (paid
+by `CI_OWNER`); `openTab`, `settleTab` and `closeTab` for each tab (sponsored by `SPONSOR`); and
+`reportDefault` (sent by the relay, `SPONSOR2`). Later runs reuse the binding and the line, so they
+send 7. Each closed stale EVM line adds a `closeLine`. Each tab an earlier run left open adds a
+`closeTab`, plus a cure `settleTab` when it is Defaulted.
+
+| What | Cost and time |
+|---|---|
+| A bureau transaction | about 15 to 50 CCD in fees at testnet rates |
+| `SPONSOR`'s fees | about 100 to 300 CCD a run |
+| `CI_OWNER`'s fees | about 30 to 100 CCD, first run only |
+| `SPONSOR2`'s fees | one report |
+| `CI_WALLET` | moves 0.006 CCD to seller 1's wallet |
+| Duration | about 15 minutes, mostly tab F's report window (one-minute cycle, the grace, then the bureau's 10-minute `settle_window_ms`) |
+
+Before it sends anything, a run repeats the dry run's checks and stops on any blocker. A run that
+stops after tab F's report cures the tab before it exits (`src/cure.ts`). If that cure fails too, tab F
+stays Defaulted and `CI_OWNER` stays flagged. Seller 1 then refuses the handshakes of every line
+`CI_OWNER` owns, the nightly's included (`owner_defaulted`), until the next `evm-line.ts --execute`
+cures the tab in its cleanup step. For that reason, do not run it while the nightly or another
+golden-path run is going.
+
+The golden path counts the EVM line among agent 1307's CI lines. When it opens a new line of its
+own (no usable recorded line, or `--renew-line`), it also closes the EVM line, and the next EVM run
+opens another. If the EVM line still has open tabs at that point, the golden path stops. An EVM run
+that finishes leaves no open tabs.
+
+What `--execute` reads, always by path at runtime (the golden path's locations and overrides):
+
+| What | Default location | Override |
+|---|---|---|
+| Wallet exports `CI_WALLET`, `SPONSOR`, `SPONSOR2` (relay) and `CI_SELLER1_WALLET`; `CI_OWNER` only to bind the key or open a line | `~/opentab-keys/<NAME>.export` | `OPENTAB_KEYS_DIR`, or `<NAME>_KEY_FILE` (`RELAY_KEY_FILE` for `SPONSOR2`) |
+| keyd key `evm-ci` (created by the first `--execute`: 0600 in a 0700 directory; a keyd daemon serves it during the run, and the setup reads it by path only to sign the CIS-8 proof) | `~/.opentab/keyd-ci-evm` | `GP_EVM_KEY_DIR` |
+| keyd key `ci-seller-1` | `~/.opentab/keyd-ci-sellers` | `GP_SELLER_KEY_DIR` |
+| keyd key `ci-attestor` (only when a line must be opened) | `~/.opentab/keyd` | `GP_ATTESTOR_KEY_DIR` |
+| Run state (public values only: the key id, binding and line transactions), keyd lane state, seller 1's receipt store for the EVM line, sockets | `~/.opentab/golden-path/evm-line/` | `GP_STATE_DIR` |
+
+To start over with a new key, point `GP_EVM_KEY_DIR` at an empty directory. CIS-8 binds a key to one
+account only, so a key bound elsewhere or revoked cannot be used again.
+
 ## Handshake P1 checks in the golden path
 
 Each run decides whether its local tab-gates run the handshake's P1 checks (`src/p1.ts`), with the
@@ -649,6 +762,11 @@ pnpm --dir e2e/testnet typecheck
 the card's file and URL, the offer and answer checks, the facilitator's answer to a placeholder
 signature, the lost-payment rule, what a resumed run does next (it never pays twice for one repair),
 the indexer's count, the state between phases and the record.
+`test/evmLine.test.ts` covers the EVM line's parts: its arguments and exit codes, the module check,
+the CIS-8 binding and line plans, the line's messages, the buyer signatures in the EVM key's scheme
+(and the local signing check with a throwaway key), EVM-CI's key file in a temporary directory, the
+run state, receipt logs that name the whole key id, the record, and the dry run against faked chain
+reads.
 `test/ciCards.test.ts` checks every committed CI card against the CI record's `buyerCard`, byte for
 byte (that test is skipped until the repair run's phase 1 commits a card). `test/p1.test.ts` covers the P1 decision.
 
