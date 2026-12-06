@@ -377,6 +377,15 @@ In this repository the package's `exports` point at the TypeScript source, for t
 first: `pnpm pack`, then `npm publish useopentab-cli-<version>.tgz`. `npm pack` also yields a
 working CLI, but its manifest keeps the development `exports`.
 
+**The MCP Registry.** `mcpName` in package.json (`io.github.OoJae/opentab`) and
+[`server.json`](server.json) list the MCP proxy (`opentab mcp`) in the official MCP Registry
+(registry.modelcontextprotocol.io). The registry only checks that the npm version server.json names
+carries the same `mcpName`, so publish to npm first. Then start
+[`mcp-registry.yml`](../../.github/workflows/mcp-registry.yml) by hand (`gh workflow run
+mcp-registry.yml`): it checks npm, then publishes with GitHub OIDC, with no secret. A registry
+version cannot change once published. `infra/test/workflows.test.ts` checks that server.json names
+this package's version and `mcpName`, so a version bump changes both files.
+
 A fresh checkout prints `Failed to create bin … packages/cli/dist/bin.js` warnings during
 `pnpm install` for the workspace packages that depend on `opentab`, because `dist/` is built and
 not committed. They are harmless. In development, run the source with

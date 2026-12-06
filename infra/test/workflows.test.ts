@@ -28,7 +28,7 @@ const triggers = (yaml: string): string => {
 describe('every workflow', () => {
   it('runs Node 26.13.1, the Node 26 LTS security release of 10 Nov 2026, and pins every action by commit', async () => {
     const names = (await readdir(DIR)).filter((n) => n.endsWith('.yml')).sort();
-    expect(names).toEqual(['canary.yml', 'ci.yml', 'images.yml', 'nightly-testnet.yml', 'uptime.yml', 'verify-demo.yml']);
+    expect(names).toEqual(['canary.yml', 'ci.yml', 'images.yml', 'mcp-registry.yml', 'nightly-testnet.yml', 'uptime.yml', 'verify-demo.yml']);
     for (const name of names) {
       const yaml = await read(name);
       // Every job on 26.13.1, except ci.yml's node-compat matrix (the older Node versions the CLI allows).
@@ -106,6 +106,33 @@ describe('verify-demo.yml', () => {
     // No checkout and no workspace install: the published package, as a visitor gets it.
     expect(code(yaml)).not.toMatch(/actions\/checkout|pnpm/);
     expect(secretsOf(yaml)).toEqual([]);
+  });
+});
+
+describe('mcp-registry.yml', () => {
+  it('publishes server.json only by hand from main, with OIDC in the one job, no secret, a signed publisher, and npm checked first', async () => {
+    const yaml = await read('mcp-registry.yml');
+    expect(triggers(yaml)).toBe('on:\n  workflow_dispatch:\n');
+    expect(yaml).toContain("    if: github.ref == 'refs/heads/main'\n");
+    expect(yaml).toContain('    permissions:\n      contents: read\n      id-token: write\n');
+    expect(code(yaml).match(/id-token: write/g)).toHaveLength(1);
+    expect(secretsOf(yaml)).toEqual([]);
+    expect(yaml).toMatch(/MCP_PUBLISHER_VERSION: v\d+\.\d+\.\d+\n/);
+    expect(yaml).toContain('cosign verify-blob --bundle');
+    // The npm check runs before the publisher is even downloaded.
+    expect(yaml.indexOf('npm view')).toBeLessThan(yaml.indexOf('mcp-publisher login github-oidc'));
+    expect(yaml).toContain('test "$published" = "$name"');
+  });
+
+  it("server.json names the CLI's own mcpName and version", async () => {
+    const cli = JSON.parse(await readFile(new URL('../../packages/cli/package.json', import.meta.url), 'utf8'));
+    const server = JSON.parse(await readFile(new URL('../../packages/cli/server.json', import.meta.url), 'utf8'));
+    expect(server.name).toBe(cli.mcpName);
+    expect(server.version).toBe(cli.version);
+    expect(server.packages).toHaveLength(1);
+    expect(server.packages[0]).toMatchObject({ registryType: 'npm', identifier: cli.name, version: cli.version, transport: { type: 'stdio' } });
+    expect(server.packages[0].packageArguments[0]).toEqual(expect.objectContaining({ type: 'positional', value: 'mcp' }));
+    expect(server.description.length).toBeLessThanOrEqual(100);
   });
 });
 

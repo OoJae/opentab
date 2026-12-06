@@ -1,0 +1,76 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.OoJae/opentab",
+  "title": "OpenTab",
+  "description": "Use a seller agent's paid MCP tools on a credit tab: vouchers per call, one settlement per cycle.",
+  "repository": {
+    "url": "https://github.com/OoJae/opentab",
+    "source": "github",
+    "subfolder": "packages/cli"
+  },
+  "websiteUrl": "https://app.useopentab.com/build",
+  "version": "0.1.5",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@useopentab/cli",
+      "version": "0.1.5",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "The MCP proxy subcommand of the opentab CLI."
+        },
+        {
+          "type": "named",
+          "name": "--seller",
+          "description": "The seller agent's origin; its tools are listed from <seller>/mcp. Must be https on a public host.",
+          "default": "https://meter.useopentab.com",
+          "isRequired": true
+        },
+        {
+          "type": "named",
+          "name": "--open-limit",
+          "description": "The tab limit in microCCD when the proxy opens a new tab with the seller.",
+          "default": "20000000",
+          "format": "number"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "OPENTAB_BUYER_TOKEN",
+          "description": "The CIS-8004 token id of your buyer agent (opentab init --role buyer).",
+          "isRequired": true
+        },
+        {
+          "name": "OPENTAB_LINE_ID",
+          "description": "The id of the agent's open credit line on the testnet bureau.",
+          "isRequired": true
+        },
+        {
+          "name": "OPENTAB_WALLET_KEY_FILE",
+          "description": "Path to the agent wallet's key export; it sends openTab and settleTab, whose fees the facilitator sponsors.",
+          "isRequired": true,
+          "format": "filepath"
+        },
+        {
+          "name": "OPENTAB_FACILITATOR_URL",
+          "description": "The facilitator that sponsors openTab and settleTab.",
+          "isRequired": true,
+          "default": "https://pay.useopentab.com"
+        },
+        {
+          "name": "OPENTAB_KEYD_SOCKET",
+          "description": "keyd's socket, where the line's session key signs each voucher.",
+          "format": "filepath",
+          "placeholder": "~/.opentab/run/keyd.sock"
+        }
+      ]
+    }
+  ]
+}

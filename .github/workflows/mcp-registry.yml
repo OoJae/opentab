@@ -1,0 +1,66 @@
+# Publishes packages/cli/server.json to the official MCP Registry (registry.modelcontextprotocol.io)
+# as io.github.OoJae/opentab: the MCP proxy of @useopentab/cli (`opentab mcp`), which pays a seller
+# agent's tools from a tab. Started by hand, from main, once npm serves the version server.json
+# names: the registry checks that this npm version's package.json carries the same `mcpName`, and the
+# first step below checks it too. GitHub OIDC proves the io.github.OoJae namespace (id-token: write
+# in this job only), so the workflow holds no secret. mcp-publisher is pinned, and its signature is
+# checked with cosign against the registry's release workflow before it runs. A version, once
+# published, cannot change: publish a new server.json version instead.
+name: mcp-registry
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: npm serves the version server.json names, with the same mcpName
+        working-directory: packages/cli
+        run: |
+          set -euo pipefail
+          name="$(jq -r .name server.json)"
+          pkg="$(jq -r '.packages[0].identifier' server.json)"
+          version="$(jq -r '.packages[0].version' server.json)"
+          test "$(jq -r .version server.json)" = "$version"
+          published="$(npm view "$pkg@$version" mcpName)"
+          echo "server.json: $name; npm $pkg@$version has mcpName: ${published:-none}"
+          test "$published" = "$name"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Download mcp-publisher and check its signature
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL -o "$archive" "$base/$archive"
+          curl -fsSL -o "$archive.sigstore.json" "$base/$archive.sigstore.json"
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+      - name: Publish to the MCP Registry
+        working-directory: packages/cli
+        run: |
+          set -euo pipefail
+          ../../mcp-publisher login github-oidc
+          ../../mcp-publisher publish
+          curl -fsS "https://registry.modelcontextprotocol.io/v0.1/servers?search=$(jq -r .name server.json)" | jq '.servers[] | {name: .server.name, version: .server.version}'
