@@ -7,7 +7,7 @@
  * The buyer's session key is ed25519 by default; `makeWorld({ buyer: 'evm' })` pins the TEST-ONLY
  * EVM key of spec/vectors instead (`eip155:84532`, the contract-types entry), and every buyer
  * signature (the openTab agreement, the closes, the vouchers) is then EIP-191 personal_sign. The
- * bureau's two upgrades of docs/deployments/testnet.json sit at blocks 4 and 5, so every bureau
+ * bureau's three upgrades of docs/deployments/testnet.json sit at blocks 4, 5 and 6, so every bureau
  * transaction of the world runs the module the record lists last, unless a test moves them
  * ({@link World.upgradesAt}).
  */

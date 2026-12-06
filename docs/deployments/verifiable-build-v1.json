@@ -1,0 +1,106 @@
+{
+  "format": "opentab-verifiable-build/v1",
+  "contract": "tab_bureau",
+  "network": "testnet",
+  "status": "Built and verified on a developer machine (LOCAL; verify-build exit 0 at 2026-11-20T00:18:12Z) and deployed on testnet on 20 Nov (upgrade e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9, module 0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229). On 26 Nov 2026 the same module, with a source link added to its build info (sourceLinkEdit), was deployed (d556391d61efa71ea05dbaf90f44b8a37c177e0413dcf7220688910367fdd504) and installed by upgrade 0bb87cb34bc5b068ad46a05d187b23ec33e23b1ebdf0a9a20583c23e11deaa85 (2026-11-26T20:31:36Z): the instance <13064,0> runs module.moduleRef since. It ran moduleRef cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d before 20 Nov. See docs/deployments/testnet.json.",
+  "builtAt": "2026-11-20T00:11:52Z",
+  "cargoConcordium": "5.0.0",
+  "image": {
+    "reference": "concordium/verifiable-sc-wasm32v1:1@sha256:c839542a0ba402019a1f430d4279f519f43c40aff82ec44e6c467e70cd395e78",
+    "repository": "concordium/verifiable-sc-wasm32v1",
+    "tag": "1",
+    "digest": "sha256:c839542a0ba402019a1f430d4279f519f43c40aff82ec44e6c467e70cd395e78",
+    "platform": "linux/amd64",
+    "contents": "rust:1.85.1 base, wasm-opt 0.116.1 and /run-copy.sh, which runs `rustup toolchain install --target wasm32v1-none <version>` for the `+<version>` in the build command, unpacks the source archive, runs the command and passes the Wasm through `wasm-opt -O0`",
+    "why": "cargo-concordium 5.0.0 always builds `--target wasm32v1-none` with `cargo +<rustc version of the host>`, and this image is its default (`--verifiable-image`). The concordium/verifiable-sc:<rust version> images do not fit: the newest are 1.85.0 and 1.86.0, and concordium/verifiable-sc:1.85.0@sha256:a193d1e9db756603069040c691f8ead1d2c976fb02da480c781aa74005442c43 has rustc 1.85.0 with only the wasm32-unknown-unknown and x86_64-unknown-linux-gnu targets, and its /run-copy.sh runs the command as given without installing a toolchain or target. With it, cargo-concordium stops earlier anyway: it needs a Cargo.lock in the crate directory."
+  },
+  "toolchain": {
+    "rustc": "1.96.0 (ac68faa20 2026-05-25)",
+    "why": "cargo-concordium takes the version from the host `rustc --version` in contracts/tab_bureau (stable, no rust-toolchain file). The contract declares rust-version 1.85. 1.96.0 is the toolchain that built the deployed module: a host `cargo concordium build` today reproduces its moduleRef exactly (comparison.hostRebuildToday)."
+  },
+  "buildCommand": "cargo +1.96.0 build --target wasm32v1-none --profile release --package tab_bureau --target-dir /b/t --locked --config profile.release.opt-level=\"s\" --config profile.release.codegen-units=1 --config profile.release.lto=true",
+  "buildCommandNotes": "The three --config arguments are the workspace root's [profile.release] (Cargo.toml). The source archive holds only the crate, so in the container cargo would otherwise build with the default release profile; they are passed after `--` and recorded in the module's build info.",
+  "reproduce": "cd contracts/tab_bureau && cargo concordium build --verifiable --verifiable-image 'concordium/verifiable-sc-wasm32v1:1@sha256:c839542a0ba402019a1f430d4279f519f43c40aff82ec44e6c467e70cd395e78' --out target/verifiable/tab_bureau.wasm.v1 -- --config 'profile.release.opt-level=\"s\"' --config 'profile.release.codegen-units=1' --config 'profile.release.lto=true'",
+  "buildConfiguration": "contracts/tab_bureau/Cargo.lock was added as a symlink to the workspace Cargo.lock: cargo-concordium refuses a verifiable build without a Cargo.lock in the crate directory. The archive holds the lock file's contents (sha256 a0882732d5057d2ef354b1178ffb405be9fb40e926a2f4ccfc984a66ea03ac97, the same as Cargo.lock). No contract source or Cargo.toml changed.",
+  "sourceArchive": {
+    "path": "contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1.tar",
+    "sha256": "ace1ed259359dfcc456c0e99a72ce7f1652f19fd6859936c681eb02853d49723",
+    "embeddedArchiveHash": "ace1ed259359dfcc456c0e99a72ce7f1652f19fd6859936c681eb02853d49723",
+    "entries": 30,
+    "root": "tab_bureau-0.1.0/",
+    "contents": "Cargo.lock, Cargo.toml, ENERGY.md, README.md, src/ (7 files), tests/ (including the live CIS-8004 and CIS-8 fixture modules): every file of contracts/tab_bureau that git does not ignore",
+    "sourceLink": "https://github.com/OoJae/opentab/releases/download/tab_bureau-v1/tab_bureau.wasm.v1.tar",
+    "note": "Any change to a file of contracts/tab_bureau (README.md and ENERGY.md included) changes the archive hash, so this archive must be kept (or the build re-run) for verify-build. target/ is gitignored: the module and the archive are not committed."
+  },
+  "module": {
+    "path": "contracts/tab_bureau/target/verifiable/tab_bureau-sourcelink.wasm.v1",
+    "moduleRef": "1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0",
+    "moduleRefMethod": "sha256 of the versioned module bytes (the .wasm.v1 file), as scripts/testnet/deploy-bureau.ts computes it",
+    "bytes": 140628,
+    "version": "V1",
+    "schemaEmbedded": true,
+    "buildInfoEmbedded": true,
+    "note": "The verifiable build above with a source link added to its build info (sourceLinkEdit). Every other Wasm section is byte-identical to moduleWithoutSourceLink."
+  },
+  "verifyBuild": {
+    "command": "cargo concordium verify-build --module contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1 --source contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1.tar",
+    "result": "Source and module match.",
+    "exitCode": 0,
+    "ranAt": "2026-11-20T00:12:16Z",
+    "moduleOnly": "`cargo concordium verify-build --module contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1` alone exits 1 with \"No source provided, and no source link embedded.\": verify-build needs the archive, either through --source or an embedded source link (`cargo concordium edit-build-info --source-link <url> --module <module>` once the archive is published; this changes the module bytes and so the moduleRef).",
+    "sourceLinkedModule": {
+      "command": "cargo concordium verify-build --module contracts/tab_bureau/target/verifiable/tab_bureau-sourcelink.wasm.v1 --source contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1.tar",
+      "result": "Source and module match.",
+      "exitCode": 0,
+      "ranAt": "2026-11-26T20:57:19Z",
+      "note": "LOCAL, Docker on an arm64 Mac running the linux/amd64 image (about 27 min with the toolchain download; a first run was stopped by a 40-minute timeout just before the comparison). Once the release is public, the same command without --source fetches the archive from the embedded link."
+    }
+  },
+  "localRunNotes": "LOCAL. From this machine static.rust-lang.org and static.crates.io answered at about 1-26 KB/s, so rustup (180 s per file by default) and cargo could not finish inside the container. The build and verify-build therefore used --container-runtime with a wrapper around `docker` (not in the repository) that only adds, to `docker run`: RUSTUP_DOWNLOAD_TIMEOUT, RUSTUP_MAX_RETRIES; RUSTUP_DIST_SERVER and RUSTUP_UPDATE_ROOT pointing at a local HTTP copy of the official 1.96.0 channel manifest (its sha256 9af50610e1d82699f78a40b985c9277ae1a2c5a0bec86ae430cfe58832038285 equals the official .sha256), the four minimal-profile component tarballs (each equal to its sha256 in that manifest) and the official rustup-init 1.29.3 for rustup's self-update (equal to its official .sha256); and cargo's crate cache and crates.io index entries copied from this machine (every .crate equal to its Cargo.lock checksum) with CARGO_NET_OFFLINE=true. The host-side steps (cargo metadata, the schema build) used a private CARGO_HOME with the same files, because other processes held the shared cargo package-cache lock. None of this is part of the build info (image, command, archive hash), and the image, command and archive are unchanged; with a normal connection the plain commands above reproduce and verify the module.",
+  "comparison": {
+    "deployed": {
+      "moduleRef": "cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d",
+      "instance": "<13064,0>",
+      "deployedAt": "2026-11-18T17:11:03.572Z",
+      "verifiableBuild": false,
+      "record": "docs/deployments/testnet.json"
+    },
+    "verifiableModuleRef": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229",
+    "moduleRefMatchesDeployed": false,
+    "whyTheyDiffer": "Same compiler (rustc 1.96.0, commit ac68faa20 in both), same profile, same source. Wasm sections type, import, table, memory, export, element and the 5238-byte concordium-schema are byte-identical; the code section has the same size (130316 bytes). The data section holds panic-location strings with build paths: the deployed module has the build machine's <home>/.cargo/registry/src/... and workspace-relative contracts/tab_bureau/src/... paths, the verifiable one /usr/local/cargo/registry/src/... and crate-relative src/... (data 2644 vs 2556 bytes), which shifts the string offsets the code, function and global sections refer to. The verifiable module also carries the concordium-build-info section (448 bytes).",
+    "hostRebuildToday": {
+      "command": "cargo concordium build (host, rustc 1.96.0, workspace profile, schema embedded)",
+      "moduleRef": "cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d",
+      "matchesDeployed": true
+    },
+    "sourceUnchangedSinceDeploy": true,
+    "sourceEvidence": "`git log -- contracts/ Cargo.toml Cargo.lock` lists one commit, b0b711c (2026-11-18T12:54:30Z), before the deployment at 2026-11-18T17:11:03Z; no tracked file under contracts/ differs from HEAD (the only addition is the Cargo.lock symlink); and the host rebuild above reproduces the deployed module byte for byte.",
+    "stateLayoutIdentical": true,
+    "stateEvidence": "The state is read and written by the same source (State in src/contract.rs and the stored types in src/types.rs are unchanged since b0b711c), so the verifiable module reads the instance's existing state exactly as the deployed one does; `upgrade` needs no migration (migrate: None).",
+    "testsAgainstVerifiableModule": "cargo test -p tab_bureau with TAB_BUREAU_WASM set to this module's Wasm (140529 bytes): 99 passed, 0 failed, against the live CIS-8004 and CIS-8 fixture modules.",
+    "energy": "With this module each call measured by tests/energy.rs costs 25-26 NRG less than the figures in ENERGY.md (those come from the raw cargo build output, 198229 bytes); all are under the test's ceilings. ENERGY.md was left unchanged.",
+    "upgrade": "Done on 20 Nov 2026 by scripts/testnet/upgrade-bureau.ts --execute. DEPLOYER (the admin) deployed the module (deployModule 7096e4b48a97e1dea7795fbf06552a90387f00c6ec60c169aeef01854e2e1a19, 154750 NRG, fee 1118.915133 CCD) and called `upgrade` with migrate None (e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9, block ae88541fff5e6d8407fbc42a710847669e25f41319d27eeb9543723638831767 at height 51037877, 1612 NRG, fee 11.655517 CCD). The transaction logged Upgraded cca64e76... -> 0e9c4127... and the bureau's ParamsChanged { what: 4 }, and moved no CCD. The 28 view calls the script makes (config, lineOf 0-1, tabOf 0-9, check_spend of tabs 0-8, sellerOf 1311 and 1312, standingOf and capOf tiers 0-2 of CI_OWNER) returned the same bytes at the end of the upgrade block as at the end of the block before it. The config view still returns the init parameter bytes and the instance holds 0 CCD. getModuleSource of 0e9c4127... equals the local module bytes. The address and the state are unchanged."
+  },
+  "contractTests": "cargo test -p tab_bureau (host build): 99 passed, 0 failed.",
+  "moduleWithoutSourceLink": {
+    "path": "contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1",
+    "moduleRef": "0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229",
+    "moduleRefMethod": "sha256 of the versioned module bytes (the .wasm.v1 file), as scripts/testnet/deploy-bureau.ts computes it",
+    "bytes": 140537,
+    "version": "V1",
+    "schemaEmbedded": true,
+    "buildInfoEmbedded": true,
+    "note": "The module of the 20 Nov 2026 upgrade (e2ddc3854bb3fe2f8385f375a74de1afbe21ff188215e760b8bced65cf9bf1c9), before its build info carried a source link. Kept in the release tab_bureau-v1 as tab_bureau.wasm.v1."
+  },
+  "sourceLinkEdit": {
+    "editedAt": "2026-11-26",
+    "command": "cp tab_bureau.wasm.v1 tab_bureau-sourcelink.wasm.v1 && cargo concordium edit-build-info --module tab_bureau-sourcelink.wasm.v1 --source-link https://github.com/OoJae/opentab/releases/download/tab_bureau-v1/tab_bureau.wasm.v1.tar",
+    "cargoConcordium": "5.0.0",
+    "why": "CCDExplorer and `cargo concordium verify-build --module <module>` find the source through a link embedded in the build info. The 20 Nov module embedded none because the repository and its release were private; the link points at the release asset that already holds the source archive (the archive hash in the build info is unchanged).",
+    "sectionsChanged": [
+      "concordium-build-info"
+    ],
+    "sectionComparison": "Parsed both versioned modules (version 1): the same sections in the same order; only the custom section concordium-build-info differs. The code, data, export and concordium-schema sections are byte-identical, so the contract runs exactly as before.",
+    "linkReachable": "Only once the repository and the release tab_bureau-v1 are public; until then the URL answers 404 to anyone without access, and verify-build needs --source with the archive."
+  }
+}

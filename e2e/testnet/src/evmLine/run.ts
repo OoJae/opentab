@@ -10,7 +10,7 @@
  *
  * The dry run reads the chain and the repository's records only, and signs and sends nothing on
  * chain: the testnet genesis, agent 1307, CI seller 1, the bureau's module against the EVM module of
- * docs/deployments/verifiable-build-v2.json, EVM-CI's key file (whether it exists; never opened), its
+ * docs/deployments/verifiable-build.json, EVM-CI's key file (whether it exists; never opened), its
  * CIS-8 binding and line when its public key is known, CI_OWNER's standing and credentials, every
  * key file and keyd key a run reads (whether each exists), and the senders' balances. It then signs
  * the run's messages with a throwaway in-memory EVM key and checks each signature in the key's
@@ -119,7 +119,7 @@ import { localSigningCheck, type SigningCheck } from './signing.js';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const CI_RECORD_FILE = path.join(REPO_ROOT, 'docs', 'deployments', 'testnet-ci.json');
 /** The verifiable build of the module that accepts EVM buyer keys (its `module.moduleRef`). */
-const EVM_BUILD_RECORD = path.join(REPO_ROOT, 'docs', 'deployments', 'verifiable-build-v2.json');
+const EVM_BUILD_RECORD = path.join(REPO_ROOT, 'docs', 'deployments', 'verifiable-build.json');
 /** The live instance's deployment record (its `moduleRef`), against which verify demo checks each block. */
 const DEPLOYMENT_RECORD = path.join(REPO_ROOT, 'docs', 'deployments', 'testnet.json');
 const RUNS_DIR = path.join(REPO_ROOT, 'e2e', 'runs');

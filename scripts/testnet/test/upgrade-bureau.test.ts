@@ -57,7 +57,7 @@ const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('he
 
 const BUREAU = ContractAddress.create(13064n, 0n);
 const ADMIN = '3sd3fK6BbwyKVaV3HKFX4e11tJvwKtc71R7driob1jCH1pPx7y';
-const OLD = '1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0';
+const OLD = 'ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d';
 const NEW = 'ab'.repeat(32);
 
 // --------------------------------------------------------------- arguments
@@ -105,7 +105,7 @@ const buildInfo = (image = IMAGE, archiveSha = ARCHIVE_SHA): Uint8Array => new U
 const recordFor = (file: Uint8Array, image = IMAGE): BuildRecord => ({
   image: { reference: image, digest: 'sha256:c839' },
   sourceArchive: { path: 'contracts/tab_bureau/target/verifiable/tab_bureau.wasm.v1.tar', sha256: ARCHIVE_SHA },
-  module: { path: 'contracts/tab_bureau/target/verifiable/tab_bureau-sourcelink.wasm.v1', moduleRef: sha(file) },
+  module: { path: 'contracts/tab_bureau/target/verifiable-v2/tab_bureau-sourcelink.wasm.v1', moduleRef: sha(file) },
 });
 
 describe('module file checks', () => {
@@ -151,14 +151,14 @@ describe('the committed build record', () => {
 
   it('names the module the instance runs as its module.path (the default module)', () => {
     expect(build.module.moduleRef).toBe(deployment.moduleRef);
-    expect(build.module.path).toBe('contracts/tab_bureau/target/verifiable/tab_bureau-sourcelink.wasm.v1');
+    expect(build.module.path).toBe('contracts/tab_bureau/target/verifiable-v2/tab_bureau-sourcelink.wasm.v1');
     expect(recordedModulePath(build, deployment.moduleRef)).toBe(build.module.path);
   });
   it('holds a passing verify-build for the deployed module and its archive', () => {
     const run = verifyBuildFor(build, deployment.moduleRef);
-    expect(run?.command).toContain('--module contracts/tab_bureau/target/verifiable/tab_bureau-sourcelink.wasm.v1');
+    expect(run?.command).toContain('--module contracts/tab_bureau/target/verifiable-v2/tab_bureau-sourcelink.wasm.v1');
     expect(run?.command).toContain(`--source ${build.sourceArchive.path}`);
-    // And for the 20 Nov module without the source link.
+    // And for the same build without the source link.
     expect(verifyBuildFor(build, build.moduleWithoutSourceLink?.moduleRef ?? '')?.command).toContain('tab_bureau.wasm.v1 --source');
   });
   it('finds no verify-build for a module it does not record, a failed run or another archive', () => {

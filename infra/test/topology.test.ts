@@ -157,7 +157,7 @@ describe('topology', () => {
     const deployment = JSON.parse(await readFile(path.join(ROOT, 'docs/deployments/testnet.json'), 'utf8')) as { moduleRef: string; verifiableBuild: boolean };
     const build = JSON.parse(await readFile(path.join(ROOT, 'docs/deployments/verifiable-build.json'), 'utf8')) as { module: { moduleRef: string } };
     const expected = SERVICES.find((s) => s.name === 'indexer')?.env.EXPECTED_BUREAU_MODULE;
-    expect(expected).toBe('1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0');
+    expect(expected).toBe('ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d');
     expect(deployment.verifiableBuild).toBe(true);
     expect(expected).toBe(deployment.moduleRef);
     expect(expected).toBe(build.module.moduleRef);

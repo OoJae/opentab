@@ -134,10 +134,12 @@ describe('/verify', () => {
   });
 });
 
-/** The verifiable build's module ref and the module the bureau was created from (docs/deployments). */
-const VERIFIABLE = '1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0';
-/** The same build before its build info named a source link (upgrade of 20 Nov 2026). */
-const VERIFIABLE_NO_LINK = '0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229';
+/** The verifiable build's module ref (upgrade of 6 Dec 2026) and the earlier ones (docs/deployments). */
+const VERIFIABLE = 'ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d';
+const EVM_UPGRADE_TX = 'e6da637e4bfa63af83b72df05e49c77fffcdf76bd3aa074273cfa3b0537a46df';
+/** The earlier verifiable build, with its source link (upgrade of 26 Nov 2026) and without (20 Nov). */
+const EARLIER = '1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0';
+const EARLIER_NO_LINK = '0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229';
 const LINK_UPGRADE_TX = '0bb87cb34bc5b068ad46a05d187b23ec33e23b1ebdf0a9a20583c23e11deaa85';
 const FIRST = 'cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d';
 const INIT_TX = 'd20ff69f5a62869770c43a6a2c4372e9412a1ae179702bd44b17103e29371cd6';
@@ -152,8 +154,9 @@ function moduleRecord(live: string | null, over: Partial<BureauModule> = {}): Bu
     error: null,
     history: [
       { kind: 'init', moduleRef: FIRST, previous: null, blockHeight: '50981655', txHash: INIT_TX, at: '2026-11-18T17:11:03.000Z' },
-      { kind: 'upgrade', moduleRef: VERIFIABLE_NO_LINK, previous: FIRST, blockHeight: '51037877', txHash: UPGRADE_TX, at: '2026-11-20T00:25:29.000Z' },
-      { kind: 'upgrade', moduleRef: VERIFIABLE, previous: VERIFIABLE_NO_LINK, blockHeight: '51333300', txHash: LINK_UPGRADE_TX, at: '2026-11-26T20:31:36.000Z' },
+      { kind: 'upgrade', moduleRef: EARLIER_NO_LINK, previous: FIRST, blockHeight: '51037877', txHash: UPGRADE_TX, at: '2026-11-20T00:25:29.000Z' },
+      { kind: 'upgrade', moduleRef: EARLIER, previous: EARLIER_NO_LINK, blockHeight: '51333300', txHash: LINK_UPGRADE_TX, at: '2026-11-26T20:31:36.000Z' },
+      { kind: 'upgrade', moduleRef: VERIFIABLE, previous: EARLIER, blockHeight: '51735732', txHash: EVM_UPGRADE_TX, at: '2026-12-06T04:17:08.000Z' },
     ],
     historyThrough: '51041800',
     ...over,
@@ -173,13 +176,15 @@ describe('/verify: the bureau module', () => {
     expect(screen.getByTestId('module-live').textContent).toBe(VERIFIABLE);
     expect(screen.getByTestId('module-expected').textContent).toBe('✓ the indexer expects this module');
     const rows = screen.getAllByTestId(/^module-history-\d/).map((r) => r.textContent ?? '');
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
     expect(rows[0]).toMatch(/^50981655Created from cca64e76…c421a93d, 2026-11-18 17:11 UTC/);
-    expect(rows[1]).toMatch(/^51037877Upgraded from cca64e76…c421a93d to 0e9c4127…c6671229 \(the same verifiable build, before its source link\), 2026-11-20 00:25 UTC/);
-    expect(rows[2]).toMatch(/^51333300Upgraded from 0e9c4127…c6671229 \(the same verifiable build, before its source link\) to 1d75944d…e2730ab0 \(the verifiable build\), 2026-11-26 20:31 UTC/);
+    expect(rows[1]).toMatch(/^51037877Upgraded from cca64e76…c421a93d to 0e9c4127…c6671229 \(the earlier verifiable build, before its source link\), 2026-11-20 00:25 UTC/);
+    expect(rows[2]).toMatch(/^51333300Upgraded from 0e9c4127…c6671229 \(the earlier verifiable build, before its source link\) to 1d75944d…e2730ab0 \(the earlier verifiable build\), 2026-11-26 20:31 UTC/);
+    expect(rows[3]).toMatch(/^51735732Upgraded from 1d75944d…e2730ab0 \(the earlier verifiable build\) to ab406c91…3907d96d \(the verifiable build\), 2026-12-06 04:17 UTC/);
     const links = screen.getAllByRole('link').map((a) => a.getAttribute('href'));
     expect(links).toContain(`https://ccdexplorer.io/testnet/transaction/${UPGRADE_TX}`);
     expect(links).toContain(`https://ccdexplorer.io/testnet/transaction/${INIT_TX}`);
+    expect(links).toContain(`https://ccdexplorer.io/testnet/transaction/${EVM_UPGRADE_TX}`);
     expect(screen.getByTestId('module-history-note').textContent).toBe('Complete through block 51041800.');
   });
 
@@ -193,7 +198,7 @@ describe('/verify: the bureau module', () => {
     await waitFor(() => expect(screen.getByTestId('module-verdict').textContent).toBe(`✗ tab_bureau <13064,0> runs module ${other}, not the verifiable build ${VERIFIABLE}.`));
     expect(screen.getByTestId('module-verdict').className).toBe('status-bad');
     expect(screen.getByTestId('module-expected').textContent).toBe(`✗ the indexer expects ${VERIFIABLE}`);
-    expect(screen.getAllByTestId(/^module-history-\d/)).toHaveLength(4);
+    expect(screen.getAllByTestId(/^module-history-\d/)).toHaveLength(5);
   });
 
   it('says so when the live module is not known yet or the indexer does not report it', async () => {

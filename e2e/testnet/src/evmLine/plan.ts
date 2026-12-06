@@ -120,7 +120,7 @@ export const short = (hex: string): string => `${hex.slice(0, 8)}…`;
 export interface ModuleFacts {
   /** The module the bureau instance runs now (`getInstanceInfo(..).sourceModule`). */
   readonly live: string;
-  /** The module that accepts EVM buyer keys: `module.moduleRef` of docs/deployments/verifiable-build-v2.json. */
+  /** The module that accepts EVM buyer keys: `module.moduleRef` of docs/deployments/verifiable-build.json. */
   readonly evmModule: string;
   /** The module docs/deployments/testnet.json records for the instance now (`moduleRef`), null when it names none. */
   readonly recorded: string | null;
@@ -146,7 +146,7 @@ export function moduleReadiness(f: ModuleFacts): ModuleReadiness {
   const recorded = f.recorded?.toLowerCase() ?? null;
   const bureau = `<${BUREAU.index},${BUREAU.subindex}>`;
   if (live !== evm) {
-    const blocker = `the bureau ${bureau} runs ${short(live)}, which refuses EVM keys; run after the upgrade to ${short(evm)} (docs/deployments/verifiable-build-v2.json)`;
+    const blocker = `the bureau ${bureau} runs ${short(live)}, which refuses EVM keys; run after the upgrade to ${short(evm)} (docs/deployments/verifiable-build.json)`;
     return { ready: false, blocker, note: blocker };
   }
   if (recorded !== live) {
@@ -155,7 +155,7 @@ export function moduleReadiness(f: ModuleFacts): ModuleReadiness {
       'record the upgrade first (scripts/testnet/upgrade-bureau.ts), since verify demo checks each block against that record';
     return { ready: false, blocker, note: blocker };
   }
-  return { ready: true, blocker: null, note: `the bureau ${bureau} runs ${short(evm)}, the EVM module of verifiable-build-v2.json, as testnet.json records` };
+  return { ready: true, blocker: null, note: `the bureau ${bureau} runs ${short(evm)}, the EVM module of verifiable-build.json, as testnet.json records` };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -20,6 +20,7 @@ import type { BureauModuleHistory, ModuleRun } from './common.js';
 
 /** The builds the testnet bureau has run, by module reference: what each is, for the report. */
 const BUILDS: Readonly<Record<string, string>> = {
+  ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d: 'the verifiable build that accepts EVM buyer keys (ccd-tab 0.8), with its source link',
   '1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0': 'the verifiable build with its source link',
   '0e9c412788dad6453cf8b0a366e07c977608da2b6b3b780d229b38a6c6671229': 'the same verifiable build before its source link',
   cca64e76e757abc08a8b24c8f481a5a43253f4478ae04942457ea13fc421a93d: 'a host build with no build info, so not checkable as a verifiable build',

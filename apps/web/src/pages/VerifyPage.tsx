@@ -861,18 +861,23 @@ function moduleVerdict(m: BureauModule): ModuleVerdict {
 
 const MODULE_CLASS: Readonly<Record<ModuleVerdict['kind'], string>> = { ok: 'status-ok', bad: 'status-bad', unchecked: 'status-warn' };
 
-/** A module reference, shortened, marked when it is the verifiable build. */
+/** What a module reference is, when it is the verifiable build or the one before it. */
+function moduleLabel(value: string): string {
+  if (value === VERIFIABLE_BUILD.moduleRef) return ' (the verifiable build)';
+  if (value === VERIFIABLE_BUILD.withoutSourceLink) return ' (the same verifiable build, before its source link)';
+  if (value === VERIFIABLE_BUILD.earlier.moduleRef) return ' (the earlier verifiable build)';
+  if (value === VERIFIABLE_BUILD.earlier.withoutSourceLink) return ' (the earlier verifiable build, before its source link)';
+  return '';
+}
+
+/** A module reference, shortened, marked when it is the verifiable build or the one before it. */
 function ModuleRef({ value }: { value: string }) {
   return (
     <>
       <span className="mono" title={value}>
         {shortHex(value)}
       </span>
-      {value === VERIFIABLE_BUILD.moduleRef
-        ? ' (the verifiable build)'
-        : value === VERIFIABLE_BUILD.withoutSourceLink
-          ? ' (the same verifiable build, before its source link)'
-          : ''}
+      {moduleLabel(value)}
     </>
   );
 }

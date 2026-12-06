@@ -35,7 +35,7 @@ interface Deployment {
 }
 const deployment = JSON.parse(readFileSync(path.resolve(import.meta.dirname, '../../../docs/deployments/testnet.json'), 'utf8')) as Deployment;
 
-const [FIRST, SECOND, LATEST] = TESTNET_BUREAU_HISTORY.runs;
+const [FIRST, SECOND, THIRD, LATEST] = TESTNET_BUREAU_HISTORY.runs;
 const short = (ref: string): string => `${ref.slice(0, 8)}…${ref.slice(-4)}`;
 const ran = (run: { ref: string; note: string }): string => `${short(run.ref)}, ${run.note}`;
 
@@ -63,7 +63,8 @@ describe('the module history of the testnet bureau', () => {
     expect(TESTNET_BUREAU_HISTORY.runs.map((r) => r.note)).toEqual([
       'a host build with no build info, so not checkable as a verifiable build, run from 18 to 20 Nov 2026',
       'the same verifiable build before its source link, run from 20 to 26 Nov 2026',
-      'the verifiable build with its source link, run since 26 Nov 2026',
+      'the verifiable build with its source link, run from 26 Nov to 6 Dec 2026',
+      'the verifiable build that accepts EVM buyer keys (ccd-tab 0.8), with its source link, run since 6 Dec 2026',
     ]);
   });
 
@@ -85,12 +86,12 @@ describe('the module history of the testnet bureau', () => {
       expect((error as CliError).code).toBe('bad_config');
       expect((error as Error).message).toMatch(why);
     };
-    const [u0, u1] = deployment.upgrades as [Deployment['upgrades'][number], Deployment['upgrades'][number]];
+    const [u0, u1, u2] = deployment.upgrades as [Deployment['upgrades'][number], Deployment['upgrades'][number], Deployment['upgrades'][number]];
     refused({ moduleRef: OTHER }, /moduleRef (ab)+ is not the module of the last upgrade/);
     refused({ moduleRef: 'AB'.repeat(32) }, /moduleRef is not a module reference/);
-    refused({ upgrades: [u0, { ...u1, from: OTHER }] }, /upgrades\[1\] starts from (ab)+, but the instance ran 0e9c4127/);
-    refused({ upgrades: [u0, { ...u1, upgradeTx: u0.upgradeTx }] }, /names one upgradeTx twice/);
-    refused({ upgrades: [u0, { ...u1, upgradeTx: undefined }] }, /upgrades\[1\] needs from, to and upgradeTx/);
+    refused({ upgrades: [u0, { ...u1, from: OTHER }, u2] }, /upgrades\[1\] starts from (ab)+, but the instance ran 0e9c4127/);
+    refused({ upgrades: [u0, { ...u1, upgradeTx: u0.upgradeTx }, u2] }, /names one upgradeTx twice/);
+    refused({ upgrades: [u0, { ...u1, upgradeTx: undefined }, u2] }, /upgrades\[1\] needs from, to and upgradeTx/);
     refused({ previousModuleRefs: [u0.from] }, /previousModuleRefs does not list exactly the modules the upgrades replaced/);
     refused({ previousModuleRefs: [u0.from, u0.to, OTHER] }, /previousModuleRefs does not list exactly/);
     refused({ upgrades: [] }, /previousModuleRefs does not list exactly the modules the upgrades replaced \(none\)/);
@@ -105,21 +106,22 @@ describe('the module history of the testnet bureau', () => {
 
 describe('the bureau module of each bureau transaction', () => {
   it('passes the transactions of each period of the record, naming the module the record lists for it', async () => {
-    // cca6 for the line (20) and the tab (30), 0e9c for the settlement (40), 1d75 for the report (50).
+    // cca6 for the line (20), 0e9c for the tab (30), 1d75 for the settlement (40), ab40 for the report (50).
     const w = makeWorld();
-    w.upgradesAt(35, 45);
+    w.upgradesAt(25, 35, 45);
     const reports = await bureauReports(w);
     expect(reports.map((r) => r.ok)).toEqual([true, true, true, true]);
-    expect(reports.map((r) => moduleCheck(r)?.detail)).toEqual([ran(FIRST!), ran(FIRST!), ran(SECOND!), ran(LATEST!)]);
+    expect(reports.map((r) => moduleCheck(r)?.detail)).toEqual([ran(FIRST!), ran(SECOND!), ran(THIRD!), ran(LATEST!)]);
     expect(await verifyDemo(w.ctx, w.bundle())).toMatchObject({ ok: true });
   });
 
   it('passes a transaction in an upgrade’s block, naming the module before it and after it', async () => {
     const w = makeWorld();
-    w.upgradesAt(30, 50);
-    const [, tab, , report] = await bureauReports(w);
+    w.upgradesAt(30, 40, 50);
+    const [, tab, settle, report] = await bureauReports(w);
     expect(moduleCheck(tab!)).toEqual({ name: CHECK, ok: true, detail: `before the block ${ran(FIRST!)}; after it ${ran(SECOND!)}` });
-    expect(moduleCheck(report!)).toEqual({ name: CHECK, ok: true, detail: `before the block ${ran(SECOND!)}; after it ${ran(LATEST!)}` });
+    expect(moduleCheck(settle!)).toEqual({ name: CHECK, ok: true, detail: `before the block ${ran(SECOND!)}; after it ${ran(THIRD!)}` });
+    expect(moduleCheck(report!)).toEqual({ name: CHECK, ok: true, detail: `before the block ${ran(THIRD!)}; after it ${ran(LATEST!)}` });
   });
 
   it('fails a block that ran another module the record lists, saying which it lists for that block', async () => {
@@ -130,16 +132,16 @@ describe('the bureau module of each bureau transaction', () => {
     expect(moduleCheck(r)).toEqual({
       name: CHECK,
       ok: false,
-      detail: `at the end of block 50 <13064,0> ran cca64e76…a93d, but ${SOURCE} lists 1d75944d…0ab0 (the verifiable build with its source link, run since 26 Nov 2026) from block 5 on`,
+      detail: `at the end of block 50 <13064,0> ran cca64e76…a93d, but ${SOURCE} lists ab406c91…d96d (the verifiable build that accepts EVM buyer keys (ccd-tab 0.8), with its source link, run since 6 Dec 2026) from block 6 on`,
     });
     // An old record: a tab of the first module's days that ran the latest one.
     const old = makeWorld();
-    old.upgradesAt(35, 45);
+    old.upgradesAt(35, 45, 55);
     old.chain.modules.set(blockHash(29), LATEST!.ref);
     expect(moduleCheck(await verifyTab(old.ctx, old.tabId, old.hashes.openTab))).toEqual({
       name: CHECK,
       ok: false,
-      detail: `at the end of block 29 <13064,0> ran 1d75944d…0ab0, but ${SOURCE} lists cca64e76…a93d (${FIRST!.note}) until block 34`,
+      detail: `at the end of block 29 <13064,0> ran ab406c91…d96d, but ${SOURCE} lists cca64e76…a93d (${FIRST!.note}) until block 34`,
     });
     old.chain.modules.set(blockHash(29), SECOND!.ref);
     old.chain.modules.set(blockHash(40), FIRST!.ref);
@@ -151,7 +153,7 @@ describe('the bureau module of each bureau transaction', () => {
     w.chain.modules.set(blockHash(49), OTHER);
     const r = await verifyTx(w.ctx, w.hashes.report);
     expect(r.ok).toBe(false);
-    expect(moduleCheck(r)?.detail).toBe(`at the end of block 49 <13064,0> ran ${OTHER}, a module ${SOURCE} does not list; it lists 1d75944d…0ab0 (${LATEST!.note}) from block 5 on`);
+    expect(moduleCheck(r)?.detail).toBe(`at the end of block 49 <13064,0> ran ${OTHER}, a module ${SOURCE} does not list; it lists ab406c91…d96d (${LATEST!.note}) from block 6 on`);
     // The settlement, line and tab report it in their own block (verify settlement, line and tab alone).
     w.chain.modules.set('*', OTHER);
     for (const r2 of await bureauReports(w)) expect(moduleCheck(r2)?.ok, r2.subject).toBe(false);
@@ -165,7 +167,7 @@ describe('the bureau module of each bureau transaction', () => {
       [`${lists}, which failed`, (w) => w.patchTx(upgrade, (tx) => ({ ...tx, ok: false, calls: [] }))],
       [`${lists}, which upgrades <13064,0> to ${OTHER} instead`, (w) => w.chain.setTx(upgradeTx(upgrade, 4, OTHER))],
       [`${lists}, which is no tab_bureau.upgrade of <13064,0>`, (w) => w.patchTx(upgrade, (tx) => ({ ...tx, calls: tx.calls.map((c) => ({ ...c, contract: contractAddress(13042n, 0n) })) }))],
-      [`the upgrades ${SOURCE} lists are not in block order (45, 35)`, (w) => w.upgradesAt(45, 35)],
+      [`the upgrades ${SOURCE} lists are not in block order (45, 35, 55)`, (w) => w.upgradesAt(45, 35, 55)],
     ];
     for (const [why, breakIt] of cases) {
       const w = makeWorld();
@@ -190,7 +192,7 @@ describe('the bureau module of each bureau transaction', () => {
     w.chain.setTx(upgradeTx(UPGRADE, 45, NEXT));
     w.chain.moduleRuns = [[0, LATEST!.ref], [45, NEXT]];
     const ctx: VerifyContext = { ...w.ctx, bureauHistory: next };
-    expect(moduleCheck(await verifySettlement(ctx, w.hashes.settle))?.detail).toBe('1d75944d…0ab0, the verifiable build with its source link, run from 26 Nov to 10 Dec 2026');
+    expect(moduleCheck(await verifySettlement(ctx, w.hashes.settle))?.detail).toBe('ab406c91…d96d, the verifiable build that accepts EVM buyer keys (ccd-tab 0.8), with its source link, run from 6 to 10 Dec 2026');
     expect(moduleCheck(await verifyTx(ctx, w.hashes.report))).toEqual({ name: CHECK, ok: true, detail: 'cdcdcdcd…cdcd, run since 10 Dec 2026' });
     expect(await verifyDemo(ctx, w.bundle())).toMatchObject({ ok: true });
     // The record before that upgrade fails the report, which ran the new module.

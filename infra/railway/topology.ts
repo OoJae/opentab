@@ -119,7 +119,7 @@ const BUREAU_INDEX = '13064';
  * `moduleRef` in docs/deployments/testnet.json). The indexer logs at error and reports degraded
  * while the live module differs; change it here after a reviewed upgrade.
  */
-export const BUREAU_MODULE = '1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0';
+export const BUREAU_MODULE = 'ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d';
 /** Shared Railway variables, set once on the project. */
 export const SHARED_VARIABLES: Readonly<Record<string, string>> = {
   PUBLIC_DOMAIN: 'opentab.example',

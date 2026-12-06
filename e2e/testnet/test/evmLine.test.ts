@@ -199,7 +199,7 @@ describe('the module the bureau runs', () => {
   it('not ready while the bureau runs the module that refuses EVM keys', () => {
     const r = moduleReadiness({ live: OLD_MODULE, evmModule: EVM_MODULE, recorded: OLD_MODULE });
     expect(r.ready).toBe(false);
-    expect(r.blocker).toBe(`the bureau <13064,0> runs 11111111…, which refuses EVM keys; run after the upgrade to aaaaaaaa… (docs/deployments/verifiable-build-v2.json)`);
+    expect(r.blocker).toBe(`the bureau <13064,0> runs 11111111…, which refuses EVM keys; run after the upgrade to aaaaaaaa… (docs/deployments/verifiable-build.json)`);
   });
 
   it('not ready until testnet.json records the upgrade (verify demo checks each block against it)', () => {
@@ -213,7 +213,7 @@ describe('the module the bureau runs', () => {
     expect(moduleReadiness({ live: EVM_MODULE, evmModule: EVM_MODULE, recorded: EVM_MODULE })).toMatchObject({ ready: true, blocker: null });
   });
 
-  it("reads the EVM module from verifiable-build-v2.json's module.moduleRef and the record from testnet.json", async () => {
+  it("reads the EVM module from verifiable-build.json's module.moduleRef and the record from testnet.json", async () => {
     const m = await diskFiles(evmPaths({})).modules();
     expect(m.evmModule).toMatch(/^[0-9a-f]{64}$/);
     expect(m.recorded).toMatch(/^[0-9a-f]{64}$/);
@@ -643,7 +643,7 @@ describe('the dry run against faked chain reads', () => {
   it('not ready while the bureau runs the old module, saying which module a run needs', async () => {
     const r = await dry(world({ module: OLD_MODULE, recorded: OLD_MODULE }));
     expect(r.ready).toBe(false);
-    expect(r.notes).toContain('BLOCKER the bureau <13064,0> runs 11111111…, which refuses EVM keys; run after the upgrade to aaaaaaaa… (docs/deployments/verifiable-build-v2.json)');
+    expect(r.notes).toContain('BLOCKER the bureau <13064,0> runs 11111111…, which refuses EVM keys; run after the upgrade to aaaaaaaa… (docs/deployments/verifiable-build.json)');
     expect(r.notes.filter((n) => n.startsWith('BLOCKER'))).toHaveLength(1);
   });
 
