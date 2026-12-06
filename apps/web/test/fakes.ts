@@ -27,6 +27,7 @@ import type { RegistryNode } from '../src/api/node.js';
 import type { InstanceModule } from '../src/lib/moduleRefs.js';
 import { VERIFIABLE_BUILD } from '../src/lib/verifiableBuild.js';
 import type { AgentReads } from '../src/lib/agentReads.js';
+import type { SellerCatalogs } from '../src/lib/sellerCatalogs.js';
 import type { FacilitatorClient, SponsorBuildRequest, SponsorBuildResult } from '../src/api/facilitator.js';
 import type {
   AgentDetail,
@@ -591,6 +592,10 @@ export function fakeServices(overrides: Partial<Services> = {}): FakeServices {
     liveRun: null,
     // No server behind the agents pages unless a test sets one (test/agentWorld.ts).
     agentReads: async (): Promise<AgentReads> => {
+      throw new ApiError(404, 'http_404', 'not found');
+    },
+    // No server behind /sellers' catalogs unless a test sets one (test/sellersPage.test.tsx).
+    sellerCatalogs: async (): Promise<SellerCatalogs> => {
       throw new ApiError(404, 'http_404', 'not found');
     },
     evidence,

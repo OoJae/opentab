@@ -9,9 +9,11 @@ import { type FacilitatorClient, httpFacilitatorClient } from './api/facilitator
 import { httpIndexerClient, type IndexerClient } from './api/indexer.js';
 import { httpLiveRunClient, type LiveRunClient } from './api/liveRun.js';
 import { createNode, type RegistryNode } from './api/node.js';
+import { httpSellerCatalogs } from './api/sellerCatalogs.js';
 import { httpVerifierClient, type VerifierClient } from './api/verifier.js';
 import type { AgentReads } from './lib/agentReads.js';
 import { MAX_BUNDLE_CHARS } from './lib/bundle.js';
+import type { SellerCatalogs } from './lib/sellerCatalogs.js';
 import { requestText } from './lib/http.js';
 import { DEPLOYED_BUREAU } from './lib/moduleRefs.js';
 import type { RuntimeConfig } from './runtimeConfig.js';
@@ -40,6 +42,11 @@ export interface Services {
    * the cards on other origins, CIS-8 registrations, the hosted check-badge).
    */
   readonly agentReads: () => Promise<AgentReads>;
+  /**
+   * What this site's server read of the registered sellers' terms documents (`GET /catalogs.json`:
+   * each seller's card and terms are on its own origin, which the page cannot fetch).
+   */
+  readonly sellerCatalogs: () => Promise<SellerCatalogs>;
   /** Scout's live runs (`config.scoutUrl`), or null when this deployment offers none. */
   readonly liveRun: LiveRunClient | null;
   /**
@@ -79,6 +86,7 @@ export function createServices(config: RuntimeConfig): Services {
     node: node.chain,
     registry: node.registry,
     agentReads: httpAgentReads(fetchFn),
+    sellerCatalogs: httpSellerCatalogs(fetchFn),
     liveRun: config.scoutUrl === null ? null : httpLiveRunClient(config.scoutUrl, fetchFn),
     fetchEvidence: (url) => requestText(fetchFn, url, MAX_BUNDLE_CHARS),
     now: () => Date.now(),

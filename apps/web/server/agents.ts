@@ -26,6 +26,7 @@ import { accountToBase58, checkCardSignatures, readCardSigners, type AgentView, 
 import type { AgentRegistryReader, CardResult, HostedBadgeVerdict, ListedAgent } from '@useopentab/cli/agents';
 import type { Context, Hono } from 'hono';
 import { AGENT_READS_FORMAT, AGENT_READS_PATH, type AgentRead, type AgentReads, MAX_AGENT_URI_CHARS, MAX_REASON_CHARS, type ServerAgentView } from '../src/lib/agentReads.js';
+import { cachedReads } from './cache.js';
 import type { Logger } from './log.js';
 
 /** The reads, as `verify agents` makes them (agentsLive.ts); tests pass fakes. */
@@ -199,35 +200,18 @@ export interface AgentReadsCacheOptions {
 }
 
 /**
- * `load` behind a cache (see the module comment): one refresh at a time, the last answer served
- * while the next refresh runs. A refresh that throws leaves the last answer in place; with none, the
- * request that waited for it fails.
+ * `load` behind a cache (see the module comment and cache.ts): one refresh at a time, the last
+ * answer served while the next refresh runs. A refresh that throws leaves the last answer in place;
+ * with none, the request that waited for it fails.
  */
 export function cachedAgentReads(load: () => Promise<AgentReads>, opts: AgentReadsCacheOptions): () => Promise<AgentReads> {
-  let last: { readonly reads: AgentReads; readonly at: number } | null = null;
-  let running: Promise<AgentReads> | null = null;
-  const refresh = (): Promise<AgentReads> => {
-    if (running === null) {
-      const started = opts.now();
-      running = load()
-        .then((reads) => {
-          last = { reads, at: opts.now() };
-          opts.onRefresh?.(reads, opts.now() - started);
-          return reads;
-        })
-        .finally(() => {
-          running = null;
-        });
-    }
-    return running;
-  };
-  return async () => {
-    if (last === null) return refresh();
-    const ttl = isComplete(last.reads) ? (opts.freshMs ?? AGENT_READ_LIMITS.freshMs) : (opts.retryMs ?? AGENT_READ_LIMITS.retryMs);
-    // A failed refresh in the background keeps the last answer; the next request tries again.
-    if (opts.now() - last.at >= ttl) refresh().catch(() => undefined);
-    return last.reads;
-  };
+  return cachedReads(load, {
+    now: opts.now,
+    freshMs: opts.freshMs ?? AGENT_READ_LIMITS.freshMs,
+    retryMs: opts.retryMs ?? AGENT_READ_LIMITS.retryMs,
+    isComplete,
+    onRefresh: opts.onRefresh,
+  });
 }
 
 /** The log fields of a refresh: counts only, never a URL or an error text. */

@@ -1,7 +1,10 @@
 /**
  * `/sellers`: every seller registered with tab_bureau (`registerSeller`), with the policy the
  * bureau holds for it (`sellerOf`): the largest tab, the buyers it admits, its billing-cycle bounds
- * and its daily budget of new tabs; and its agent in the CIS-8004 registry (status, card, badge).
+ * and its daily budget of new tabs; its agent in the CIS-8004 registry (status, card, badge); and
+ * its catalog: the ccd-tab/v1 terms document its card names, with each route's most a call costs,
+ * checked against the policy's price schedule hash (lib/sellerCatalogs.ts says why that document;
+ * this site's server fetches it, `GET /catalogs.json`, as the page cannot reach the seller's origin).
  *
  * The sellers are the tokens of the indexer's SellerRegistered events (`GET /v1/bureau/events`,
  * paged), each read with `GET /v1/bureau/sellers/:token` and `GET /v1/agents/:token`. A seller that
@@ -11,10 +14,11 @@
 import type { ReactNode } from 'react';
 import type { AgentDetail, BureauEvent, SellerRecord } from '../api/indexer.js';
 import { ErrorNotice, Facts, Label, Loading, Notice, TxLink } from '../components/ui.js';
-import { useAsync, useTitle } from '../hooks.js';
+import { type AsyncState, useAsync, useTitle } from '../hooks.js';
 import { describeError } from '../lib/errors.js';
 import { accountExplorerUrl, formatCcd, formatDuration, formatUtc } from '../lib/format.js';
 import { agentText, knownAgent } from '../lib/knownAgents.js';
+import { isPublicHttpsUrl, MAX_CATALOG_SELLERS, readTerms, type SellerCatalogs } from '../lib/sellerCatalogs.js';
 import { Link } from '../router.js';
 import { type Services, useServices } from '../services.js';
 
@@ -93,14 +97,17 @@ async function loadDirectory(indexer: Services['indexer']): Promise<Directory> {
 
 export function SellersPage() {
   useTitle('Sellers');
-  const { indexer } = useServices();
+  const { indexer, sellerCatalogs } = useServices();
   const directory = useAsync(() => loadDirectory(indexer), [indexer]);
+  // Read beside the directory: the server's first read after a start can take up to 45 s.
+  const catalogs = useAsync(() => sellerCatalogs(), [sellerCatalogs]);
   return (
     <>
       <h1>Sellers</h1>
       <p className="lead">
         Every seller registered with tab_bureau on Concordium testnet, with the policy the bureau holds for it: which buyers it opens tabs
-        for, how large and for how long. Read from OpenTab’s indexer.
+        for, how large and for how long; and its catalog, what it sells on a tab and the most a call costs. Read from OpenTab’s indexer
+        and from each seller’s own terms document.
       </p>
       <section className="card" aria-labelledby="open-title">
         <h2 id="open-title">How a buyer opens a tab</h2>
@@ -122,7 +129,7 @@ export function SellersPage() {
             <Notice tone="warning" title={`Only the first ${PAGE * MAX_PAGES} seller registrations were read; later sellers are not listed.`} />
           )}
           {directory.data.sellers.map((s) => (
-            <SellerCard key={s.token} entry={s} />
+            <SellerCard key={s.token} entry={s} catalogs={catalogs} />
           ))}
         </>
       ) : null}
@@ -139,19 +146,9 @@ function Account({ address }: { address: string }) {
   );
 }
 
-/** Top-level names reserved by RFC 2606: never a public host. */
-const RESERVED_TLDS: ReadonlySet<string> = new Set(['test', 'example', 'invalid', 'localhost']);
-
 /** The origin of an https card URL on a public host: where a seller set up with `opentab init` serves its API. */
 function publicOrigin(uri: string | null): string | null {
-  if (uri === null) return null;
-  try {
-    const url = new URL(uri);
-    if (url.protocol !== 'https:' || RESERVED_TLDS.has(url.hostname.split('.').at(-1) ?? '')) return null;
-    return url.origin;
-  } catch {
-    return null;
-  }
+  return uri === null || !isPublicHttpsUrl(uri) ? null : new URL(uri).origin;
 }
 
 function agentFacts(agent: Read<AgentDetail>): readonly (readonly [string, ReactNode])[] {
@@ -190,7 +187,7 @@ function agentFacts(agent: Read<AgentDetail>): readonly (readonly [string, React
   ];
 }
 
-function SellerCard({ entry }: { entry: SellerEntry }) {
+function SellerCard({ entry, catalogs }: { entry: SellerEntry; catalogs: AsyncState<SellerCatalogs> }) {
   const { now } = useServices();
   const known = knownAgent(entry.token);
   const id = `seller-${entry.token}-title`;
@@ -208,7 +205,7 @@ function SellerCard({ entry }: { entry: SellerEntry }) {
       </h2>
       {known?.ci === true ? <p className="muted small">One of the nightly CI run’s sellers: its card is not served, so buyers cannot reach it.</p> : null}
       {entry.seller.ok ? (
-        <SellerFacts record={entry.seller.value} agent={entry.agent} nowMs={now()} />
+        <SellerFacts record={entry.seller.value} agent={entry.agent} catalogs={catalogs} nowMs={now()} />
       ) : (
         <ErrorNotice error={entry.seller.error} />
       )}
@@ -222,7 +219,7 @@ function SellerCard({ entry }: { entry: SellerEntry }) {
   );
 }
 
-function SellerFacts({ record, agent, nowMs }: { record: SellerRecord; agent: Read<AgentDetail>; nowMs: number }) {
+function SellerFacts({ record, agent, catalogs, nowMs }: { record: SellerRecord; agent: Read<AgentDetail>; catalogs: AsyncState<SellerCatalogs>; nowMs: number }) {
   const v = record.view;
   const p = v.policy;
   const today = BigInt(Math.floor(nowMs / DAY_MS)).toString();
@@ -240,7 +237,56 @@ function SellerFacts({ record, agent, nowMs }: { record: SellerRecord; agent: Re
         ['Billing cycle', `${formatDuration(BigInt(p.minCycleMs))} to ${formatDuration(BigInt(p.maxCycleMs))}`],
         ['New tabs a day', `at most ${p.maxNewTabsPerDay}; ${openedToday} opened today (UTC)`],
         ['Price schedule hash', <span key="h" className="mono wrap">{p.priceScheduleHash}</span>],
+        ['Catalog', <Catalog key="c" token={v.token} priceScheduleHash={p.priceScheduleHash} catalogs={catalogs} />],
       ]}
     />
+  );
+}
+
+/**
+ * The seller's catalog: a link to the terms document its card names, the price of each route, and
+ * whether those prices hash to the policy's price schedule hash. "No catalog published" when the
+ * seller has none the server could find, never a link that leads nowhere.
+ */
+function Catalog({ token, priceScheduleHash, catalogs }: { token: string; priceScheduleHash: string; catalogs: AsyncState<SellerCatalogs> }) {
+  if (catalogs.status === 'loading') return <span className="muted">reading…</span>;
+  if (catalogs.status === 'error') return <>not read: {describeError(catalogs.error).title}</>;
+  const c = catalogs.data;
+  if (c.error !== null) return <>not read: {c.error}</>;
+  const entry = c.sellers.find((s) => s.token === token);
+  if (entry === undefined) {
+    return c.complete ? (
+      <>not read yet: this site’s server last read the sellers at {formatUtc(c.readAt)}</>
+    ) : (
+      <>not read: this site’s server reads the catalogs of the first {MAX_CATALOG_SELLERS} sellers</>
+    );
+  }
+  const catalog = entry.catalog;
+  if (!catalog.ok) return catalog.unread ? <>not read: {catalog.error}</> : <>no catalog published: {catalog.error}</>;
+  const terms = readTerms(catalog.body, token, priceScheduleHash);
+  if (!terms.ok) return <>no catalog published: {terms.reason}</>;
+  return (
+    <div>
+      <a className="mono wrap" href={catalog.termsUrl} target="_blank" rel="noopener noreferrer">
+        {catalog.termsUrl}
+        <span className="visually-hidden"> (opens in a new tab)</span>
+      </a>
+      <ul className="small">
+        {terms.prices.map((r, i) => (
+          // The table's order is the gate's (the first match wins); a repeated route is still listed.
+          <li key={`${i}-${r.method} ${r.path}`}>
+            <code>{r.method === '*' ? r.path : `${r.method} ${r.path}`}</code>: at most {formatCcd(r.maxPriceMicroCcd)} a call
+          </li>
+        ))}
+      </ul>
+      {terms.matchesPolicy ? (
+        <p className="status-ok small">✓ These prices hash to the price schedule hash registered on chain.</p>
+      ) : (
+        <p className="status-warn small">
+          ! These prices do not hash to the price schedule hash registered on chain (they hash to <span className="mono wrap">{terms.priceScheduleHash}</span>), so
+          they are the seller’s word only.
+        </p>
+      )}
+    </div>
   );
 }

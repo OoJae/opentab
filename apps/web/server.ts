@@ -5,6 +5,7 @@
 import { serve } from '@hono/node-server';
 import { liveAgentReads } from './server/agentsLive.js';
 import { createWebServer } from './server/app.js';
+import { liveSellerCatalogs } from './server/catalogsLive.js';
 import { ConfigError, loadServerConfig } from './server/config.js';
 import { jsonLogger } from './server/log.js';
 
@@ -25,6 +26,8 @@ function start(): void {
     ciCardsDir: config.ciCardsDir,
     // Read on the first request for /agents.json, then cached (server/agents.ts).
     agentReads: liveAgentReads(config.runtime.nodeUrl, logger),
+    // The registered sellers' terms documents, read on the first request, then cached (server/catalogs.ts).
+    sellerCatalogs: liveSellerCatalogs(config.runtime.indexerUrl, logger),
     logger,
   });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {

@@ -1,8 +1,9 @@
 /**
  * Vite build of the web app. In `vite dev`, `/config.json` is served from the same environment
  * variables the production server reads, with local defaults for the services, `/evidence/*` from
- * the same run records (server/evidence.ts; by default the repository's e2e/runs), and
- * `/agents.json` from the same live, read-only reads of OpenTab's agents (server/agents.ts).
+ * the same run records (server/evidence.ts; by default the repository's e2e/runs), `/agents.json`
+ * from the same live, read-only reads of OpenTab's agents (server/agents.ts), and `/catalogs.json`
+ * from the same reads of the registered sellers' terms documents (server/catalogs.ts).
  */
 import { readFileSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
@@ -51,6 +52,10 @@ function devRuntimeConfig(): Plugin {
       const { jsonLogger } = (await server.ssrLoadModule('/server/log.ts')) as typeof import('./server/log.js');
       const logger = jsonLogger();
       agentReadRoutes(routes, liveAgentReads(config.runtime.nodeUrl, logger), logger);
+      // `/catalogs.json`: the registered sellers' terms documents, read through `INDEXER_URL` (server/catalogs.ts).
+      const { sellerCatalogRoutes } = (await server.ssrLoadModule('/server/catalogs.ts')) as typeof import('./server/catalogs.js');
+      const { liveSellerCatalogs } = (await server.ssrLoadModule('/server/catalogsLive.ts')) as typeof import('./server/catalogsLive.js');
+      sellerCatalogRoutes(routes, liveSellerCatalogs(config.runtime.indexerUrl, logger), logger);
       const forward = (fallback: string): Connect.NextHandleFunction => (req, res, next) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') return next();
         Promise.resolve(routes.fetch(new Request(new URL(req.originalUrl ?? fallback, 'http://localhost'))))
@@ -63,6 +68,7 @@ function devRuntimeConfig(): Plugin {
       };
       server.middlewares.use('/evidence', forward('/evidence/'));
       server.middlewares.use('/agents.json', forward('/agents.json'));
+      server.middlewares.use('/catalogs.json', forward('/catalogs.json'));
     },
   };
 }

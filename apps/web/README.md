@@ -14,7 +14,7 @@ The OpenTab web app (Vite 8 + React 19) and the small Hono server that serves it
 | `/agents` | OpenTab's agents (below): for each one, its token and badge, owner and agentWallet with CCDExplorer links, the hosted check-badge's verdict, the card signature with its signer's namespace, key and CIS-8 binding, the card's A2A endpoint, its MCP endpoint (from the card's `services`) and its handshake bindings, links to the card and the hosted check-badge, and the six checks of `opentab verify agents`. |
 | `/standing`, `/standing/:key` | Payment standing of an owner account (T0) or a subject key (T1/T2), its facts and explanation, and a human review request. The form says how a review proceeds (a person decides; a change is an admin `clearFlag` or `resolveDefault` whose only trace on chain is the decision's SHA-256), that a flag ends by itself 24 hours (`flagTtlMs`) after the last default report against it, or sooner once the defaulted tabs are settled, and what the optional contact is used for and how it is kept (no web or API route returns it). |
 | `/statement/:lineId` | One credit line's statement: its terms and status; each tab with its seller, limit, cycle length and status; each settlement with its cycle, amount, on time or late, and transaction, with the tab's defaults, cures and review resolutions between them; totals checked against the bureau's own settled totals (`src/lib/statement.ts`); a CSV of the settlements, made in the browser; and per tab the verify kit command that checks it on chain. Read from the indexer (`/v1/bureau/lines/:lineId`, `/v1/bureau/tabs/:tabId`). |
-| `/sellers` | Every seller registered with `tab_bureau` (`registerSeller`), with the policy the bureau holds for it (`sellerOf`: the largest tab, the buyers it admits, its billing-cycle bounds and its daily budget of new tabs) and its agent in the CIS-8004 registry (status, card, badge). Read from the indexer's `SellerRegistered` events and `/v1/bureau/sellers/:token`, `/v1/agents/:token`. |
+| `/sellers` | Every seller registered with `tab_bureau` (`registerSeller`), with the policy the bureau holds for it (`sellerOf`: the largest tab, the buyers it admits, its billing-cycle bounds and its daily budget of new tabs), its agent in the CIS-8004 registry (status, card, badge), and its catalog: a link to the ccd-tab/v1 terms document its card names, each route with the most a call costs, and whether those prices hash to the policy's price schedule hash ("no catalog published" when it has none the server can find, never a dead link). Read from the indexer's `SellerRegistered` events and `/v1/bureau/sellers/:token`, `/v1/agents/:token`, and from `/catalogs.json` (below). |
 | `/verify`, `/verify/:id` | "Verify this demo": the module `tab_bureau` runs against the verifiable build, with its upgrade history; every transaction of the evidence bundle with its CCDExplorer link and the indexer's decoded events; what only a node reports (an expected rejection, a ladder step, a DRP-1 anchor) checked against a node with the CLI verify kit's rules; each line the record lists re-derived on the node with the CLI's `verifyLine` (its attestation's signature and attestor, its anchors); and, when the record carries receipt logs (the CI golden-path records and the hosted records from 28 Nov 2026 on; not the repair or contract-operation records, nor the hosted records of 25 and 26 Nov 2026), every voucher and receipt re-verified in the browser, up to 2,000 signed messages a record, a chunk at a time; a summary of the transaction rows and one verdict for the whole record; what is left to `opentab verify demo` is named per record; and OpenTab's agents with the six checks of `opentab verify agents` (below). `/verify` shows the published bundle (the newest hosted record, else the newest default-path run record), `/verify/:id` one run record by id; a bundle file can also be loaded from disk. |
 
 The page never asks for, sees or stores a key or a recovery phrase. Every signature happens in the
@@ -344,6 +344,35 @@ MCP endpoint `https://meter.useopentab.com/mcp` (MCP 2025-11-25); Meter and Nota
 bindings `http, a2a`. The server's first refresh took 11 to 20 s on a loaded laptop (35 s under
 `vite dev`).
 
+### `GET /catalogs.json`
+
+The sellers' catalogs for `/sellers` (`server/catalogs.ts`, format `opentab-seller-catalogs/v1`,
+schema and the page's checks in `src/lib/sellerCatalogs.ts`). A seller's catalog is its ccd-tab/v1
+terms document: the card at its agent_uri names it in the `termsUrl` of its `urn:ccd-tab:v1`
+extension, the seller's gate serves it (`GET /.well-known/ccd-tab/terms`: each route and the most
+one call costs), buyers read the same card before the handshake, and every agreement hashes the
+document into its `terms_hash`. Nothing in ccd-tab/v1 names a richer catalog route (Meter's and
+Notary's `GET /v1/catalog` are their own), so none is guessed. The server reads the registered
+sellers from `INDEXER_URL` (`SellerRegistered`, paged; the first 200 in token order), each one's
+agent_uri from `/v1/agents/:token`, then fetches the card and the terms with the CLI's SSRF-safe
+fetch (https on a name RFC 2606 does not reserve only), and passes the terms bytes on (at most
+16 KiB). The page parses them and checks that SHA-256 of the JCS of the price map (`"[METHOD ]PATH"`
+→ microCCD) is the policy's `priceScheduleHash`, as `opentab init` registers it. A seller without
+one is an answer ("no catalog published", with the reason); a read that failed is "not read" and
+asked again sooner. Bounded and cached like `/agents.json`: 4 sellers at a time, one 45 s
+deadline, a complete answer for 2 minutes, 15 s after a failed read; 503 `catalogs_unavailable`
+when a first refresh fails; each refresh logs counts only (`catalog_reads`).
+
+LOCAL, 6 Dec 2026 (read-only: the public indexer and the sellers' origins): the built app served by
+`server.ts`, whose first refresh read the 5 registered sellers in 10.9 s, and `/sellers` rendered in
+headless Chrome under the production CSP (the indexer's answers relayed with a CORS header, as the
+indexer does not allow a local origin). Meter (1494):
+`https://meter.useopentab.com/.well-known/ccd-tab/terms`, `GET /v1/*` at most 0.005 CCD and
+`POST /v1/ask` at most 3 CCD a call, hashing to its policy's `2580dd7b…`; Notary (1495):
+`https://notary.useopentab.com/.well-known/ccd-tab/terms`, `POST /v1/lint/bulk` at most 2 CCD,
+hashing to `19dd854b…`; the CI run's sellers 1311, 1312 and 1317: no catalog published (their
+cards are on `ci.opentab.invalid`).
+
 ## Dashboard (`/dashboard`)
 
 Every figure comes from the indexer's `GET /v1/metrics/summary` and `/v1/metrics/ledger`
@@ -385,6 +414,7 @@ call: the indexer does not publish that figure.
   serves any domain;
 - `/evidence/*`: run records from the evidence directory, when it exists (above);
 - `GET /agents.json`: the server's reads of OpenTab's agents (above), cached;
+- `GET /catalogs.json`: the server's reads of the registered sellers' terms documents (below), cached;
 - `GET /ci/cards/agent-<token>-<YYYY-MM-DD>-<HHMMSS>Z.json`: a CI agent's card, the exact bytes a
   run pinned with setAgentURI (e2e/testnet/notary-repair.ts), from `CI_CARDS_DIR` (by default the
   repository's `e2e/testnet/cards`, which the image contains). One file per repair run, never
@@ -407,7 +437,7 @@ call: the indexer does not publish that figure.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `INDEXER_URL` | required | indexer / standing API base URL |
+| `INDEXER_URL` | required | indexer / standing API base URL; the server reads it too, for `/catalogs.json` |
 | `FACILITATOR_URL` | required | facilitator base URL (`/sponsor/build`) |
 | `VERIFIER_URL` | required | Bureau attestor base URL |
 | `BUREAU_INDEX` | required | `tab_bureau` instance index (subindex 0), see `docs/deployments/testnet.json` |
@@ -429,7 +459,7 @@ is served from `EVIDENCE_DIR` when that directory exists, else from the build (p
 ## Running
 
 ```sh
-pnpm --dir apps/web dev          # Vite dev server; /config.json from the same variables (local defaults), /evidence/* from e2e/runs, /agents.json live (read-only)
+pnpm --dir apps/web dev          # Vite dev server; /config.json from the same variables (local defaults), /evidence/* from e2e/runs, /agents.json and /catalogs.json live (read-only)
 pnpm --dir apps/web build        # dist/
 pnpm --dir apps/web start        # tsx server.ts, serves dist/ (needs the variables above)
 pnpm --dir apps/web exec vitest run
