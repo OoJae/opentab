@@ -21,6 +21,8 @@ export type Route =
   | { readonly name: 'agentWalletGuide' }
   /** `/statement/<lineId>`: one credit line's tabs and settlements (the page checks the id). */
   | { readonly name: 'statement'; readonly lineId: string }
+  /** `/sellers`: the sellers registered with tab_bureau and their policies. */
+  | { readonly name: 'sellers' }
   | { readonly name: 'notFound' };
 
 const NOT_FOUND: Route = { name: 'notFound' };
@@ -67,6 +69,8 @@ export function matchRoute(pathname: string): Route {
       const lineId = segment(second);
       return lineId === null ? NOT_FOUND : { name: 'statement', lineId };
     }
+    case 'sellers':
+      return second === undefined ? { name: 'sellers' } : NOT_FOUND;
     default:
       return NOT_FOUND;
   }

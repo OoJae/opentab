@@ -42,6 +42,8 @@ describe('matchRoute', () => {
     ['/statement/abc', { name: 'statement', lineId: 'abc' }],
     ['/statement', { name: 'notFound' }],
     ['/statement/3/x', { name: 'notFound' }],
+    ['/sellers', { name: 'sellers' }],
+    ['/sellers/1494', { name: 'notFound' }],
   ])('%s', (path, route) => {
     expect(matchRoute(path)).toEqual(route);
   });

@@ -9,6 +9,7 @@ import { InitPage } from './pages/InitPage.js';
 import { Landing } from './pages/Landing.js';
 import { LinePage } from './pages/LinePage.js';
 import { NotFound } from './pages/NotFound.js';
+import { SellersPage } from './pages/SellersPage.js';
 import { StandingPage } from './pages/StandingPage.js';
 import { StatementPage } from './pages/StatementPage.js';
 import { VerifyPage } from './pages/VerifyPage.js';
@@ -41,6 +42,8 @@ function Routes() {
       return <AgentWalletGuide />;
     case 'statement':
       return <StatementPage key={route.lineId} lineId={route.lineId} />;
+    case 'sellers':
+      return <SellersPage />;
     case 'notFound':
       return <NotFound />;
   }
