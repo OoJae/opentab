@@ -82,6 +82,7 @@ export {
   type DaemonConfig,
   daemonConfigFromEnv,
   defaultSocketPath,
+  KEYD_GRPC_CHANNEL_OPTIONS,
   type RunningDaemon,
   type StartDaemonOptions,
   startDaemon,

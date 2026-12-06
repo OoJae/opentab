@@ -188,9 +188,29 @@ export interface StartDaemonOptions {
   log?: (line: string) => void;
 }
 
+/**
+ * grpc-js channel options for keyd's node client, which sits idle between tabs (the same values as
+ * `TESTNET_CHANNEL_OPTIONS` in @opentab/registry, which keyd does not depend on). The public node
+ * sits behind a load balancer that drops HTTP/2 connections idle for about 10 minutes without
+ * telling the client; a read sent on such a connection hangs until its 15 s deadline, and the
+ * channel can take a minute or more to notice. On 6 Dec 2026 the EVM line run read a tab right
+ * after waiting 10 minutes for its report window, and every read of it failed that way for about
+ * 90 s. Keepalive pings find a dead connection within about 10 s, and a channel idle for 4 minutes
+ * reconnects on its next call.
+ */
+export const KEYD_GRPC_CHANNEL_OPTIONS = Object.freeze({
+  'grpc.keepalive_time_ms': 60_000,
+  'grpc.keepalive_timeout_ms': 10_000,
+  'grpc.keepalive_permit_without_calls': 1,
+  'grpc.client_idle_timeout_ms': 240_000,
+});
+
 /** A TLS gRPC client to the configured node, read-only use. */
 function grpcTabDirectory(cfg: DaemonConfig): TabDirectory {
-  const client = new ConcordiumGRPCNodeClient(cfg.grpcHost, cfg.grpcPort, credentials.createSsl(), { timeout: 15_000 });
+  const client = new ConcordiumGRPCNodeClient(cfg.grpcHost, cfg.grpcPort, credentials.createSsl(), {
+    timeout: 15_000,
+    clientOptions: { ...KEYD_GRPC_CHANNEL_OPTIONS },
+  });
   return new BureauTabDirectory(client, { bureau: cfg.bureau, expectGenesis: cfg.genesis });
 }
 

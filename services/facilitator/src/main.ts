@@ -4,7 +4,7 @@
  */
 import { serve } from '@hono/node-server';
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
-import { assertTestnet, RegistryReader, retryLogFields, startupRead } from '@opentab/registry';
+import { assertTestnet, RegistryReader, retryLogFields, startupRead, TESTNET_CHANNEL_OPTIONS } from '@opentab/registry';
 import { Pool } from 'pg';
 import { GrpcChain } from './chain/grpc.js';
 import { loadConfig } from './config.js';
@@ -23,7 +23,9 @@ async function main(): Promise<void> {
     config.grpc.host,
     config.grpc.port,
     config.grpc.tls ? credentials.createSsl() : credentials.createInsecure(),
-    { timeout: config.grpc.timeoutMs },
+    // Keepalive: the public node's load balancer drops idle connections silently, so the first
+    // sponsor or settle request after a quiet spell would hang to its deadline (TESTNET_CHANNEL_OPTIONS).
+    { timeout: config.grpc.timeoutMs, clientOptions: { ...TESTNET_CHANNEL_OPTIONS } },
   );
   // The public node answers bursts with HTTP 429; the genesis check waits that out (STARTUP_READ_RETRY).
   await startupRead('testnet genesis check', () => assertTestnet(grpc), (r) => jsonLogger('warn', 'node read retry', retryLogFields(r)));

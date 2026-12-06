@@ -4,7 +4,7 @@
  * indexer, closes the pool and exits within a few seconds (src/shutdown.ts).
  */
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
-import { assertTestnet, retryLogFields, startupRead } from '@opentab/registry';
+import { assertTestnet, retryLogFields, startupRead, TESTNET_CHANNEL_OPTIONS } from '@opentab/registry';
 import { Pool } from 'pg';
 import { loadConfig } from './config.js';
 import { assertSearchPath, migrate, pgSql, SCHEMA, SEARCH_PATH_OPTION } from './db/sql.js';
@@ -19,7 +19,8 @@ async function main(): Promise<void> {
     cfg.grpc.host,
     cfg.grpc.port,
     cfg.grpc.tls ? credentials.createSsl() : credentials.createInsecure(),
-    { timeout: cfg.grpc.timeoutMs },
+    // Keepalive: the public node's load balancer drops idle connections silently (TESTNET_CHANNEL_OPTIONS).
+    { timeout: cfg.grpc.timeoutMs, clientOptions: { ...TESTNET_CHANNEL_OPTIONS } },
   );
   // The public node answers bursts with HTTP 429; the genesis check waits that out (STARTUP_READ_RETRY).
   await startupRead('testnet genesis check', () => assertTestnet(grpc), (r) => log('warn', 'node read retry', retryLogFields(r)));
