@@ -1144,3 +1144,11 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   04:22 UTC (about 5 minutes from the upgrade). The source archive and modules are attached to the
   release `tab_bureau-v2` (private until the repository is public). The way back is an upgrade to
   `1d75944d…0ab0`, still deployed, which would refuse EVM lines (`KeyNotBound`) until moved forward.
+- 6 Dec 2026 (owner approved): **Meter's and Notary's `max_new_tabs_per_day` raised from 20 to 200**
+  (audit SEC-5). The bureau counts new tabs per seller and UTC day, not per buyer, so at 20 a handful
+  of owner accounts (tab-gate admits 3 new tabs per owner a day) could use up a seller's day for every
+  other buyer; at 200 that takes about 67. Each tab's credit stays bounded by its line, so the
+  exposure does not grow with the count. `registerSeller` from O1: Meter
+  `9c2098342938a10d17c8158ba5cfbd9b3458dc0c295c8c6a280581c913193ce6`, Notary
+  `588eeea7a4272ed6dcfea44b9118d2ff9fa34b028f357c0946130ea03f400d4d`; existing tabs keep their
+  snapshots (spec §3, `registerSeller`).

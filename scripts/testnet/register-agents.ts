@@ -126,7 +126,10 @@ function sellerPolicy(maxTabCcd: bigint, prices: Readonly<Record<string, string>
     // One minute lets the staged Lapse tab run its compressed two-minute cycle.
     minCycleMs: '60000',
     maxCycleMs: '86400000',
-    maxNewTabsPerDay: 20,
+    // The bureau counts new tabs per seller and UTC day, not per buyer, so a low budget lets a few
+    // owner accounts use it up for everyone (audit SEC-5). With tab-gate's 3 new tabs per owner a
+    // day, 200 takes about 67 owner accounts to exhaust; each tab's credit stays bounded by its line.
+    maxNewTabsPerDay: 200,
     priceScheduleHash: priceScheduleHash(prices),
     admitBadgeInvalid,
   };
