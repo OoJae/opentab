@@ -10,7 +10,15 @@
 import { randomBytes } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { type ContractAddress, formatContractAddress, parseContractAddress, TESTNET_CIS8, TESTNET_CIS8004, TESTNET_GENESIS_HEX } from '@opentab/codec';
+import {
+  type ContractAddress,
+  formatContractAddress,
+  isEip155Namespace,
+  parseContractAddress,
+  TESTNET_CIS8,
+  TESTNET_CIS8004,
+  TESTNET_GENESIS_HEX,
+} from '@opentab/codec';
 import { isAccountAddress } from '@opentab/registry';
 import { z } from 'zod';
 import { agentServiceSchema, agentSkillSchema, normalizeBaseUrl } from './card.js';
@@ -37,6 +45,8 @@ export type StepStatus = (typeof STEP_STATUSES)[number];
 
 const address = z.string().max(64).refine(isAccountAddress, 'an account address');
 const hex32 = z.string().regex(/^[0-9a-f]{64}$/, '32 bytes of lowercase hex');
+/** A 33-byte compressed secp256k1 public key (an EVM session key), lowercase hex. */
+const hex33 = z.string().regex(/^0[23][0-9a-f]{64}$/, 'a 33-byte compressed secp256k1 key (02 or 03, then 32 bytes) in lowercase hex');
 const hex = z.string().regex(/^([0-9a-f]{2}){0,65536}$/, 'lowercase hex');
 const u64 = z.string().regex(/^(0|[1-9][0-9]{0,19})$/, 'a u64 decimal string').refine((s) => BigInt(s) < 1n << 64n, 'u64 out of range');
 const contract = z.string().regex(/^<\d{1,20},\d{1,20}>$/, '`<index,subindex>`');
@@ -58,6 +68,30 @@ export const sellerPolicySchema = z
   .refine((p) => BigInt(p.minCycleMs) <= BigInt(p.maxCycleMs), 'minCycleMs must not exceed maxCycleMs');
 export type SellerPolicyJson = z.infer<typeof sellerPolicySchema>;
 
+/**
+ * What is wrong with a spec's session key, in plain words: an EVM key (spec §1.2) is a buyer's,
+ * under an `eip155:<chain id>` namespace, with a 33-byte expected key, and signs no card (keyd signs
+ * cards with ed25519 keys only); an ed25519 key names no namespace and expects 32 bytes.
+ */
+export function sessionKeySpecProblems(
+  k: { readonly role: string; readonly keyType?: string | undefined; readonly namespace?: string | undefined; readonly expectedPublicKey: string | null },
+  signCard: boolean,
+): string[] {
+  const problems: string[] = [];
+  if (k.keyType === 'secp256k1') {
+    if (k.role !== 'buyer') problems.push(`only a buyer session key may be an EVM (secp256k1) key; a ${k.role} key is ed25519`);
+    if (k.namespace === undefined || !isEip155Namespace(k.namespace)) {
+      problems.push('an EVM session key needs its namespace, eip155:<chain id> (1 to 32 digits, no leading zero)');
+    }
+    if (k.expectedPublicKey !== null && k.expectedPublicKey.length !== 66) problems.push('the expected public key of an EVM session key is 33 bytes');
+    if (signCard) problems.push('an EVM session key signs no agent card; leave signCard off');
+  } else {
+    if (k.namespace !== undefined) problems.push('a session key namespace is given only for an EVM (secp256k1) key');
+    if (k.expectedPublicKey !== null && k.expectedPublicKey.length !== 64) problems.push('the expected public key of an ed25519 session key is 32 bytes');
+  }
+  return problems;
+}
+
 /** Who the agent is and how it is onboarded. */
 export const agentSpecSchema = z
   .object({
@@ -78,7 +112,15 @@ export const agentSpecSchema = z
         role: z.enum(['buyer', 'seller', 'attestor', 'ci-attestor']),
         /** Refuse to generate: the key must already be in keyd's directory (attestor keys). */
         mustExist: z.boolean(),
-        expectedPublicKey: hex32.nullable(),
+        /** 32 bytes for an ed25519 key, 33 (compressed) for an EVM key. */
+        expectedPublicKey: z.union([hex32, hex33]).nullable(),
+        /**
+         * `secp256k1`: an EVM buyer session key (spec §1.2), bound with an `ethereum-personal-sign`
+         * proof under `namespace`. Absent: an ed25519 key (plans saved before EVM keys).
+         */
+        keyType: z.literal('secp256k1').optional(),
+        /** The `eip155:<chain id>` namespace of an EVM key; absent for an ed25519 key. */
+        namespace: z.string().max(64).optional(),
       })
       .strict(),
     seller: z.object({ policy: sellerPolicySchema }).strict().nullable(),
@@ -108,6 +150,7 @@ export const agentSpecSchema = z
       ctx.addIssue({ code: 'custom', message: 'handshake bindings repeat', path: ['handshakeBindings'] });
     }
     if (new Set(s.steps).size !== s.steps.length) ctx.addIssue({ code: 'custom', message: 'steps repeat', path: ['steps'] });
+    for (const message of sessionKeySpecProblems(s.sessionKey, s.signCard === true)) ctx.addIssue({ code: 'custom', message, path: ['sessionKey'] });
   });
 export type AgentSpec = z.infer<typeof agentSpecSchema>;
 
@@ -158,7 +201,8 @@ export const planSchema = z
     bureau: contract,
     spec: agentSpecSchema,
     tokenId: u64.nullable(),
-    sessionKey: z.object({ publicKey: hex32, keyIdHex: hex }).strict().nullable(),
+    /** The bound key: 32 bytes (ed25519) or 33 (an EVM key), and its serialized ExternalKeyId. */
+    sessionKey: z.object({ publicKey: z.union([hex32, hex33]), keyIdHex: hex }).strict().nullable(),
     cards: z.object({ initial: cardRef.nullable(), badged: cardRef.nullable() }).strict(),
     steps: z.object({
       register: stepRecordSchema,
@@ -179,7 +223,16 @@ export interface AgentSpecInput extends Omit<AgentSpec, 'webBaseUrl' | 'staged' 
   readonly register?: { readonly uri: string; readonly metadataHash: string | null } | null;
   readonly services?: AgentSpec['services'];
   readonly steps?: readonly StepName[];
-  readonly sessionKey: { readonly name: string; readonly role: AgentSpec['sessionKey']['role']; readonly mustExist?: boolean; readonly expectedPublicKey?: string | null };
+  readonly sessionKey: {
+    readonly name: string;
+    readonly role: AgentSpec['sessionKey']['role'];
+    readonly mustExist?: boolean;
+    readonly expectedPublicKey?: string | null;
+    /** `secp256k1` for an EVM buyer session key; default `ed25519`. */
+    readonly keyType?: 'ed25519' | 'secp256k1';
+    /** The `eip155:<chain id>` namespace of an EVM key. */
+    readonly namespace?: string;
+  };
 }
 
 function freshStep(now: string, skipped: boolean): StepRecord {
@@ -221,6 +274,9 @@ export function createPlan(input: AgentSpecInput, opts: { readonly bureau: Contr
       role: input.sessionKey.role,
       mustExist: input.sessionKey.mustExist ?? false,
       expectedPublicKey: input.sessionKey.expectedPublicKey ?? null,
+      // An ed25519 key (the default) is written as before EVM keys: no keyType, no namespace.
+      ...(input.sessionKey.keyType === 'secp256k1' ? { keyType: 'secp256k1' as const } : {}),
+      ...(input.sessionKey.namespace === undefined ? {} : { namespace: input.sessionKey.namespace }),
     },
   };
   const parsed = agentSpecSchema.safeParse(spec);

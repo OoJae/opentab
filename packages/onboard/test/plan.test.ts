@@ -32,8 +32,36 @@ describe('createPlan', () => {
     ['a tier above T2', specFor('seller', { seller: { policy: { ...POLICY, minBuyerTier: 3 } } }), 'plan_invalid'],
     ['no steps', specFor('buyer', { steps: [] }), 'plan_invalid'],
     ['wallet = owner', specFor('buyer', { agentWallet: OWNER }), 'wallet_is_owner'],
+    // An EVM session key (spec §1.2) is a buyer's, under eip155:<chain id>, 33 bytes, and signs no card.
+    ['an EVM seller key', specFor('seller', { sessionKey: { name: 'm', role: 'seller', keyType: 'secp256k1', namespace: 'eip155:84532' } }), 'plan_invalid'],
+    ['an EVM attestor key', specFor('operator', { sessionKey: { name: 'm', role: 'attestor', keyType: 'secp256k1', namespace: 'eip155:84532' } }), 'plan_invalid'],
+    ['an EVM key with no namespace', specFor('buyer', { sessionKey: { name: 'm', role: 'buyer', keyType: 'secp256k1' } }), 'plan_invalid'],
+    ['an EVM key under eip155:0', specFor('buyer', { sessionKey: { name: 'm', role: 'buyer', keyType: 'secp256k1', namespace: 'eip155:0' } }), 'plan_invalid'],
+    ['an EVM key under a chain id with a leading 0', specFor('buyer', { sessionKey: { name: 'm', role: 'buyer', keyType: 'secp256k1', namespace: 'eip155:01' } }), 'plan_invalid'],
+    ['an EVM key under ccdtab:session-v1', specFor('buyer', { sessionKey: { name: 'm', role: 'buyer', keyType: 'secp256k1', namespace: 'ccdtab:session-v1' } }), 'plan_invalid'],
+    ['an EVM key expecting 32 bytes', specFor('buyer', { sessionKey: { name: 'm', role: 'buyer', keyType: 'secp256k1', namespace: 'eip155:84532', expectedPublicKey: 'ab'.repeat(32) } }), 'plan_invalid'],
+    ['an EVM key expecting a bad prefix', specFor('buyer', { sessionKey: { name: 'm', role: 'buyer', keyType: 'secp256k1', namespace: 'eip155:84532', expectedPublicKey: `04${'ab'.repeat(32)}` } }), 'plan_invalid'],
+    ['an EVM key that signs the card', specFor('buyer', { signCard: true, sessionKey: { name: 'm', role: 'buyer', keyType: 'secp256k1', namespace: 'eip155:84532' } }), 'plan_invalid'],
+    ['an ed25519 key with a namespace', specFor('buyer', { sessionKey: { name: 'm', role: 'buyer', namespace: 'eip155:84532' } }), 'plan_invalid'],
+    ['an ed25519 key expecting 33 bytes', specFor('buyer', { sessionKey: { name: 'm', role: 'buyer', expectedPublicKey: `02${'ab'.repeat(32)}` } }), 'plan_invalid'],
   ])('refuses %s', (_name, spec, code) => {
     expect(() => createPlan(spec, { bureau: BUREAU })).toThrow(expect.objectContaining({ code }));
+  });
+});
+
+describe('an EVM buyer key in the plan', () => {
+  it('writes the key type and namespace for an EVM key only', () => {
+    const evm = createPlan(specFor('buyer', { sessionKey: { name: 'scout', role: 'buyer', keyType: 'secp256k1', namespace: 'eip155:84532' } }), { bureau: BUREAU });
+    expect(evm.spec.sessionKey).toEqual({ name: 'scout', role: 'buyer', mustExist: false, expectedPublicKey: null, keyType: 'secp256k1', namespace: 'eip155:84532' });
+    expect(parsePlan(JSON.parse(JSON.stringify(evm)))).toEqual(evm);
+    const ed = createPlan(specFor('buyer', { sessionKey: { name: 'scout', role: 'buyer', keyType: 'ed25519' } }), { bureau: BUREAU });
+    expect(ed.spec.sessionKey).toEqual({ name: 'scout', role: 'buyer', mustExist: false, expectedPublicKey: null });
+  });
+
+  it('refuses a saved plan edited into an EVM seller key', () => {
+    const plan = JSON.parse(JSON.stringify(createPlan(specFor('seller'), { bureau: BUREAU }))) as { spec: { sessionKey: Record<string, unknown> } };
+    plan.spec.sessionKey = { ...plan.spec.sessionKey, keyType: 'secp256k1', namespace: 'eip155:84532' };
+    expect(() => parsePlan(plan)).toThrow(expect.objectContaining({ code: 'plan_invalid' }));
   });
 });
 

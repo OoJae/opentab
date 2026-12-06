@@ -91,15 +91,32 @@ export interface WalletProver {
 /** A session (or attestor) key held in keyd's key directory. */
 export interface SessionKeyInfo {
   readonly name: string;
-  /** 32 bytes. */
+  /** 32 bytes (ed25519), or 33 (compressed secp256k1, an EVM buyer session key). */
   readonly publicKey: Uint8Array;
   readonly keyId: ExternalKeyId;
 }
 
+/** Which key {@link SessionKeys.ensure} is asked for. */
+export interface SessionKeyRequest {
+  /** Refuse to generate: the key must already be in keyd's directory. */
+  readonly mustExist: boolean;
+  /** `secp256k1` for an EVM buyer session key (spec §1.2); absent or `ed25519` for an ed25519 key. */
+  readonly keyType?: 'ed25519' | 'secp256k1';
+  /** The `eip155:<chain id>` namespace of an EVM key; given only with `keyType: 'secp256k1'`. */
+  readonly namespace?: string;
+}
+
 export interface SessionKeys {
-  /** The key `name`, generated for `role` when absent unless `mustExist`. */
-  ensure(name: string, role: SessionKeyRole, opts: { readonly mustExist: boolean }): Promise<SessionKeyInfo>;
-  /** The key's raw ed25519 signature over the CIS-8 canonical bytes (solana-ed25519). */
+  /**
+   * The key `name`, generated for `role` when absent unless `mustExist`. A key of another type
+   * than the one asked for (or an EVM key under another namespace) is refused (`key_mismatch`).
+   */
+  ensure(name: string, role: SessionKeyRole, opts: SessionKeyRequest): Promise<SessionKeyInfo>;
+  /**
+   * The key's CIS-8 proof over the canonical bytes, in the key's scheme: its raw ed25519 signature
+   * (`solana-ed25519`, 64 bytes) for an ed25519 key, the `ethereum-personal-sign` proof (65 bytes
+   * `r‖s‖v`) for an EVM key, which signs only its own binding.
+   */
   signCis8(name: string, canonical: Uint8Array): Promise<Uint8Array>;
   /**
    * The agent's A2A card signature by the key (spec §2.12), through keyd's typed `signCard`: keyd

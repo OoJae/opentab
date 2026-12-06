@@ -11,7 +11,11 @@ An agent ends up with:
 - an `agentWallet` that is a **different** account (refused when it equals the owner), set with the
   wallet's raw ed25519 proof over the 162-byte `setAgentWallet` message;
 - a keyd session key (or the Bureau's attestor key) bound to the owner in CIS-8 under
-  `ccdtab:session-v1` (`ccdtab:attestor-v1`), proof scheme `solana-ed25519`;
+  `ccdtab:session-v1` (`ccdtab:attestor-v1`), proof scheme `solana-ed25519`; or, for a buyer
+  that asks for one (`sessionKey.keyType: 'secp256k1'`, `namespace: 'eip155:<chain id>'`), an EVM
+  session key (spec §1.2): a keyd secp256k1 key, 33 bytes compressed, bound with the 65-byte
+  `ethereum-personal-sign` proof keyd signs over the EIP-191 digest of the CIS-8 canonical bytes.
+  An EVM key signs no card (`signCard` is refused for it), and a seller or attestor key is ed25519;
 - an A2A v1.0 Agent Card with the Concordium badge and the ccd-tab/v1 extension, served
   content-addressed at `<publicBaseUrl>/cards/<sha256>.json` and pinned with `setAgentURI`;
 - for sellers, a `tab_bureau.registerSeller` record with its policy; for buyers, the web consent URL
@@ -72,7 +76,7 @@ and the signed transaction while it is in flight.
 |---|---|---|
 | `register` | CIS-8004 `register` from the owner, with the pre-badge card URL and hash (or the spec's override) | the `Registered` event names the owner; the token id is recorded |
 | `setAgentWallet` | nonce from the chain, the 162-byte message from the codec, the wallet's raw proof, sent by the owner | `AgentWalletSet` names W and `agentOf` shows W ≠ owner |
-| `sessionKey` | keyd key for the role (generated unless it must exist; a small-order or non-canonical public key is refused with `key_mismatch` before anything is signed), the CIS-8 canonical bytes, its signature, `registerExternalKey` from the owner | `ExternalKeyRegistered` and `ownerOfKey` Active for the owner |
+| `sessionKey` | keyd key for the role (generated unless it must exist; a small-order or non-canonical public key is refused with `key_mismatch` before anything is signed; a key file of another type or eip155 namespace than the plan asks for is refused by name), the CIS-8 canonical bytes, its signature (`solana-ed25519`, or `ethereum-personal-sign` for an EVM key, verified and recovered to the key before sending), `registerExternalKey` from the owner | `ExternalKeyRegistered` and `ownerOfKey` Active for the owner |
 | `badge` | `localBadge`, cross-checked with `build_agent_badge` with `agent_wallet` = W (the card carries the local block, so a plan always builds the same bytes), the badged card (signed when the plan says `signCard`) stored, `setAgentURI` | the served bytes hash to the pinned hash, the local badge recomputation passes with wallet = registry wallet, and hosted check-badge says `badge_valid` (`pending_hosting` until then) |
 | `role` | sellers: `registerSeller` with the policy; buyers: the consent URL | `SellerRegistered` with the policy hash; buyers stop at `awaiting_owner` |
 
@@ -112,8 +116,9 @@ SHA-256 of `serializeBlockItem` (checked against a live testnet transaction in t
 - `checkFunding(chain, plan)`: the owner's available balance against what onboarding needs (the
   CLI's faucet prompt runs it before any transaction).
 - `planSummary(plan)`: one line per step with status, transaction and link.
-- `consentUrl(webBaseUrl, { tokenId, owner, sessionKeyHex, bureau, terms? }, now?)`: the web app's
-  consent page, `<web>/line/<token>#p=<base64url LineProposalV1>` with the session key and the
+- `consentUrl(webBaseUrl, { tokenId, owner, sessionKeyHex, sessionKeyNamespace?, bureau, terms? }, now?)`:
+  the web app's consent page, `<web>/line/<token>#p=<base64url LineProposalV1>` with the session key
+  (32-byte ed25519, or a 33-byte EVM key with its `eip155:<chain id>` `sessionKeyNamespace`) and the
   proposed terms (`DEFAULT_LINE_TERMS`: 100 CCD line, 25 CCD per seller, 1-day cycle, valid 30 days).
 - `submitUpdate(update, { chain, signer })`: one owner transaction outside a plan (dry run, +20 %,
   key file or unsigned payload).

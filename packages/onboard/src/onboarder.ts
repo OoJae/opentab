@@ -7,7 +7,8 @@
  *    `set_agent_wallet_canonical_bytes`), the wallet's raw ed25519 proof, sent by the owner;
  *    refused when the wallet is the owner.
  * 3. `sessionKey`: a keyd key for the role, its CIS-8 canonical binding signature, and
- *    `registerExternalKey` from the owner (`solana-ed25519`).
+ *    `registerExternalKey` from the owner: an ed25519 key with a `solana-ed25519` proof, or a
+ *    buyer's EVM key (secp256k1, `eip155:<chain id>`, spec §1.2) with an `ethereum-personal-sign` one.
  * 4. `badge`: the local badge block (cross-checked with MCP `build_agent_badge` with
  *    `agent_wallet` = W), the content-addressed card (signed by the session key through keyd's `signCard` when
  *    the plan's `signCard` is set, spec §2.12), `setAgentURI`; done once the hosted card passes the
@@ -25,27 +26,39 @@ import {
   bytesEqual,
   type ContractAddress,
   cis8CanonicalMessage,
+  cis8EvmCanonicalMessage,
   contractAddressEqual,
   decodeBureauEvent,
   decodeCis8004Event,
   decodeCis8Event,
   ed25519KeyId,
+  decodeExternalKeyId,
+  encodeCis8EvmRegisterParams,
   encodeExternalKeyId,
   encodeRegisterExternalKeyParams,
   encodeRegisterSellerParams,
   encodeSetAgentWalletParams,
+  evmAddress,
+  type ExternalKeyId,
   externalKeyIdEqual,
   fromHex,
+  isEip155Namespace,
+  isSecp256k1PublicKey,
   isStrictEd25519PublicKey,
+  KEY_TYPE_ED25519,
+  KEY_TYPE_SECP256K1_COMPRESSED,
   parseContractAddress,
   policyHash,
+  PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN,
   PROOF_SCHEME_SOLANA_ED25519,
   type SellerPolicy,
   setAgentWalletMessage,
+  secp256k1KeyId,
   sha256,
   singleKeyAccountSignatures,
   toHex,
   verifyCis8Canonical,
+  verifyCis8EvmProof,
 } from '@opentab/codec';
 import { agentBadge, type AgentView, checkCardSignatures, evaluateBadge } from '@opentab/registry';
 import { badgeDifferences, badgeFromMcpCard, badgeIssues, localBadge, type Badge } from './badge.js';
@@ -65,6 +78,8 @@ import type {
   OnboardLog,
   OwnerSigner,
   RegistryMcp,
+  SessionKeyInfo,
+  SessionKeyRequest,
   SessionKeys,
   TxOutcome,
   WalletProver,
@@ -363,20 +378,20 @@ export class Onboarder {
     const plan = this.#plan;
     const rec = plan.steps.sessionKey;
     const { spec } = plan;
-    const key = await this.#d.keys.ensure(spec.sessionKey.name, spec.sessionKey.role, { mustExist: spec.sessionKey.mustExist });
+    const key = await this.#d.keys.ensure(spec.sessionKey.name, spec.sessionKey.role, sessionKeyRequest(spec.sessionKey));
     if (spec.sessionKey.expectedPublicKey !== null && toHex(key.publicKey) !== spec.sessionKey.expectedPublicKey) {
       throw new OnboardError('key_mismatch', `key ${spec.sessionKey.name} is not the expected public key`);
     }
-    // A small-order key signs every message at once under the contract's ZIP-215 rules, and the
-    // CIS-8 namespace forbids binding one (spec/cis8-namespace-ccdtab.md). A seed never yields one.
-    if (!isStrictEd25519PublicKey(key.publicKey)) {
-      throw new OnboardError('key_mismatch', `key ${spec.sessionKey.name} is not a usable ed25519 key: it is of small order or not a canonical point`);
-    }
-    const keyId = ed25519KeyId(key.publicKey, key.keyId.namespace);
-    if (!externalKeyIdEqual(keyId, key.keyId)) throw new OnboardError('key_mismatch', 'the key id is not a 32-byte ed25519 key');
+    const evm = spec.sessionKey.keyType === 'secp256k1';
+    const keyId = evm ? evmSessionKeyId(spec.sessionKey.name, key, spec.sessionKey.namespace) : ed25519SessionKeyId(spec.sessionKey.name, key);
+    const scheme = evm ? PROOF_SCHEME_ETHEREUM_PERSONAL_SIGN : PROOF_SCHEME_SOLANA_ED25519;
     plan.sessionKey = { publicKey: toHex(key.publicKey), keyIdHex: toHex(encodeExternalKeyId(keyId)) };
     rec.data.publicKey = toHex(key.publicKey);
     rec.data.namespace = keyId.namespace;
+    if (evm) {
+      rec.data.keyType = keyId.keyType;
+      rec.data.evmAddress = evmAddress(keyId.publicKey);
+    }
     if (rec.status !== 'submitted' && !this.#sentByOwner(rec, 'sessionKey')) {
       const bound = await this.#d.chain.ownerOfKey(keyId);
       if (bound?.status === 'Active') {
@@ -386,21 +401,27 @@ export class Onboarder {
     }
     const outcome = await this.#transact('sessionKey', async () => {
       const owner = accountAddressFromBase58(spec.owner);
-      const input = { account: owner, externalKey: keyId, proofScheme: PROOF_SCHEME_SOLANA_ED25519, contract: this.#cis8(), genesis: this.#genesis() };
-      const canonical = cis8CanonicalMessage(input);
+      const proofInput = { account: owner, externalKey: keyId, contract: this.#cis8(), genesis: this.#genesis() };
+      const input = { ...proofInput, proofScheme: scheme };
+      // The EVM form checks the key id is an eip155 secp256k1-compressed one; the bytes are the same.
+      const canonical = evm ? cis8EvmCanonicalMessage(proofInput) : cis8CanonicalMessage(input);
       await this.#crossCheck(rec, 'build_cis8_canonical_bytes', canonical, (m) =>
-        m.cis8CanonicalBytes({ account: spec.owner, namespace: keyId.namespace, keyType: keyId.keyType, publicKeyHex: toHex(keyId.publicKey), proofScheme: PROOF_SCHEME_SOLANA_ED25519 }),
+        m.cis8CanonicalBytes({ account: spec.owner, namespace: keyId.namespace, keyType: keyId.keyType, publicKeyHex: toHex(keyId.publicKey), proofScheme: scheme }),
       );
       const signature = await this.#d.keys.signCis8(spec.sessionKey.name, canonical);
-      if (!verifyCis8Canonical(input, signature)) throw new OnboardError('key_mismatch', 'the key did not sign the CIS-8 canonical bytes');
-      const parameter = encodeRegisterExternalKeyParams({ externalKey: keyId, proof: { scheme: PROOF_SCHEME_SOLANA_ED25519, signature }, metadata: [] });
+      // An EVM proof is r‖s‖v over the EIP-191 digest; it must also recover this very key.
+      const verified = evm ? verifyCis8EvmProof(proofInput, signature) : verifyCis8Canonical(input, signature);
+      if (!verified) throw new OnboardError('key_mismatch', `the key did not sign the CIS-8 canonical bytes (${scheme})`);
+      const parameter = evm
+        ? encodeCis8EvmRegisterParams(keyId, signature)
+        : encodeRegisterExternalKeyParams({ externalKey: keyId, proof: { scheme, signature }, metadata: [] });
       await this.#crossCheck(rec, 'build_cis8_register', parameter, (m) =>
         m.buildCis8Register({
           sender: spec.owner,
           namespace: keyId.namespace,
           keyType: keyId.keyType,
           publicKeyHex: toHex(keyId.publicKey),
-          scheme: PROOF_SCHEME_SOLANA_ED25519,
+          scheme,
           signatureHex: toHex(signature),
         }),
       );
@@ -414,7 +435,8 @@ export class Onboarder {
     }
     const bound = await this.#d.chain.ownerOfKey(keyId);
     if (bound?.status !== 'Active' || bound.owner !== spec.owner) throw new OnboardError('tx_unexpected', 'ownerOfKey does not show the key Active for the owner');
-    this.#log('sessionKey', `${keyId.namespace} key ${rec.data.publicKey} bound`, outcome.txHash);
+    const what = evm ? `EVM key ${rec.data.evmAddress ?? ''} (${rec.data.publicKey})` : `key ${rec.data.publicKey}`;
+    this.#log('sessionKey', `${keyId.namespace} ${what} bound`, outcome.txHash);
     return this.#finish(rec, 'done');
   }
 
@@ -534,12 +556,15 @@ export class Onboarder {
     const tokenId = this.#tokenId();
     if (spec.role === 'buyer') {
       const key = this.#boundKey('bind the session key before opening a line');
-      rec.data.consentUrl = consentUrl(spec.webBaseUrl, { tokenId, owner: spec.owner, sessionKeyHex: key.publicKey, bureau: planBureau(plan) }, this.#now());
+      // An EVM key's link names its namespace; an ed25519 key's link is as it always was.
+      const namespace = key.keyId.keyType === KEY_TYPE_SECP256K1_COMPRESSED ? { sessionKeyNamespace: key.keyId.namespace } : {};
+      rec.data.consentUrl = consentUrl(spec.webBaseUrl, { tokenId, owner: spec.owner, sessionKeyHex: key.publicKey, bureau: planBureau(plan), ...namespace }, this.#now());
       this.#log('role', `the owner opens the line at ${rec.data.consentUrl}`);
       return this.#finish(rec, 'awaiting_owner', { halt: 'awaiting_owner' });
     }
     if (spec.role !== 'seller' || spec.seller === null) return this.#finish(rec, 'skipped');
     const key = this.#boundKey('bind the seller session key before registerSeller');
+    if (key.keyId.keyType !== KEY_TYPE_ED25519) throw new OnboardError('key_mismatch', 'a seller session key is ed25519; the plan names another key type');
     const keyId = ed25519KeyId(fromHex(key.publicKey, 32));
     const p = spec.seller.policy;
     const policy: SellerPolicy = {
@@ -774,14 +799,33 @@ export class Onboarder {
     return fromHex(this.#plan.genesis, 32);
   }
 
-  /** The plan's bound session key; a small-order or non-canonical one (an edited plan) is refused. */
-  #boundKey(unbound: string): NonNullable<Plan['sessionKey']> {
+  /**
+   * The plan's bound session key and its key id, checked again (an edited plan): an ed25519 key
+   * of small order or not a canonical point is refused, and so is an EVM key that is not a 33-byte
+   * point under an eip155 namespace, or a key id that does not name the plan's public key.
+   */
+  #boundKey(unbound: string): NonNullable<Plan['sessionKey']> & { readonly keyId: ExternalKeyId } {
     const key = this.#plan.sessionKey;
     if (key === null) throw new OnboardError('step_blocked', unbound);
-    if (!isStrictEd25519PublicKey(fromHex(key.publicKey, 32))) {
-      throw new OnboardError('key_mismatch', 'the plan’s session key is of small order or not a canonical point');
+    let keyId: ExternalKeyId;
+    try {
+      keyId = decodeExternalKeyId(fromHex(key.keyIdHex));
+    } catch {
+      throw new OnboardError('key_mismatch', 'the plan’s session key id does not decode');
     }
-    return key;
+    const publicKey = fromHex(key.publicKey);
+    if (!bytesEqual(keyId.publicKey, publicKey)) throw new OnboardError('key_mismatch', 'the plan’s session key id names another public key');
+    if (keyId.keyType === KEY_TYPE_SECP256K1_COMPRESSED) {
+      if (publicKey.length !== 33 || !isSecp256k1PublicKey(publicKey) || !isEip155Namespace(keyId.namespace)) {
+        throw new OnboardError('key_mismatch', 'the plan’s EVM session key is not a 33-byte secp256k1 key under an eip155 namespace');
+      }
+      return { ...key, keyId };
+    }
+    if (keyId.keyType !== KEY_TYPE_ED25519 || publicKey.length !== 32 || isEip155Namespace(keyId.namespace)) {
+      throw new OnboardError('key_mismatch', 'the plan’s session key is neither a 32-byte ed25519 key nor a 33-byte EVM key under an eip155 namespace');
+    }
+    if (!isStrictEd25519PublicKey(publicKey)) throw new OnboardError('key_mismatch', 'the plan’s session key is of small order or not a canonical point');
+    return { ...key, keyId };
   }
 
   #cis8004Events(o: TxOutcome) {
@@ -857,4 +901,35 @@ function tryDecode<T>(decode: (b: Uint8Array) => T): (b: Uint8Array) => T | null
       return null;
     }
   };
+}
+
+/** What onboarding asks keyd for: an ed25519 key (the default) or a buyer's EVM key under its namespace. */
+function sessionKeyRequest(k: Plan['spec']['sessionKey']): SessionKeyRequest {
+  if (k.keyType !== 'secp256k1') return { mustExist: k.mustExist };
+  return { mustExist: k.mustExist, keyType: 'secp256k1', ...(k.namespace === undefined ? {} : { namespace: k.namespace }) };
+}
+
+/**
+ * The key id of an ed25519 session key. A small-order key signs every message at once under the
+ * contract's ZIP-215 rules, and the CIS-8 namespace forbids binding one
+ * (spec/cis8-namespace-ccdtab.md). A seed never yields one.
+ */
+function ed25519SessionKeyId(name: string, key: SessionKeyInfo): ExternalKeyId {
+  if (key.publicKey.length !== 32 || !isStrictEd25519PublicKey(key.publicKey)) {
+    throw new OnboardError('key_mismatch', `key ${name} is not a usable ed25519 key: it is of small order or not a canonical point`);
+  }
+  const keyId = ed25519KeyId(key.publicKey, key.keyId.namespace);
+  if (!externalKeyIdEqual(keyId, key.keyId)) throw new OnboardError('key_mismatch', 'the key id is not a 32-byte ed25519 key');
+  return keyId;
+}
+
+/** The key id of a buyer's EVM session key: a 33-byte compressed secp256k1 point under the plan's eip155 namespace. */
+function evmSessionKeyId(name: string, key: SessionKeyInfo, namespace: string | undefined): ExternalKeyId {
+  if (key.publicKey.length !== 33 || !isSecp256k1PublicKey(key.publicKey)) {
+    throw new OnboardError('key_mismatch', `key ${name} is not a usable EVM key: not a 33-byte compressed secp256k1 point`);
+  }
+  if (namespace === undefined || !isEip155Namespace(namespace)) throw new OnboardError('invalid_input', 'an EVM session key needs its eip155:<chain id> namespace');
+  const keyId = secp256k1KeyId(key.publicKey, namespace);
+  if (!externalKeyIdEqual(keyId, key.keyId)) throw new OnboardError('key_mismatch', `the key id is not a 33-byte EVM key under ${namespace}`);
+  return keyId;
 }
