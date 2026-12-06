@@ -98,17 +98,22 @@
     "status": "Not done. Planned for Mon 7 Dec 2026 by the operator after review: deployModule then upgrade { module: ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d, migrate: None } from DEPLOYER (the admin), with `pnpm exec tsx scripts/testnet/upgrade-bureau.ts --execute`.",
     "rollback": "upgrade back to 1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0 (still deployed, same layout). After a rollback, tabs of lines pinned to an EVM key cannot settle (KeyNotBound) until the instance moves forward again; ed25519 lines are unaffected (tests/upgrade.rs).",
     "dryRun": {
-      "command": "pnpm exec tsx scripts/testnet/upgrade-bureau.ts",
-      "ranAt": "2026-12-05",
-      "atBlock": "6634f304eda79f15cf57b7bcc2589384b40bdf6d415849ae3df36f39b038bae9",
+      "command": "pnpm exec tsx scripts/testnet/upgrade-bureau.ts --build-record docs/deployments/verifiable-build-v2.json",
+      "ranAt": "2026-12-06",
+      "atBlock": "04a01bee917d0aed8410d8108d074914067ef23e297af4778f2623c4a9cf8345",
       "result": "all checks passed; nothing was sent; no key file read",
-      "checks": "testnet genesis; the instance runs 1d75944d and holds 0 CCD; the config view equals the recorded init bytes; the admin is DEPLOYER 3sd3fK6BbwyKVaV3HKFX4e11tJvwKtc71R7driob1jCH1pPx7y; 134 views read; the local module carries the recorded image and archive hash; upgrade to the running module as the admin with migrate None succeeds (1372 NRG, Upgraded 1d75944d -> 1d75944d, no CCD moved) and is refused for another sender",
+      "checks": "testnet genesis; the source archive hashes to sourceArchive.sha256; verify-build recorded with exit code 0 for this module and archive; the instance runs 1d75944d and holds 0 CCD; the config view equals the recorded init bytes; the admin is DEPLOYER 3sd3fK6BbwyKVaV3HKFX4e11tJvwKtc71R7driob1jCH1pPx7y; 134 views read. The module is not on chain yet, so --execute deploys it first and then dry-runs upgrade and one migrate probe per view before sending.",
       "wouldSend": [
-        "deployModule (141825 bytes, module 8bb71594..., 156167 NRG = 1646.162111 CCD at that block) from DEPLOYER",
-        "updateContract <13064,0> tab_bureau.upgrade, 0 CCD, parameter 8bb715942110163971e48e8d94a61cf211308f7ea4557fd28cdd87b37ddf2b3900 (migrate None), from DEPLOYER, after a dry run of that exact call once the module is on chain"
+        "deployModule (141825 bytes, module ab406c91..., 156167 NRG = 1640.558768 CCD at that block) from DEPLOYER",
+        "updateContract <13064,0> tab_bureau.upgrade, 0 CCD, parameter ab406c91f7f46490222bea01101c9d0cc7185f01052bf08499300f263907d96d00 (migrate None), from DEPLOYER, after a dry run of that exact call and of every migrate probe once the module is on chain"
       ],
-      "deployerBalanceCcd": "15319.067132",
-      "note": "This dry run ran on 5 Dec against the earlier build (module 8bb71594…) with that day's script. Run it again with the current scripts/testnet/upgrade-bureau.ts and this record before any upgrade."
+      "stateTest": {
+        "command": "pnpm exec tsx scripts/testnet/upgrade-bureau.ts --build-record docs/deployments/verifiable-build-v2.json --save-onchain-module <file>; cd contracts/tab_bureau_props && TAB_BUREAU_UPGRADE_FROM=<file> TAB_BUREAU_UPGRADE_TO=../tab_bureau/target/verifiable-v2/tab_bureau-sourcelink.wasm.v1 cargo test --locked --test upgrade_state",
+        "onchainModule": "1d75944dfd9882a0b8f3b6106f1718529b6ad5164ad5c53c5d883f7fe2730ab0 (getModuleSource, saved read-only)",
+        "result": "2 passed, 0 failed: upgrade_against_filled_state_keeps_every_view, a_probe_into_a_module_without_the_contract_fails",
+        "ranAt": "2026-12-06"
+      },
+      "previous": "A dry run on 5 Dec against the earlier build 8bb71594… also passed (DEPLOYER held 15319.067132 CCD then)."
     }
   }
 }

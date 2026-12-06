@@ -64,7 +64,7 @@ const NEW = 'ab'.repeat(32);
 
 describe('parseCli', () => {
   it('is a dry run by default, with the recorded module', () => {
-    expect(parseCli([])).toEqual({ execute: false, module: undefined, source: undefined, saveOnchainModule: undefined });
+    expect(parseCli([])).toEqual({ execute: false, module: undefined, source: undefined, saveOnchainModule: undefined, buildRecord: undefined });
   });
   it('takes a module, --source, --save-onchain-module and --execute', () => {
     expect(parseCli(['m.wasm.v1', '--source', 'a.tar', '--save-onchain-module', 'old.wasm.v1', '--execute'])).toEqual({
@@ -72,7 +72,11 @@ describe('parseCli', () => {
       module: 'm.wasm.v1',
       source: 'a.tar',
       saveOnchainModule: 'old.wasm.v1',
+      buildRecord: undefined,
     });
+  });
+  it('takes --build-record for a module recorded in another build record', () => {
+    expect(parseCli(['--build-record', 'docs/deployments/verifiable-build-v2.json']).buildRecord).toBe('docs/deployments/verifiable-build-v2.json');
   });
   it('refuses two modules and unknown flags', () => {
     expect(() => parseCli(['a', 'b'])).toThrow(UsageError);
@@ -439,5 +443,6 @@ describe('energy and follow-ups', () => {
     expect(text).toMatch(/BUREAU_MODULE/);
     expect(text).toMatch(/indexer/);
     expect(text).toMatch(/source link/);
+    expect(followUps(NEW, 'docs/deployments/verifiable-build-v2.json').join('\n')).toMatch(/verifiable-build-v2\.json/);
   });
 });
