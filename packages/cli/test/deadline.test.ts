@@ -212,6 +212,7 @@ async function localNode(mode: H2Mode) {
 
 describe('the verify kit over a real gRPC transport, against a node that does not answer properly', () => {
   const deadlineMs = 1_500;
+  const STREAM_TRANSIT_MS = 50;
 
   it.each(['silent', 'stall', 'late'] as const)('%s: every item is not checked, the command ends by the deadline plus the grace, and every stream is reset at the deadline', async (mode) => {
     const node = await localNode(mode);
@@ -245,7 +246,10 @@ describe('the verify kit over a real gRPC transport, against a node that does no
     expect(r.ok).toBe(false);
     for (const child of r.children) expect(detailOf(child)).toMatch(/^not checked: (over the 1\.5 s limit$|.*(out of time|no time left))/);
     expect(chain.retries()).toBeGreaterThan(0);
-    for (const s of node.streams) expect(s.openedAt - startedAt).toBeLessThanOrEqual(deadlineMs);
+    // The node records a stream when it arrives, a moment after the client started it (the retry
+    // starts a read only while time is left), so allow the transit; a read started after a retry
+    // wait (at least 250 ms) would still fail this.
+    for (const s of node.streams) expect(s.openedAt - startedAt).toBeLessThanOrEqual(deadlineMs + STREAM_TRANSIT_MS);
   });
 
   it('verify agents: a registry that never answers leaves every agent not checked by the deadline', async () => {

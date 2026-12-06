@@ -1307,7 +1307,7 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     `0xba11e99ad8f93c19d9ab77e751f5c04a6482afe330b993d9d49efb332ff39c78`.
 
   `npx -y @useopentab/cli@0.1.5 verify erc8004 <tx>` re-derives each from both chains: 0 FAIL for
-  both (6 Dec, 15:30 UTC).
+  both (6 Dec, about 14:25 UTC).
 - 6 Dec 2026 (owner approved): **Scout bought a check from another team's agent**: one x402 exact
   payment of 1 testnet CCD, at 06:58:10 UTC, from Scout's buyer wallet, for a check of Meter
   (seller 1494); the other team's sponsor paid the fee:
