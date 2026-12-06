@@ -18,8 +18,8 @@ funds are at risk is in [`docs/threat-model.md`](threat-model.md) (§8) and
   STAGED default, its refusal (on 28 Nov also by a second seller) and its cure, all on testnet.
   `@useopentab/cli` 0.1.4 is on npm (since 6 Dec 2026).
 - An adversarial review of 28 Nov 2026 and the hardening round of 29 Nov: the fixes are in the
-  repository and reach the hosted services when they are redeployed; what stays open is in the
-  threat model's §6 (findings 19 to 36) and the decisions log (29 Nov).
+  repository and run on every hosted service since the redeploy of 6 Dec 2026; what stays open is
+  in the threat model's §6 (findings 19 to 36) and the decisions log (29 Nov).
 - T1/T2 standing (`RevealAttribute`) is not proven, and the refusal scene uses T0 standing. The
   hosted attestor offers T0 only.
 
