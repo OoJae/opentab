@@ -1594,3 +1594,26 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   not show these. They are exact payments, not tabs: no line or tab outside the team exists yet
   (`external` lines, tabs and settlements are still 0). The payer is not a registered agent and is
   not named here.
+- 7 Dec 2026: **pre-freeze checklist item 5 is clear** (`docs/runbooks/freeze.md`). At 08:22 UTC
+  `/v1/uptime.md` covers 08:22 UTC 6 Dec to 08:22 UTC 7 Dec. All nine endpoints are at 100.000 %,
+  with 0 outages and 1,442 rounds (0 gaps). The three outages the 6 Dec run listed have left the
+  window. The monitor's `/healthz` says `ok`, and the scheduled uptime workflow passed at 03:44 UTC
+  on `6b18263`. `node scripts/ops/uptime.ts`, run by hand at 08:24 UTC, found 9 of 9 up with no
+  retry. A run two minutes earlier needed one retry each on app, verify and notary, at about 20 s
+  each; a check of other sites from the same laptop a minute later was fast.
+
+  Overnight a laptop ran `uptime.ts` every 5 minutes, from 01:21 to 08:15 UTC (82 rounds).
+  - Every round found 9 of 9 up, with two exceptions.
+  - The 06:45 round was skipped because the laptop had no network.
+  - The 08:11 round failed:
+    - five hosts answered only after a retry, at 22–33 s each;
+    - `lapse` could not be reached;
+    - the check 90 s later found 9 of 9 up.
+  - Lapse's Railway logs for 08:05–08:20 UTC show no restart, and every request answered 200
+    (8 of them at 08:11).
+  - The monitor, which runs on Railway, saw no failure, so the round counts as the laptop's network,
+    not an outage.
+
+  The facilitator's `/healthz` says `ok` on `3a2ab4e`, with SPONSOR at 12,347 CCD (unchanged since
+  the 6 Dec run). Its logs show three "balance unavailable … HTTP 502" warnings from the testnet node
+  (00:09, 00:38 and 01:26 UTC); the uptime checks did not see them.
