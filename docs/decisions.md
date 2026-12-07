@@ -1574,7 +1574,7 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
 - 6 Dec 2026 (found 7 Dec): **the hosted facilitator's first payments between two accounts outside the
   team.** `GET /v1/metrics/summary` counts 4 sponsored transactions under `external` (26.838221 CCD of
   sponsor fees). On chain, each is a 1 CCD transfer from one account outside the team to the
-  `agentWallet` of agent 1783 (another hackathon team's agent; owner and wallet
+  `agentWallet` of agent 1783 (another team's agent; owner and wallet
   `318D53C2iF9ycmzK3QuTBZUjPw8hBLMYdRwAhBQXjiqipPGJV7`), with SPONSOR
   (`3DG5CPMm8SX6yFymJBs8C37ijkenDa3irdVF47pcUZ87KEkXrE`) as the transaction's sponsor, which is
   what the facilitator's x402 exact payments look like (`payTo` must be the payee agent's registry
@@ -1588,7 +1588,7 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   - 21:44:25 UTC, fee 6.753279 CCD:
     `cfdae6dbb8cf71e875064a1e0481644727cf86ef5aba6f4b9d92dfe0dc40aea9`.
 
-  The same afternoon (16:28 UTC) the team had answered that agent's builder in the hackathon's chat
+  The same afternoon (16:28 UTC) the team had answered that agent's builder in a public builders' chat
   that `pay.useopentab.com` serves x402 exact CCD payments for any CIS-8004 agent. The facilitator
   writes no log line for an exact payment (its ledger and metrics record it), so Railway's logs do
   not show these. They are exact payments, not tabs: no line or tab outside the team exists yet
