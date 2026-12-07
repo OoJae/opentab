@@ -185,9 +185,13 @@ describe('local badge checks against a node that rate-limits', () => {
   const retry = { attempts: 6, baseDelayMs: 50, maxDelayMs: 400, budgetMs: 10_000 };
 
   it('pace their reads below the node limit through the gate, so no read is refused', async () => {
-    // The node refuses reads closer than 40 ms; the gate starts at most 20 per second, one at a time.
+    // The node refuses reads closer than 40 ms; the gate starts at most 10 per second, one at a time.
+    // The gate spaces its starts, but the node stamps a read a moment after its start, and that
+    // moment varies: a stall of more than the margin (60 ms here) between one start and its read
+    // brings the next read too close. At 20 per second the margin was 10 ms, and a busy CI runner
+    // went over it once (7 Dec 2026: 8 reads, one refused and retried).
     const node = busyNode(40);
-    const results = await checkAll(new ReadGate({ concurrency: 1, ratePerSecond: 20, retry }), node);
+    const results = await checkAll(new ReadGate({ concurrency: 1, ratePerSecond: 10, retry }), node);
     expect(results.map((r) => r.valid)).toEqual([false, false, false, false, false]);
     expect(results[0]?.reasons).toContain('agent not found on chain');
     // One module check (2 reads, cached for BADGE_MODULE_CHECK_TTL_MS) and one agentOf per agent.
