@@ -175,16 +175,16 @@ export function WatchLive() {
   return (
     <section className="card" aria-labelledby="watch-live-heading" data-testid="watch-live">
       <h2 id="watch-live-heading">Watch it live</h2>
+      <p className="actions">
+        <button type="button" className="button button-primary" disabled={busy} onClick={() => void watch()}>
+          {busy ? 'Running…' : 'Watch it live'}
+        </button>
+      </p>
       <p>
         Press the button and Scout, OpenTab’s buyer agent, pays Meter for about 20 calls on the tab it already holds, while you watch. Scout
         pays each call with a voucher its session key signs off chain, and Meter answers each with a receipt it signs. This browser checks
         every receipt’s signature against the seller key the tab pinned on chain, and reads Scout’s wallet nonce from a Concordium node
         before and after the run: paid calls send no transaction, so it should not move. The money moves later, in one settleTab per cycle.
-      </p>
-      <p className="actions">
-        <button type="button" className="button button-primary" disabled={busy} onClick={() => void watch()}>
-          {busy ? 'Running…' : 'Watch it live'}
-        </button>
       </p>
       {phase.kind === 'preparing' ? <Progress>Reading Scout’s tab and its wallet nonce…</Progress> : null}
       {phase.kind === 'running' ? (

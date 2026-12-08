@@ -1174,6 +1174,7 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
   return (
     <>
       <h1>Verify this demo</h1>
+      <WatchLive />
       <p className="lead">
         Every transaction of the recorded run links to CCDExplorer and is matched against the events and values the indexer decoded. What
         the indexer does not report (an expected rejection and its reject code, a ladder step or none, a DRP-1 anchor and its root, a
@@ -1189,7 +1190,6 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
         report’s vouchers and the registry events. Each record below gives one verdict for what this page checked, and says what it
         leaves to <code>opentab verify demo</code>.
       </p>
-      <WatchLive />
       <div className="card">
         <label htmlFor="bundle-file">Check another evidence bundle (JSON file)</label>
         <input id="bundle-file" type="file" accept="application/json,.json" onChange={(e) => void onFile(e)} />
