@@ -1640,3 +1640,9 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     diffs. No second person was available to read the diffs before the deploy (rule 3): the owner
     asked for the fixes and the deploy, the verifier's 300 tests and the web's 845 pass, and the
     diffs are 78 and 6 lines.
+  - **Deployed** at 06:15 UTC with the runbook's `git archive` + `railway up` (`hotfix verifier
+    2ac13d3…`, `hotfix web 7f95b75…`), after main's CI passed on `4f7938b` (typescript, secrets,
+    contract, node-compat 22 and 24, audits). The verifier's `/healthz` reports `2ac13d3` with
+    `cvs` and `keyd` ok, `/verify` opens with Watch it live, and `node scripts/ops/uptime.ts` found
+    9 of 9 up. The hotfix commits are on the branches `hotfix/verifier-ownership` and
+    `hotfix/web-watch-first`; the pinned-commit table is updated.

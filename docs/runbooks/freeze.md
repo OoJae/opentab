@@ -118,9 +118,9 @@ WebSocket transport or `ws`) and `a30585b` (a web test's wait).
 |---|---|---|---|---|
 | `facilitator` | `pay` | `3a2ab4e` | 2026-12-06 14:36 | `224bac05-0ba9-4933-ab28-daa2c69c19e2` |
 | `cvs` | private | `3a2ab4e` | 2026-12-06 14:41 | `2322d05e-ecfc-403a-bb4d-e583ebe4794e` |
-| `verifier` | `verify` | `3a2ab4e` | 2026-12-06 14:43 | `356a8a04-d48e-412a-93a7-86547131c780` |
+| `verifier` | `verify` | `2ac13d3` (hotfix: `3a2ab4e` + `40a04e8`) | 2026-12-08 06:15 | `5ee124c0-5193-4970-ac7f-21bcb72893c4` |
 | `indexer` | `index` | `3a2ab4e` | 2026-12-06 14:45 | `da2617de-515a-49ee-a7a7-57e99331a1c1` |
-| `web` | `app` | `8120229` | 2026-12-06 19:45 | `24f4d374-adf1-4088-9579-31f44b304262` |
+| `web` | `app` | `7f95b75` (hotfix: `8120229` + `d7b359b`) | 2026-12-08 06:15 | `ae3d76e1-75b0-4ed7-a8c0-b4ee4a811435` |
 | `tab-gate-meter` | private | `8120229` | 2026-12-06 19:41 | `82949ccb-c982-43e5-857e-241e2f178ec0` |
 | `tab-gate-notary` | private | `8120229` | 2026-12-06 19:47 | `98dc1d62-3421-4d25-ad52-05f9a4790829` |
 | `meter` | `meter` | `8120229` | 2026-12-06 19:34 | `cd2cc8c2-ef3c-4eee-8445-ba37b4816729` |
