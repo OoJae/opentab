@@ -1662,4 +1662,10 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   - **App-wide**: the styles split into `apps/web/src/styles/` with the tokens, both themes (paper
     and night), the components restyled (stamp labels, receipt facts and tables, ink buttons that
     press), view transitions on page changes, a phone menu, and the stamp on a verified live run.
-    Every page keeps its text, test ids and status classes; the web suite (855 tests) passes.
+    Every page keeps its text, test ids and status classes; the web suite passes.
+  - **Deployed** to `web` at 07:30 UTC from `e630c61` (message `freeze-exception web …`), after main's
+    CI passed (one re-run: three timing tests of `e2e/local/test/chaos.test.ts` timed out on the
+    runner, in code this change does not touch). An earlier deploy of `8a0306f` at 07:06 was
+    replaced: `e630c61` removes the `/brand` page at the owner's request (the brand files moved to
+    `docs/brand/`, unserved), and makes the 3D tab start from the newest figures. `/brand` answers
+    404; `node scripts/ops/uptime.ts` found 9 of 9 up; the pinned-commit table is updated.
