@@ -1617,3 +1617,26 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   The facilitator's `/healthz` says `ok` on `3a2ab4e`, with SPONSOR at 12,347 CCD (unchanged since
   the 6 Dec run). Its logs show three "balance unavailable … HTTP 502" warnings from the testnet node
   (00:09, 00:38 and 01:26 UTC); the uptime checks did not see them.
+- 8 Dec 2026: **two hotfixes after the freeze, on the owner's instruction: the verifier's ownership
+  check, and Watch it live first on `/verify`** (`docs/runbooks/freeze.md`, the hotfix-only rule).
+  - **The failure.** An outside team onboarding as a buyer (agent 2003, registered at 05:01:59 UTC)
+    was refused `422 agent_not_owned` by `create-verification-request` at 05:03, 05:05, 05:06, 05:13,
+    05:14 and 05:15 UTC, about 0.3 s each, although `agentOf(2003)` read on the public node showed it
+    Active, owned by the terms' owner. Over the same minutes the public testnet node misbehaved: the
+    CVS anchor submits timed out after 15 s at 05:06:54 and 05:13:33 ("Timeout expired", two 502s),
+    and the verifier's node connection reset at 05:27 (`chain_read_failed`, ECONNRESET). The verifier
+    reads `agentOf` live with no cache, so the likeliest cause is a node read from behind 05:01:59.
+    At 05:30 fresh connections to the node agreed on the height, `/healthz` was `ok`, and agent 2003
+    and its owner (a normal credential, not an initial account) passed every check read by hand.
+  - **Verifier** (`40a04e8` on main, deployed as `2ac13d3` = `3a2ab4e` + that commit): a first
+    `agentOf` answer that refuses is read once more after 2 s, and the refusal names its cause (not
+    in the registry at the node's last finalized block, not Active, or owned by another account).
+    The code stays `agent_not_owned`; each refusal logs `ownership_refused` with the token and reason.
+  - **Web** (`d7b359b` on main, deployed as `7f95b75` = `8120229` + that commit): Watch it live is
+    the first section under the page title, and its button comes before its explanation. Another
+    team's first run (7 Dec, 20:57 UTC, 20 of 20 receipted) reported scrolling past both to find it.
+  - **Rules.** Each change is the smallest that fixes it and is cherry-picked onto its service's
+    pinned commit. CI runs on main and pull requests only, so the green run is main's with the same
+    diffs. No second person was available to read the diffs before the deploy (rule 3): the owner
+    asked for the fixes and the deploy, the verifier's 300 tests and the web's 845 pass, and the
+    diffs are 78 and 6 lines.
