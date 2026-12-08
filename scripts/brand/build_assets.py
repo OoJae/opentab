@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-OpenTab brand assets: the slip mark, the outlined wordmark, the lockup, the app icons and the social
-image, written as SVG to apps/web/public/brand/ (and the favicon to apps/web/public/), plus the
-wordmark's path data as a TypeScript module for the header (apps/web/src/brand/wordmark.ts).
+OpenTab brand assets: the slip mark, the outlined wordmark, the lockup, the app icon and the social
+image, written as SVG to docs/brand/assets/ (the favicon goes to apps/web/public/, which the app
+serves), plus the wordmark's path data as a TypeScript module for the header
+(apps/web/src/brand/wordmark.ts).
 
-Inputs are static instances of the OFL fonts the web app self-hosts (docs/brand.md, "Assets"):
+Inputs are static instances of the OFL fonts the web app self-hosts (docs/brand/README.md):
 
     python3 -m fontTools.varLib.instancer BodoniModa[opsz,wght].ttf wght=500 opsz=96 -o BodoniModa-Display.ttf
     python3 -m fontTools.varLib.instancer BodoniModa-Italic[opsz,wght].ttf wght=500 opsz=96 -o BodoniModa-DisplayItalic.ttf
@@ -29,10 +30,10 @@ from fontTools.ttLib import TTFont
 
 ROOT = Path(__file__).resolve().parents[2]
 PUBLIC = ROOT / "apps" / "web" / "public"
-BRAND = PUBLIC / "brand"
+BRAND = ROOT / "docs" / "brand" / "assets"
 TS_OUT = ROOT / "apps" / "web" / "src" / "brand" / "wordmark.ts"
 
-# The palette (docs/brand.md).
+# The palette (docs/brand/README.md).
 NIGHT = "#100E0C"
 PAPER = "#F3EEE4"
 INK = "#1B1815"

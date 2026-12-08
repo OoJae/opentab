@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
- * The landing's stage (the tab that prints), the brand page, and page changes through the View
- * Transitions API. jsdom has no WebGL, so the stage draws its HTML tab, as browsers without WebGL do.
+ * The landing's stage (the tab that prints) and page changes through the View Transitions API.
+ * jsdom has no WebGL, so the stage draws its HTML tab, as browsers without WebGL do.
  */
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -83,23 +83,6 @@ describe('the tab the landing prints', () => {
     await screen.findByText('Figures from Scout’s live run of 2026-12-07 on tab 33');
     expect(live.requests).toEqual(['latest']);
     expect(document.querySelector('.paper-tab-head')?.textContent).toContain('OPENTAB · TAB 33');
-  });
-});
-
-describe('/brand', () => {
-  it('shows the marks, palette, type, stamp and files', async () => {
-    renderAt('/brand', fakeServices());
-    await screen.findByRole('heading', { level: 1, name: 'The OpenTab brand' });
-    expect(document.title).toBe('Brand · OpenTab');
-    for (const name of ['Marks', 'Palette', 'Type', 'The stamp', 'Motion', 'Files']) screen.getByRole('heading', { level: 2, name });
-    expect(screen.getByRole('link', { name: 'Link preview image (PNG, 1200 × 630)' }).getAttribute('href')).toBe('/brand/og-image.png');
-    fireEvent.click(screen.getByRole('button', { name: 'Stamp it again' }));
-    expect(document.querySelector('.stamp-demo .settled-stamp')).not.toBeNull();
-  });
-
-  it('is linked from the footer of every page', async () => {
-    renderAt('/dashboard', fakeServices());
-    expect((await screen.findByRole('link', { name: 'Brand and assets' })).getAttribute('href')).toBe('/brand');
   });
 });
 

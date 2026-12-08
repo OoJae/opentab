@@ -2,7 +2,6 @@
 import { Layout } from './components/Layout.js';
 import { AgentsPage } from './pages/AgentsPage.js';
 import { AgentWalletGuide } from './pages/AgentWalletGuide.js';
-import { BrandPage } from './pages/BrandPage.js';
 import { BuildPage } from './pages/BuildPage.js';
 import { ClosePage } from './pages/ClosePage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
@@ -45,8 +44,6 @@ function Routes() {
       return <StatementPage key={route.lineId} lineId={route.lineId} />;
     case 'sellers':
       return <SellersPage />;
-    case 'brand':
-      return <BrandPage />;
     case 'notFound':
       return <NotFound />;
   }

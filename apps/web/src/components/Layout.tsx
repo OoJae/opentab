@@ -101,9 +101,6 @@ export function Layout({ children }: { children: ReactNode }) {
           <p className="muted small">OpenTab never asks for your recovery phrase or private keys. Every signature happens in your wallet.</p>
           <div className="footer-row">
             <Wordmark />
-            <Link to="/brand" className="small">
-              Brand and assets
-            </Link>
           </div>
         </div>
       </footer>

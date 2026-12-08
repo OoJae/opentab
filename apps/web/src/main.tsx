@@ -14,7 +14,6 @@ import './styles/base.css';
 import './styles/components.css';
 import './styles/pages.css';
 import './styles/landing.css';
-import './styles/brand.css';
 import './styles/motion.css';
 
 async function start(): Promise<void> {

@@ -1,5 +1,5 @@
 /**
- * The OpenTab marks (docs/brand.md): the wordmark, outlined from Bodoni Moda with "Tab" in its
+ * The OpenTab marks (docs/brand/README.md): the wordmark, outlined from Bodoni Moda with "Tab" in its
  * italic, and the slip, a tab slip with a torn bottom, two printed lines and the settle stamp.
  * Both take their colours from the theme, so they work on paper and at night.
  */

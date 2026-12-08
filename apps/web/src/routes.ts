@@ -23,8 +23,6 @@ export type Route =
   | { readonly name: 'statement'; readonly lineId: string }
   /** `/sellers`: the sellers registered with tab_bureau and their policies. */
   | { readonly name: 'sellers' }
-  /** `/brand`: the brand: marks, palette, type, motion and the asset files. */
-  | { readonly name: 'brand' }
   | { readonly name: 'notFound' };
 
 const NOT_FOUND: Route = { name: 'notFound' };
@@ -73,8 +71,6 @@ export function matchRoute(pathname: string): Route {
     }
     case 'sellers':
       return second === undefined ? { name: 'sellers' } : NOT_FOUND;
-    case 'brand':
-      return second === undefined ? { name: 'brand' } : NOT_FOUND;
     default:
       return NOT_FOUND;
   }

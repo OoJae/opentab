@@ -12,7 +12,8 @@ const { Resvg } = require('@resvg/resvg-js');
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const pub = join(root, 'apps', 'web', 'public');
-const brand = join(pub, 'brand');
+const brand = join(root, 'docs', 'brand', 'assets');
+const served = join(pub, 'brand');
 const fontsDir = process.argv[process.argv.indexOf('--fonts') + 1];
 if (!fontsDir || process.argv.indexOf('--fonts') < 0) throw new Error('usage: rasterize.mjs --fonts <dir>');
 const fontFiles = readdirSync(fontsDir).filter((f) => /\.(ttf|otf)$/.test(f)).map((f) => join(fontsDir, f));
@@ -27,10 +28,10 @@ function render(svgPath, outPath, width) {
   console.log(`wrote ${outPath.slice(root.length + 1)} (${png.length} B)`);
 }
 
-render(join(brand, 'og-image.svg'), join(brand, 'og-image.png'), 1200);
+render(join(brand, 'og-image.svg'), join(served, 'og-image.png'), 1200);
 render(join(brand, 'app-icon.svg'), join(pub, 'apple-touch-icon.png'), 180);
-render(join(brand, 'app-icon.svg'), join(brand, 'icon-192.png'), 192);
-render(join(brand, 'app-icon.svg'), join(brand, 'icon-512.png'), 512);
+render(join(brand, 'app-icon.svg'), join(served, 'icon-192.png'), 192);
+render(join(brand, 'app-icon.svg'), join(served, 'icon-512.png'), 512);
 render(join(pub, 'favicon.svg'), join(pub, 'favicon-32.png'), 32);
 render(join(brand, 'lockup-on-paper.svg'), join(brand, 'lockup-on-paper.png'), 1200);
 render(join(brand, 'lockup-on-night.svg'), join(brand, 'lockup-on-night.png'), 1200);

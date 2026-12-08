@@ -4,8 +4,8 @@ OpenTab is a bar tab for AI agents. The brand comes from that world, a hotel bar
 receipt paper, ink, the backbar at night, and one accent, the red of the rubber stamp that marks a
 tab settled. Modern comes from restraint; timeless comes from the bar.
 
-The web app is the reference implementation: tokens in `apps/web/src/styles/tokens.css`, the marks
-in `apps/web/src/brand/Brand.tsx`, and a live specimen at `/brand`.
+The web app is the reference implementation: tokens in `apps/web/src/styles/tokens.css` and the
+marks in `apps/web/src/brand/Brand.tsx`. The app has no public brand page.
 
 ## Marks
 
@@ -19,11 +19,13 @@ in `apps/web/src/brand/Brand.tsx`, and a live specimen at `/brand`.
 - **The lockup.** The slip and the wordmark side by side: `lockup-on-paper.svg` / `.png`,
   `lockup-on-night.svg` / `.png`.
 - **Icons.** `favicon.svg` (the slip on a night tile), `favicon-32.png`, `apple-touch-icon.png`,
-  `brand/icon-192.png`, `brand/icon-512.png`, and `manifest.webmanifest`.
-- **Link preview.** `brand/og-image.png` (1200 × 630): a tab of twenty paid calls, stamped
+  `brand/icon-192.png`, `brand/icon-512.png`, and `manifest.webmanifest` (served).
+- **Link preview.** `brand/og-image.png` (1200 × 630, served): a tab of twenty paid calls, stamped
   SETTLED · 1 TX, beside the line "A bar tab for AI agents."
 
-All files are under `apps/web/public/` and served by the app (`/brand/…`).
+The marks, wordmarks, lockups and source SVGs are in `docs/brand/assets/`, not served by the app.
+The app serves only what it uses itself: `favicon.svg`, `favicon-32.png`, `apple-touch-icon.png`,
+`brand/icon-192.png`, `brand/icon-512.png` and `brand/og-image.png` (under `apps/web/public/`).
 
 ## Palette
 
