@@ -7,14 +7,39 @@ import type { RequestedClaim, TierNumber } from '../policy.js';
 import type { PendingRequest } from '../store.js';
 import type { DecodedTerms } from '../terms.js';
 
+/** How long `checkOwnership` waits before it reads `agentOf` a second time. */
+export const OWNERSHIP_RECHECK_MS = 2_000;
+
 /**
  * The buyer agent is Active and owned by the terms' owner, and the owner account is not an
  * identity's initial account. Returns the owner's credential evidence.
+ *
+ * A node that is behind answers from the past: no such agent for one registered a moment ago, or
+ * a former owner. So a first answer that refuses is read once more after
+ * {@link OWNERSHIP_RECHECK_MS}, and the refusal says which of the three it is (`agent_not_owned`
+ * either way, so clients that switch on the code are unchanged).
  */
 export async function checkOwnership(deps: VerifierDeps, t: DecodedTerms): Promise<AccountEvidence> {
-  const agent = await deps.chain.agentOf(t.terms.buyerToken);
+  const token = t.terms.buyerToken;
+  let agent = await deps.chain.agentOf(token);
   if (agent === null || agent.status !== 'Active' || agent.ownerAccount !== t.owner) {
-    throw refuse('agent_not_owned', 'the buyer agent is not an active agent of the owner account');
+    await deps.sleep(OWNERSHIP_RECHECK_MS);
+    agent = await deps.chain.agentOf(token);
+  }
+  if (agent === null) {
+    deps.logger.info('ownership_refused', { buyerToken: token.toString(), reason: 'not_found' });
+    throw refuse(
+      'agent_not_owned',
+      `buyer agent ${token} is not in the registry at the node's last finalized block: it is not registered, or the node read is behind; retry in a minute`,
+    );
+  }
+  if (agent.status !== 'Active') {
+    deps.logger.info('ownership_refused', { buyerToken: token.toString(), reason: 'not_active' });
+    throw refuse('agent_not_owned', `buyer agent ${token} is ${agent.status}, not Active`);
+  }
+  if (agent.ownerAccount !== t.owner) {
+    deps.logger.info('ownership_refused', { buyerToken: token.toString(), reason: 'other_owner' });
+    throw refuse('agent_not_owned', `buyer agent ${token} is owned by ${agent.ownerAccount}, not by the terms' owner ${t.owner}`);
   }
   const evidence = await deps.chain.accountEvidence(t.owner);
   if (evidence.isInitialAccount) {

@@ -83,6 +83,7 @@ async function main(): Promise<void> {
       perOwner: new FixedWindowLimiter(config.createPerOwnerPerHour, HOUR_MS, now),
       perTerms: new FixedWindowLimiter(config.createPerTermsPerHour, HOUR_MS, now),
     },
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
 
   const readiness = new Readiness(

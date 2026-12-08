@@ -341,6 +341,8 @@ export interface TestEnv {
   audit: AuditLog;
   logger: CaptureLogger;
   clock: { now: number };
+  /** Every wait the flows asked for, in ms (they resolve at once). */
+  sleeps: number[];
 }
 
 export function testSettings(overrides: Partial<AttestorSettings> = {}): AttestorSettings {
@@ -368,6 +370,8 @@ export function makeEnv(
     anchorsReservedForNewOwners?: number;
     createPerOwnerPerHour?: number;
     createPerTermsPerHour?: number;
+    /** Runs on each wait before it resolves, e.g. to change the chain between two reads. */
+    onSleep?: () => void;
   } = {},
 ): TestEnv {
   const grpc = new FakeGrpc();
@@ -379,6 +383,7 @@ export function makeEnv(
   const now = (): number => clock.now;
   const audit = new AuditLog(store, new AuditCipher(AUDIT_KEY), now, 90 * DAY);
   const logger = new CaptureLogger();
+  const sleeps: number[] = [];
   const deps: VerifierDeps = {
     settings: testSettings(opts.settings),
     chain,
@@ -397,8 +402,12 @@ export function makeEnv(
       perOwner: new FixedWindowLimiter(opts.createPerOwnerPerHour ?? 1000, HOUR, now),
       perTerms: new FixedWindowLimiter(opts.createPerTermsPerHour ?? 1000, HOUR, now),
     },
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      opts.onSleep?.();
+    },
   };
-  return { deps, grpc, cvs, chain, store, audit, logger, clock };
+  return { deps, grpc, cvs, chain, store, audit, logger, clock, sleeps };
 }
 
 // ---------------------------------------------------------------------------

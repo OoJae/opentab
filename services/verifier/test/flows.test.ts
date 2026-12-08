@@ -64,6 +64,44 @@ describe('create-verification-request', () => {
     expect(env.cvs.created).toHaveLength(0);
   });
 
+  it('reads agentOf once more before refusing, and says which refusal it is', async () => {
+    const cases: Array<[() => void, RegExp, string]> = [
+      [() => env.chain.agents.clear(), /buyer agent 42 is not in the registry at the node's last finalized block/, 'not_found'],
+      [() => env.chain.agents.set(42n, agent({ status: 'Revoked' })), /buyer agent 42 is Revoked, not Active/, 'not_active'],
+      [() => env.chain.agents.set(42n, agent({ ownerAccount: OTHER_OWNER })), new RegExp(`buyer agent 42 is owned by ${OTHER_OWNER}, not by the terms' owner ${OWNER}`), 'other_owner'],
+    ];
+    for (const [arrange, message, reason] of cases) {
+      env.sleeps.length = 0;
+      arrange();
+      const err = await refusal(() => createVerificationRequest(env.deps, BODY, undefined));
+      expect(err.code).toBe('agent_not_owned');
+      expect(err.message).toMatch(message);
+      expect(env.sleeps).toEqual([2_000]);
+      expect(JSON.parse(env.logger.lines.at(-1)!)).toMatchObject({ event: 'ownership_refused', buyerToken: '42', reason });
+    }
+    expect(env.cvs.created).toHaveLength(0);
+  });
+
+  it('passes when the second read finds the agent a lagging node did not have yet', async () => {
+    let first = true;
+    env = makeEnv({
+      onSleep: () => {
+        if (first) env.chain.agents.set(42n, agent());
+        first = false;
+      },
+    });
+    env.chain.agents.clear();
+    env.chain.evidenceByAccount.set(OWNER, evidence());
+    await createVerificationRequest(env.deps, BODY, undefined);
+    expect(env.sleeps).toEqual([2_000]);
+    expect(env.cvs.created).toHaveLength(1);
+  });
+
+  it('reads agentOf once when the first answer is the owner\'s Active agent', async () => {
+    await createVerificationRequest(env.deps, BODY, undefined);
+    expect(env.sleeps).toEqual([]);
+  });
+
   it('refuses an answer that is not the request it asked for', async () => {
     const mutations: Array<(json: Parameters<NonNullable<typeof env.cvs.mutateRequest>>[0]) => void> = [
       (j) => void (j.context.given.find((g) => g.label === 'ContextString')!.context = '00'.repeat(32)),

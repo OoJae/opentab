@@ -69,4 +69,6 @@ export interface VerifierDeps {
    * lock that owner out.
    */
   readonly createQuotas: { readonly perOwner: FixedWindowLimiter; readonly perTerms: FixedWindowLimiter };
+  /** Waits `ms` (a timer in production; tests resolve at once): `checkOwnership` waits before its second read. */
+  readonly sleep: (ms: number) => Promise<void>;
 }
