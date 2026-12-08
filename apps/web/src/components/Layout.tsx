@@ -33,7 +33,7 @@ function ThemeSwitch() {
   const next: Theme = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system';
   return (
     <button type="button" className="button button-ghost theme-switch" onClick={() => setTheme(next)} aria-label={`Colour theme: ${theme}. Switch to ${next}.`}>
-      <span className="theme-word">Theme: </span>
+      <span className="theme-word">Theme:{'\u00a0'}</span>
       {theme}
     </button>
   );

@@ -99,6 +99,9 @@ export function Stage({ children }: { readonly children: ReactNode }) {
     };
   }, [services]);
 
+  // The newest figures, for a scene that finishes loading after they arrive.
+  const receiptRef = useRef(receipt);
+  receiptRef.current = receipt;
   useEffect(() => {
     sceneRef.current?.setReceipt(receipt);
   }, [receipt]);
@@ -113,7 +116,7 @@ export function Stage({ children }: { readonly children: ReactNode }) {
         await document.fonts?.load('22px "Departure Mono"');
         const { createTabScene } = await import('./scene.js');
         if (disposed) return;
-        const scene = createTabScene(canvas, receipt);
+        const scene = createTabScene(canvas, receiptRef.current);
         sceneRef.current = scene;
         setSceneReady(true);
       } catch {
