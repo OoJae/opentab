@@ -1,0 +1,112 @@
+/*
+ * OpenTab tokens (docs/brand.md). A hotel bar after dark: thermal paper, ink, the backbar at night,
+ * and one accent, the red of the SETTLED stamp. Light theme = paper, dark theme = night.
+ * The semantic names (--bg, --text, --accent…) are what the components use; the brand names
+ * (--paper, --night, --stamp…) are for brand moments.
+ */
+
+:root {
+  /* Brand palette */
+  --night: #100e0c;
+  --paper: #f3eee4;
+  --ink: #1b1815;
+  --smoke-dark: #9a9187;
+  --smoke-light: #6a6259;
+  --stamp-bright: #e8553b;
+  --stamp-deep: #b8321e;
+
+  /* Type */
+  --display: 'Bodoni Moda', 'Didot', 'Bodoni 72', Georgia, serif;
+  --font: 'Schibsted Grotesk', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --utility: 'Departure Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  --step-hero: clamp(2.75rem, 7vw, 8rem);
+  --step-1: clamp(2rem, 4vw, 3.25rem);
+  --step-2: clamp(1.5rem, 2.4vw, 2.1rem);
+  --step-3: 1.2rem;
+  --step-body: clamp(1rem, 0.94rem + 0.2vw, 1.125rem);
+  /* Departure Mono is drawn on an 11 px grid: labels sit on it. */
+  --step-label: 0.6875rem;
+
+  /* Shape and motion */
+  --radius: 4px;
+  --radius-small: 3px;
+  --gutter: clamp(16px, 3vw, 32px);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 160ms;
+  --dur-reveal: 800ms;
+
+  /* Light theme: paper */
+  color-scheme: light;
+  --bg: var(--paper);
+  --surface: #fbf8f2;
+  --surface-strong: #e9e2d5;
+  --text: var(--ink);
+  --muted: var(--smoke-light);
+  --border: #d9d0c2;
+  --rule: #c9bfae;
+  --accent: var(--ink);
+  --accent-ink: var(--paper);
+  --accent-hover: #3a332d;
+  --link: var(--ink);
+  --stamp: var(--stamp-deep);
+  --focus: var(--stamp-deep);
+  --ok: #2e6436;
+  --ok-bg: #e3ecdd;
+  --warn: #7a4b05;
+  --warn-bg: #f4e7cd;
+  --bad: #8e1c2b;
+  --bad-bg: #f5dfe0;
+  --info-bg: #e9e2d5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --bg: var(--night);
+    --surface: #1a1714;
+    --surface-strong: #24201c;
+    --text: var(--paper);
+    --muted: var(--smoke-dark);
+    --border: #2e2924;
+    --rule: #3b342e;
+    --accent: var(--paper);
+    --accent-ink: var(--night);
+    --accent-hover: #ffffff;
+    --link: var(--paper);
+    --stamp: var(--stamp-bright);
+    --focus: var(--stamp-bright);
+    --ok: #8fcb98;
+    --ok-bg: #15231a;
+    --warn: #e9b660;
+    --warn-bg: #2a2112;
+    --bad: #f2939b;
+    --bad-bg: #2e1518;
+    --info-bg: #201c18;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: var(--night);
+  --surface: #1a1714;
+  --surface-strong: #24201c;
+  --text: var(--paper);
+  --muted: var(--smoke-dark);
+  --border: #2e2924;
+  --rule: #3b342e;
+  --accent: var(--paper);
+  --accent-ink: var(--night);
+  --accent-hover: #ffffff;
+  --link: var(--paper);
+  --stamp: var(--stamp-bright);
+  --focus: var(--stamp-bright);
+  --ok: #8fcb98;
+  --ok-bg: #15231a;
+  --warn: #e9b660;
+  --warn-bg: #2a2112;
+  --bad: #f2939b;
+  --bad-bg: #2e1518;
+  --info-bg: #201c18;
+}

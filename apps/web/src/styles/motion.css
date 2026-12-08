@@ -1,0 +1,126 @@
+/*
+ * Motion. One choreographed scene (the landing's printing tab) and a few quiet, consistent
+ * reactions: a page change, a button press (components.css), a reveal, and the stamp.
+ * Transform and opacity only. prefers-reduced-motion turns all of it off.
+ */
+
+/* Page changes (router.tsx calls document.startViewTransition): the old page lifts away, the new
+   one settles up from below. The header stays put. */
+.site-header {
+  view-transition-name: site-header;
+}
+
+::view-transition-old(root) {
+  animation: vt-out 220ms var(--ease-in-out) both;
+}
+
+::view-transition-new(root) {
+  animation: vt-in 420ms var(--ease-out) both;
+}
+
+@keyframes vt-out {
+  to {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes vt-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+/* A reveal: content rises into place once, as it nears the viewport (useReveal). */
+.reveal {
+  opacity: 0;
+  transform: translateY(18px);
+  transition:
+    opacity var(--dur-reveal) var(--ease-out),
+    transform var(--dur-reveal) var(--ease-out);
+  transition-delay: calc(var(--i, 0) * 70ms);
+}
+
+.reveal.is-in {
+  opacity: 1;
+  transform: none;
+}
+
+/* A line of display type rising out of its own mask. */
+.line-mask {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.08em;
+}
+
+.line-mask > span {
+  display: block;
+  transform: translateY(105%);
+  transition: transform 1.1s var(--ease-out);
+  transition-delay: calc(var(--i, 0) * 90ms);
+}
+
+.is-in .line-mask > span,
+.line-mask.is-in > span {
+  transform: none;
+}
+
+/* The stamp: lands a little big and leaning, then settles. For success moments. */
+.stamp-in {
+  animation: stamp-in 420ms var(--ease-out) both;
+}
+
+@keyframes stamp-in {
+  0% {
+    opacity: 0;
+    transform: scale(1.25) rotate(-6deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(0.98) rotate(-2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-2deg);
+  }
+}
+
+/* A row arriving on a receipt that is printing. */
+.print-in {
+  animation: print-in 360ms var(--ease-out) both;
+}
+
+@keyframes print-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+
+  .reveal,
+  .line-mask > span {
+    opacity: 1;
+    transform: none;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+
+  .spinner {
+    animation: none;
+  }
+}

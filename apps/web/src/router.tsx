@@ -2,6 +2,7 @@
  * A small history router: the app's few routes need no more. Links are real anchors, so they work
  * without JavaScript-aware behaviour (middle-click, open in new tab).
  */
+import { flushSync } from 'react-dom';
 import { type AnchorHTMLAttributes, createContext, type MouseEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 export { matchRoute, type Route } from './routes.js';
@@ -35,8 +36,16 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   }, []);
   const navigate = useCallback((to: string) => {
     window.history.pushState(null, '', to);
-    setLocation(readLocation());
-    document.getElementById('main')?.focus();
+    const show = (): void => {
+      flushSync(() => setLocation(readLocation()));
+      if (document.documentElement.scrollTop > 0) window.scrollTo(0, 0);
+      document.getElementById('main')?.focus();
+    };
+    // A page change is a short cross-fade (styles/motion.css), where the browser can and motion is welcome.
+    const start = (document as Document & { startViewTransition?: (update: () => void) => unknown }).startViewTransition;
+    const calm = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof start === 'function' && !calm) start.call(document, show);
+    else show();
   }, []);
   const value = useMemo(() => ({ location, navigate }), [location, navigate]);
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>;

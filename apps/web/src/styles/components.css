@@ -1,0 +1,689 @@
+/* Shared components: header, footer, buttons, forms, cards, notices, stamps, facts, tables, code. */
+
+/* Header: the wordmark, the TESTNET stamp, the nav and the theme switch. */
+
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: saturate(1.2) blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+
+.header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+  padding-top: 0.7rem;
+  padding-bottom: 0.7rem;
+}
+
+.brand {
+  color: var(--text);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.brand-wordmark {
+  display: block;
+  height: 1.55rem;
+  width: auto;
+  fill: currentColor;
+}
+
+.brand-mark {
+  display: block;
+  width: 1.7rem;
+  height: 1.7rem;
+}
+
+.nav-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.15rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.nav-list a {
+  position: relative;
+  text-decoration: none;
+  padding: 0.3rem 0;
+  font-weight: 500;
+  font-size: 0.95rem;
+  color: var(--text);
+}
+
+/* The current page and hover: a stamp-red rule that draws in from the left. */
+.nav-list a::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--stamp);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 320ms var(--ease-out);
+}
+
+.nav-list a:hover::after,
+.nav-list a[aria-current='page']::after {
+  transform: scaleX(1);
+}
+
+.nav-list a[aria-current='page'] {
+  font-weight: 600;
+}
+
+.theme-switch {
+  margin-left: auto;
+  gap: 0;
+}
+
+.button.menu-toggle {
+  display: none;
+}
+
+@media (max-width: 680px) {
+  .header-row {
+    gap: 0.5rem 0.6rem;
+  }
+
+  .brand {
+    margin-right: auto;
+  }
+
+  .button.menu-toggle {
+    display: inline-flex;
+    margin: 0;
+    order: 3;
+  }
+
+  .theme-word {
+    display: none;
+  }
+
+  .theme-switch {
+    order: 2;
+    margin: 0;
+  }
+
+  .site-header nav {
+    order: 4;
+    width: 100%;
+    display: none;
+  }
+
+  .site-header nav[data-open='true'] {
+    display: block;
+    animation: rise 380ms var(--ease-out) both;
+  }
+
+  .site-header .nav-list {
+    flex-direction: column;
+    gap: 0;
+    padding: 0.4rem 0 0.8rem;
+  }
+
+  .site-header .nav-list a {
+    display: block;
+    padding: 0.65rem 0;
+    font-family: var(--display);
+    font-size: 1.6rem;
+    font-weight: 500;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .site-header .nav-list a::after {
+    display: none;
+  }
+
+  .site-header .nav-list a[aria-current='page'] {
+    font-style: italic;
+  }
+}
+
+.site-footer {
+  border-top: 1px solid var(--border);
+  padding: 2rem 0 2.5rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.site-footer p {
+  max-width: 72ch;
+}
+
+.footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+
+.footer-row .brand-wordmark {
+  height: 1.2rem;
+}
+
+/* Buttons: solid ink (paper in the dark theme), outlined, and quiet. A till key: it presses. */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  min-height: 46px;
+  padding: 0.6rem 1.25rem;
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.97rem;
+  letter-spacing: 0.005em;
+  text-decoration: none;
+  cursor: pointer;
+  margin: 0.25rem 0.5rem 0.25rem 0;
+  transition:
+    transform var(--dur-micro) var(--ease-out),
+    background-color var(--dur-micro) var(--ease-out),
+    border-color var(--dur-micro) var(--ease-out),
+    box-shadow var(--dur-micro) var(--ease-out);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--text) 18%, transparent);
+}
+
+.button:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+  box-shadow: 0 0 0 transparent;
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.button-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.button-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.button-secondary {
+  background: transparent;
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--text) 55%, transparent);
+}
+
+.button-secondary:hover:not(:disabled) {
+  border-color: var(--text);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.button-ghost {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--border);
+  min-height: 36px;
+  padding: 0.3rem 0.8rem;
+  font-weight: 500;
+  font-size: 0.875rem;
+  box-shadow: none;
+}
+
+.button-ghost:hover:not(:disabled) {
+  border-color: var(--text);
+}
+
+/* A trailing arrow that leans forward on hover. */
+.button .arrow {
+  display: inline-block;
+  transition: transform 260ms var(--ease-out);
+}
+
+.button:hover .arrow {
+  transform: translateX(3px);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* Forms */
+
+fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.75rem 1rem;
+  margin: 1rem 0;
+  min-width: 0;
+}
+
+legend {
+  font-weight: 600;
+  padding: 0 0.25rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0.7rem 0;
+}
+
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+}
+
+label {
+  font-weight: 600;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  padding: 0.55rem 0.7rem;
+  min-height: 46px;
+  max-width: 100%;
+  transition: border-color var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out);
+}
+
+input:hover,
+select:hover,
+textarea:hover {
+  border-color: var(--muted);
+}
+
+input[type='file'] {
+  min-height: 0;
+  padding: 0.4rem 0;
+  border: none;
+  background: transparent;
+}
+
+.radio {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  font-weight: 400;
+  margin: 0.5rem 0;
+}
+
+.radio input {
+  min-height: 0;
+  margin-top: 0.35rem;
+  accent-color: var(--accent);
+}
+
+.field-error {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.search-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.search-row input {
+  flex: 1 1 18rem;
+  font-family: var(--mono);
+}
+
+/* Cards: a sheet of the house paper, a hairline, square corners. */
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: clamp(1rem, 2vw, 1.5rem);
+  margin: 1.25rem 0;
+}
+
+.card > h2:first-child {
+  margin-top: 0.25rem;
+}
+
+/* Notices */
+
+.notice {
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  padding: 0.8rem 1rem;
+  margin: 0.9rem 0;
+  background: var(--info-bg);
+}
+
+.notice > p {
+  margin: 0.25rem 0;
+}
+
+.notice-title {
+  font-weight: 700;
+}
+
+.notice-success {
+  background: var(--ok-bg);
+  border-color: var(--ok);
+}
+
+.notice-warning {
+  background: var(--warn-bg);
+  border-color: var(--warn);
+}
+
+.notice-error {
+  background: var(--bad-bg);
+  border-color: var(--bad);
+}
+
+/* Labels are rubber stamps: the receipt face, an inked border, a slight lean. */
+
+.label {
+  display: inline-block;
+  font-family: var(--utility);
+  font-size: var(--step-label);
+  font-weight: 400;
+  line-height: 1.6;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border: 1.5px solid currentColor;
+  border-radius: var(--radius-small);
+  padding: 0 0.4rem;
+  vertical-align: middle;
+  color: var(--muted);
+  transform: rotate(-1.5deg);
+}
+
+.label-staged,
+.label-simulation {
+  color: var(--warn);
+}
+
+.label-preview,
+.label-ci,
+.label-unreleased,
+.label-checkout {
+  color: var(--stamp);
+}
+
+.status-ok {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.status-bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.status-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.check-ok {
+  color: var(--ok);
+}
+
+.not-measured {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.progress {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--muted);
+}
+
+/* The spinner is a receipt roll turning. */
+.spinner {
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--border);
+  border-top-color: var(--stamp);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+  flex: none;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Facts read like the lines of a receipt: label, dotted leader, value. */
+
+.facts {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0;
+  margin: 0.75rem 0;
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: minmax(8rem, 14rem) 1fr;
+  gap: 0.75rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px dotted var(--rule);
+}
+
+.fact:last-child {
+  border-bottom: 0;
+}
+
+.fact dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.fact dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.clauses {
+  margin: 1rem 0;
+}
+
+.clause {
+  border-top: 1px dotted var(--rule);
+  padding: 0.7rem 0;
+}
+
+.clause dt {
+  font-weight: 700;
+}
+
+.clause dd {
+  margin: 0.15rem 0 0;
+}
+
+.terms-hash {
+  margin: 1rem 0;
+}
+
+/* Tables: receipt rows. */
+
+.table-scroll {
+  overflow-x: auto;
+  /* Contains absolutely positioned screen-reader text so it cannot widen the page. */
+  position: relative;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  overflow-wrap: normal;
+}
+
+/* Wide tables scroll inside their container on phones instead of squeezing their columns. */
+.table-wide {
+  min-width: 40rem;
+}
+
+.table a.mono {
+  white-space: nowrap;
+}
+
+.table caption {
+  text-align: left;
+  color: var(--muted);
+  font-size: 0.9rem;
+  padding-bottom: 0.4rem;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.6rem 0.65rem;
+  border-bottom: 1px dotted var(--rule);
+}
+
+.table thead th {
+  font-family: var(--utility);
+  font-size: var(--step-label);
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 1px solid var(--text);
+}
+
+.table tbody tr {
+  transition: background-color var(--dur-micro) var(--ease-out);
+}
+
+.table tbody tr:hover {
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.table tbody th {
+  font-weight: 600;
+}
+
+.table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.table.fields th {
+  width: 35%;
+  font-weight: 500;
+}
+
+.inline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+}
+
+/* Code */
+
+.code-block {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.55;
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.85rem 1rem;
+  margin: 0.5rem 0 1rem;
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.code-block code {
+  font-size: inherit;
+}
+
+details {
+  margin: 0.5rem 0;
+}
+
+summary {
+  cursor: pointer;
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: var(--stamp);
+  text-underline-offset: 0.2em;
+}
+
+/* The slip mark (brand/Brand.tsx), coloured by the theme. */
+.mark-slip {
+  fill: var(--text);
+}
+
+.mark-line {
+  fill: none;
+  stroke: var(--bg);
+  stroke-width: 3.2;
+  stroke-linecap: round;
+}
+
+.mark-stamp,
+.mark-check {
+  fill: none;
+  stroke: var(--stamp);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mark-stamp {
+  stroke-width: 3.4;
+}
+
+.mark-check {
+  stroke-width: 2.6;
+}
+
+/* The stamp as a component: for outcomes (a settled tab, a verified run). */
+.settled-stamp {
+  display: inline-block;
+  font-family: var(--utility);
+  font-size: 22px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--stamp);
+  border: 4px double var(--stamp);
+  border-radius: 6px;
+  padding: 0.3em 0.9em;
+  transform: rotate(-2deg);
+}
+
+.live-stamp {
+  margin: 0.5rem 0 1rem;
+}

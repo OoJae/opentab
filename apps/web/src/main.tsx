@@ -8,7 +8,14 @@ import { App } from './App.js';
 import { requestJson } from './lib/http.js';
 import { runtimeConfigSchema } from './runtimeConfig.js';
 import { createServices } from './services.js';
-import './styles.css';
+import './styles/fonts.css';
+import './styles/tokens.css';
+import './styles/base.css';
+import './styles/components.css';
+import './styles/pages.css';
+import './styles/landing.css';
+import './styles/brand.css';
+import './styles/motion.css';
 
 async function start(): Promise<void> {
   const container = document.getElementById('root');

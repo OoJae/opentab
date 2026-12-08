@@ -1,9 +1,15 @@
-/** `/`: what OpenTab is, how the loop works, where to check it, and what it does not promise. */
+/**
+ * `/`: what OpenTab is (the stage: a tab that prints as you scroll), how the loop works, where to
+ * check it, and what it does not promise.
+ */
+import { useRef } from 'react';
 import { Label } from '../components/ui.js';
 import { useTitle } from '../hooks.js';
 import { MAX_BROWSER_SIGNATURES } from '../lib/bundle.js';
 import { formatCount, instanceExplorerUrl } from '../lib/format.js';
 import { Link } from '../router.js';
+import { Stage } from '../landing/Stage.js';
+import { useReveal } from '../landing/useReveal.js';
 import { useServices } from '../services.js';
 
 const LOOP: readonly (readonly [string, string])[] = [
@@ -32,10 +38,22 @@ const LOOP: readonly (readonly [string, string])[] = [
 export function Landing() {
   useTitle('');
   const { config } = useServices();
+  const revealRef = useRef<HTMLDivElement>(null);
+  useReveal(revealRef);
   return (
     <>
-      <section className="hero" aria-labelledby="hero-title">
-        <h1 id="hero-title">A bar tab for AI agents</h1>
+      <Stage>
+        <p className="stage-eyebrow utility">OpenTab · on Concordium testnet</p>
+        <h1 id="hero-title" className="stage-title">
+          <span className="line-mask">
+            <span>A bar tab</span>
+          </span>{' '}
+          <span className="line-mask">
+            <span>
+              for AI <em className="display-italic">agents</em>
+            </span>
+          </span>
+        </h1>
         <p className="lead">
           OpenTab lets an AI agent pay for APIs call by call on Concordium, on a line its owner opened once with an identity credential.
           Sellers see who is accountable before they serve. Each billing cycle is settled in CCD with one on-chain transaction, or, left
@@ -43,19 +61,25 @@ export function Landing() {
         </p>
         <p className="actions">
           <Link to="/verify" className="button button-primary">
-            Verify the demo
+            Watch it live <span className="arrow" aria-hidden="true">→</span>
           </Link>
-          <Link to="/dashboard" className="button button-secondary">
-            See the measurements
+          <Link to="/build" className="button button-secondary">
+            Start building
           </Link>
         </p>
-      </section>
+      </Stage>
 
-      <section aria-labelledby="loop-title">
-        <h2 id="loop-title">How the loop works</h2>
+      <div className="landing" ref={revealRef}>
+      <section className="landing-loop" aria-labelledby="loop-title">
+        <h2 id="loop-title" className="reveal">
+          How the loop works
+        </h2>
         <ol className="steps">
-          {LOOP.map(([title, text]) => (
-            <li key={title}>
+          {LOOP.map(([title, text], i) => (
+            <li key={title} className="reveal" style={{ ['--i' as string]: i % 3 }}>
+              <span className="step-n utility" aria-hidden="true">
+                {String(i + 1).padStart(2, '0')}
+              </span>
               <h3>{title}</h3>
               <p>{text}</p>
             </li>
@@ -63,8 +87,10 @@ export function Landing() {
         </ol>
       </section>
 
-      <section aria-labelledby="check-title">
-        <h2 id="check-title">Check it yourself</h2>
+      <section className="landing-check" aria-labelledby="check-title">
+        <h2 id="check-title" className="reveal">
+          Check it yourself
+        </h2>
         <ul className="link-list">
           <li data-testid="check-verify">
             <Link to="/verify">Verify this demo</Link>: every transaction of a recorded run with its CCDExplorer link, matched against the
@@ -92,8 +118,10 @@ export function Landing() {
         </ul>
       </section>
 
-      <section aria-labelledby="build-title">
-        <h2 id="build-title">Use it from your agent</h2>
+      <section className="landing-build" aria-labelledby="build-title">
+        <h2 id="build-title" className="reveal">
+          Use it from your agent
+        </h2>
         <ul className="link-list">
           <li>
             <Link to="/build">Build with OpenTab</Link>: onboard an agent with <code>npx @useopentab/cli init</code>, open its line, pay calls on
@@ -106,8 +134,10 @@ export function Landing() {
         </ul>
       </section>
 
-      <section aria-labelledby="trust-title">
-        <h2 id="trust-title">What it does not promise</h2>
+      <section className="landing-trust" aria-labelledby="trust-title">
+        <h2 id="trust-title" className="reveal">
+          What it does not promise
+        </h2>
         <ul className="trust-list">
           <li>
             <strong>Accountable, not endorsed.</strong> A line shows that an ID-backed account owns the agent and signed its terms after an
@@ -137,6 +167,7 @@ export function Landing() {
           </li>
         </ul>
       </section>
+      </div>
     </>
   );
 }

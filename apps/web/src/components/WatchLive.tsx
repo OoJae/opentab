@@ -214,6 +214,11 @@ export function WatchLive() {
               ['Next nonce after the run', view.nonceAfter === null ? (phase.kind === 'done' ? 'not read' : 'after the run') : view.nonceAfter.toString()],
             ]}
           />
+          {verdict === 'unchanged' && paid > 0 && unverified.length === 0 && phase.kind === 'done' ? (
+            <p className="live-stamp" aria-hidden="true">
+              <span className="settled-stamp stamp-in">0 transactions · {paid} calls</span>
+            </p>
+          ) : null}
           {verdict === 'unchanged' && paid > 0 ? (
             <p className="status-ok" data-testid="live-verdict">
               ✓ {paid} paid calls, 0 chain transactions. The wallet’s next nonce is {view.nonceBefore?.toString()} before and after the run.
@@ -285,7 +290,7 @@ export function WatchLive() {
 function CallRowView({ call, check }: CallRow) {
   if (!call.ok) {
     return (
-      <tr>
+      <tr className="print-in">
         <td>{call.n}</td>
         <td colSpan={4} className="muted">
           no receipt ({call.status === null ? call.error : `HTTP ${call.status}, ${call.error}`})
@@ -296,7 +301,7 @@ function CallRowView({ call, check }: CallRow) {
   }
   const ok = check?.status === 'valid';
   return (
-    <tr>
+    <tr className="print-in">
       <td>{call.n}</td>
       <td>{call.lane}</td>
       <td>{call.seq}</td>

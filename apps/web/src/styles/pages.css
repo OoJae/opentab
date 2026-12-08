@@ -1,0 +1,150 @@
+/* Page-specific rules. Pages may add their own file under styles/pages/. */
+
+/* /verify: the one verdict for a whole record, above its parts. */
+.record-verdict {
+  font-size: 1.1rem;
+}
+
+/* Dashboard: tiles with a display numeral and a receipt label. */
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0;
+  border-top: 1px solid var(--text);
+  border-left: 1px solid var(--border);
+}
+
+.tile {
+  background: transparent;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 1rem 1.1rem 1.15rem;
+}
+
+.tile-label {
+  margin: 0;
+  color: var(--muted);
+  font-family: var(--utility);
+  font-size: var(--step-label);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.tile-value {
+  margin: 0.4rem 0 0;
+  font-family: var(--display);
+  font-size: clamp(1.8rem, 2.6vw, 2.4rem);
+  font-weight: 500;
+  line-height: 1.05;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.events {
+  padding-left: 1.1rem;
+}
+
+.labels {
+  padding-left: 1.1rem;
+  color: var(--warn);
+  font-weight: 600;
+}
+
+/* /verify: the run records list, the record shown marked */
+.runs {
+  padding-left: 1.1rem;
+}
+
+.runs li[aria-current='true'] {
+  font-weight: 600;
+}
+
+/* /verify: a DRP-1 anchor's payload and root, under the node's verdict */
+.drp {
+  margin-top: 0.5rem;
+  max-width: 48rem;
+}
+
+.init-steps {
+  list-style: none;
+  padding: 0;
+}
+
+.explanation {
+  white-space: pre-line;
+  max-width: 75ch;
+}
+
+/* /verify and /agents: an agent's six checks, each with where it was read */
+.agent-checks {
+  padding-left: 1.1rem;
+  margin: 0.25rem 0;
+}
+
+.agent-checks li {
+  margin: 0.25rem 0;
+}
+
+/* /build and /guides/*: long-form text, commands and byte layouts */
+.guide p,
+.guide li {
+  max-width: 75ch;
+}
+
+.guide h2 {
+  margin-top: 2.5rem;
+}
+
+.toc {
+  padding-left: 1.25rem;
+}
+
+.byte-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  margin: 0.5rem 0 1rem;
+}
+
+.byte-fields span {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  padding: 0.15rem 0.35rem;
+  background: var(--surface-strong);
+  word-break: break-all;
+}
+
+.byte-fields b {
+  display: block;
+  font-family: var(--font);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* Phones */
+
+@media (max-width: 560px) {
+  .fact {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .theme-switch {
+    margin-left: 0;
+  }
+
+  .button {
+    width: 100%;
+    margin-right: 0;
+  }
+
+  .button-ghost {
+    width: auto;
+  }
+
+  .nav-list {
+    gap: 0.1rem 0.9rem;
+  }
+}
