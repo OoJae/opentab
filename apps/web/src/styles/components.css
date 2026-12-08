@@ -84,6 +84,9 @@
 
 .theme-switch {
   margin-left: auto;
+}
+
+.button.theme-switch {
   gap: 0;
 }
 
