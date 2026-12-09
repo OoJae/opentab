@@ -149,7 +149,9 @@ Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
   (`agent_not_owned`, logged as `ownership_refused`, reason `other_owner`): a correct ownership
   refusal, not a failed settlement. `opentab verify line 8 --tx <openLine>`, `verify tab 68
   --tx <openTab> --settlement <settleTab>` and `verify settlement <settleTab>` pass from public chain
-  data ([`docs/decisions.md`](docs/decisions.md), 8 Dec).
+  data ([`docs/decisions.md`](docs/decisions.md), 8 Dec). Independent run, 9 Dec 2026: that team
+  re-ran `npx @useopentab/cli@0.1.6 verify tab 68 --tx <openTab> --settlement <settleTab>` themselves
+  and reported PASS, exit 0. The command prints 29 passed checks: 13 for the tab, 16 for its settlement.
 - **x402 exact payments to another team's agent.** On 6 Dec 2026 the hosted facilitator
   (`pay.useopentab.com`) settled four 1 CCD payments from an account outside the team to the
   `agentWallet` of agent 1783, with OpenTab's sponsor paying the fees ([`docs/decisions.md`](docs/decisions.md), 6 Dec).
