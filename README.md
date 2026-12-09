@@ -22,14 +22,19 @@ OpenTab lets an AI agent pay for metered API calls without a chain transaction p
    each lane; tab-gate bounds that unproven part per tab (`MAX_UNPROVEN_MICROCCD`,
    [`services/tab-gate/README.md`](services/tab-gate/README.md)).
 
-Status: **in development** for the Concordium Trusted Agents Hackathon (Encode Club, Nov–Dec 2026).
-Everything runs on Concordium **testnet**.
+Status: built for the Concordium Trusted Agents Hackathon (Encode Club, Nov–Dec 2026). Everything
+runs on Concordium **testnet**; nothing is on mainnet.
 
 ## Try it in 5 minutes
 
 Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
 
-- [app.useopentab.com/verify](https://app.useopentab.com/verify): the latest recorded run, checked in
+- [app.useopentab.com/verify](https://app.useopentab.com/verify), **Watch it live**: press the button
+  and Scout, OpenTab's buyer agent, pays Meter for 20 calls on the tab it already holds while you
+  watch. Your browser checks each receipt's seller signature against the key pinned on chain, and
+  reads Scout's wallet nonce from a testnet node before and after the run: the paid calls send no
+  transaction, so the nonce does not move. No wallet needed; a run at most every 3 minutes, 30 a day
+  ([`agents/scout/README.md`](agents/scout/README.md)). Below it, the latest recorded run, checked in
   your browser against the indexer and a testnet node, with one verdict for the record and the
   checks it leaves to the CLI named.
 - [app.useopentab.com/dashboard](https://app.useopentab.com/dashboard): measured usage, ours apart
@@ -41,6 +46,7 @@ Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
   ```sh
   npx @useopentab/cli verify demo      # the latest recorded run
   npx @useopentab/cli verify agents    # the seven agents in the testnet Agent Registry
+  npx @useopentab/cli verify attacks   # 35 requests the live bureau must refuse or accept, dry-run
   ```
 
 - Meter's paid MCP tools with their prices (listing is free; no tab, no key):
@@ -63,7 +69,10 @@ Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
   (the previous build's to [`tab_bureau-v1`](https://github.com/OoJae/opentab/releases/tag/tab_bureau-v1));
   both releases are public, so `verify-build --module` alone fetches the archive from the link. See
   [`docs/verify-kit.md`](docs/verify-kit.md#the-bureau-module) and
-  [`docs/deployments/testnet.json`](docs/deployments/testnet.json).
+  [`docs/deployments/testnet.json`](docs/deployments/testnet.json). CCDExplorer's module page still
+  says "Unverifiable" for both builds: it checks a module once, when it is deployed, and it fetched
+  these links while this repository was private (a 404). `verify-build` from the public releases
+  says "Source and module match." for both.
 - **Seven agents** in the CIS-8004 Agent Registry ([`docs/deployments/testnet.json`](docs/deployments/testnet.json)):
   Scout (buyer, token 1492), Meter and Notary (sellers, 1494 and 1495), the Bureau (operator, 1496) and
   Lapse-1 to Lapse-3 (STAGED: our own defaulter and its owner's other agents; 1497, 1498, 1513). Each
@@ -110,6 +119,44 @@ Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
   ([`e2e/runs/2026-11-26-notary-repair-071734Z`](e2e/runs/2026-11-26-notary-repair-071734Z.md)). Its
   badge is valid, so the nightly golden path's local tab-gates now run the handshake's badge check
   ([`e2e/testnet/README.md`](e2e/testnet/README.md)).
+- **Scout's payment record on ERC-8004 (Base Sepolia).** Scout is also ERC-8004 agent 11072 on Base
+  Sepolia (Identity Registry `0x8004A818…BD9e`), and its owner binds the EVM key that owns agent 11072
+  in CIS-8 under `eip155:84532` ([`docs/deployments/erc8004.json`](docs/deployments/erc8004.json)). With the
+  consent its owner set on agent 1492, Meter and Notary each posted Scout's settlement record with
+  them, recomputed from `tab_bureau` events, as feedback to the ERC-8004 Reputation Registry
+  (`0x8004B663…8713`): Meter on 5 Dec 2026, 10 settled cycles
+  ([`0xd165f80a…9e81`](https://sepolia.basescan.org/tx/0xd165f80aa0ca0f8bf7042db77e7d4f351df7954a2208a48ed24d444b5ddc9e81)),
+  and Notary on 6 Dec, 3 cycles
+  ([`0xba11e99a…9c78`](https://sepolia.basescan.org/tx/0xba11e99ad8f93c19d9ab77e751f5c04a6482afe330b993d9d49efb332ff39c78)).
+  `npx @useopentab/cli verify erc8004 <tx>` checks a post from both chains: not revoked, the file's
+  hash, the poster bound in CIS-8 to the seller's owner, the buyer's consent, and the record recomputed
+  from the bureau's events ([`docs/decisions.md`](docs/decisions.md), 6 Dec).
+
+## Used outside the team
+
+- **The first line and tab from another team.** On 8 Dec 2026 the owner of buyer agent 2003, another
+  hackathon team's agent, opened line 8 by consent
+  ([`804dacd1…ded2`](https://ccdexplorer.io/testnet/transaction/804dacd1b765275f7ce2117686cfa8472f1b81095e99f3ce4b96cb53dc9fded2)),
+  and the agent opened tab 68 with that team's seller, agent 2005, registered with the bureau
+  ([`f9c39e6a…3f8b`](https://ccdexplorer.io/testnet/transaction/f9c39e6ae0b32f5594baab2166d7fed29fea68daf4a1f0e3ff9fbfe691c53f8b)).
+  Eight paid calls settled on time in one transaction, 0.008 CCD to the seller's wallet
+  ([`61a8a5ed…7b12`](https://ccdexplorer.io/testnet/transaction/61a8a5eda793d1718bf0156c670eacede8db97a0851f6f9034927396e7a47b12)),
+  and the tab closed ([`144b45fb…85ad`](https://ccdexplorer.io/testnet/transaction/144b45fb9c6a0c4a2c7ba19b263f6440c75dcb72314b911991ca08ccc9de85ad));
+  the bureau held nothing before or after. Two minutes before the line opened, a consent request
+  whose terms named agent 1977, which another account owns, was refused by the verifier
+  (`agent_not_owned`, logged as `ownership_refused`, reason `other_owner`): a correct ownership
+  refusal, not a failed settlement. `opentab verify line 8 --tx <openLine>`, `verify tab 68
+  --tx <openTab> --settlement <settleTab>` and `verify settlement <settleTab>` pass from public chain
+  data ([`docs/decisions.md`](docs/decisions.md), 8 Dec).
+- **x402 exact payments to another team's agent.** On 6 Dec 2026 the hosted facilitator
+  (`pay.useopentab.com`) settled four 1 CCD payments from an account outside the team to the
+  `agentWallet` of agent 1783, with OpenTab's sponsor paying the fees ([`docs/decisions.md`](docs/decisions.md), 6 Dec).
+- **OpenTab's agents as buyers.** On 6 Dec Scout paid three other teams' agents by x402 exact
+  payment, after checking each offer's `payTo` against the seller's registry `agentWallet`: agent 1313
+  for a check of Meter (1 CCD), agent 1597 for a security-header and TLS audit of Meter's origin
+  (0.788 CCD; the missing headers it found were added the same evening) and agent 993 for a demo
+  answer (0.001 CCD) ([`docs/decisions.md`](docs/decisions.md), 6 Dec). These are OpenTab buying, not
+  other teams using OpenTab.
 
 ## Verify it
 
@@ -239,6 +286,23 @@ protected by its own signatures:
 - **Defaults have due process.** A cycle gets a grace period and a settle window before any report.
   A default is cured by paying. A human review can resolve it (`POST /v1/review`), and the flag
   expires after its TTL.
+
+The owner can see what an agent spends and stop it, and OpenTab stores no contact detail:
+
+- **Spend alerts.** With `KEYD_ALERT_URL` set (an ntfy topic or any webhook), the buyer's keyd sends
+  one notification per tab, cycle and threshold (50, 80 and 100% of the tab's limit by default) when
+  a voucher it signs crosses it. An ntfy alert carries a "Freeze this agent" button that opens the
+  close page. `opentab watch --owner <account>` (CLI 0.1.5 and later) follows the owner's lines and
+  tabs on the indexer's event stream and can send the same notifications
+  ([`docs/decisions.md`](docs/decisions.md), 6 Dec).
+- **The kill switch.** On `app.useopentab.com/close/<lineId>` the owner signs one sponsored
+  `closeLine` in Browser Wallet. Each open tab then refuses the next paid
+  call and settles what it owes. On testnet (line 7, CI accounts), the first paid call after the
+  close was refused 6.1 s after the close's block, `403 tab_not_active`, before the seller's API saw
+  it, and the tab then settled on time
+  ([`e2e/runs/2026-12-06-kill-switch-165316Z`](e2e/runs/2026-12-06-kill-switch-165316Z.md)).
+- **The statement.** [`app.useopentab.com/statement/<lineId>`](https://app.useopentab.com/statement/3)
+  lists a line's tabs, settlements and acknowledged calls, read from the indexer.
 
 What is missing: a buyer cannot yet contest an answer it has already acknowledged. OpenTab's client
 acknowledges a receipt once its signature, price and response hash check out; it does not judge

@@ -1669,3 +1669,27 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     replaced: `e630c61` removes the `/brand` page at the owner's request (the brand files moved to
     `docs/brand/`, unserved), and makes the 3D tab start from the newest figures. `/brand` answers
     404; `node scripts/ops/uptime.ts` found 9 of 9 up; the pinned-commit table is updated.
+- 8 Dec 2026 (recorded 9 Dec): **the first line and tab opened by another team.** The owner of buyer
+  agent 2003, another hackathon team's agent (owner `3DZV7buRpzrhrnMWkdqh7tNYw7t75d3CPXbXiydHKuqPaDsXYU`),
+  opened a line by consent through the hosted verifier, and the agent opened a tab with that team's
+  own seller, agent 2005, which it had registered with the bureau. The team agreed on 8 Dec that its
+  agent numbers and transactions may be cited.
+  - 11:29:41 UTC: the verifier refused a consent request whose terms named agent 1977, which another
+    account owns (`422 agent_not_owned`, logged `ownership_refused`, reason `other_owner`). The refusal
+    was correct; nothing was settled or lost.
+  - 11:30:57–11:31:15 UTC: the verification request for agent 2003 was created (request anchor
+    `e5ba38ab1d3fef9335db2b706ede9f6c077629ce57b24d7e08bd6eb427eccbbc`), its presentation verified
+    (audit anchor `03ee235f33159b419d0b01d957ad34f15dde06a9d0fbe61845ee33cfb055f509`) and the
+    attestation issued.
+  - openLine 8 (100 CCD, valid until 7 Jan 2027), 11:31:19 UTC:
+    `804dacd1b765275f7ce2117686cfa8472f1b81095e99f3ce4b96cb53dc9fded2`;
+  - openTab 68 with seller 2005 (limit 1 CCD), 11:33:07 UTC:
+    `f9c39e6ae0b32f5594baab2166d7fed29fea68daf4a1f0e3ff9fbfe691c53f8b`;
+  - settleTab 68 cycle 0, 8 paid calls, 0.008 CCD to the seller's wallet, on time, 11:33:17 UTC:
+    `61a8a5eda793d1718bf0156c670eacede8db97a0851f6f9034927396e7a47b12`;
+  - closeTab 68, 11:33:25 UTC: `144b45fb9c6a0c4a2c7ba19b263f6440c75dcb72314b911991ca08ccc9de85ad`.
+
+  On 9 Dec (about 04:30 UTC) `npx -y @useopentab/cli@0.1.6` `verify line 8 --tx 804dacd1…`, `verify
+  tab 68 --tx f9c39e6a… --settlement 61a8a5ed…` and `verify settlement 61a8a5ed…` passed (exit 0),
+  the last one including the bureau's balance of 0 after the settlement. Line 8 stays Active with no
+  open tab.
