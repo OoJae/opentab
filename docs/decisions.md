@@ -1693,3 +1693,14 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   tab 68 --tx f9c39e6a… --settlement 61a8a5ed…` and `verify settlement 61a8a5ed…` passed (exit 0),
   the last one including the bureau's balance of 0 after the settlement. Line 8 stays Active with no
   open tab.
+- 9 Dec 2026: **a summary at the top of /verify, shipped inside the freeze on the owner's
+  instruction.** Another hackathon team that tested OpenTab (Watch it live, and `opentab verify
+  attacks`: 35 of 35) found the page dense, and named two limits of `verify attacks`: 19 of its 35
+  cases run at blocks of the 20 Nov CI runs, on the module the bureau ran then (`0e9c4127`; the other
+  16 run at the last finalized block on `ab406c91`), and it attacks the bureau, not a seller's
+  tab-gate. The page now opens with a short card that says in one line what each section checks,
+  and what the page does not check: a seller server's own refusals (a replayed voucher, one over the
+  tab's limit), which the tab-gate's tests cover. Text only; no check changed.
+  - **Deployed** to `web` at 12:05 UTC from `37e3c36` (message `freeze-exception web …`), after
+    main's CI passed. `node scripts/ops/uptime.ts` found 9 of 9 up; the pinned-commit table is
+    updated.

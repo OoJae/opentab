@@ -120,7 +120,7 @@ WebSocket transport or `ws`) and `a30585b` (a web test's wait).
 | `cvs` | private | `3a2ab4e` | 2026-12-06 14:41 | `2322d05e-ecfc-403a-bb4d-e583ebe4794e` |
 | `verifier` | `verify` | `2ac13d3` (hotfix: `3a2ab4e` + `40a04e8`) | 2026-12-08 06:15 | `5ee124c0-5193-4970-ac7f-21bcb72893c4` |
 | `indexer` | `index` | `3a2ab4e` | 2026-12-06 14:45 | `da2617de-515a-49ee-a7a7-57e99331a1c1` |
-| `web` | `app` | `e630c61` (the 8 Dec redesign, a freeze exception: `docs/decisions.md`) | 2026-12-08 07:30 | `ce501168-e800-47a1-a332-4e14432e482f` |
+| `web` | `app` | `37e3c36` (the 8 Dec redesign and the 9 Dec /verify summary, freeze exceptions: `docs/decisions.md`) | 2026-12-09 12:05 | `dace20b5-ce15-43d9-9eae-7ec6f1aa599c` |
 | `tab-gate-meter` | private | `8120229` | 2026-12-06 19:41 | `82949ccb-c982-43e5-857e-241e2f178ec0` |
 | `tab-gate-notary` | private | `8120229` | 2026-12-06 19:47 | `98dc1d62-3421-4d25-ad52-05f9a4790829` |
 | `meter` | `meter` | `8120229` | 2026-12-06 19:34 | `cd2cc8c2-ef3c-4eee-8445-ba37b4816729` |
