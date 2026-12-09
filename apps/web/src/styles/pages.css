@@ -5,6 +5,16 @@
   font-size: 1.1rem;
 }
 
+/* /verify: the summary at the top, one line per section. */
+.verify-summary ul {
+  margin: 0.5rem 0 0.75rem;
+  padding-left: 1.2rem;
+}
+
+.verify-summary li {
+  margin: 0.35rem 0;
+}
+
 /* Dashboard: tiles with a display numeral and a receipt label. */
 
 .tiles {

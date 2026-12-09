@@ -25,6 +25,7 @@ import type { BureauModule, LineRecord, TabRecord, TxDetail } from '../api/index
 import { AgentCheckList, AgentSources, agentsSummary, STATUS_CLASS, STATUS_ICON, useOpenTabAgents, VERDICT_TEXT } from '../components/agents.js';
 import { TryToBreakItSection } from '../components/tryToBreakIt.js';
 import { ErrorNotice, Facts, Hex, Loading, Notice, TxLink } from '../components/ui.js';
+import { VerifySummary } from '../components/VerifySummary.js';
 import { WatchLive } from '../components/WatchLive.js';
 import { useAsync, useTitle } from '../hooks.js';
 import {
@@ -1174,6 +1175,7 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
   return (
     <>
       <h1>Verify this demo</h1>
+      <VerifySummary />
       <WatchLive />
       <p className="lead">
         Every transaction of the recorded run links to CCDExplorer and is matched against the events and values the indexer decoded. What
