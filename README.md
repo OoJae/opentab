@@ -25,6 +25,8 @@ OpenTab lets an AI agent pay for metered API calls without a chain transaction p
 Status: built for the Concordium Trusted Agents Hackathon (Encode Club, Nov–Dec 2026). Everything
 runs on Concordium **testnet**; nothing is on mainnet.
 
+Demo video (2 min 24 s): [youtu.be/bsY3YdDweX4](https://youtu.be/bsY3YdDweX4).
+
 ## Try it in 5 minutes
 
 Nothing to install for the pages; the CLI needs Node.js 22.19 or later.
