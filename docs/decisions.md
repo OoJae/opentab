@@ -1704,3 +1704,15 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
   - **Deployed** to `web` at 12:05 UTC from `37e3c36` (message `freeze-exception web …`), after
     main's CI passed. `node scripts/ops/uptime.ts` found 9 of 9 up; the pinned-commit table is
     updated.
+- 9 Dec 2026: **/verify's headlines no longer pass on a read this browser did not make, shipped
+  inside the freeze on the owner's instruction.** A second team that tested OpenTab saw a green
+  headline that rested on our own servers. Two headlines did this. The bureau module verdict showed
+  ✓ from the indexer's answer alone when this browser could not read the node, and the agents
+  summary showed ✓ when one or more registry records came from the server's read. Both now drop to
+  "!" and say which read is missing. The run-record verdict already did this. The same change moves
+  Watch it live back above the summary, so it stays near the top on phones, and `index.html` shows
+  "Loading OpenTab…" until the app mounts.
+  - **Deployed** to `web` at 19:58 UTC from `f2ff8e1` (message `freeze-exception web …`), after
+    main's CI passed. `node scripts/ops/uptime.ts` found 9 of 9 up. On the live page, Watch it live
+    comes first, then the summary, and with the node read in the browser both module lines show ✓.
+    The pinned-commit table is updated.
