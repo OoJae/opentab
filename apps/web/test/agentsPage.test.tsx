@@ -100,7 +100,12 @@ describe('/agents', () => {
     // The node answers, but not for Meter: its record falls back to the server's read.
     s.registry.agents.delete(METER);
     renderAt('/agents', s);
-    await waitFor(() => expect(screen.getByTestId('agents-summary').textContent).toBe('✓ All 7 agents pass the six checks of opentab verify agents.'));
+    await waitFor(() =>
+      expect(screen.getByTestId('agents-summary').textContent).toBe(
+        '! All 7 agents pass the six checks, but this browser could not read the node for 1 of them: its registry record is the server’s read.',
+      ),
+    );
+    expect(screen.getByTestId('agents-summary').className).toBe('status-warn');
     const node = screen.getByTestId('agents-sources-node').textContent ?? '';
     expect(node).toContain(`Registry records read from the node in this browser (${runtimeConfig.nodeUrl})`);
     expect(node).toContain('! For 1 of 7 agents this browser’s node read failed, so the server’s registry read is used for it, and its checks say so.');

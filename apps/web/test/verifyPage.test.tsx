@@ -171,8 +171,11 @@ describe('/verify: the bureau module', () => {
   it('shows the live module, that it is the verifiable build, and the upgrade history', async () => {
     const s = services();
     s.indexer.module = moduleRecord(VERIFIABLE);
+    s.registry.fail = null;
     renderAt('/verify', s);
-    await waitFor(() => expect(screen.getByTestId('module-verdict').textContent).toBe('✓ tab_bureau <13064,0> runs the verifiable build.'));
+    await waitFor(() => expect(screen.getByTestId('module-node').textContent).toMatch(/^✓ Read from the node in this browser/));
+    expect(screen.getByTestId('module-verdict').textContent).toBe('✓ tab_bureau <13064,0> runs the verifiable build.');
+    expect(screen.getByTestId('module-verdict').className).toBe('status-ok');
     expect(screen.getByTestId('module-live').textContent).toBe(VERIFIABLE);
     expect(screen.getByTestId('module-expected').textContent).toBe('✓ the indexer expects this module');
     const rows = screen.getAllByTestId(/^module-history-\d/).map((r) => r.textContent ?? '');
@@ -186,6 +189,19 @@ describe('/verify: the bureau module', () => {
     expect(links).toContain(`https://ccdexplorer.io/testnet/transaction/${INIT_TX}`);
     expect(links).toContain(`https://ccdexplorer.io/testnet/transaction/${EVM_UPGRADE_TX}`);
     expect(screen.getByTestId('module-history-note').textContent).toBe('Complete through block 51041800.');
+  });
+
+  it('does not show the indexer’s pass as a pass when this browser could not read the node', async () => {
+    const s = services();
+    s.indexer.module = moduleRecord(VERIFIABLE);
+    renderAt('/verify', s);
+    await waitFor(() =>
+      expect(screen.getByTestId('module-verdict').textContent).toBe(
+        '! Only this site’s indexer reports that tab_bureau <13064,0> runs the verifiable build: this browser could not read the node to confirm it.',
+      ),
+    );
+    expect(screen.getByTestId('module-verdict').className).toBe('status-warn');
+    expect(screen.getByTestId('module-node').textContent).toBe('! Not read from the node in this browser: no registry node in this test');
   });
 
   it('says plainly when the live module is not the verifiable build', async () => {

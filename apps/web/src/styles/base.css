@@ -184,3 +184,10 @@ main {
   word-break: break-all;
   user-select: all;
 }
+
+/* The line index.html shows until the app mounts and replaces it. */
+.boot {
+  max-width: 40rem;
+  margin: 4rem auto;
+  padding: 0 1.25rem;
+}

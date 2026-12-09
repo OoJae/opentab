@@ -866,6 +866,15 @@ function moduleVerdict(m: BureauModule): ModuleVerdict {
 
 const MODULE_CLASS: Readonly<Record<ModuleVerdict['kind'], string>> = { ok: 'status-ok', bad: 'status-bad', unchecked: 'status-warn' };
 
+/**
+ * The indexer's pass stands as a pass only when this browser could also read the node: when it
+ * could not, the pass is the indexer's word alone, and the headline says so with "!".
+ */
+function confirmedHere(v: ModuleVerdict, m: BureauModule, nodeFailed: boolean): ModuleVerdict {
+  if (v.kind !== 'ok' || !nodeFailed) return v;
+  return { kind: 'unchecked', text: `! Only this site’s indexer reports that tab_bureau ${m.contract} runs the verifiable build: this browser could not read the node to confirm it.` };
+}
+
 /** What a module reference is, when it is the verifiable build or the one before it. */
 function moduleLabel(value: string): string {
   if (value === VERIFIABLE_BUILD.moduleRef) return ' (the verifiable build)';
@@ -895,12 +904,16 @@ const messageOf = (e: unknown): string => (e instanceof Error ? e.message : Stri
  * records; it must be a tab_bureau instance running the verifiable build. A node that cannot be
  * read leaves it "not read", never failed.
  */
-function BureauModuleOnNode() {
+function useBureauModuleOnNode() {
   const { registry, config } = useServices();
-  const state = useAsync(async () => {
+  return useAsync(async () => {
     if ((await registry.genesis()) !== TESTNET_GENESIS_HEX) throw new Error(`the node at ${config.nodeUrl} is not on Concordium testnet`);
     return registry.instanceModule(DEPLOYED_BUREAU);
   }, [registry]);
+}
+
+function BureauModuleOnNode({ state }: { state: ReturnType<typeof useBureauModuleOnNode> }) {
+  const { config } = useServices();
   const configured = config.bureauIndex === DEPLOYED_BUREAU.index.toString();
   return (
     <>
@@ -941,6 +954,7 @@ function BureauModuleOnNode() {
 function BureauModuleSection() {
   const { indexer } = useServices();
   const state = useAsync(() => indexer.bureauModule(), [indexer]);
+  const onNode = useBureauModuleOnNode();
   let body: ReactNode;
   if (state.status === 'loading') body = <Loading what="the bureau module" />;
   else if (state.status === 'error') {
@@ -952,7 +966,7 @@ function BureauModuleSection() {
       );
   } else {
     const m = state.data;
-    const verdict = moduleVerdict(m);
+    const verdict = confirmedHere(moduleVerdict(m), m, onNode.status === 'error');
     body = (
       <>
         <p data-testid="module-verdict" className={MODULE_CLASS[verdict.kind]}>
@@ -1023,7 +1037,7 @@ function BureauModuleSection() {
   return (
     <section className="card" aria-labelledby="module-title">
       <h2 id="module-title">The bureau module</h2>
-      <BureauModuleOnNode />
+      <BureauModuleOnNode state={onNode} />
       {body}
     </section>
   );
@@ -1175,8 +1189,8 @@ export function VerifyPage({ run = null }: { run?: string | null }) {
   return (
     <>
       <h1>Verify this demo</h1>
-      <VerifySummary />
       <WatchLive />
+      <VerifySummary />
       <p className="lead">
         Every transaction of the recorded run links to CCDExplorer and is matched against the events and values the indexer decoded. What
         the indexer does not report (an expected rejection and its reject code, a ladder step or none, a DRP-1 anchor and its root, a

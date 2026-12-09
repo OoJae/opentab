@@ -29,13 +29,24 @@ export const STATUS_ICON: Readonly<Record<CheckStatus, string>> = { ok: '✓', b
 /** An agent's verdict in words, after its icon. */
 export const VERDICT_TEXT: Readonly<Record<CheckStatus, string>> = { ok: 'passes the six checks', bad: 'fails a check', unchecked: 'not checked in full' };
 
-/** One line for all the agents. */
+/**
+ * One line for all the agents. A pass is a pass of this browser's own registry read: when some
+ * records are the server's read instead (this browser could not read the node for them), the line
+ * says so with "!", never a bare ✓.
+ */
 export function agentsSummary(report: AgentsReport): { readonly status: CheckStatus; readonly text: string } {
   const n = report.agents.length;
   const bad = report.agents.filter((a) => a.verdict === 'bad').length;
   const unchecked = report.agents.filter((a) => a.verdict === 'unchecked').length;
+  const fromServer = report.agents.filter((a) => a.chainSource === 'server').length;
   if (bad > 0) return { status: 'bad', text: `✗ ${bad} of ${n} agents fail a check.` };
   if (unchecked > 0) return { status: 'unchecked', text: `! ${unchecked} of ${n} agents could not be checked in full; none fails a check.` };
+  if (fromServer > 0) {
+    return {
+      status: 'unchecked',
+      text: `! All ${n} agents pass the six checks, but this browser could not read the node for ${fromServer} of them: ${fromServer === 1 ? 'its registry record is' : 'their registry records are'} the server’s read.`,
+    };
+  }
   return { status: 'ok', text: `✓ All ${n} agents pass the six checks of opentab verify agents.` };
 }
 
