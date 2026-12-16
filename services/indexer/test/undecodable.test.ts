@@ -83,7 +83,9 @@ describe('the recorded CIS-8 upgrades of <12801,0> (tag 234)', () => {
 
   it('decodes every upgrade transaction: one Upgraded event naming the module the node upgraded to', () => {
     expect(UPGRADES.upgrades.map((u) => u.height)).toEqual(['44622628', '46433205', '46650578', '48939093']);
-    expect(UPGRADES.moduleBeforeBureauInit).toBe(TESTNET_CIS8_MODULE_HEX);
+    // The module CIS-8 ran when tab_bureau was initialised. The pin moved off it when CIS-8 was
+    // upgraded again on 16 Dec 2026 (block 52174204, docs/runbooks/registry-upgrade.md).
+    expect(UPGRADES.moduleBeforeBureauInit).toBe('3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd');
     for (const u of UPGRADES.upgrades) {
       const decoded = u.txs.map(rawTxFromJson).map((tx) => decodeTx(tx, WATCHED, (s) => s === 'cis8'));
       const events = decoded.flatMap((d) => d.events);
@@ -178,7 +180,7 @@ describe('UndecodablePolicy in the CIS-8 backfill', () => {
     const err = await b.run().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(UndecodableEventError);
     expect(isFatal(err)).toBe(true);
-    expect(b.status()).toMatch(/^halted: tx [0-9a-f]{64}: undecodable cis8 event #1: unknown CIS-8 event tag 254 \(fail closed: cis8 ran the pinned module 3236c12f…\)/);
+    expect(b.status()).toMatch(/^halted: tx [0-9a-f]{64}: undecodable cis8 event #1: unknown CIS-8 event tag 254 \(fail closed: cis8 ran the pinned module 4b9feb00…\)/);
     expect(await getKv(sql, KV.cis8Backfill)).toBeNull();
     expect(await count('events')).toBe(0);
     expect(await countUndecodable(sql)).toBe(0);

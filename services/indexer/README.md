@@ -60,10 +60,11 @@ The CIS-8 registry `<12801,0>` ran five modules before the bureau's init block (
 `getInstanceInfo` at historical heights, `scripts/record-cis8-upgrades.ts`): `6314d4e8…` from its
 creation at 43,395,585, then upgrades at 44,622,628 (`5a01f413…`), 46,433,205 (`ee38b9fe…`),
 46,650,578 (`e003cc21…`, tx `fe8958103e0b…6eb90b4d`, which also called `migrate`) and 48,939,093
-(`3236c12f…`, the module tab_bureau pins). Each `upgrade` call logged one event with tag 234. The
+(`3236c12f…`, the module tab_bureau was initialised with). On 16 Dec 2026, at 52,174,204, CIS-8 moved
+to `4b9feb00…`, which tab_bureau pins now (same embedded schema). Each of the four earlier `upgrade` calls logged one event with tag 234. The
 event schemas embedded in the four earlier modules (`getModuleSource`) declare it as
-`Upgraded { new_module: ModuleRef, upgraded_at: Timestamp }`; the pinned module no longer declares
-it. In all four events `new_module` is the module of the node's `Upgraded` trace element and
+`Upgraded { new_module: ModuleRef, upgraded_at: Timestamp }`; `3236c12f…` and `4b9feb00…` no longer
+declare it. In all four events `new_module` is the module of the node's `Upgraded` trace element and
 `upgraded_at` the block's slot time. `@opentab/codec` decodes it (`decodeCis8Event`, vectors from
 those four transactions); the indexer stores it as a CIS-8 event of kind `Upgraded` (`data`:
 `newModule`, `upgradedAt`) with no key, so it changes no key projection and is not streamed. The
@@ -129,7 +130,7 @@ What the indexer does with a logged event of tab_bureau, CIS-8 or CIS-8004 that 
 cannot decode (`src/ingest/undecodable.ts`). It looks at the module the contract ran when the
 transaction started: the instance's module at the end of the parent block (`getInstanceInfo`),
 moved on by upgrades earlier in the same block. A transaction that upgrades the contract from or to
-the pinned module counts as the pinned module's. The pinned modules are the CIS-8 (`3236c12f…`) and
+the pinned module counts as the pinned module's. The pinned modules are the CIS-8 (`4b9feb00…`) and
 CIS-8004 (`0e574737…`) modules tab_bureau pins (the `@opentab/codec` constants), and
 `EXPECTED_BUREAU_MODULE` for tab_bureau.
 

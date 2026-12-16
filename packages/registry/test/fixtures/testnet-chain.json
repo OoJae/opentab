@@ -1,8 +1,8 @@
 {
   "_comment": "Read-only recording of public Concordium TESTNET data by scripts/record-fixtures.ts. Do not edit by hand.",
-  "recordedAt": "2026-11-18T11:32:39.794Z",
+  "recordedAt": "2026-12-16T15:45:27.599Z",
   "genesis": "4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796",
-  "block": "955c964896fd72a4ec2ecf66d917a064b6036c7a49550187ecfac21c858cda52",
+  "block": "50ef414449fe8b7b2caff61d3fc0a04d6455b79f537792f020410b969eecca4d",
   "invocations": [
     {
       "note": "agent 1004",
@@ -208,7 +208,7 @@
     {
       "address": "<12801,0>",
       "version": 1,
-      "sourceModule": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd",
+      "sourceModule": "4b9feb00e7080d358815f6f1316d515cdbdcb8b960926e0c87ca9ed1c286d9b9",
       "name": "init_CIS-8",
       "owner": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
       "methods": [

@@ -26,7 +26,7 @@ describe('pinned module refs', () => {
     expect(manifest.cis8004).toEqual(CIS8004);
     expect(manifest.cis8).toEqual(CIS8);
     expect(CIS8004.moduleRef).toBe('0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb');
-    expect(CIS8.moduleRef).toBe('3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd');
+    expect(CIS8.moduleRef).toBe('4b9feb00e7080d358815f6f1316d515cdbdcb8b960926e0c87ca9ed1c286d9b9');
   });
 
   it('equal the refs recorded from the live instances', () => {

@@ -90,7 +90,7 @@ describe('RegistryReader over recorded testnet responses', () => {
     const { reader: r, client } = reader();
     client.moduleOverride.set('<12801,0>', 'ff'.repeat(32));
     await expect(r.agentOf(1004n)).rejects.toBeInstanceOf(RegistryChangedError);
-    await expect(r.agentOf(1004n)).rejects.toThrow(/cis8 <12801,0> expected init_CIS-8 3236c12f/);
+    await expect(r.agentOf(1004n)).rejects.toThrow(/cis8 <12801,0> expected init_CIS-8 4b9feb00/);
     expect(client.count('invokeContract')).toBe(0);
   });
 

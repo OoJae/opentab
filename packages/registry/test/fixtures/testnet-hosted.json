@@ -1,6 +1,6 @@
 {
   "_comment": "Read-only recording of the hosted Agent Registry service (network=testnet) by scripts/record-fixtures.ts.",
-  "recordedAt": "2026-11-18T11:32:39.802Z",
+  "recordedAt": "2026-12-16T15:45:27.603Z",
   "rest": {
     "check-badge/JyP9YLib1wYgFmztkcKJL": {
       "token_id": 1004,
@@ -86,7 +86,7 @@
         "index": 12801,
         "subindex": 0
       },
-      "cis8_module_ref": "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd",
+      "cis8_module_ref": "4b9feb00e7080d358815f6f1316d515cdbdcb8b960926e0c87ca9ed1c286d9b9",
       "supported_standards": [
         "CIS-0",
         "CIS-2",

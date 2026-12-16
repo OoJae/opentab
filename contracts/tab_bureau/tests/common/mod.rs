@@ -41,7 +41,7 @@ pub const GENESIS: [u8; 32] = [
     0x38, 0x09, 0x61, 0x2c, 0xb1, 0x3d, 0x00, 0x0d, 0x5c, 0x2e, 0x00, 0xe8, 0x5f, 0x50, 0xf7, 0x96,
 ];
 pub const CIS8004_REF_HEX: &str = "0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb";
-pub const CIS8_REF_HEX: &str = "3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd";
+pub const CIS8_REF_HEX: &str = "4b9feb00e7080d358815f6f1316d515cdbdcb8b960926e0c87ca9ed1c286d9b9";
 
 /// Block time at the start of every test: 2026-11-24T12:00:00Z.
 pub const START_MS: u64 = 1_795_521_600_000;

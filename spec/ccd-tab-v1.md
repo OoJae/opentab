@@ -34,7 +34,7 @@ off-chain vector in `spec/vectors/offchain/`, which is TS-generated (§6).
 |---|---|
 | `GENESIS` | `4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796` |
 | CIS-8004 registry | `<12802,0>`, contract `CIS-8004`, module `0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb` |
-| CIS-8 registry | `<12801,0>`, contract `CIS-8`, module `3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd` |
+| CIS-8 registry | `<12801,0>`, contract `CIS-8`, module `4b9feb00e7080d358815f6f1316d515cdbdcb8b960926e0c87ca9ed1c286d9b9` (since block 52174204, 16 Dec 2026; `3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd` before) |
 | x402 network id | `ccd:4221332d34e1694168c2a0c0b3fd0f27` |
 
 Contracts cannot read the genesis hash, so `tab_bureau` stores it in its configuration at init.

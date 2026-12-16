@@ -40,7 +40,7 @@ export const CIS8: RegistryContract = Object.freeze({
   label: 'cis8',
   address: Object.freeze({ index: 12801n, subindex: 0n }),
   contractName: 'CIS-8',
-  moduleRef: '3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd',
+  moduleRef: '4b9feb00e7080d358815f6f1316d515cdbdcb8b960926e0c87ca9ed1c286d9b9',
 });
 
 /** The hosted Agent Registry MCP (Streamable HTTP). It defaults to mainnet, so we always pass `network`. */

@@ -12,7 +12,7 @@ export const TESTNET_CIS8004: ContractAddress = contractAddress(12802n, 0n);
 export const TESTNET_CIS8004_MODULE_HEX = '0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb';
 /** CIS-8 External Key Registry on testnet. */
 export const TESTNET_CIS8: ContractAddress = contractAddress(12801n, 0n);
-export const TESTNET_CIS8_MODULE_HEX = '3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd';
+export const TESTNET_CIS8_MODULE_HEX = '4b9feb00e7080d358815f6f1316d515cdbdcb8b960926e0c87ca9ed1c286d9b9';
 
 /** A fresh copy of the testnet genesis hash (32 bytes). */
 export function testnetGenesis(): Uint8Array {

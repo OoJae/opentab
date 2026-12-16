@@ -1,6 +1,6 @@
 {
   "_comment": "Agent card bytes recorded by scripts/record-fixtures.ts with the SSRF-safe fetch. bodyBase64 is exact.",
-  "recordedAt": "2026-11-18T11:32:44.722Z",
+  "recordedAt": "2026-12-16T15:45:34.482Z",
   "cards": [
     {
       "tokenId": "1004",
