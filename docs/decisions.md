@@ -1755,6 +1755,8 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
       and after.
     - The live suites (read-only): registry 6 of 6, CLI 4 of 4 (`verify agents` and `verify attacks`
       included), testnet rejections 5 of 5.
+    - The indexer caught up at 16:58 UTC (lag 2, `/healthz` ok). Its live suite then passed 5 of 5,
+      and the uptime check showed 9 of 9 up.
   - **Not regenerated: `contracts/tab_bureau/ENERGY.md`.** The local toolchain builds a different
     tab_bureau binary from the deployed verifiable build, so a regenerated table would mislabel the
     deployed contract. Measured locally, each call into the new CIS-8 module costs about 20 NRG more.
