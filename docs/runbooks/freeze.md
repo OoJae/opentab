@@ -116,19 +116,19 @@ WebSocket transport or `ws`) and `a30585b` (a web test's wait).
 
 | Service | Public | Pinned commit | Deployed (UTC) | Deployment id |
 |---|---|---|---|---|
-| `facilitator` | `pay` | `3a2ab4e` | 2026-12-06 14:36 | `224bac05-0ba9-4933-ab28-daa2c69c19e2` |
+| `facilitator` | `pay` | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:12 | `170c0f8c-0a24-43a4-b296-3d02158693ca` |
 | `cvs` | private | `3a2ab4e` | 2026-12-06 14:41 | `2322d05e-ecfc-403a-bb4d-e583ebe4794e` |
-| `verifier` | `verify` | `2ac13d3` (hotfix: `3a2ab4e` + `40a04e8`) | 2026-12-08 06:15 | `5ee124c0-5193-4970-ac7f-21bcb72893c4` |
-| `indexer` | `index` | `3a2ab4e` | 2026-12-06 14:45 | `da2617de-515a-49ee-a7a7-57e99331a1c1` |
-| `web` | `app` | `f2ff8e1` (the 8 Dec redesign and the 9 Dec /verify changes, freeze exceptions: `docs/decisions.md`) | 2026-12-09 19:58 | `b7d7f48f-6e67-4bcc-8daf-d9c95ee7d0be` |
-| `tab-gate-meter` | private | `8120229` | 2026-12-06 19:41 | `82949ccb-c982-43e5-857e-241e2f178ec0` |
-| `tab-gate-notary` | private | `8120229` | 2026-12-06 19:47 | `98dc1d62-3421-4d25-ad52-05f9a4790829` |
-| `meter` | `meter` | `8120229` | 2026-12-06 19:34 | `cd2cc8c2-ef3c-4eee-8445-ba37b4816729` |
-| `notary` | `notary` | `8120229` | 2026-12-06 19:40 | `ded354fc-e060-4692-86cf-ea0c634bd368` |
-| `scout` | `scout` | `8120229` | 2026-12-06 23:39 | `31c68171-13f2-4a19-9a71-4b9f55dbb0e2` |
-| `bureau` | `bureau` | `8120229` | 2026-12-06 23:41 | `04ba5a4a-4906-4402-82bf-29d644d03512` |
-| `lapse` | `lapse` | `8120229` | 2026-12-06 23:42 | `37492552-1576-42de-af3e-792ca5539af1` |
-| `lapse-3` | private | `8120229` | 2026-12-06 23:47 | `43bb9429-4e54-4e5a-ba6a-37d5599c81b4` |
+| `verifier` | `verify` | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:12 | `db4ecc52-3297-4fe6-9c67-8b161ac58871` |
+| `indexer` | `index` | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:10 | `09612d00-5074-4bcf-a972-c1d5defc087b` |
+| `web` | `app` | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:13 | `f7f6145c-8d1e-422a-8333-f60d3a5459a7` |
+| `tab-gate-meter` | private | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:12 | `9ea5fd2b-bc10-416a-9db5-929d57c31c69` |
+| `tab-gate-notary` | private | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:12 | `27aa2247-354a-4c03-a3e4-ae90c159dd8d` |
+| `meter` | `meter` | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:13 | `73290d57-2514-4b19-9312-52a742c08016` |
+| `notary` | `notary` | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:13 | `8b4dffec-edf7-4268-9e51-2b1684dd15c1` |
+| `scout` | `scout` | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:13 | `22c78c97-5726-4cff-85a1-8dcd8d10302e` |
+| `bureau` | `bureau` | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:13 | `f7c9bf8c-5811-4e28-9099-0081167dd92a` |
+| `lapse` | `lapse` | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:13 | `b44845e7-b59c-4cbc-bac4-c99f6cb0f114` |
+| `lapse-3` | private | `6127b70` (CIS-8 re-pin of 16 Dec, `registry-repin`: `docs/decisions.md`) | 2026-12-16 16:13 | `929eadff-17a7-4eac-a809-53337cc2b36a` |
 | `uptime` | Railway domain | `3a2ab4e` | 2026-12-06 15:33 | `83d318fe-1b9a-48b7-8a05-50138da65552` |
 
 What each service runs now, from a checkout linked to the project (`railway link`). A deployment's

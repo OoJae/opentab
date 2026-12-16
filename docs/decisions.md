@@ -1716,3 +1716,46 @@ Each spike must end in a testnet transaction hash, or its feature moves to the d
     main's CI passed. `node scripts/ops/uptime.ts` found 9 of 9 up. On the live page, Watch it live
     comes first, then the summary, and with the node read in the browser both module lines show ✓.
     The pinned-commit table is updated.
+- 16 Dec 2026: **Concordium upgraded the CIS-8 key registry; OpenTab re-pinned it**
+  ([`docs/runbooks/registry-upgrade.md`](runbooks/registry-upgrade.md), a hotfix under the freeze, on
+  the owner's instruction). At block 52174204, at about 08:00 UTC, the registry's admin upgraded
+  `<12801,0>` from `3236c12f…` to `4b9feb00…` (tx `4f48f97b…`). As designed, new credit and paid calls
+  stopped:
+  - the indexer halted at that block;
+  - `check_spend` answered `RegistryChanged` for all 5 Active tabs;
+  - Watch it live could not run.
+
+  Settlements and closes kept working; no CCD was at risk.
+  - **Review.** The new module's embedded schema is byte-for-byte the old one: the same 10 methods,
+    with the same parameter, return and event types. The contract tests that call the real registry
+    modules pass against it. No parser, codec or contract change was needed.
+  - **Pins.** `87914f8` moves the repository pins:
+    - the contract test harness and fixtures;
+    - the `@opentab/registry` and `@opentab/codec` constants;
+    - spec §1.1.
+
+    It also re-records the registry test fixtures from testnet and regenerates the golden vectors. Two
+    follow-up commits keep the deployment record's init parameter (which names the module of the init
+    block) out of the checks of the current pin: `6127b70` (the deploy-script tests) and `521bb79` (the
+    CLI's live config check). CI passed.
+  - **Re-pin.** `repinRegistry` was sent from DEPLOYER (owner OK): tx `6d4e68b7…`, 1,382 NRG, fee
+    18.388658 CCD. Afterwards the bureau's config pins `4b9feb00…`, and `check_spend` answers Go for
+    all 5 Active tabs.
+  - **Redeploy.** Every service that carries the pins was redeployed from `6127b70` (message
+    `registry-repin …`) between 16:10 and 16:13 UTC, the indexer first:
+    - `verifier`, `facilitator`, both tab-gates;
+    - `meter`, `notary`, `scout`, `bureau`, `lapse`, `lapse-3`;
+    - `web`.
+
+    The indexer followed the upgrade block and resumed catching up. The indexer, facilitator and
+    verifier also pick up the additive AAuth helpers in codec and keyd. These stay off unless
+    configured, and have been live on the other services since 6 Dec.
+  - **Checks after.** These passed:
+    - Watch it live at 16:18 UTC: 20 paid calls, 20 receipts verified, Scout's next nonce 47 before
+      and after.
+    - The live suites (read-only): registry 6 of 6, CLI 4 of 4 (`verify agents` and `verify attacks`
+      included), testnet rejections 5 of 5.
+  - **Not regenerated: `contracts/tab_bureau/ENERGY.md`.** The local toolchain builds a different
+    tab_bureau binary from the deployed verifiable build, so a regenerated table would mislabel the
+    deployed contract. Measured locally, each call into the new CIS-8 module costs about 20 NRG more.
+  - New credit was halted from about 08:00 to 16:13 UTC.
