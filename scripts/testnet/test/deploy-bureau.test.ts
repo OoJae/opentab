@@ -9,7 +9,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { accountAddressFromBase58, encodeInitParams, toHex } from '@opentab/codec';
+import { accountAddressFromBase58, encodeInitParams, fromHex, TESTNET_CIS8_MODULE_HEX, toHex } from '@opentab/codec';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RECORD, deploymentRecord, existingInstance, parseDeployCli, testnetBureauConfig, UsageError } from '../deploy-bureau.js';
 
@@ -47,13 +47,25 @@ describe('existingInstance', () => {
   });
 });
 
+// The live instance was initialised while CIS-8 ran 3236c12f. Its config moved to 4b9feb00 with
+// repinRegistry after the 16 Dec 2026 upgrade (docs/runbooks/registry-upgrade.md); the recorded init
+// parameter keeps the module of the init block.
+const CIS8_MODULE_AT_INIT = '3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd';
+const liveInitConfig = () => ({
+  ...testnetBureauConfig(accountAddressFromBase58(live.admin), ATTESTOR, CI_ATTESTOR),
+  cis8Module: fromHex(CIS8_MODULE_AT_INIT, 32),
+});
+
 describe('the configuration and the record', () => {
-  it('rebuilds the live instance init parameter from its admin and attestors', () => {
+  it('pins the CIS-8 module the registry runs now, for a new deployment', () => {
     const config = testnetBureauConfig(accountAddressFromBase58(live.admin), ATTESTOR, CI_ATTESTOR);
-    expect(toHex(encodeInitParams(config))).toBe(live.config.initParameterHex);
+    expect(toHex(config.cis8Module)).toBe(TESTNET_CIS8_MODULE_HEX);
+  });
+  it('rebuilds the live instance init parameter from its admin and attestors', () => {
+    expect(toHex(encodeInitParams(liveInitConfig()))).toBe(live.config.initParameterHex);
   });
   it('records the instance, the transactions and the init bytes', () => {
-    const config = testnetBureauConfig(accountAddressFromBase58(live.admin), ATTESTOR, CI_ATTESTOR);
+    const config = liveInitConfig();
     const record = deploymentRecord({
       index: 20000n,
       subindex: 0n,
