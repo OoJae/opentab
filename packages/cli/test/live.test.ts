@@ -1,6 +1,7 @@
 /**
  * LIVE=1 only (read-only testnet reads, no transactions):
- * - the live tab_bureau <13064,0> `config` view equals docs/deployments/testnet.json;
+ * - the live tab_bureau <13064,0> `config` view equals docs/deployments/testnet.json's init parameter,
+ *   with the registry modules repinRegistry moved since (docs/runbooks/registry-upgrade.md);
  * - `verify tx` passes the S1/S2 spike transactions recorded in docs/deployments/testnet-spikes.json;
  * - `verify agents` passes OpenTab's agents (the testnet node, their hosted cards and the hosted
  *   Agent Registry's check-badge), as `npx @useopentab/cli verify agents` runs it;
@@ -8,7 +9,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { contractAddress, fromHex, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
+import { contractAddress, fromHex, TESTNET_CIS8_MODULE_HEX, TESTNET_GENESIS_HEX, toHex } from '@opentab/codec';
 import { createTestnetGrpcClient } from '@opentab/registry';
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../src/cli.js';
@@ -31,7 +32,11 @@ describe.skipIf(!live)('live testnet (read-only)', () => {
   it('reads the deployed config view of <13064,0>', async () => {
     expect(await chain.genesis()).toBe(TESTNET_GENESIS_HEX);
     const raw = await chain.bureauView('config', new Uint8Array());
-    expect(toHex(raw)).toBe(deployment.config.initParameterHex);
+    // The init parameter pins the CIS-8 module of the init block, 3236c12f. repinRegistry moved the
+    // live config to the module CIS-8 runs since its 16 Dec 2026 upgrade (tx 6d4e68b7…).
+    const CIS8_MODULE_AT_INIT = '3236c12fade1b559935906df2e0e43a372234eac5d40599d6e6cb12cdd6b9afd';
+    expect(deployment.config.initParameterHex).toContain(CIS8_MODULE_AT_INIT);
+    expect(toHex(raw)).toBe(deployment.config.initParameterHex.replace(CIS8_MODULE_AT_INIT, TESTNET_CIS8_MODULE_HEX));
     const config = await bureauConfig(ctx);
     expect(config.attestors.map(toHex)).toEqual(deployment.config.attestors);
     expect(config.maxLanes).toBe(16);
